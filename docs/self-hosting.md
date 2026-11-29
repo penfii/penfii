@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.5.0, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.5.1, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -33,7 +33,7 @@ To **upgrade**, unpack the new ZIP into a new directory, copy your `.env` over, 
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.5.0      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.5.1      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -227,12 +227,19 @@ Back up first ([Backup](#backup)), then check out the release and rebuild:
 
 ```sh
 git fetch --tags
-git checkout v0.5.0
+git checkout v0.5.1
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.5.0 to v0.5.1
+
+v0.5.1 completes Favorites: channels, DMs, Docs, Teams and saved Views can be starred where they are, and *Saved* keeps one order (see the [changelog](../CHANGELOG.md#051)). Nothing new is required: back up ([Backup](#backup)), then check out `v0.5.1` and run `docker compose up -d --build` with the same `docker/.env`, or, for an installation from the release ZIP, unpack the v0.5.1 ZIP and follow its upgrade steps ([Install from the release zip](#install-from-the-release-zip)). Coming from v0.4.1 or older, read the sections below as well.
+
+- **Database:** one migration, `0005_after_v0_5_0.sql`, is applied by `db-setup` on the first start, in one transaction. It only widens the check on `favorites.kind` to allow `DM` and `DOC`; no row is changed, and existing Favorites keep their folders and order.
+- **Going back:** there is no down migration. v0.5.0's `db-setup` stops on a database that holds migration 0005, so v0.5.0 does not start on it, and v0.5.0 cannot list the Favorites of anyone who has a DM or Doc Favorite. The only way back is restoring the backup taken before the upgrade (PostgreSQL and the file store), which loses everything written since the upgrade.
 
 ### From v0.4.1 to v0.5.0
 

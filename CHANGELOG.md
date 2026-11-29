@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
-Favorites for every place people work. One database migration (a wider check only) and no new setting.
+Favorites release: star channels, DMs, Docs, Teams, saved Views, Projects and Tickets where they are, and find them in one order in *Saved*. One database migration (a wider check only) and no new setting.
 
-### Upgrading from 0.5.0
+### Upgrading from 0.5.0 (or older)
 
-- `db-setup` applies one migration, `0005_after_v0_5_0.sql`, in one transaction: the check on `favorites.kind` also allows `DM` and `DOC`. No row is changed, and existing Favorites keep their folders and order. There is no down migration, and the upgraded database does not go back to 0.5.0: its `db-setup` stops on the newer migration history, and its Favorites list cannot read a DM or Doc Favorite. Going back means restoring the backup.
+- Nothing has to be changed. Back up PostgreSQL and the file store first, then check out `v0.5.1` and run `docker compose up -d --build` with the same `docker/.env`, or unpack the v0.5.1 release ZIP and follow its *Upgrade* steps. See [Self-hosting](docs/self-hosting.md#from-v050-to-v051). Coming from 0.4.1 or older, follow the 0.5.0 section below as well.
+- `db-setup` applies one migration, `0005_after_v0_5_0.sql`, in one transaction: the check on `favorites.kind` also allows `DM` and `DOC`. No row is changed, and existing Favorites keep their folders and order.
+- **Going back to 0.5.0 means restoring the backup.** There is no down migration. v0.5.0's `db-setup` refuses a database that holds migration 0005, so its core-api does not start on it; and v0.5.0 cannot show the Favorites of a person who has a DM or Doc Favorite (the whole list fails, not only those entries). Restoring the pre-upgrade backup (PostgreSQL and the file store) loses everything written after the upgrade: messages, tickets, Docs, files, Favorites and settings.
 - REST and MCP stay compatible: `PUT /v1/workspaces/{id}/favorites` and `favorite_add` take the new kinds `DM` (a direct-message conversation id) and `DOC` (a Doc page id); `PUT .../favorites/order` and `favorite_order` take an optional `scope` (`ALL`, the default and the old meaning, or `LISTED`).
 
 ### Added
