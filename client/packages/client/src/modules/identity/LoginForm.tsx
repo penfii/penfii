@@ -4,7 +4,9 @@ import { isApiError, isDbUnavailable } from '@penfii/api-client'
 import type { Me } from '@penfii/contracts'
 import { Link, useNavigate } from 'react-router'
 import { api } from '../../api'
+import { selectionWaiting } from '../../app/consentSelection'
 import { peekReturn, takeReturn } from '../../app/returnTo'
+import { ConnectSteps } from './ConnectSteps'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
@@ -132,6 +134,15 @@ export function LoginForm({
 
   return (
     <form className="card" onSubmit={(event) => void onSubmit(event)}>
+      {peekReturn()?.startsWith('/consent?') ? (
+        <>
+          <ConnectSteps current={1} />
+          <div className="login-connect" role="note">
+            <strong>{t('consent.loginContextTitle')}</strong>
+            <p>{t(selectionWaiting() ? 'consent.loginExpired' : 'consent.loginContext')}</p>
+          </div>
+        </>
+      ) : null}
       <h1>{t('login.title')}</h1>
       {peekReturn()?.startsWith('/invite/') ? <p className="hint">{t('login.forInvitation')}</p> : null}
       <label>

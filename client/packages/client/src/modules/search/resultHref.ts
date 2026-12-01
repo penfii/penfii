@@ -1,4 +1,5 @@
 import type { SavedKind, SearchResult, SearchTab } from '@penfii/contracts'
+import { messageHref } from '../conversations/messageHref'
 
 /** The kinds a search can be narrowed to, in the order the Search sidebar lists them. */
 export const SEARCH_TABS: SearchTab[] = ['all', 'message', 'ticket', 'doc', 'file', 'space', 'view', 'person']
@@ -17,13 +18,21 @@ export function resultHref(workspaceId: string, result: SearchResult): string | 
     case 'file': {
       const conversation = text('conversationId')
       if (!conversation) {
+        if (result.kind !== 'file') return null
         // A file on a Ticket opens the Ticket.
         const project = text('projectId')
         const ticket = text('ticketId')
-        return result.kind === 'file' && project && ticket ? `${base}/projects/${project}/work?panel=ticket:${ticket}` : null
+        if (project && ticket) return `${base}/projects/${project}/work?panel=ticket:${ticket}`
+        // A file of a Doc opens the page at the comment it is on, or at the file in the body.
+        const docId = text('docId')
+        if (!docId) return null
+        const comment = text('commentId')
+        const at = new URLSearchParams(comment ? { doc: docId, comment } : { doc: docId, file: result.id })
+        return `${base}/docs?${at.toString()}`
       }
-      const root = text('threadRootId')
-      return root ? `${base}/c/${conversation}/t/${root}` : `${base}/c/${conversation}`
+      // The message itself (for a file: the message it was sent with) is opened in place, however old it is.
+      const messageId = result.kind === 'message' ? result.id : text('messageId')
+      return messageHref(workspaceId, { conversationId: conversation, threadRootId: text('threadRootId'), messageId })
     }
     case 'space': {
       const kind = text('spaceKind')

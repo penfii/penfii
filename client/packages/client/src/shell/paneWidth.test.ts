@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TICKET_MIN, maxTicketWidth, MAIN_MIN, MAIN_VISIBLE_MIN, RAIL_WIDTH, clampWidth, dragSample, maxContextNav, maxThreadWidth, NAV_DEFAULT, NAV_MIN, THREAD_DEFAULT, THREAD_MIN, detailColumnWidth, fittedThreadDefault, isSecondPress, NAV_EDGE_WIDTH, navTrackWidth, paneRoom, shouldCollapseNav, THREAD_FIT_MIN } from './paneWidth'
+import { TICKET_MIN, maxTicketWidth, MAIN_MIN, MAIN_VISIBLE_MIN, RAIL_WIDTH, clampWidth, dragSample, maxContextNav, maxThreadWidth, NAV_DEFAULT, NAV_MIN, THREAD_DEFAULT, THREAD_MIN, detailColumnWidth, fittedThreadDefault, isSecondPress, NAV_EDGE_WIDTH, navRoom, navTrackWidth, paneRoom, shouldCollapseNav, THREAD_FIT_MIN, TICKET_DEFAULT } from './paneWidth'
 
 describe('pane widths', () => {
   it('keeps a pane inside the room the window leaves', () => {
@@ -129,5 +129,33 @@ describe('the thread\'s first width', () => {
     expect(fitted(1440, 480)).toBe(THREAD_FIT_MIN)
     expect(fitted(1500, 480)).toBe(1500 - RAIL_WIDTH - NAV_EDGE_WIDTH - MAIN_MIN - 480)
     expect(fitted(1920, 480)).toBe(THREAD_DEFAULT)
+  })
+})
+
+describe('context nav shown on a narrow desktop', () => {
+  const stored = 448
+  const shown = (viewport: number, thread = 0, detail = 0) => clampWidth(stored, NAV_MIN, navRoom(viewport, thread, detail))
+  it('keeps the page at 640px beside a wide stored nav when the grid holds only rail, nav and page', () => {
+    expect(shown(1024)).toBe(308)
+    expect(1024 - RAIL_WIDTH - shown(1024)).toBe(MAIN_MIN)
+    expect(shown(1100)).toBe(384)
+    expect(shown(1164)).toBe(448)
+    expect(shown(1180)).toBe(448)
+  })
+  it('fits the default nav just past the stacked breakpoint', () => {
+    // 961 - 76 - 640: the 248px default is shown 3px narrower, still above the nav minimum.
+    expect(navRoom(961, 0, 0)).toBe(245)
+    expect(navRoom(961, 0, 0)).toBeGreaterThan(NAV_MIN)
+  })
+  it('leaves wider windows, other columns and the stacked layout to the existing rules', () => {
+    // Above 1180 the stored width is shown as before.
+    expect(navRoom(1181, 0, 0)).toBe(maxContextNav(1181, 0, 0))
+    expect(shown(1440)).toBe(448)
+    // A side panel or a thread in the grid: the old room, and the nav steps aside when the page would fall under 720.
+    expect(navRoom(1100, 0, 320)).toBe(maxContextNav(1100, 0, 320))
+    expect(navRoom(1100, 420, 0)).toBe(maxContextNav(1100, 420, 0))
+    expect(shouldCollapseNav(1181, stored, detailColumnWidth(1181, 'ticket:1', TICKET_DEFAULT))).toBe(true)
+    expect(shouldCollapseNav(1440, stored, detailColumnWidth(1440, 'ticket:1', TICKET_DEFAULT))).toBe(true)
+    expect(navRoom(900, 0, 0)).toBe(maxContextNav(900, 0, 0))
   })
 })

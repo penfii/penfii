@@ -37,8 +37,9 @@ export function isBlankDraft(draft: NewDocDraft): boolean {
     if (typeof block !== 'object' || block === null) return false
     const { type, content, children } = block as { type?: unknown; content?: unknown; children?: unknown }
     const noText = content === undefined || (Array.isArray(content) && content.every((item) => {
-      const text = (item as { text?: unknown }).text
-      return text === undefined || text === ''
+      if (!item || typeof item !== 'object') return item === ''
+      const inline = item as { type?: unknown; text?: unknown }
+      return inline.type === 'text' && inline.text === ''
     }))
     return type === 'paragraph' && noText && (children === undefined || (Array.isArray(children) && children.length === 0))
   })
@@ -81,5 +82,42 @@ export function clearNewDocDraft(userId: string, workspaceId: string): void {
     storage()?.removeItem(newDocDraftKey(userId, workspaceId))
   } catch {
     // A private window can refuse storage. Leaving the key is the same as having none.
+  }
+}
+
+/**
+ * The request last sent to make the page of the draft, and the key it was sent with. It stays until that request is
+ * answered, also across a reload or leaving the draft, so the same save is answered again instead of making a second
+ * page. Like the draft it is kept per person and workspace, and never leaves this browser except as that header.
+ */
+export type NewDocAttempt = { key: string; request: string }
+
+const ATTEMPT_PREFIX = 'penfii.doc.newAttempt.v1'
+const attemptKey = (userId: string, workspaceId: string) => `${ATTEMPT_PREFIX}:${userId}:${workspaceId}`
+
+export function readNewDocAttempt(userId: string, workspaceId: string): NewDocAttempt | null {
+  try {
+    const raw = storage()?.getItem(attemptKey(userId, workspaceId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<NewDocAttempt>
+    return typeof parsed.key === 'string' && typeof parsed.request === 'string' ? { key: parsed.key, request: parsed.request } : null
+  } catch {
+    return null
+  }
+}
+
+export function writeNewDocAttempt(userId: string, workspaceId: string, attempt: NewDocAttempt): void {
+  try {
+    storage()?.setItem(attemptKey(userId, workspaceId), JSON.stringify(attempt))
+  } catch {
+    // Without storage the attempt is only kept while this screen is open.
+  }
+}
+
+export function clearNewDocAttempt(userId: string, workspaceId: string): void {
+  try {
+    storage()?.removeItem(attemptKey(userId, workspaceId))
+  } catch {
+    // See clearNewDocDraft.
   }
 }

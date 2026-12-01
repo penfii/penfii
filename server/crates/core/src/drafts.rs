@@ -30,6 +30,10 @@ fn plain_text(value: &Value, names: &HashMap<Uuid, String>, out: &mut String) {
             out.push_str(name);
         }
     }
+    // A Ticket or Doc picked from `@` stores no title; a neutral mark stands for it (and makes the draft not blank).
+    if value.get("type").and_then(Value::as_str) == Some("reference") {
+        out.push('↗');
+    }
     if let Some(children) = value.get("content").and_then(Value::as_array) {
         for child in children {
             plain_text(child, names, out);

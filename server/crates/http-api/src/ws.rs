@@ -132,7 +132,7 @@ pub(crate) async fn project_ws(
     _: AllowedOrigin,
     SocketActor(user_id): SocketActor,
 ) -> Result<axum::response::Response, ApiError> {
-    work::board(&state.pool, project_id, user_id).await?;
+    work::project_readable(&state.pool, project_id, user_id).await?;
     let watch = SessionWatch::new(&state, &headers).await;
     Ok(upgrade
         .max_message_size(EVENT_SOCKET_MAX_MESSAGE)
@@ -160,9 +160,12 @@ async fn handle_project(
     if hello.v != 1 || hello.kind != "hello" {
         return;
     }
-    let Ok(_board) = work::board(&state.pool, project_id, user_id).await else {
+    if work::project_readable(&state.pool, project_id, user_id)
+        .await
+        .is_err()
+    {
         return;
-    };
+    }
     // The socket is already subscribed, so a change committed from here on reaches `rx`. The feed is read after that:
     // everything up to `head` comes from it (or is already in the client's view), everything after from `rx`.
     let Ok(feed) = work::project_changes_since(
@@ -572,6 +575,8 @@ async fn handle_doc(
                         // which answers 404), then the socket ends. Which of the two it was is not said.
                         Ok(false) => {
                             let _ = send_json(&mut sink, &json!({"v":1,"type":"doc.gone","docId":page_id})).await;
+                            // A closing handshake, not a dropped connection: browsers report the latter as an error.
+                            let _ = sink.send(Message::Close(Some(CloseFrame { code: 1000, reason: "page gone".into() }))).await;
                             return;
                         }
                         // The database did not answer: the client reads the page, and the socket stays.

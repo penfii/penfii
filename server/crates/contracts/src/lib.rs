@@ -217,6 +217,19 @@ pub struct Ticket {
     /// Set while the Ticket is archived: kept for the record, read-only, out of the default lists.
     #[serde(default)]
     pub archived_at: Option<DateTime<Utc>>,
+    /// The chat message the Ticket was made from. Only in the single Ticket read, and only for someone who
+    /// can read that message; absent otherwise (no hint that there is one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TicketOrigin>,
+}
+
+/// Where a Ticket made from chat came from: the message (a reply keeps its own id) and its thread.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketOrigin {
+    pub message_id: Uuid,
+    pub conversation_id: Uuid,
+    pub thread_root_id: Option<Uuid>,
 }
 
 /// A Task estimate. `value` is a decimal string with at most two decimals (`"5"`, `"0.5"`) so a sum
@@ -307,6 +320,85 @@ pub struct ProjectMember {
     pub display_name: String,
 }
 
+/// A Ticket as the web Board and table list it: every field of `Ticket` but `description`. A description can be
+/// long and no card or row shows it, so the list leaves it out; the Ticket itself (`GET /v1/tickets/{id}`) has
+/// it. A missing description here never means an empty one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardTicket {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub project_id: Uuid,
+    pub channel_id: Option<Uuid>,
+    pub key: String,
+    pub title: String,
+    pub hierarchy_kind: String,
+    pub parent_id: Option<Uuid>,
+    pub status_id: Uuid,
+    pub assignee_id: Option<Uuid>,
+    pub assignee_name: Option<String>,
+    pub labels: Vec<TicketLabel>,
+    pub priority: Option<String>,
+    pub due_on: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub ticket_type: Option<TicketType>,
+    #[serde(default)]
+    pub parent: Option<TicketRef>,
+    #[serde(default)]
+    pub child_summary: ChildSummary,
+    #[serde(default)]
+    pub dependencies: DependencySummary,
+    #[serde(default)]
+    pub sprint: Option<SprintRef>,
+    #[serde(default)]
+    pub milestones: Vec<MilestoneRef>,
+    #[serde(default)]
+    pub moved_to_top_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub estimate: Option<TicketEstimate>,
+    #[serde(default)]
+    pub schedule: Option<TicketSchedule>,
+    pub revision_no: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+impl From<Ticket> for BoardTicket {
+    fn from(ticket: Ticket) -> Self {
+        BoardTicket {
+            id: ticket.id,
+            workspace_id: ticket.workspace_id,
+            project_id: ticket.project_id,
+            channel_id: ticket.channel_id,
+            key: ticket.key,
+            title: ticket.title,
+            hierarchy_kind: ticket.hierarchy_kind,
+            parent_id: ticket.parent_id,
+            status_id: ticket.status_id,
+            assignee_id: ticket.assignee_id,
+            assignee_name: ticket.assignee_name,
+            labels: ticket.labels,
+            priority: ticket.priority,
+            due_on: ticket.due_on,
+            ticket_type: ticket.ticket_type,
+            parent: ticket.parent,
+            child_summary: ticket.child_summary,
+            dependencies: ticket.dependencies,
+            sprint: ticket.sprint,
+            milestones: ticket.milestones,
+            moved_to_top_at: ticket.moved_to_top_at,
+            estimate: ticket.estimate,
+            schedule: ticket.schedule,
+            revision_no: ticket.revision_no,
+            created_at: ticket.created_at,
+            updated_at: ticket.updated_at,
+            archived_at: ticket.archived_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardColumn {
@@ -322,7 +414,7 @@ pub struct BoardColumn {
     pub ticket_count: i64,
     #[serde(default)]
     pub wip_limit: Option<i32>,
-    pub tickets: Vec<Ticket>,
+    pub tickets: Vec<BoardTicket>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -587,6 +679,47 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     #[serde(default)]
     pub attachments: Vec<MessageAttachment>,
+}
+
+/// What `@` offers besides people: readable live Tickets and Docs, each kind bounded. `more*` says only whether
+/// more readable items match, never how many.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceCandidates {
+    pub tickets: Vec<ReferenceCandidate>,
+    pub more_tickets: bool,
+    pub docs: Vec<ReferenceCandidate>,
+    pub more_docs: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceCandidate {
+    /// `TICKET` or `DOC`.
+    pub kind: String,
+    pub id: Uuid,
+    pub title: String,
+    /// A Ticket's key (`PEN-12`).
+    pub key: Option<String>,
+    /// The Project's name.
+    pub context: Option<String>,
+    /// A Ticket's workflow status name.
+    pub status: Option<String>,
+    /// A Doc shared only with chosen people.
+    pub restricted: bool,
+}
+
+/// Where a message sits in its conversation, for opening it in place.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageLocation {
+    pub conversation_id: Uuid,
+    pub message_id: Uuid,
+    /// The thread root, when the message is a reply.
+    pub thread_root_id: Option<Uuid>,
+    pub stream_seq: i64,
+    /// The position on the conversation's root timeline: the message's own, or its thread root's.
+    pub root_stream_seq: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1733,6 +1866,29 @@ pub struct ArchivedTicket {
     pub archived_by_name: Option<String>,
     /// The Ticket was also moved to the trash; it must be restored from there first.
     pub trashed: bool,
+}
+
+/// One page of a Project's archive. `total` counts every archived Ticket the reader may see, `matched` those that
+/// also match the search and kind; neither depends on how many pages were read. `next_cursor` continues with the
+/// same sort, none on the last page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivePage {
+    pub items: Vec<ArchivedTicket>,
+    pub next_cursor: Option<String>,
+    pub matched: i64,
+    pub total: i64,
+}
+
+/// One page of a Project's trash. `total` counts the whole trash, `matched` the Tickets that also match the search
+/// and the archived filter. `next_cursor` continues with the same sort, none on the last page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashPage {
+    pub items: Vec<TrashedTicket>,
+    pub next_cursor: Option<String>,
+    pub matched: i64,
+    pub total: i64,
 }
 
 /// When the finished work of a completed Sprint is archived, if that was scheduled for later.

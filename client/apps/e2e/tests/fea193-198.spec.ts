@@ -179,8 +179,16 @@ test.describe('FEA-196: a conversation that cannot be opened', () => {
     const member = await personOf(accountB.email)
     await owner.addChannelMember(channel.id, member.id)
     const { context, page } = await signedInContext(browser, accountB.email, watchPage)
+    // Firefox and WebKit report an expected post-revocation handshake refusal in this form.
+    allowProblem(new RegExp(`^WebSocket error: .*\\?conversationId=${channel.conversationId} \\(Not Found: 404\\)`))
+    const socket = page.waitForEvent('websocket', {
+      predicate: (connection) => new URL(connection.url()).searchParams.get('conversationId') === channel.conversationId,
+    }).then((connection) => connection.waitForEvent('framesent', {
+      predicate: (frame) => /"type":"hello"/.test(String(frame.payload)),
+    }))
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
     await expect(page.getByRole('heading', { name: new RegExp(`# ${channel.name}`) })).toBeVisible()
+    await socket
     await call(request, 'DELETE', `/v1/channels/${channel.id}/members/${member.id}`)
     await expect(page.getByRole('heading', { name: 'This conversation cannot be opened' })).toBeVisible()
     await expect(page.getByRole('textbox', { name: /Message|Write/ })).toHaveCount(0)
@@ -314,6 +322,8 @@ test.describe('FEA-193: comments are written and edited in the rich text editor'
 test.describe('FEA-197: an open Doc page follows other people', () => {
   test('a reader sees a Save, the title, the width and a Version at once, and loses the page when it is taken away', async ({ browser, request, watchPage, allowProblem }) => {
     allowProblem(/404 GET .*\/v1\/docs\/|Failed to load resource/)
+    // The server ends the page's socket with a normal close when access goes; Firefox reports that close as a socket event.
+    allowProblem(/WebSocket error: .*\/v1\/ws\/docs\/.*\(CLOSE_NORMAL\)/)
     const owner = await apiAs(request, accountA.email)
     const workspaceId = await owner.workspaceId()
     const doc = await owner.createDoc(workspaceId, `QA live ${randomUUID().slice(0, 5)}`)
@@ -398,8 +408,8 @@ test.describe('FEA-198: the ticket panels across window widths', () => {
       await expect(title).toHaveValue('Draft that must survive')
       expect(page.url()).toBe(url)
       expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), `no sideways scroll at ${width}`).toBe(false)
-      const position = await page.locator('aside[aria-label="Create ticket"]').evaluate((element) => getComputedStyle(element).position)
-      expect(position, `panel position at ${width}`).toBe(width > 1180 ? 'relative' : 'fixed')
+      // Some engines apply the new width's media rules a frame later.
+      await expect.poll(() => page.locator('aside[aria-label="Create ticket"]').evaluate((element) => getComputedStyle(element).position), { message: `panel position at ${width}` }).toBe(width > 1180 ? 'relative' : 'fixed')
     }
   })
 })

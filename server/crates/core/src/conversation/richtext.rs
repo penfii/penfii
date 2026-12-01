@@ -19,14 +19,14 @@ pub enum RichTextError {
     Empty,
 }
 
-/// Matches the editor's blank-message rule while allowing a mention to count as content.
+/// Matches the editor's blank-message rule while allowing a mention or a reference to count as content.
 pub fn is_blank(value: &Value) -> bool {
     match value.get("type").and_then(Value::as_str) {
         Some("text") => value
             .get("text")
             .and_then(Value::as_str)
             .is_none_or(|text| text.trim().is_empty()),
-        Some("mention") => false,
+        Some("mention" | "reference") => false,
         _ => value
             .get("content")
             .and_then(Value::as_array)
@@ -164,7 +164,9 @@ fn validate_flow(
     for node in nodes {
         let obj = object(node)?;
         match kind(obj)? {
-            "text" | "mention" => validate_inline(std::slice::from_ref(node), mentions, seen)?,
+            "text" | "mention" | "reference" => {
+                validate_inline(std::slice::from_ref(node), mentions, seen)?
+            }
             _ => validate_block(node, mentions, seen)?,
         }
     }
@@ -181,6 +183,7 @@ fn validate_inline(
         match kind(obj)? {
             "text" => validate_text(obj)?,
             "mention" => validate_mention(obj, mentions, seen)?,
+            "reference" => validate_reference(obj)?,
             _ => return Err(RichTextError::Invalid("unknown inline")),
         }
     }
@@ -266,6 +269,23 @@ fn validate_mention(
     Ok(())
 }
 
+/// A Ticket or Doc picked from `@`: its kind and id only (the title is never stored; each reader sees it only
+/// when they may open the target). It names no person, so it is never a mention and notifies nobody.
+fn validate_reference(obj: &Map<String, Value>) -> Result<(), RichTextError> {
+    require_keys(obj, &["type", "attrs"])?;
+    let attrs = object(
+        obj.get("attrs")
+            .ok_or(RichTextError::Invalid("reference attrs"))?,
+    )?;
+    require_keys(attrs, &["kind", "id"])?;
+    match attrs.get("kind").and_then(Value::as_str) {
+        Some("TICKET" | "DOC") => {}
+        _ => return Err(RichTextError::Invalid("reference kind")),
+    }
+    parse_uuid(attrs.get("id"))?;
+    Ok(())
+}
+
 /// Whether a link mark may point at `href` (http or https, no credentials). Public so converters that
 /// produce rich text apply the same rule as the validator.
 pub fn allowed_href(href: &str) -> bool {
@@ -339,6 +359,27 @@ mod tests {
                 "content": [{"type": "text", "text": text}]
             }]
         })
+    }
+
+    #[test]
+    fn a_ticket_or_doc_reference_is_content_but_never_a_mention() {
+        let id = Uuid::new_v4().to_string();
+        let doc = |attrs: serde_json::Value| json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"reference","attrs":attrs}]}]});
+        for kind in ["TICKET", "DOC"] {
+            let value = doc(json!({"kind": kind, "id": id}));
+            assert!(validate(&value, false).unwrap().is_empty());
+            assert!(!is_blank(&value));
+        }
+        // No other kind, no stored title, no malformed id.
+        assert!(validate(&doc(json!({"kind": "USER", "id": id})), false).is_err());
+        assert!(
+            validate(
+                &doc(json!({"kind": "TICKET", "id": id, "title": "x"})),
+                false
+            )
+            .is_err()
+        );
+        assert!(validate(&doc(json!({"kind": "TICKET", "id": "nope"})), false).is_err());
     }
 
     #[test]

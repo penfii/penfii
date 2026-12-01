@@ -1,11 +1,8 @@
 import { createHighlighterCore, isPlainLang, type HighlighterCore } from 'shiki/core'
+import { highlightGeneration, readHighlight, storeHighlight, type HighlightLines } from './highlightCache'
 
+export type { HighlightToken } from './highlightCache'
 export type HighlightTheme = 'light' | 'dark'
-
-export interface HighlightToken {
-  text: string
-  color?: string
-}
 
 const ALIASES: Record<string, string> = {
   text: 'plaintext',
@@ -27,10 +24,8 @@ const THEME_NAMES = {
 } as const
 
 const SAFE_COLOR = /^#[0-9A-Fa-f]{6}$/
-const CACHE_LIMIT = 80
 
 let highlighterPromise: Promise<HighlighterCore> | null = null
-const cache = new Map<string, HighlightToken[][]>()
 
 function highlighter(): Promise<HighlighterCore> {
   // The grammars are most of the editor's weight; they load with the first code block, not with the app.
@@ -64,18 +59,7 @@ export function resolveHighlightLanguage(language: string | null, loaded: readon
   return 'plaintext'
 }
 
-function remember(key: string, lines: HighlightToken[][]): HighlightToken[][] {
-  if (cache.has(key)) cache.delete(key)
-  cache.set(key, lines)
-  while (cache.size > CACHE_LIMIT) {
-    const oldest = cache.keys().next().value
-    if (oldest === undefined) break
-    cache.delete(oldest)
-  }
-  return lines
-}
-
-function plainLines(source: string): HighlightToken[][] {
+function plainLines(source: string): HighlightLines {
   return source.split('\n').map((line) => [{ text: line }])
 }
 
@@ -83,18 +67,17 @@ export async function highlightCode(
   source: string,
   language: string | null,
   theme: HighlightTheme,
-): Promise<HighlightToken[][]> {
+): Promise<HighlightLines> {
+  // Taken before the wait for the grammars: a session that ends meanwhile clears the cache, and this result is then
+  // the earlier person's code, to be shown (if anything still shows it) but not kept.
+  const startedIn = highlightGeneration()
   try {
     const engine = await highlighter()
     const lang = resolveHighlightLanguage(language, engine.getLoadedLanguages())
     const themeName = THEME_NAMES[theme]
     const key = `${themeName}\0${lang}\0${source}`
-    const hit = cache.get(key)
-    if (hit) {
-      cache.delete(key)
-      cache.set(key, hit)
-      return hit
-    }
+    const hit = readHighlight(key)
+    if (hit) return hit
     const { tokens } = engine.codeToTokens(source, { lang, theme: themeName })
     const lines = tokens.map((line) =>
       line.map((token) => {
@@ -102,7 +85,8 @@ export async function highlightCode(
         return color ? { text: token.content, color } : { text: token.content }
       }),
     )
-    return remember(key, lines)
+    storeHighlight(key, lines, startedIn)
+    return lines
   } catch {
     return plainLines(source)
   }

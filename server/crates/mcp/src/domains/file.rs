@@ -276,7 +276,7 @@ async fn read_source(
     let size = store
         .size(&source.storage_key)
         .await
-        .map_err(CoreError::Internal)?;
+        .map_err(CoreError::from)?;
     if size > SMALL_FILE_MAX_BYTES as u64 {
         return Err(Failure::new(
             "file_too_large",
@@ -289,7 +289,7 @@ async fn read_source(
     let bytes = store
         .get(&source.storage_key)
         .await
-        .map_err(CoreError::Internal)?;
+        .map_err(CoreError::from)?;
     Ok(Done::about(
         json!({
             "filename": source.filename, "mime": source.mime, "byteSize": bytes.len(),

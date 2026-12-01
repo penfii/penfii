@@ -2,17 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { SuggestionMenuController, useCreateBlockNote } from '@blocknote/react'
 import type { DocContent } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
-import { api } from '../../api'
 import { BlockNoteSurface, blockNoteDictionary } from '../docs/BlockNoteSurface'
 import { toBlocks, toContent } from '../docs/draftModel'
 import { docSchema, type DocReferenceKind } from '../docs/schema'
-import { DocContext, useOpenReference, type DocEditorContext } from '../docs/docContext'
+import { DocContext, useDocReferenceResolver, useOpenReference, type DocEditorContext } from '../docs/docContext'
 import { ReferencePicker } from '../docs/ReferencePicker'
-import { ReferenceResolver } from '../docs/referenceCache'
-import { mentionMenuItems, slashMenuItems } from '../docs/suggestionItems'
+import { DocMentionMenu } from '../docs/DocMentionMenu'
+import { slashMenuItems } from '../docs/suggestionItems'
 
 function useTicketDocContext(workspaceId: string): DocEditorContext {
-  const resolver = useMemo(() => new ReferenceResolver((items) => api.resolveReferences(workspaceId, items)), [workspaceId])
+  const resolver = useDocReferenceResolver(workspaceId)
   const open = useOpenReference(workspaceId)
   return useMemo(() => ({ workspaceId, resolver, open }), [workspaceId, resolver, open])
 }
@@ -56,7 +55,7 @@ export function TicketDescriptionEditor({ content, workspaceId, projectId, onCha
       }}>
         <BlockNoteSurface editor={editor} editable={editable}>
           {editable ? <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashMenuItems(editor, query, { files: false, t, pickReference: (kind, insert) => setPicker({ kind, insert }) })} /> : null}
-          {editable ? <SuggestionMenuController triggerCharacter="@" getItems={(query) => mentionMenuItems(editor, workspaceId, query)} /> : null}
+          {editable ? <DocMentionMenu editor={editor} workspaceId={workspaceId} /> : null}
         </BlockNoteSurface>
       </div>
       {/* Outside the key handler above: Escape in the picker closes the picker, not the edit. */}

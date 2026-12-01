@@ -7,7 +7,7 @@ import type {
   ScopedTicket,
   Sprint,
   TableColumn,
-  Ticket,
+  BoardTicket,
   TicketRef,
   ViewDefinition,
   ViewFilter,
@@ -26,8 +26,11 @@ import { estimateHundredths, estimateSortValue, isEstimateText, normalizeEstimat
  * here invents a position.
  */
 
-/** A Ticket with the places it lives in. Project scope builds these from the Board, wider scopes get them from the server. */
-export type WorkTicket = ScopedTicket
+/**
+ * A Ticket with the places it lives in. Project scope builds these from the Board, wider scopes get them from the server.
+ * Lists never show a description, and the Board does not send one.
+ */
+export type WorkTicket = Omit<ScopedTicket, 'description'>
 
 export const SORT_FIELDS: ViewSortField[] = ['RANK', 'PRIORITY', 'DUE_ON', 'CREATED', 'UPDATED', 'TITLE', 'ESTIMATE']
 export const CATEGORIES: WorkflowState['category'][] = ['NOT_STARTED', 'IN_PROGRESS', 'DONE', 'CANCELED']
@@ -128,7 +131,7 @@ function estimateToParam(filter: EstimateFilter): string {
 }
 
 /** Has one, has none, or compares. A Ticket without an estimate never satisfies a comparison. */
-function matchesEstimate(ticket: Ticket, filter: ViewFilter['estimate']): boolean {
+function matchesEstimate(ticket: BoardTicket, filter: ViewFilter['estimate']): boolean {
   if (!filter) return true
   const estimate = ticket.estimate ?? null
   if (filter.op === 'SET') return estimate !== null
@@ -278,9 +281,9 @@ export function layoutFromParams(params: URLSearchParams, target: ViewTargetKind
 // ---- Evaluation -----------------------------------------------------------------------------
 
 /** Category of a Ticket's State: carried by Tickets of a wider scope, otherwise looked up from the Project's States. */
-export type CategoryOf = (ticket: Ticket) => WorkflowState['category'] | undefined
+export type CategoryOf = (ticket: BoardTicket) => WorkflowState['category'] | undefined
 
-export function matches(ticket: Ticket, filter: ViewFilter, categoryOf?: CategoryOf): boolean {
+export function matches(ticket: BoardTicket, filter: ViewFilter, categoryOf?: CategoryOf): boolean {
   const categories = filter.categories ?? []
   if (categories.length > 0) {
     const category = (ticket as Partial<WorkTicket>).stateCategory ?? categoryOf?.(ticket)
@@ -318,10 +321,10 @@ function priorityRank(priority: string | null): number {
 }
 
 /** Orders Tickets by the sort. Missing values go last in either direction; ties keep the shared order. */
-export function sortTickets(tickets: Ticket[], sort: ViewDefinition['sort']): Ticket[] {
+export function sortTickets(tickets: BoardTicket[], sort: ViewDefinition['sort']): BoardTicket[] {
   if (sort.field === 'RANK') return sort.dir === 'ASC' ? tickets : [...tickets].reverse()
   const sign = sort.dir === 'ASC' ? 1 : -1
-  const key = (ticket: Ticket): number | string | null => {
+  const key = (ticket: BoardTicket): number | string | null => {
     switch (sort.field) {
       case 'PRIORITY':
         return ticket.priority ? priorityRank(ticket.priority) : null
@@ -360,14 +363,14 @@ export function sortTickets(tickets: Ticket[], sort: ViewDefinition['sort']): Ti
  * it is not a Ticket, cannot be dragged and is never counted.
  */
 export type ColumnRow =
-  | { kind: 'ticket'; ticket: Ticket; nested: boolean }
+  | { kind: 'ticket'; ticket: BoardTicket; nested: boolean }
   | { kind: 'context'; id: string; parent: TicketRef; stateName: string | null }
 
 export type ColumnModel = {
   id: string
   name: string
   /** The real Tickets of the column, in the order they are shown. Context rows are not here. */
-  tickets: Ticket[]
+  tickets: BoardTicket[]
   rows: ColumnRow[]
   /** Whether `rows` groups children under their parent (the default View) or is a flat list. */
   hierarchical: boolean
@@ -384,7 +387,7 @@ export type ColumnModel = {
 
 export type GroupLabels = { unassigned: string; noPriority: string; backlog: string; priority: (value: string) => string }
 
-const flatRows = (tickets: Ticket[]): ColumnRow[] => tickets.map((ticket) => ({ kind: 'ticket', ticket, nested: false }))
+const flatRows = (tickets: BoardTicket[]): ColumnRow[] => tickets.map((ticket) => ({ kind: 'ticket', ticket, nested: false }))
 
 /**
  * Display order of one State column: parent groups, newest parent update first; inside a group
@@ -392,10 +395,10 @@ const flatRows = (tickets: Ticket[]): ColumnRow[] => tickets.map((ticket) => ({ 
  * group. A parent that is not in the column becomes a context row. Nothing here is stored.
  * `tickets` come in the shared order; ties between groups keep that order.
  */
-export function hierarchyRows(tickets: Ticket[], everyTicket: Map<string, Ticket>, stateNames: Map<string, string>): ColumnRow[] {
+export function hierarchyRows(tickets: BoardTicket[], everyTicket: Map<string, BoardTicket>, stateNames: Map<string, string>): ColumnRow[] {
   // A ticket that has children here anchors its own group; it is not nested under its own parent.
   const anchors = new Set(tickets.filter((ticket) => ticket.parent !== null && ticket.parentId !== null).map((ticket) => ticket.parentId as string))
-  type Group = { key: string; first: number; children: Ticket[]; head: Ticket | null; ref: TicketRef | null }
+  type Group = { key: string; first: number; children: BoardTicket[]; head: BoardTicket | null; ref: TicketRef | null }
   const groups = new Map<string, Group>()
   tickets.forEach((ticket, index) => {
     const nested = ticket.parent !== null && ticket.parentId !== null && !anchors.has(ticket.id)
@@ -414,7 +417,7 @@ export function hierarchyRows(tickets: Ticket[], everyTicket: Map<string, Ticket
     }
   })
   // A parent counts as touched when it was last updated or last put on top by hand.
-  const touched = (ticket: Ticket): number => Math.max(Date.parse(ticket.updatedAt), ticket.movedToTopAt ? Date.parse(ticket.movedToTopAt) : Number.NEGATIVE_INFINITY)
+  const touched = (ticket: BoardTicket): number => Math.max(Date.parse(ticket.updatedAt), ticket.movedToTopAt ? Date.parse(ticket.movedToTopAt) : Number.NEGATIVE_INFINITY)
   const stamp = (group: Group): number => {
     const owner = group.head ?? everyTicket.get(group.key)
     return owner ? touched(owner) : Number.NEGATIVE_INFINITY
@@ -445,7 +448,7 @@ export function isHierarchical(definition: ViewDefinition): boolean {
  * grouped one only the other children of the same parent. A parent or a lone card has none, so
  * moving it never changes the shared order.
  */
-export function siblingIds(column: Pick<ColumnModel, 'hierarchical' | 'tickets' | 'rows'>, ticket: Ticket): string[] {
+export function siblingIds(column: Pick<ColumnModel, 'hierarchical' | 'tickets' | 'rows'>, ticket: BoardTicket): string[] {
   if (!column.hierarchical) return column.tickets.map((item) => item.id)
   const own = column.rows.find((row) => row.kind === 'ticket' && row.ticket.id === ticket.id)
   if (own?.kind === 'ticket' && !own.nested) return []
@@ -455,7 +458,7 @@ export function siblingIds(column: Pick<ColumnModel, 'hierarchical' | 'tickets' 
   return ids
 }
 
-function stateColumn(column: BoardColumn, tickets: Ticket[], rows: ColumnRow[] | null): ColumnModel {
+function stateColumn(column: BoardColumn, tickets: BoardTicket[], rows: ColumnRow[] | null): ColumnModel {
   return {
     id: column.id,
     name: column.name,
@@ -474,8 +477,8 @@ function stateColumn(column: BoardColumn, tickets: Ticket[], rows: ColumnRow[] |
 export function buildColumns(board: ProjectBoard, definition: ViewDefinition, sprints: Sprint[], members: ProjectMember[], labels: GroupLabels): ColumnModel[] {
   const categories = new Map(board.states.map((state) => [state.id, state.category]))
   const categoryOf: CategoryOf = (ticket) => categories.get(ticket.statusId)
-  const shown = (ticket: Ticket) => definition.display.subtasks || ticket.hierarchyKind !== 'SUBTASK'
-  const visible = (tickets: Ticket[]) => sortTickets(tickets.filter((ticket) => shown(ticket) && matches(ticket, definition.filter, categoryOf)), definition.sort)
+  const shown = (ticket: BoardTicket) => definition.display.subtasks || ticket.hierarchyKind !== 'SUBTASK'
+  const visible = (tickets: BoardTicket[]) => sortTickets(tickets.filter((ticket) => shown(ticket) && matches(ticket, definition.filter, categoryOf)), definition.sort)
   if (definition.group === 'STATUS') {
     if (!isHierarchical(definition)) return board.columns.map((column) => stateColumn(column, visible(column.tickets), null))
     const every = new Map(board.columns.flatMap((column) => column.tickets).map((ticket) => [ticket.id, ticket]))
@@ -486,7 +489,7 @@ export function buildColumns(board: ProjectBoard, definition: ViewDefinition, sp
     })
   }
   const all = visible(board.columns.flatMap((column) => column.tickets))
-  const make = (id: string, name: string, tickets: Ticket[], extra: Partial<ColumnModel> = {}): ColumnModel => ({
+  const make = (id: string, name: string, tickets: BoardTicket[], extra: Partial<ColumnModel> = {}): ColumnModel => ({
     id,
     name,
     tickets,
@@ -575,7 +578,7 @@ export function buildSections(
     tickets.filter((ticket) => (definition.display.subtasks || ticket.hierarchyKind !== 'SUBTASK') && matches(ticket, definition.filter)),
     definition.sort,
   ) as WorkTicket[]
-  const every = new Map(tickets.map((ticket) => [ticket.id, ticket as Ticket]))
+  const every = new Map(tickets.map((ticket) => [ticket.id, ticket as BoardTicket]))
   const stateNames = new Map(tickets.map((ticket) => [ticket.statusId, ticket.stateName]))
   const nest = nestsChildren(definition)
   const make = (id: string, title: string, own: WorkTicket[], hint?: string): Section => {

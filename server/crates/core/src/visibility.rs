@@ -360,6 +360,12 @@ pub struct DocRights {
     pub manage: bool,
 }
 
+/// Whether an active Workspace member can read a live Doc page. SQL over `doc_pages p` and
+/// `doc_page_participants pp` joined on that page and the asking person (`$2`).
+pub(crate) const DOC_READABLE: &str = "(p.visibility = 'WORKSPACE'
+    OR pp.user_id IS NOT NULL
+    OR (p.visibility = 'PROJECT' AND penfii.in_share_scope(p.scope_project_id, p.scope_team_id, $2)))";
+
 /// The rights a share scope gives (pages).
 ///
 /// * `WORKSPACE`: every active member reads and edits; `MANAGER` participants, the creator and
@@ -376,21 +382,11 @@ fn share_rights(
     actor: Uuid,
     workspace_role: &str,
     participant: Option<&str>,
-    in_scope: bool,
+    read: bool,
 ) -> DocRights {
-    let (read, manage) = match visibility {
-        "WORKSPACE" => (
-            true,
-            participant == Some("MANAGER")
-                || creator == actor
-                || matches!(workspace_role, "OWNER" | "ADMIN"),
-        ),
-        "PROJECT" => (
-            in_scope || participant.is_some(),
-            participant == Some("MANAGER"),
-        ),
-        _ => (participant.is_some(), participant == Some("MANAGER")),
-    };
+    let manage = participant == Some("MANAGER")
+        || (visibility == "WORKSPACE"
+            && (creator == actor || matches!(workspace_role, "OWNER" | "ADMIN")));
     DocRights {
         read,
         edit: manage || (read && participant != Some("VIEWER")),
@@ -406,15 +402,15 @@ pub async fn doc_rights(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT p.id, p.visibility, p.created_by, wm.role AS workspace_role, pp.access_role,
-                penfii.in_share_scope(p.scope_project_id, p.scope_team_id, $2) AS in_scope
+                {DOC_READABLE} AS can_read
          FROM penfii.doc_pages p
          JOIN penfii.workspace_members wm
            ON wm.workspace_id = p.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
          LEFT JOIN penfii.doc_page_participants pp ON pp.page_id = p.id AND pp.user_id = $2
          WHERE p.id = ANY($1) AND p.deleted_at IS NULL",
-    )
+    ))
     .bind(ids)
     .bind(actor)
     .fetch_all(&mut *conn)
@@ -426,14 +422,13 @@ pub async fn doc_rights(
         let creator: Uuid = row.try_get("created_by")?;
         let workspace_role: String = row.try_get("workspace_role")?;
         let participant: Option<String> = row.try_get("access_role")?;
-        let in_scope: bool = row.try_get("in_scope")?;
         let rights = share_rights(
             &visibility,
             creator,
             actor,
             &workspace_role,
             participant.as_deref(),
-            in_scope,
+            row.try_get("can_read")?,
         );
         out.insert(id, rights);
     }

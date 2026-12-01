@@ -13,7 +13,7 @@ import { NewDocDialog } from './NewDocDialog'
 import type { ShareScope } from './ShareScopePicker'
 import { useDocTree, useDocTreeCommands } from './useDocs'
 
-/** `/w/:ws/docs` (and the Project tab, filtered to that Project). The page is chosen by `?doc=`. */
+/** `/w/:ws/docs` (and the Project tab, filtered to that Project). The page is chosen by `?doc=`; `&file=` or `&comment=` points into it. */
 export function DocsScreen({ projectId, withTree = false }: { projectId?: string; withTree?: boolean }) {
   const { t } = useI18n()
   const { workspaceId = '' } = useParams()
@@ -28,10 +28,14 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
   const templates = useQuery(queries.docTemplates(workspaceId))
   // A page just created opens in the editor (`edit=1`); leaving an unsaved draft is asked about by the page (UnsavedBlocker).
   const [creating, setCreating] = useState<{ templateId?: string; defaultTitle?: string } | null>(null)
+  // A link can point into the page: at a file of its body (`file`) or at a comment (`comment`).
+  const target = { file: params.get('file'), comment: params.get('comment') }
   const select = (id: string | null, options?: { edit?: boolean }) => {
     const next = new URLSearchParams(params)
     next.delete('draft')
     next.delete('parent')
+    next.delete('file')
+    next.delete('comment')
     if (id) next.set('doc', id)
     else next.delete('doc')
     if (id && options?.edit) next.set('edit', '1')
@@ -42,6 +46,8 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
     const next = new URLSearchParams(params)
     next.delete('doc')
     next.delete('edit')
+    next.delete('file')
+    next.delete('comment')
     next.set('draft', '1')
     if (parentId) next.set('parent', parentId)
     else next.delete('parent')
@@ -87,7 +93,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
       onDiscard={() => select(null)}
     />
   ) : selected && selected !== 'new' ? (
-    <DocPageView key={selected} workspaceId={workspaceId} docId={selected} startEditing={params.get('edit') === '1'} onEditStarted={onEditStarted} />
+    <DocPageView key={selected} workspaceId={workspaceId} docId={selected} startEditing={params.get('edit') === '1'} onEditStarted={onEditStarted} target={target} />
   ) : (
     <div className="doc-page">
       {tree.isError ? <QueryError query={tree} /> : null}

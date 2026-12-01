@@ -15,6 +15,20 @@ nothing. Approving the default request grants reading only; every scope that cha
 the person on the consent screen, and the high-risk ones (`project:manage`, `doc:delete`) also need a
 recent sign-in at that moment. A new scope needs a new consent; the old grant is replaced by it.
 
+The consent screen shows only what the app asked for, in two groups that can be ticked as a whole or one
+by one (viewing, ticked at first; creating, editing and settings, not ticked) and the high-risk scopes
+apart, one by one. It says what a choice includes (`ticket:write` asked for alone still reads Tickets) and
+counts only what is ticked. A person who is not signed in signs in first and comes back to the same
+request; the choice is made once. When a high-risk scope needs a recent sign-in, the password is asked in
+place and the same choice is sent again once; a sign-in with an external provider leaves the page, and
+coming back shows the choice again (same request, person and app, within 15 minutes, and only after the
+server recorded the new sign-in) for the person to allow. The same holds after signing in again because
+the session ended. Nothing is sent without the person selecting Allow or Deny. A decision whose answer
+was lost is not guessed: if the request is still open the page offers to send it again, otherwise it says
+the result is unknown and to check the app. Denying never ends a connection the app already has. To
+connect another account, the person ends the request, signs in with that account and starts again from
+the app.
+
 ### Discovery and permission
 
 `tools/list` shows every tool the Workspace policy allows in at least one Workspace the person can
@@ -173,12 +187,12 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 `workspace_overview` for ids of Projects and Channels, `member_search` for people).
 ### admin
 | Tool | Scope | Risk | What it does |
-| `archive_list` | `admin:read` | read | Archived Tickets of a Project the person can read |
+| `archive_list` | `admin:read` | read | Archived Tickets of a Project the person can read, newest first, paged (limit up to 50, opaque cursor; total counts every archived Ticket the person can see) |
 | `audit_list` | `admin:read` | read | Audit entries of a Workspace, newest first, paged (limit up to 50, cursor), filtered by `action` |
 | `recovery_channels_without_manager` | `admin:read` | read | Channels with no active manager |
 | `recovery_docs_without_manager` | `admin:read` | read | Docs with no active manager |
 | `recovery_projects_without_admin` | `admin:read` | read | Projects of a Workspace with no active admin (owner/admin per Core) |
-| `trash_list` | `admin:read` | read | Trashed Tickets of a Project (key, title, deleted time and who deleted them) for a Project admin |
+| `trash_list` | `admin:read` | read | Trashed Tickets of a Project (key, title, deleted time and who deleted them) for a Project admin, most recently trashed first, paged (limit up to 50, opaque cursor; total counts the whole trash) |
 | `webhook_list` | `admin:read` | read | Webhooks of a channel: id, name, auth mode, acting user, revoked flag and dates |
 ### conversation
 | Tool | Scope | Risk | What it does |

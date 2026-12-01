@@ -2,7 +2,9 @@
 
 use penfii_contracts::{
     BoardColumn, ChildSummary, ProjectBoard, ProjectMember, Ticket, TicketLabel, TicketType,
+    WorkflowState,
 };
+use serde::Serialize;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -13,11 +15,93 @@ use crate::error::CoreError;
 use crate::planning;
 use crate::project_role::{can_collaborate, can_manage, channel_allowed, require_project_role};
 
+/// The Board with whole Tickets, description included, for the readers that hand Tickets out in full (the
+/// Project's Ticket list and the MCP Board). It serializes like `ProjectBoard` with `Ticket` in place of
+/// `BoardTicket`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullBoard {
+    pub project_id: Uuid,
+    pub workflow_version: i64,
+    pub estimate_unit: String,
+    pub can_edit: bool,
+    pub can_manage_workflow: bool,
+    pub states: Vec<WorkflowState>,
+    pub columns: Vec<FullBoardColumn>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullBoardColumn {
+    pub id: Uuid,
+    pub name: String,
+    pub category: String,
+    pub position: i32,
+    pub state_id: Uuid,
+    pub state_ids: Vec<Uuid>,
+    pub ticket_count: i64,
+    pub wip_limit: Option<i32>,
+    pub tickets: Vec<Ticket>,
+}
+
+impl FullBoard {
+    /// Every Ticket the viewer can see, column by column, in Board order.
+    pub fn into_tickets(self) -> Vec<Ticket> {
+        self.columns
+            .into_iter()
+            .flat_map(|column| column.tickets)
+            .collect()
+    }
+}
+
+/// The Board as the web app lists it: the same columns, Tickets and counts as `full_board`, without the
+/// Ticket descriptions, which are not even read.
 pub async fn board(
     pool: &PgPool,
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<ProjectBoard, CoreError> {
+    let full = load(pool, project_id, actor_id, false).await?;
+    Ok(ProjectBoard {
+        project_id: full.project_id,
+        workflow_version: full.workflow_version,
+        estimate_unit: full.estimate_unit,
+        can_edit: full.can_edit,
+        can_manage_workflow: full.can_manage_workflow,
+        states: full.states,
+        columns: full
+            .columns
+            .into_iter()
+            .map(|column| BoardColumn {
+                id: column.id,
+                name: column.name,
+                category: column.category,
+                position: column.position,
+                state_id: column.state_id,
+                state_ids: column.state_ids,
+                ticket_count: column.ticket_count,
+                wip_limit: column.wip_limit,
+                tickets: column.tickets.into_iter().map(Into::into).collect(),
+            })
+            .collect(),
+    })
+}
+
+/// The Board with whole Tickets (see `FullBoard`).
+pub async fn full_board(
+    pool: &PgPool,
+    project_id: Uuid,
+    actor_id: Uuid,
+) -> Result<FullBoard, CoreError> {
+    load(pool, project_id, actor_id, true).await
+}
+
+async fn load(
+    pool: &PgPool,
+    project_id: Uuid,
+    actor_id: Uuid,
+    with_description: bool,
+) -> Result<FullBoard, CoreError> {
     let mut tx = pool.begin().await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let workflow_version: i64 =
@@ -27,9 +111,16 @@ pub async fn board(
             .await?
             .ok_or(CoreError::NotFound)?;
     let states = sqlx::query_as::<_, StateRow>("SELECT id,project_id,name,category,position,is_initial,wip_limit FROM penfii.workflow_statuses WHERE project_id=$1 AND retired_at IS NULL ORDER BY position,id").bind(project_id).fetch_all(&mut *tx).await?.into_iter().map(state).collect::<Vec<_>>();
+    // Without the description, an empty document stands in for it so the row type stays the same; it is dropped
+    // before anything is returned.
+    let columns = if with_description {
+        TICKET_COLUMNS.to_owned()
+    } else {
+        TICKET_COLUMNS.replacen("t.description,", "'{}'::jsonb AS description,", 1)
+    };
     let rows = sqlx::query_as::<_, TicketRow>(
         &format!(
-        "SELECT {TICKET_COLUMNS} FROM {TICKET_FROM}
+        "SELECT {columns} FROM {TICKET_FROM}
          LEFT JOIN penfii.project_ticket_order o ON o.ticket_id=t.id
          WHERE t.project_id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
          ORDER BY o.sort_key NULLS LAST,t.created_at,t.id"),
@@ -80,7 +171,7 @@ pub async fn board(
                 .filter(|t| t.status_id == s.id)
                 .cloned()
                 .collect();
-            BoardColumn {
+            FullBoardColumn {
                 id: s.id,
                 name: s.name.clone(),
                 category: s.category.clone(),
@@ -99,7 +190,7 @@ pub async fn board(
             .fetch_one(&mut *tx)
             .await?;
     tx.commit().await?;
-    Ok(ProjectBoard {
+    Ok(FullBoard {
         project_id,
         workflow_version,
         estimate_unit,

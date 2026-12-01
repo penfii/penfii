@@ -421,7 +421,6 @@ button.tree-link { border: 0; background: transparent; }
 .detail-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
 .detail-panel h2, .detail-panel h3, .detail-panel h4 { margin: 0; }
 .rail-mark { margin-bottom: var(--space-2); }
-.rail-mark .popover-panel { left: calc(100% + 8px); top: 0; right: auto; }
 .board-col {
   background: var(--bg-muted);
   border-radius: var(--radius-md);
@@ -519,6 +518,24 @@ button.tree-link { border: 0; background: transparent; }
   .workspace-nav.is-collapsible .nav-menu-toggle { display: inline-flex; }
   .workspace-nav.is-collapsible .nav-collapse-body { display: none; margin-top: var(--space-2); }
   .workspace-nav.is-collapsible.menu-open .nav-collapse-body { display: block; }
+  /* Docs and Teams: a 56px bar (area, current place, "+"), and below it, when open, a list that scrolls by itself and
+     leaves the page's first lines in view (the height comes from the visual viewport, see stackedNav.ts). */
+  .workspace-nav.is-browse .nav-workspace { display: none; }
+  .workspace-nav.is-browse .nav-head { justify-content: flex-start; }
+  .workspace-nav.is-browse .nav-titles { flex: none; }
+  .workspace-nav.is-browse .nav-menu-toggle { flex: 0 1 auto; min-width: 0; min-height: 2.5rem; margin-right: auto; }
+  .workspace-nav.is-browse .nav-bar-action { display: inline-grid; }
+  .workspace-nav.is-browse.menu-open .nav-collapse-body { max-height: min(55dvh, var(--nav-list-max, 55dvh)); overflow: auto; overscroll-behavior: contain; }
+  .product-shell > .workspace-nav.is-browse.menu-open[data-nav-overlay] {
+    position: fixed;
+    inset: var(--nav-viewport-top) 0 auto;
+    z-index: 30;
+    height: var(--nav-viewport-height);
+    display: flex;
+    flex-direction: column;
+  }
+  .workspace-nav.is-browse.menu-open[data-nav-overlay] .nav-head { flex: none; }
+  .workspace-nav.is-browse.menu-open[data-nav-overlay] .nav-collapse-body { flex: 1; min-height: 0; max-height: none; }
   .home-columns, .home-columns.three, .split { grid-template-columns: 1fr; }
   .crumbs { display: none; }
 }
@@ -571,6 +588,10 @@ button.tree-link { border: 0; background: transparent; }
 /* A Project's sections, or the chat conversations, behind one button: only where the shell stacks (≤960px); wide screens keep the list. */
 .nav-menu-toggle { display: none; align-items: center; gap: var(--space-1); min-height: 2.25rem; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text); font: inherit; font-size: .9rem; cursor: pointer; }
 .nav-menu-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.nav-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-bar-action { display: none; place-items: center; flex: none; width: 2.5rem; height: 2.5rem; padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text); font: inherit; font-size: 1.2rem; cursor: pointer; }
+.nav-bar-action:hover { background: var(--bg-muted); }
+.nav-bar-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tree-context { color: var(--text-muted); font-size: 0.8em; }
 
 /* The channel header keeps its actions together at the trailing edge instead of spreading them over the bar. */
@@ -680,24 +701,39 @@ button.tree-link { border: 0; background: transparent; }
 /* Project header (frame 2.1): white, a title row with the members, settings and the primary action, then the tabs. */
 .project-page { background: var(--bg); }
 .project-page > .project-header { padding: 0; gap: 0; background: var(--bg-elevated); border-bottom: 1px solid var(--border); align-items: stretch; flex-direction: column; }
-.project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 72px; padding: 0 var(--space-6); flex-wrap: wrap; }
+.project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-height: 72px; padding: var(--space-3) var(--space-6); flex-wrap: nowrap; }
 .project-title-left, .project-title-right { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
-/* FEA-185: the name is one line. It gets the room the actions leave and ends in an ellipsis only when there is none; the
-   title row never wraps, so the header keeps its height. A percentage max-width on a box inside a flex item sized by its
-   content (the old `h1 > .pop` rule) made the name wrap or cut early; the boxes shrink as flex items instead. */
-.project-title-row { flex-wrap: nowrap; }
-.project-title-left { flex: 0 1 auto; min-width: min(100%, 8rem); }
-.project-title-right { flex: none; }
-.project-title-left h1 { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; }
-.project-title-name { position: relative; display: flex; flex: 0 1 auto; min-width: 0; }
-.project-title-name > .pop { display: flex; flex: 0 1 auto; min-width: 0; max-width: none; }
-.project-title-name .pop-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-title-name .project-switch-trigger { display: inline-flex; align-items: center; min-width: 0; max-width: none; white-space: nowrap; overflow: hidden; text-align: start; }
-.project-title-name .project-switch-caret { flex: none; }
+/* The name takes the room the actions leave and wraps to two lines (three on a phone) before it ends in an ellipsis. The actions
+   never shrink or cut their labels; where the name needs the width (the stacked layout, a phone) they move to their own line. */
+.project-title-left { flex: 1 1 auto; min-width: min(100%, 8rem); flex-direction: column; align-items: flex-start; gap: 2px; }
+.project-title-right { flex: none; flex-wrap: wrap; }
+.project-title-left h1 { min-width: 0; max-width: 100%; margin: 0; line-height: 1.3; }
+.project-title-name { position: relative; display: flex; min-width: 0; max-width: 100%; }
+.project-title-name > .pop { display: flex; min-width: 0; max-width: 100%; }
+.project-title-name .pop-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere; }
+.project-title-name.is-expanded .pop-label { display: block; -webkit-line-clamp: unset; line-clamp: none; overflow: visible; }
+.project-title-name .project-switch-trigger { display: inline-flex; align-items: flex-start; min-width: 0; max-width: 100%; white-space: normal; overflow: hidden; text-align: start; }
+.project-title-name .project-switch-caret { flex: none; margin-top: .15em; }
+/* The switcher's hover box reaches past the text on the left. A negative margin on the button itself is subtracted from the
+   name's measured width (it then wrapped a line too early), so the whole column moves instead. */
+.project-title-name .project-switch-trigger { margin: 0; }
+.project-title-left:has(.project-switch-trigger) { margin-inline-start: -0.4rem; }
+.project-title-left:has(.project-switch-trigger) > .project-title-more { margin-inline-start: 0.4rem; }
 .project-title-name[data-full]:is(:hover, :focus-within)::after { content: attr(data-full); position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; width: max-content; max-width: min(32rem, 90vw); padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-md); color: var(--text); font-size: 0.875rem; font-weight: 500; letter-spacing: 0; white-space: normal; overflow-wrap: anywhere; pointer-events: none; }
+.project-title-more { min-height: 40px; font-size: .85rem; }
+.project-switch-name { margin: 0; padding: var(--space-1) var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); font-weight: 700; overflow-wrap: anywhere; }
+/* One height for the actions beside the name; "Watching" never breaks inside. */
+.project-title-right > .favorite-star { width: 36px; height: 36px; }
+.project-title-right .watch-chip { height: 36px; border-radius: 18px; }
+.project-title-right .create-ticket { height: 36px; }
+.watch-chip, .create-ticket { white-space: nowrap; }
+@media (max-width: 960px) {
+  .project-title-row { flex-wrap: wrap; }
+  .project-title-left { flex-basis: 100%; }
+}
 .project-title-name:focus-visible { outline: none; box-shadow: var(--focus); border-radius: var(--radius-md); }
 .project-title-right { gap: 14px; }
-.project-header h1 { font-size: 1.5rem; }
+.project-header h1 { font-size: 1.375rem; }
 .project-header .project-tabs { margin: 0; padding: 0 var(--space-6); min-height: 50px; align-items: flex-end; }
 .project-header .project-tabs a { padding: 0 2px; height: 44px; display: inline-flex; align-items: center; position: relative; font-size: 0.9rem; font-weight: 500; color: var(--text-secondary); border-bottom: 0; }
 .project-header .project-tabs a.active { color: var(--text); font-weight: 700; }

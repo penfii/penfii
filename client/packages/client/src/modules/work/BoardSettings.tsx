@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { BoardColumn, ProjectBoard, WorkflowState } from '@penfii/contracts'
 import { api } from '../../api'
@@ -7,28 +7,41 @@ import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queryKeys } from '../../queryKeys'
 import { errorCode, errorDetails } from './ticketModel'
+import { clearProjectDrafts, draftKey, hasProjectDrafts, readDraft, writeDraft } from './workflowDrafts'
 
 const CATEGORIES: WorkflowState['category'][] = ['NOT_STARTED', 'IN_PROGRESS', 'DONE', 'CANCELED']
 
+type StateDraft = { name: string; category: WorkflowState['category'] }
+
 /**
- * Board settings: the Project's Workflow and its States. A State is one Board column, in Workflow
- * order. Anyone who can see the Board reads the list; only a project admin changes it. The
- * server keeps the Workflow valid (an initial State, a Done State, no State left with tickets).
+ * The Project's Workflow and its States. A State is one Board column, in Workflow order. Anyone who can see the Board
+ * reads the list; only a project admin changes it. The server keeps the Workflow valid (an initial State, a Done State, no
+ * State left with tickets). Unsaved edits are kept while the popover closes by itself and come back when it opens again
+ * (see `workflowUi`). `focusStateId` is a State opened from its column's menu: it is scrolled to and marked.
  */
-export function BoardSettings({ projectId, board }: { projectId: string; board: ProjectBoard }) {
+export function BoardSettings({ projectId, board, focusStateId = null }: { projectId: string; board: ProjectBoard; focusStateId?: string | null }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const [error, setError] = useState('')
-  const [name, setName] = useState('')
-  const [category, setCategory] = useState<WorkflowState['category']>('IN_PROGRESS')
   const manage = board.canManageWorkflow
+  const newKey = draftKey.newState(projectId)
+  const [restored] = useState(() => manage && hasProjectDrafts(projectId))
+  const [name, setNameState] = useState(() => readDraft<StateDraft>(newKey)?.name ?? '')
+  const [category, setCategoryState] = useState<WorkflowState['category']>(() => readDraft<StateDraft>(newKey)?.category ?? 'IN_PROGRESS')
+  const remember = (next: StateDraft) => writeDraft(newKey, next.name.trim() === '' ? undefined : next)
+  const setName = (value: string) => { setNameState(value); remember({ name: value, category }) }
+  const setCategory = (value: WorkflowState['category']) => { setCategoryState(value); remember({ name, category: value }) }
   const states = [...board.states].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
   const counts = new Map<string, number>(board.columns.flatMap((column: BoardColumn) => column.stateIds.map((id) => [id, column.ticketCount] as const)))
 
   function explain(cause: unknown): string {
     const code = errorCode(cause)
     if (code === 'workflow_version_conflict') return t('workflow.error.conflict')
-    if (code === 'forbidden') return t('workflow.error.forbidden')
+    if (code === 'forbidden') {
+      // The right to manage is gone: nothing typed here can be saved any more.
+      clearProjectDrafts(projectId)
+      return t('workflow.error.forbidden')
+    }
     if (code === 'state_in_use') {
       const tickets = errorDetails(cause).tickets
       return typeof tickets === 'number' ? t('workflow.error.inUse', { count: String(tickets) }) : t('workflow.error.inUseCategory')
@@ -58,7 +71,10 @@ export function BoardSettings({ projectId, board }: { projectId: string; board: 
     if (!trimmed || busy) return
     const position = states.reduce((max, state) => Math.max(max, state.position), -1) + 1
     const ok = await run(() => api.createWorkflowState(projectId, { expectedWorkflowVersion: board.workflowVersion, name: trimmed, category, position }))
-    if (ok) setName('')
+    if (ok) {
+      writeDraft(newKey, undefined)
+      setNameState('')
+    }
   }
 
   function swap(index: number, step: -1 | 1) {
@@ -74,21 +90,27 @@ export function BoardSettings({ projectId, board }: { projectId: string; board: 
 
   return (
     <div className="board-settings">
-      <strong>{t('workflow.title')}</strong>
       <p className="hint">{t('workflow.lead')}</p>
+      {restored ? <p className="hint workflow-restored" role="status">{t('workflow.restored')}</p> : null}
       {!manage ? <p className="board-note" role="note">{t('workflow.readOnly')}</p> : null}
       {error ? <p className="board-error" role="alert">{error}</p> : null}
       <ul className="planning-list workflow-list" aria-label={t('workflow.title')}>
         {states.map((state, index) => (
           <StateRow
             key={`${state.id}:${state.name}:${state.category}`}
+            projectId={projectId}
+            focused={state.id === focusStateId}
             state={state}
             count={counts.get(state.id) ?? 0}
             manage={manage}
             busy={busy}
             first={index === 0}
             last={index === states.length - 1}
-            onSave={(change) => run(() => api.updateWorkflowState(projectId, state.id, { expectedWorkflowVersion: board.workflowVersion, ...change }))}
+            onSave={(change) => run(() => api.updateWorkflowState(projectId, state.id, { expectedWorkflowVersion: board.workflowVersion, ...change })).then((ok) => {
+              // The result belongs to this State's edit, also when the popover was closed meanwhile.
+              if (ok && (change.name !== undefined || change.category !== undefined)) writeDraft(draftKey.state(projectId, state.id), undefined)
+              return ok
+            })}
             onMove={(step) => swap(index, step)}
             onDelete={() => run(() => api.deleteWorkflowState(projectId, state.id, board.workflowVersion))}
           />
@@ -115,6 +137,8 @@ export function BoardSettings({ projectId, board }: { projectId: string; board: 
 }
 
 function StateRow({
+  projectId,
+  focused,
   state,
   count,
   manage,
@@ -125,6 +149,8 @@ function StateRow({
   onMove,
   onDelete,
 }: {
+  projectId: string
+  focused: boolean
   state: WorkflowState
   count: number
   manage: boolean
@@ -137,11 +163,23 @@ function StateRow({
 }) {
   const { t } = useI18n()
   const { confirm, dialog: confirmDialog } = useConfirm()
-  const [name, setName] = useState(state.name)
-  const [category, setCategory] = useState(state.category)
+  const key = draftKey.state(projectId, state.id)
+  const kept = manage ? readDraft<StateDraft>(key) : undefined
+  const [name, setNameState] = useState(kept?.name ?? state.name)
+  const [category, setCategoryState] = useState(kept?.category ?? state.category)
   const dirty = name.trim() !== state.name || category !== state.category
+  const remember = (next: StateDraft) => writeDraft(key, next.name.trim() !== state.name || next.category !== state.category ? next : undefined)
+  const setName = (value: string) => { setNameState(value); remember({ name: value, category }) }
+  const setCategory = (value: WorkflowState['category']) => { setCategoryState(value); remember({ name, category: value }) }
+  const row = useRef<HTMLLIElement>(null)
+  // Opened from this State's column: scrolled into view, marked, and focused where it can be changed.
+  useEffect(() => {
+    if (!focused) return
+    row.current?.scrollIntoView?.({ block: 'nearest' })
+    ;(row.current?.querySelector<HTMLElement>('input') ?? row.current)?.focus()
+  }, [focused])
   return (
-    <li className="planning-item workflow-item" data-state-id={state.id}>
+    <li ref={row} className={focused ? 'planning-item workflow-item is-focus' : 'planning-item workflow-item'} data-state-id={state.id} tabIndex={focused && !manage ? -1 : undefined}>
       {manage ? (
         <>
           <div className="planning-item-main">
@@ -158,6 +196,7 @@ function StateRow({
             <Button type="button" variant="ghost" disabled={busy || first} aria-label={t('workflow.up', { name: state.name })} onClick={() => onMove(-1)}>↑</Button>
             <Button type="button" variant="ghost" disabled={busy || last} aria-label={t('workflow.down', { name: state.name })} onClick={() => onMove(1)}>↓</Button>
             {dirty ? <Button type="button" variant="secondary" disabled={busy || !name.trim()} onClick={() => void onSave({ ...(name.trim() !== state.name ? { name: name.trim() } : {}), ...(category !== state.category ? { category } : {}) })}>{t('workflow.save')}</Button> : null}
+            {dirty ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { writeDraft(key, undefined); setNameState(state.name); setCategoryState(state.category) }}>{t('workflow.cancel')}</Button> : null}
             {!state.isInitial && state.category === 'NOT_STARTED' ? <Button type="button" variant="ghost" disabled={busy} onClick={() => void onSave({ isInitial: true })}>{t('workflow.makeInitial')}</Button> : null}
             <Button type="button" variant="ghost" disabled={busy} aria-label={`${t('workflow.delete')} ${state.name}`} onClick={() => {
               void confirm({ title: t('workflow.delete'), body: t('workflow.delete.confirm', { name: state.name }), confirmLabel: t('workflow.delete') }).then((ok) => {

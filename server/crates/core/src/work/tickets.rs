@@ -1,7 +1,7 @@
 //! Ticket reads and the commands that create, update, move and change the status of a Ticket.
 
 use chrono::NaiveDate;
-use penfii_contracts::Ticket;
+use penfii_contracts::{Ticket, TicketOrigin};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::HashMap;
@@ -35,6 +35,9 @@ pub struct TicketInput {
     pub schedule: Option<ScheduleInput>,
     /// Finished uploads that become the new Ticket's body attachments, in the same transaction.
     pub file_ids: Vec<Uuid>,
+    /// The chat message the Ticket is made from. Its conversation and thread are read from the message,
+    /// never taken from the caller.
+    pub origin_message_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -277,8 +280,72 @@ pub async fn get_ticket(
     attach_labels(&mut tx, &mut value).await?;
     attach_derived(&mut tx, &mut value, actor_id).await?;
     attach_planned_end(&mut tx, &mut value).await?;
+    value.origin = readable_origin(&mut tx, value.id, actor_id).await?;
     tx.commit().await?;
     Ok(value)
+}
+
+/// The message a Ticket was made from, for someone who can read that message now (the Ticket itself was
+/// checked by the caller). Otherwise nothing: not that there is one, not where. A deleted message has none.
+async fn readable_origin(
+    tx: &mut PgConnection,
+    ticket_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Option<TicketOrigin>, CoreError> {
+    let row = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>)>(
+        "SELECT o.message_id, o.conversation_id, o.thread_root_id
+         FROM penfii.ticket_origins o
+         JOIN penfii.tickets t ON t.id = o.ticket_id
+         JOIN penfii.messages m ON m.id = o.message_id AND m.deleted_at IS NULL
+         JOIN penfii.conversations c ON c.id = o.conversation_id AND c.workspace_id = t.workspace_id
+         WHERE o.ticket_id = $1",
+    )
+    .bind(ticket_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((message_id, conversation_id, thread_root_id)) = row else {
+        return Ok(None);
+    };
+    let readable = crate::access::load_conversation(tx, actor_id, conversation_id)
+        .await?
+        .is_some_and(|access| access.can_read());
+    Ok(readable.then_some(TicketOrigin {
+        message_id,
+        conversation_id,
+        thread_root_id,
+    }))
+}
+
+/// The origin a new Ticket may record: a live message, in a conversation of the Ticket's Workspace that the
+/// creator can read. Every other case is the same refusal, saying nothing about the message.
+async fn checked_origin(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    workspace: Uuid,
+    message_id: Uuid,
+) -> Result<(Uuid, Uuid, Option<Uuid>), CoreError> {
+    let refused = || CoreError::validation("originMessageId is not a message you can read");
+    let row = sqlx::query_as::<_, (Uuid, Option<Uuid>, Uuid)>(
+        "SELECT m.conversation_id, m.thread_root_id, c.workspace_id
+         FROM penfii.messages m JOIN penfii.conversations c ON c.id = m.conversation_id
+         WHERE m.id = $1 AND m.deleted_at IS NULL",
+    )
+    .bind(message_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((conversation_id, thread_root_id, message_workspace)) = row else {
+        return Err(refused());
+    };
+    if message_workspace != workspace {
+        return Err(refused());
+    }
+    let readable = crate::access::load_conversation(tx, actor_id, conversation_id)
+        .await?
+        .is_some_and(|access| access.can_read());
+    if !readable {
+        return Err(refused());
+    }
+    Ok((message_id, conversation_id, thread_root_id))
 }
 
 /// Whether `assignee` may be given a Ticket of this Project and channel: an active member of the
@@ -335,7 +402,11 @@ pub async fn create_ticket(
         return Err(CoreError::validation("description must be a JSON object"));
     }
     let description = clean_description(input.description.clone())?;
-    let body = json!({"title":title,"description":input.description,"hierarchyKind":input.hierarchy_kind,"parentId":input.parent_id,"channelId":input.channel_id,"statusId":input.status_id,"assigneeId":input.assignee_id,"priority":input.priority,"dueOn":input.due_on,"labelIds":input.label_ids,"typeId":input.type_id,"estimate":input.estimate.as_ref().map(|e| json!([e.value, e.unit])),"schedule":input.schedule.as_ref().map(|s| json!([s.planned_start_at, s.duration_minutes, s.is_schedule_milestone])),"fileIds":input.file_ids});
+    let mut body = json!({"title":title,"description":input.description,"hierarchyKind":input.hierarchy_kind,"parentId":input.parent_id,"channelId":input.channel_id,"statusId":input.status_id,"assigneeId":input.assignee_id,"priority":input.priority,"dueOn":input.due_on,"labelIds":input.label_ids,"typeId":input.type_id,"estimate":input.estimate.as_ref().map(|e| json!([e.value, e.unit])),"schedule":input.schedule.as_ref().map(|s| json!([s.planned_start_at, s.duration_minutes, s.is_schedule_milestone])),"fileIds":input.file_ids});
+    // Part of what a retry must repeat; absent (as before) when the Ticket is not made from a message.
+    if let Some(origin) = input.origin_message_id {
+        body["originMessageId"] = json!(origin);
+    }
     let mut tx = pool.begin().await?;
     let (workspace, role) = require_project_role(&mut tx, project_id, actor_id, true).await?;
     if !channel_allowed(&mut tx, input.channel_id, actor_id).await? {
@@ -403,6 +474,10 @@ pub async fn create_ticket(
         tx.commit().await?;
         return Ok((replay, None));
     }
+    let origin = match input.origin_message_id {
+        Some(message_id) => Some(checked_origin(&mut tx, actor_id, workspace, message_id).await?),
+        None => None,
+    };
     let id = Uuid::new_v4();
     // One atomic increment per Project; the row lock is held until commit, so two creators can
     // never receive the same number, and a number is never handed out again.
@@ -416,6 +491,15 @@ pub async fn create_ticket(
     sqlx::query("INSERT INTO penfii.tickets(id,workspace_id,project_id,channel_id,public_key,title,hierarchy_kind,parent_id,status_id,assignee_id,created_by,priority,due_on,description,ticket_type_id,project_sequence,estimate_value,estimate_unit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::text::numeric,$18)")
         .bind(id).bind(workspace).bind(project_id).bind(input.channel_id).bind(&public_key).bind(title).bind(&input.hierarchy_kind).bind(input.parent_id).bind(status_id).bind(input.assignee_id).bind(actor_id).bind(&input.priority).bind(input.due_on).bind(&description).bind(input.type_id).bind(sequence).bind(estimate.as_ref().map(|e| e.value.clone())).bind(estimate.as_ref().map(|e| e.unit.clone())).execute(&mut *tx).await?;
     plan_fields::write_schedule(&mut tx, id, schedule.as_ref()).await?;
+    if let Some((message_id, conversation_id, thread_root_id)) = origin {
+        sqlx::query("INSERT INTO penfii.ticket_origins (ticket_id, message_id, conversation_id, thread_root_id) VALUES ($1, $2, $3, $4)")
+            .bind(id)
+            .bind(message_id)
+            .bind(conversation_id)
+            .bind(thread_root_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     replace_labels(&mut tx, id, &input.label_ids).await?;
     crate::ticket_files::attach_to_new_ticket(&mut tx, actor_id, workspace, id, &input.file_ids)
         .await?;

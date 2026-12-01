@@ -15,6 +15,11 @@ pub struct KnowledgeConfig {
     pub collab_max_update_bytes: u64,
     pub collab_max_state_bytes: u64,
     pub collab_auth_ttl_seconds: u64,
+    /// Bytes one room holds that it has not handled: frames waiting for the room, and apart from
+    /// them, updates waiting to be appended to the log.
+    pub collab_room_queue_bytes: u64,
+    /// Bytes queued for one socket in each direction (from the client, and to it).
+    pub collab_connection_queue_bytes: u64,
     pub doc_max_content_bytes: u64,
     pub doc_file_orphan_grace_seconds: u64,
     pub search_doc_body_max_bytes: u64,
@@ -34,6 +39,8 @@ impl Default for KnowledgeConfig {
             collab_max_update_bytes: 1_048_576,
             collab_max_state_bytes: 16_777_216,
             collab_auth_ttl_seconds: 5,
+            collab_room_queue_bytes: 8_388_608,
+            collab_connection_queue_bytes: 4_194_304,
             doc_max_content_bytes: 4_194_304,
             doc_file_orphan_grace_seconds: 3_600,
             search_doc_body_max_bytes: 524_288,
@@ -51,7 +58,7 @@ impl KnowledgeConfig {
 
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let mut config = Self::default();
-        let fields: [(&str, &mut u64); 14] = [
+        let fields: [(&str, &mut u64); 16] = [
             (
                 "PENFII_DOC_MATERIALIZE_DEBOUNCE_MS",
                 &mut config.materialize_debounce_ms,
@@ -88,6 +95,14 @@ impl KnowledgeConfig {
             (
                 "PENFII_DOC_COLLAB_AUTH_TTL_SECONDS",
                 &mut config.collab_auth_ttl_seconds,
+            ),
+            (
+                "PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES",
+                &mut config.collab_room_queue_bytes,
+            ),
+            (
+                "PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES",
+                &mut config.collab_connection_queue_bytes,
             ),
             (
                 "PENFII_DOC_MAX_CONTENT_BYTES",
@@ -137,6 +152,24 @@ impl KnowledgeConfig {
                     .into(),
             );
         }
+        // A queue must hold at least one largest update behind others, or a busy room would turn
+        // away every large one.
+        for (name, value) in [
+            (
+                "PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES",
+                self.collab_room_queue_bytes,
+            ),
+            (
+                "PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES",
+                self.collab_connection_queue_bytes,
+            ),
+        ] {
+            if value < self.collab_max_update_bytes {
+                return Err(format!(
+                    "{name} must be at least PENFII_DOC_COLLAB_MAX_UPDATE_BYTES"
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -162,6 +195,8 @@ mod tests {
         assert_eq!(config.materialize_max_wait_ms, 15000);
         assert_eq!(config.collab_auth_ttl_seconds, 5);
         assert_eq!(config.doc_max_content_bytes, 4_194_304);
+        assert_eq!(config.collab_room_queue_bytes, 8_388_608);
+        assert_eq!(config.collab_connection_queue_bytes, 4_194_304);
     }
 
     #[test]
@@ -193,5 +228,7 @@ mod tests {
         assert!(error.contains("MAX_WAIT"), "{error}");
         let error = with(&[("PENFII_DOC_COLLAB_MAX_UPDATE_BYTES", "99999999999")]).unwrap_err();
         assert!(error.contains("MAX_UPDATE_BYTES"), "{error}");
+        let error = with(&[("PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES", "1000")]).unwrap_err();
+        assert!(error.contains("CONNECTION_QUEUE_BYTES"), "{error}");
     }
 }

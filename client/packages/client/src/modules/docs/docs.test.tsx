@@ -174,6 +174,98 @@ describe('Doc tree and a new page', () => {
     await waitFor(() => expect(created).toEqual(['n']))
     expect(await screen.findByRole('treeitem', { name: /새 문서/ })).toBeTruthy()
   })
+
+  it('makes the page with its text in one request, and a retry after a failure sends the same key and makes no other page', async () => {
+    localStorage.removeItem('penfii.newDocDraft')
+    api.getDocTree.mockResolvedValue([])
+    api.saveDoc.mockClear()
+    api.createDoc.mockReset()
+    api.createDoc.mockRejectedValueOnce(new ApiError(0, 'network', 'offline')).mockResolvedValueOnce(page({ id: 'n', title: '회의록', revisionNo: 1 }))
+    const created: string[] = []
+    mount(<DraftDoc workspaceId="w" onCreated={(id) => created.push(id)} onDiscard={() => undefined} />)
+    fireEvent.change(await screen.findByLabelText('제목을 입력하세요 (필수)'), { target: { value: '회의록' } })
+    fireEvent.click(screen.getByRole('button', { name: '저장' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^(만들기|저장하고 만들기)$/ }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(created).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: /^(만들기|저장하고 만들기)$/ }))
+    await waitFor(() => expect(created).toEqual(['n']))
+    expect(api.createDoc).toHaveBeenCalledTimes(2)
+    const [first, second] = api.createDoc.mock.calls
+    expect(second[1]).toEqual(first[1])
+    expect(typeof first[2]).toBe('string')
+    expect(second[2]).toBe(first[2])
+    expect(api.saveDoc).not.toHaveBeenCalled()
+  })
+
+  async function saveOnce(title: string) {
+    fireEvent.change(await screen.findByLabelText('제목을 입력하세요 (필수)'), { target: { value: title } })
+    fireEvent.click(screen.getByRole('button', { name: '저장' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^(만들기|저장하고 만들기)$/ }))
+  }
+
+  it('keeps the key across a reload, and a changed draft first settles the earlier save instead of making a second page', async () => {
+    localStorage.clear(); localStorage.setItem('penfii.locale', 'ko-KR')
+    api.getDocTree.mockResolvedValue([])
+    api.saveDoc.mockReset().mockResolvedValue(page({ id: 'n', revisionNo: 2 }))
+    api.createDoc.mockReset()
+    api.createDoc.mockRejectedValueOnce(new ApiError(0, 'network', 'offline'))
+      .mockResolvedValue({ ...page({ id: 'n', title: '회의록', revisionNo: 1 }), createdRevisionNo: 1 })
+    const created: string[] = []
+    const first = mount(<DraftDoc workspaceId="w" onCreated={(id) => created.push(id)} onDiscard={() => undefined} />)
+    await saveOnce('회의록')
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    first.unmount()
+    // After a reload the draft and the key are read back: the title is changed, so the earlier request is sent again first.
+    mount(<DraftDoc workspaceId="w" onCreated={(id) => created.push(id)} onDiscard={() => undefined} />)
+    await saveOnce('회의록 2')
+    await waitFor(() => expect(created).toEqual(['n']))
+    const keys = api.createDoc.mock.calls.map((call) => call[2])
+    expect(new Set(keys).size).toBe(1)
+    expect(api.createDoc.mock.calls[1][1].title).toBe('회의록')
+    expect(api.saveDoc).toHaveBeenCalledWith('n', expect.objectContaining({ expectedRevisionNo: 1, title: '회의록 2' }))
+  })
+
+  it('does not write over a page someone saved after the lost answer: the draft stays and the earlier page can be opened', async () => {
+    localStorage.clear(); localStorage.setItem('penfii.locale', 'ko-KR')
+    api.getDocTree.mockResolvedValue([])
+    api.saveDoc.mockReset()
+    api.createDoc.mockReset()
+    api.createDoc.mockRejectedValueOnce(new ApiError(0, 'network', 'offline'))
+      .mockResolvedValue({ ...page({ id: 'n', title: '회의록', revisionNo: 4 }), createdRevisionNo: 1 })
+    const created: string[] = []
+    mount(<DraftDoc workspaceId="w" onCreated={(id) => created.push(id)} onDiscard={() => undefined} />)
+    await saveOnce('회의록')
+    await screen.findByRole('alert')
+    fireEvent.change(screen.getByLabelText('제목을 입력하세요 (필수)'), { target: { value: '회의록 2' } })
+    fireEvent.click(screen.getByRole('button', { name: /^(만들기|저장하고 만들기)$/ }))
+    await screen.findByRole('button', { name: '이전 페이지 열기' })
+    expect(api.saveDoc).not.toHaveBeenCalled()
+    expect(created).toEqual([])
+    expect((screen.getByLabelText('제목을 입력하세요 (필수)') as HTMLInputElement).value).toBe('회의록 2')
+  })
+
+  it('keeps the original creation key when saving the changed draft fails', async () => {
+    api.getDocTree.mockResolvedValue([])
+    api.createDoc.mockReset()
+    api.createDoc.mockRejectedValueOnce(new ApiError(0, 'network', 'offline'))
+      .mockResolvedValue({ ...page({ id: 'n', title: '회의록', revisionNo: 1 }), createdRevisionNo: 1 })
+    api.saveDoc.mockReset().mockRejectedValueOnce(new ApiError(503, 'unavailable', 'offline'))
+      .mockResolvedValueOnce(page({ id: 'n', revisionNo: 2 }))
+    const created: string[] = []
+    mount(<DraftDoc workspaceId="w" onCreated={(id) => created.push(id)} onDiscard={() => undefined} />)
+    await saveOnce('회의록')
+    await screen.findByRole('alert')
+    fireEvent.change(screen.getByLabelText('제목을 입력하세요 (필수)'), { target: { value: '회의록 2' } })
+    const create = screen.getByRole('button', { name: '저장하고 만들기' })
+    fireEvent.click(create)
+    await screen.findByRole('alert')
+    fireEvent.click(create)
+    await waitFor(() => expect(created).toEqual(['n']))
+    expect(api.createDoc.mock.calls.map(([, body]) => body.title)).toEqual(['회의록', '회의록', '회의록'])
+    expect(new Set(api.createDoc.mock.calls.map(([, , key]) => key)).size).toBe(1)
+    expect(api.saveDoc).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('Doc page', () => {

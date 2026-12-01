@@ -1853,7 +1853,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Root messages, newest first */
+        /**
+         * Root messages, newest first
+         * @description Without a cursor: the newest page. `beforeSeq` pages toward older messages; `afterSeq` returns the page right after that seq (toward newer). The page is newest first either way. Giving both cursors is a validation error.
+         */
         get: {
             parameters: {
                 query?: {
@@ -1990,7 +1993,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Thread root and replies, oldest first */
+        /**
+         * Thread root and replies, oldest first
+         * @description Without a cursor: the first page, starting at the root. `afterSeq` pages toward newer replies; `beforeSeq` returns the page right before that seq (toward older). The page is oldest first either way. Giving both cursors is a validation error.
+         */
         get: {
             parameters: {
                 query?: {
@@ -2188,6 +2194,76 @@ export interface paths {
                 503: components["responses"]["DbUnavailable"];
             };
         };
+        trace?: never;
+    };
+    "/v1/conversations/{id}/messages/{message_id}/location": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where one message sits, for opening it in place
+         * @description The message's conversation, its thread root when it is a reply, and its positions. A message that does not exist, is deleted, belongs to another conversation or Workspace, or sits in a conversation the caller cannot read is answered the same way: 404 not_found.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    message_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description location */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MessageLocation"];
+                    };
+                };
+                /** @description validation */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description not_found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                503: components["responses"]["DbUnavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/messages/{id}/history": {
@@ -4610,6 +4686,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{id}/references/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tickets and Docs to offer while writing `@`
+         * @description Live Tickets (by key or title) and Doc pages (by title) of the Workspace that the caller can read now, read from PostgreSQL (it works while search is down). Each kind returns at most `limit` items and says only whether more readable items match (`moreTickets`, `moreDocs`), never a count. Nothing about an unreadable, archived, trashed or deleted item is returned. A caller who is not an active member of the Workspace gets 404.
+         */
+        get: {
+            parameters: {
+                query: {
+                    q: string;
+                    /** @description Comma-separated `ticket`, `doc`; both when absent. */
+                    kinds?: string;
+                    /** @description Items per kind, 1 to 8 (default 3). */
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description candidates */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReferenceCandidates"];
+                    };
+                };
+                /** @description validation */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description not_found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                503: components["responses"]["DbUnavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{id}/references/resolve": {
         parameters: {
             query?: never;
@@ -4619,7 +4770,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Titles for reference/mention nodes; a target the caller cannot read is available:false with no title */
+        /**
+         * Titles for reference/mention nodes; a target the caller cannot read is available:false with no title
+         * @description A readable Ticket also reports whether it is archived. Unreadable targets omit that state.
+         */
         post: operations["resolveReferences"];
         delete?: never;
         options?: never;
@@ -6849,7 +7003,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Readiness: PostgreSQL answers (503 if not); OpenSearch, when configured, only marks the instance degraded. */
+        /** Readiness: PostgreSQL answers (503 if not); OpenSearch and the object storage, when configured, only mark the instance degraded. The checks run at the same time, each for at most 2 seconds. */
         get: operations["getReadiness"];
         put?: never;
         post?: never;
@@ -7174,7 +7328,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Archived Tickets of the Project, newest first, for anyone who can read the Project. */
+        /**
+         * Archived Tickets of the Project, a page at a time, for anyone who can read the Project.
+         * @description A Ticket in a private channel the reader cannot read is left out before anything is searched, counted, sorted or paged. Archived Tickets that are also in the trash are listed with trashed set. Without parameters: the newest 500 and nextCursor for the rest.
+         */
         get: operations["listProjectArchive"];
         put?: never;
         post?: never;
@@ -7210,7 +7367,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Tickets in the Project's trash. Project admin only. */
+        /**
+         * Tickets in the Project's trash, a page at a time. Project admin only.
+         * @description Without parameters: the 500 most recently trashed and nextCursor for the rest.
+         */
         get: operations["listProjectTrash"];
         put?: never;
         post?: never;
@@ -7492,6 +7652,16 @@ export interface components {
             updatedAt: string;
             /** Format: date-time */
             archivedAt?: string | null;
+            /** @description The chat message the Ticket was made from. Only in GET /v1/tickets/{id}, and only when the caller can read that message now; absent otherwise. */
+            origin?: components["schemas"]["TicketOrigin"];
+        };
+        TicketOrigin: {
+            /** Format: uuid */
+            messageId: string;
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: uuid */
+            threadRootId: string | null;
         };
         TicketLabel: {
             /** Format: uuid */
@@ -7545,6 +7715,48 @@ export interface components {
             states: components["schemas"]["WorkflowState"][];
             columns: components["schemas"]["BoardColumn"][];
         };
+        /** @description A Ticket as the Board lists it: every field of Ticket but description. No card or row shows the description, so the list leaves it out; read the Ticket (GET /v1/tickets/{id}) for it. Its absence here never means an empty description. */
+        BoardTicket: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            workspaceId: string;
+            /** Format: uuid */
+            projectId: string;
+            /** Format: uuid */
+            channelId?: string | null;
+            key: string;
+            title: string;
+            hierarchyKind: string;
+            /** Format: uuid */
+            parentId?: string | null;
+            /** Format: uuid */
+            statusId: string;
+            /** Format: uuid */
+            assigneeId?: string | null;
+            assigneeName?: string | null;
+            labels: components["schemas"]["TicketLabel"][];
+            priority?: string | null;
+            /** Format: date */
+            dueOn?: string | null;
+            ticketType?: components["schemas"]["TicketType"] | null;
+            parent?: components["schemas"]["TicketRef"] | null;
+            childSummary?: components["schemas"]["ChildSummary"];
+            dependencies?: components["schemas"]["DependencySummary"];
+            sprint?: components["schemas"]["SprintRef"] | null;
+            milestones?: components["schemas"]["MilestoneRef"][];
+            /** Format: date-time */
+            movedToTopAt?: string | null;
+            estimate?: components["schemas"]["TicketEstimate"] | null;
+            schedule?: components["schemas"]["TicketSchedule"] | null;
+            revisionNo: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            archivedAt?: string | null;
+        };
         BoardColumn: {
             /** Format: uuid */
             id: string;
@@ -7556,7 +7768,7 @@ export interface components {
             stateIds: string[];
             ticketCount?: number;
             wipLimit?: number | null;
-            tickets: components["schemas"]["Ticket"][];
+            tickets: components["schemas"]["BoardTicket"][];
         };
         WorkflowState: {
             /** Format: uuid */
@@ -7889,6 +8101,41 @@ export interface components {
             changedBy?: string;
             /** Format: date-time */
             recordedAt?: string;
+        };
+        ReferenceCandidates: {
+            tickets: components["schemas"]["ReferenceCandidate"][];
+            moreTickets: boolean;
+            docs: components["schemas"]["ReferenceCandidate"][];
+            moreDocs: boolean;
+        };
+        ReferenceCandidate: {
+            /** @enum {string} */
+            kind: "TICKET" | "DOC";
+            /** Format: uuid */
+            id: string;
+            title: string;
+            /** @description A Ticket's key. */
+            key: string | null;
+            /** @description A Ticket's Project name (none for a Doc). */
+            context: string | null;
+            /** @description A Ticket's workflow status name. */
+            status: string | null;
+            /** @description A Doc shared only with chosen people. */
+            restricted: boolean;
+        };
+        MessageLocation: {
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: uuid */
+            messageId: string;
+            /**
+             * Format: uuid
+             * @description The thread root, when the message is a reply.
+             */
+            threadRootId: string | null;
+            streamSeq: number;
+            /** @description The position on the conversation's root timeline: the message's own, or its thread root's. */
+            rootStreamSeq: number;
         };
         MessageHistory: {
             /** Format: uuid */
@@ -8491,6 +8738,16 @@ export interface components {
             items: components["schemas"]["AuditRecord"][];
             nextCursor?: string | null;
         };
+        /** @description One page of a Project's archive. */
+        ArchivePage: {
+            items: components["schemas"]["ArchivedTicket"][];
+            /** @description Continues with the same sort; null on the last page. */
+            nextCursor: string | null;
+            /** @description Tickets the reader may see that match the filters, over every page. */
+            matched: number;
+            /** @description Every archived Ticket the reader may see, before the filters. */
+            total: number;
+        };
         ArchivedTicket: {
             /** Format: uuid */
             id: string;
@@ -8518,6 +8775,16 @@ export interface components {
             skippedCount?: number | null;
             /** Format: date-time */
             finishedAt?: string | null;
+        };
+        /** @description One page of a Project's trash. */
+        TrashPage: {
+            items: components["schemas"]["TrashedTicket"][];
+            /** @description Continues with the same sort; null on the last page. */
+            nextCursor: string | null;
+            /** @description Tickets the reader may see that match the filters, over every page. */
+            matched: number;
+            /** @description Every Ticket in the trash, before the filters. */
+            total: number;
         };
         TrashedTicket: {
             /** Format: uuid */
@@ -8551,6 +8818,11 @@ export interface components {
                 database: "ok" | "unavailable";
                 /** @enum {string} */
                 search: "ok" | "unavailable" | "disabled";
+                /**
+                 * @description The object storage answered a metadata request within 2 seconds (`unavailable` marks the instance degraded; `disabled` when no storage is configured).
+                 * @enum {string}
+                 */
+                storage?: "ok" | "unavailable" | "disabled";
             };
         };
         /** @description A file attached to a Ticket's body (commentId null) or to one of its comments. Readable by whoever can open the live Ticket; download through /v1/attachments/{id}/content. */
@@ -9238,7 +9510,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Board with active states, visible tickets in shared order, per-column ticketCount and wipLimit, and each Ticket's dependency summary, Sprint and Milestones */
+            /** @description Board with active states, visible tickets in shared order, per-column ticketCount and wipLimit, and each Ticket's dependency summary, Sprint and Milestones. The Tickets are BoardTicket: every Ticket field but description, which GET /v1/tickets/{id} returns. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9311,6 +9583,11 @@ export interface operations {
                     schedule?: components["schemas"]["ScheduleInput"];
                     /** @description Finished uploads of the author to attach to the new Ticket in the same transaction. A file already attached anywhere fails the request with file_attached. */
                     fileIds?: string[];
+                    /**
+                     * Format: uuid
+                     * @description The chat message the Ticket is made from (a reply keeps its own id). Its conversation and thread are read from the message. It must be a live message, in this Workspace, that the creator can read; otherwise the request fails with validation and no Ticket is made. Part of what an Idempotency-Key retry must repeat.
+                     */
+                    originMessageId?: string | null;
                 };
             };
         };
@@ -13184,7 +13461,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            503: components["responses"]["DbUnavailable"];
+            /** @description db_unavailable (see DbUnavailable), or storage_unavailable: the caller may read the file but the object storage could not give its bytes right now (unreachable, not answering in time, or overloaded). The body is `{code, message, retryAfterSeconds}` and says nothing about the storage; try again later. A file whose object is gone is 404. A failure after the first bytes were sent ends the transfer early. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     uploadFileContent: {
@@ -13347,7 +13632,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            503: components["responses"]["DbUnavailable"];
+            /** @description db_unavailable (see DbUnavailable), or storage_unavailable: the caller may read the file but the object storage could not give its bytes right now (unreachable, not answering in time, or overloaded). The body is `{code, message, retryAfterSeconds}` and says nothing about the storage; try again later. A file whose object is gone is 404. A failure after the first bytes were sent ends the transfer early. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getOrganizationDirectory: {
@@ -13508,7 +13801,10 @@ export interface operations {
     createDoc: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Page titles are not unique. With a key, sending the same request again (an answer that was lost) makes no second page: it answers the page the first one made (201), as it is now and as far as the caller may still read it (404 when they cannot or it is gone), with `createdRevisionNo` beside `revisionNo` so a caller can tell whether it changed since. The same key with a different request is refused (409 idempotency_conflict). Without a key every request makes a page. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -13559,6 +13855,15 @@ export interface operations {
             };
             /** @description Invalid input */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description idempotency_conflict (the Idempotency-Key was used with a different request) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16383,7 +16688,18 @@ export interface operations {
     };
     listProjectArchive: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Part of the key or title, ignoring case; % and _ are taken literally. Searches the whole list, not a page. */
+                q?: string;
+                /** @description Only Tickets of this kind. */
+                kind?: "EPIC" | "TASK" | "SUBTASK";
+                /** @description recent (newest archived first, the default), oldest, or key (prefix, then the number as a number). Ties go by id. */
+                sort?: "recent" | "oldest" | "key";
+                /** @description nextCursor of the previous page, opaque. It belongs to the sort it was made with: a cursor that does not decode, or one of another sort, is a 400 (never an empty page). */
+                cursor?: string;
+                /** @description Rows per page; 500 when left out, so a call without parameters gets the newest 500 as before. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -16392,15 +16708,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description archived tickets */
+            /** @description one page of archived tickets */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["ArchivedTicket"][];
-                    };
+                    "application/json": components["schemas"]["ArchivePage"];
+                };
+            };
+            /** @description validation_failed: an invalid cursor, sort, kind or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description unauthenticated */
@@ -16612,7 +16935,18 @@ export interface operations {
     };
     listProjectTrash: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Part of the key or title, ignoring case; % and _ are taken literally. Searches the whole list, not a page. */
+                q?: string;
+                /** @description true: only Tickets that were also archived; false: only the others. */
+                archived?: boolean;
+                /** @description recent (most recently trashed first, the default), purge (the first the automatic purge takes, that is the longest in the trash, first), or key. Ties go by id. */
+                sort?: "recent" | "purge" | "key";
+                /** @description nextCursor of the previous page, opaque. It belongs to the sort it was made with: a cursor that does not decode, or one of another sort, is a 400 (never an empty page). */
+                cursor?: string;
+                /** @description Rows per page; 500 when left out, so a call without parameters gets the newest 500 as before. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -16621,15 +16955,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description trashed tickets */
+            /** @description one page of trashed tickets */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["TrashedTicket"][];
-                    };
+                    "application/json": components["schemas"]["TrashPage"];
+                };
+            };
+            /** @description validation_failed: an invalid cursor, sort, filter or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description unauthenticated */

@@ -213,3 +213,4 @@
 /* Phone: the format bar is the last row of the phone shell, so it sits right above the keyboard; the selection toolbar is not drawn as well. */
 .doc-format-bar { flex: 0 0 44px; box-sizing: border-box; display: flex; gap: 2px; overflow-x: auto; padding: 4px var(--space-2); min-height: 44px; align-items: center; border-top: 1px solid var(--border); background: var(--bg-elevated); }
 .mobile-shell .bn-formatting-toolbar { display: none; }
+

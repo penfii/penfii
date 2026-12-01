@@ -127,6 +127,7 @@ export const planningEn: Record<keyof typeof planningKo, string> = {
   'planning.readOnly': 'A project admin creates and changes Sprints and Milestones.',
   'planning.loadError': 'Could not load planning.',
   'planning.error.generic': 'Could not save. Try again.',
+  'planning.stateRefused': 'The state of {key} was not changed. {reason}',
   'planning.error.conflict': 'Someone changed it first. The latest version is loaded.',
   'planning.error.state': 'That is not possible in the current state.',
   'planning.sprint.empty': 'No Sprints yet. Name one and set its dates with “Create a Sprint”. Afterwards you can add backlog tasks to it.',

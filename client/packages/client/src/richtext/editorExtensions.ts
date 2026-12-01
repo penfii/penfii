@@ -4,6 +4,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { PluginKey } from '@tiptap/pm/state'
 import Suggestion, { type SuggestionOptions } from '@tiptap/suggestion'
 import { isSafeHttpUrl } from './url'
+import { REFERENCE_MARK, type ObjectKind, type ReferenceShown } from './reference'
 
 /** The people a mention can name: what the list shows and the id that is stored. */
 export type MentionCandidate = { id: string; name: string; detail?: string; member: boolean }
@@ -69,6 +70,85 @@ export const Mention = Node.create<MentionOptions>({
   },
 })
 
+type ReferenceOptions = {
+  /** What the reader may see of a reference now (a title and address, a pause, or nothing about it). */
+  shownAs: (kind: ObjectKind, id: string) => ReferenceShown
+  /** The neutral words for a reference that is being checked or cannot be opened. */
+  neutral: () => { loading: string; unavailable: string; archived: string }
+}
+
+function kindOf(value: unknown): ObjectKind {
+  return value === 'DOC' ? 'DOC' : 'TICKET'
+}
+
+/** Paints a reference chip in the editor; kept on the element so a later answer can repaint it. */
+export function paintReference(dom: HTMLElement, shown: ReferenceShown, kind: ObjectKind, labels: ReturnType<ReferenceOptions['neutral']>) {
+  dom.classList.toggle('is-unavailable', shown.state === 'unavailable')
+  dom.classList.toggle('is-loading', shown.state === 'loading')
+  dom.textContent = shown.state === 'ok'
+    ? `${REFERENCE_MARK[kind]} ${shown.title}${shown.archived ? ` · ${labels.archived}` : ''}`
+    : shown.state === 'loading' ? labels.loading : labels.unavailable
+  if (shown.state === 'ok') dom.title = shown.title
+  else dom.removeAttribute('title')
+}
+
+/**
+ * A Ticket or Doc picked from `@`. It stores the kind and the id only; the title is drawn for the reader and never saved.
+ * Copied out of the editor, one the reader can open keeps its kind and id (a paste here checks access again) and its plain
+ * text is its address; one they cannot open, or one still being checked, copies as neutral words with no id.
+ */
+export const Reference = Node.create<ReferenceOptions>({
+  name: 'reference',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: false,
+  addOptions() {
+    return { shownAs: () => ({ state: 'unavailable' }), neutral: () => ({ loading: '…', unavailable: '…', archived: '' }) }
+  },
+  addAttributes() {
+    return {
+      kind: { default: 'TICKET', parseHTML: (element) => kindOf(element.getAttribute('data-reference-kind')), rendered: false },
+      id: { default: '', parseHTML: (element) => element.getAttribute('data-reference-id') ?? '', rendered: false },
+    }
+  },
+  parseHTML: () => [{ tag: 'span[data-reference-kind][data-reference-id]' }],
+  renderHTML({ node }) {
+    const kind = kindOf(node.attrs.kind)
+    const shown = this.options.shownAs(kind, String(node.attrs.id))
+    if (shown.state !== 'ok') return ['span', {}, shown.state === 'loading' ? this.options.neutral().loading : this.options.neutral().unavailable]
+    return ['span', { 'data-reference-kind': kind, 'data-reference-id': String(node.attrs.id) }, `${REFERENCE_MARK[kind]} ${shown.title}`]
+  },
+  renderText({ node }) {
+    const kind = kindOf(node.attrs.kind)
+    const shown = this.options.shownAs(kind, String(node.attrs.id))
+    if (shown.state !== 'ok') return shown.state === 'loading' ? this.options.neutral().loading : this.options.neutral().unavailable
+    return new URL(shown.path, window.location.origin).toString()
+  },
+  addNodeView() {
+    const { shownAs, neutral } = this.options
+    return ({ node }) => {
+      const dom = document.createElement('span')
+      dom.className = 'link-chip reference-chip'
+      dom.contentEditable = 'false'
+      const paint = (kind: ObjectKind, id: string) => {
+        dom.dataset.editorReferenceKind = kind
+        dom.dataset.editorReferenceId = id
+        paintReference(dom, shownAs(kind, id), kind, neutral())
+      }
+      paint(kindOf(node.attrs.kind), String(node.attrs.id))
+      return {
+        dom,
+        update: (next) => {
+          if (next.type !== node.type) return false
+          paint(kindOf(next.attrs.kind), String(next.attrs.id))
+          return true
+        },
+      }
+    }
+  },
+})
+
 export const LinkShortcut = Extension.create<Record<string, never>, { open: () => void }>({
   name: 'linkShortcut',
   addStorage() {
@@ -84,7 +164,7 @@ export const LinkShortcut = Extension.create<Record<string, never>, { open: () =
   },
 })
 
-export function editorExtensions(placeholder: () => string, mention?: Partial<MentionOptions>) {
+export function editorExtensions(placeholder: () => string, mention?: Partial<MentionOptions>, reference?: Partial<ReferenceOptions>) {
   return [
     StarterKit.configure({
       horizontalRule: false,
@@ -102,6 +182,7 @@ export function editorExtensions(placeholder: () => string, mention?: Partial<Me
       },
     }),
     Mention.configure(mention ?? {}),
+    Reference.configure(reference ?? {}),
     LinkShortcut,
     Placeholder.configure({ placeholder }),
   ]

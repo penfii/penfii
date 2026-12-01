@@ -274,6 +274,7 @@ fn code_of(error: &CoreError) -> String {
         CoreError::MfaCodeInvalid => "mfa_code_invalid".into(),
         CoreError::RateLimited { .. } => "rate_limited".into(),
         CoreError::DbUnavailable(_) => "db_unavailable".into(),
+        CoreError::StorageUnavailable(_) => "storage_unavailable".into(),
         CoreError::Internal(_) => "internal".into(),
     }
 }

@@ -8,7 +8,7 @@ use penfii_core::oauth::{Principal, RiskClass};
 use penfii_core::{admin, conversation, docs, project_access, ticket_lifecycle, webhooks};
 use serde_json::{Value, json};
 
-use super::{Handled, cap_arrays, items_of, page};
+use super::{Handled, cap_arrays, items_of};
 use crate::McpContext;
 use crate::catalog::{
     Operation, Toolset, WorkspaceResolver, object_schema, uuid_property, workspace_id_property,
@@ -41,9 +41,18 @@ fn schema_project_paged() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id from workspace_overview."),
                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 20."},
-               "cursor": {"type": "string"}}),
+               "cursor": {"type": "string", "description": "nextCursor of the previous page, as given."}}),
         &["projectId"],
     )
+}
+
+/// A page of the archive or the trash, newest first: `limit` (1 to 50, default 20) and the opaque `cursor`.
+fn lifecycle_page(args: &Value) -> Result<ticket_lifecycle::TicketListQuery, Failure> {
+    Ok(ticket_lifecycle::TicketListQuery {
+        limit: Some(limit_arg(args, 20)?),
+        cursor: string_arg(args, "cursor").map(str::to_owned),
+        ..Default::default()
+    })
 }
 fn schema_ws() -> Value {
     object_schema(
@@ -80,7 +89,7 @@ pub static OPS: &[Operation] = &[
         "trash.list",
         "trash_list",
         "Tickets in a Project's trash",
-        "Trashed Tickets of a Project (key, title, deleted time and who deleted them) for a Project admin. Paged. Read-only. Restore a Ticket with the ticket tools; permanent deletion is web-only.",
+        "Trashed Tickets of a Project (key, title, deleted time and who deleted them) for a Project admin, most recently trashed first, paged (limit up to 50, opaque cursor; total counts the whole trash). Read-only. Restore a Ticket with the ticket tools; permanent deletion is web-only.",
         ADMIN_R,
         RiskClass::Read,
         WorkspaceResolver::Project,
@@ -91,7 +100,7 @@ pub static OPS: &[Operation] = &[
         "archive.list",
         "archive_list",
         "Archived Tickets of a Project",
-        "Archived Tickets of a Project the person can read. Paged. Read-only.",
+        "Archived Tickets of a Project the person can read, newest first, paged (limit up to 50, opaque cursor; total counts every archived Ticket the person can see). Read-only.",
         ADMIN_R,
         RiskClass::Read,
         WorkspaceResolver::Project,
@@ -171,13 +180,24 @@ async fn run_admin(
         }
         "trash.list" => {
             let project = uuid_arg(args, "projectId")?;
-            let items = ticket_lifecycle::list_trash(pool, user, project).await?;
-            Ok(done(page(items_of(&items)?, args)?))
+            let found =
+                ticket_lifecycle::list_trash(pool, user, project, &lifecycle_page(args)?).await?;
+            Ok(done(json!({
+                "items": items_of(&found.items)?,
+                "total": found.total,
+                "nextCursor": found.next_cursor,
+            })))
         }
         "archive.list" => {
             let project = uuid_arg(args, "projectId")?;
-            let items = ticket_lifecycle::list_archived(pool, user, project).await?;
-            Ok(done(page(items_of(&items)?, args)?))
+            let found =
+                ticket_lifecycle::list_archived(pool, user, project, &lifecycle_page(args)?)
+                    .await?;
+            Ok(done(json!({
+                "items": items_of(&found.items)?,
+                "total": found.total,
+                "nextCursor": found.next_cursor,
+            })))
         }
         "recovery.projects_without_admin" => {
             let items =

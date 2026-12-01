@@ -256,7 +256,6 @@ export const attentionEn: Record<keyof typeof attentionKo, string> = {
   'projectSettings.title': 'Project settings',
   'projectSettings.open': 'Settings',
   'projectSettings.adminOnly': 'Only a Project admin can see these settings.',
-  'projectSettings.workflowHint': 'Workflow (State) settings are in the “Workflow” button of the Work screen.',
   'permissions.title': 'Permissions',
   'permissions.lead': 'A Project admin can give some editors the abilities below. What they can see does not change.',
   'permissions.cap.dependency_waiver': 'Waive dependencies',

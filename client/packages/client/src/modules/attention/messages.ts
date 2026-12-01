@@ -268,7 +268,6 @@ export const attentionKo = {
   'projectSettings.title': '프로젝트 설정',
   'projectSettings.open': '설정',
   'projectSettings.adminOnly': '이 프로젝트의 관리자만 설정을 볼 수 있습니다.',
-  'projectSettings.workflowHint': '작업 흐름(상태) 설정은 작업 화면의 “워크플로” 버튼에서 합니다.',
   'permissions.title': '권한',
   'permissions.lead': '프로젝트 관리자는 편집자 가운데 일부에게 아래 권한을 줄 수 있습니다. 보는 범위는 바뀌지 않습니다.',
   'permissions.cap.dependency_waiver': '의존 면제',

@@ -1,4 +1,4 @@
-import type { ChildSummary, HierarchyKind, ProjectBoard, Ticket, TicketField } from '@penfii/contracts'
+import type { BoardTicket, ChildSummary, HierarchyKind, ProjectBoard, TicketField } from '@penfii/contracts'
 import { docContentText, ticketDescriptionToDocContent } from './ticketDescriptionContent'
 
 export const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const
@@ -72,7 +72,7 @@ export function progressPercent(summary: ChildSummary): number {
  * Tickets a ticket of `kind` may sit under. A Task goes under an Epic; a Subtask goes under a
  * Task in the same channel. `selfId` leaves out the ticket being edited.
  */
-export function parentCandidates(kind: HierarchyKind, channelId: string | null, selfId: string | null, board: ProjectBoard): Ticket[] {
+export function parentCandidates(kind: HierarchyKind, channelId: string | null, selfId: string | null, board: ProjectBoard): BoardTicket[] {
   const wanted = parentKind(kind)
   if (!wanted) return []
   return board.columns
@@ -81,11 +81,11 @@ export function parentCandidates(kind: HierarchyKind, channelId: string | null, 
     .filter((item) => kind !== 'SUBTASK' || item.channelId === channelId)
 }
 
-export function eligibleParents(ticket: Ticket, board: ProjectBoard): Ticket[] {
+export function eligibleParents(ticket: BoardTicket, board: ProjectBoard): BoardTicket[] {
   return parentCandidates(ticket.hierarchyKind, ticket.channelId, ticket.id, board)
 }
 
-export function allTickets(board: ProjectBoard): Ticket[] {
+export function allTickets(board: ProjectBoard): BoardTicket[] {
   return board.columns.flatMap((column) => column.tickets)
 }
 

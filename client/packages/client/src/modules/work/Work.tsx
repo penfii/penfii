@@ -8,7 +8,6 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { BoardLayout } from './Board'
-import { BoardSettings } from './BoardSettings'
 import { ArchivedTickets } from './ArchivedTickets'
 import { BulkBar } from './BulkBar'
 import { PhoneBulk } from './PhoneBulk'
@@ -16,14 +15,13 @@ import { ListLayout, type ListReorder } from './ListLayout'
 import { moveErrorKey } from './moveErrors'
 import { useProjectLive } from './live'
 import { useTicketPanel } from './panelParam'
-import { Popover } from './Popover'
 import { refreshTicket } from './refresh'
 import { TableLayout } from './TableLayout'
 import { placementForStep } from './boardMoves'
 import { useWorkView, type WorkTarget } from './useWorkView'
 import { ViewBar } from './ViewBar'
+import { WorkflowButton, WorkflowUiProvider } from './workflowUi'
 import { buildSections, siblingIds, tableColumns, workTicketsFromBoard, type Section, type WorkTicket } from './viewModel'
-import { GearIcon } from '../../design/icons'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useCompactWidth } from './useCompactWidth'
 
@@ -213,7 +211,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   }
 
   return (
-    <>
+    <WorkflowUiProvider projectId={projectId} canManage={data.canManageWorkflow}>
       <ViewBar
         workspaceId={workspaceId}
         target="PROJECT"
@@ -242,11 +240,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
         onSaveAs={view.saveAs}
         onRename={view.rename}
         onDelete={view.remove}
-        actions={
-          <Popover label={t('workflow.open')} icon={<GearIcon />} align="end" wide>
-            {() => <BoardSettings projectId={projectId} board={data} />}
-          </Popover>
-        }
+        actions={<WorkflowButton projectId={projectId} board={data} />}
       />
       <div className="board-toolbar">
         {!data.canEdit ? <p className="board-note" role="note">{t('work.board.readOnly')}</p> : <span />}
@@ -306,7 +300,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
           {selecting && mobile && layout === 'TABLE' ? <PhoneBulk workspaceId={workspaceId} selected={chosen} result={bulkResult} names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))} onAll={() => setSelection((current) => (current.size >= shown ? new Set() : new Set(sections.flatMap((section) => section.tickets).map((ticket) => ticket.id))))} onDone={() => { setSelecting(false); setSelection(new Set()); setBulkResult(null) }} onResult={afterBulk} canArchive={() => data.canManageWorkflow} onRefresh={afterUndo} /> : null}
         </>
       )}
-    </>
+    </WorkflowUiProvider>
   )
 }
 

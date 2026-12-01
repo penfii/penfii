@@ -107,7 +107,7 @@ test.describe('FEA-178: a document at full width', () => {
 })
 
 test.describe('FEA-185: the project name in the header', () => {
-  test('it is one line, whole while there is room, cut with the full name on hover only when there is not', async ({ page, request }) => {
+  test('it is whole while there is room, wraps to two lines and is then cut with the full name on hover', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const short = await api.createProject(workspaceId, `feature ${randomUUID().slice(0, 3)}`)
@@ -118,7 +118,11 @@ test.describe('FEA-185: the project name in the header', () => {
       const label = document.querySelector('.project-title-name .pop-label, .project-title-name')!.querySelector('[data-fit]') as HTMLElement
       const left = document.querySelector('.project-title-left')!.getBoundingClientRect()
       const right = document.querySelector('.project-title-right')!.getBoundingClientRect()
-      return { cut: label.scrollWidth > label.clientWidth + 1, rowHeight: Math.round(document.querySelector('.project-title-row')!.getBoundingClientRect().height), overlap: left.right > right.left + 1, hscroll: document.documentElement.scrollWidth > innerWidth, lines: Math.round(label.getBoundingClientRect().height / parseFloat(getComputedStyle(label).lineHeight)) }
+      const shown = label.getBoundingClientRect().height
+      label.style.display = 'block'; label.style.setProperty('-webkit-line-clamp', 'unset'); label.style.overflow = 'visible'
+      const full = label.getBoundingClientRect().height
+      label.style.removeProperty('display'); label.style.removeProperty('-webkit-line-clamp'); label.style.removeProperty('overflow')
+      return { cut: label.scrollWidth > label.clientWidth + 1 || full > shown + 2, rowHeight: Math.round(document.querySelector('.project-title-row')!.getBoundingClientRect().height), overlap: left.right > right.left + 1 && left.bottom > right.top + 1 && right.bottom > left.top + 1, hscroll: document.documentElement.scrollWidth > innerWidth, lines: Math.round(label.getBoundingClientRect().height / parseFloat(getComputedStyle(label).lineHeight)) }
     })
     await page.goto(`/w/${workspaceId}/projects/${short.id}`)
     await expect(page.locator('.project-title-name')).toBeVisible()
@@ -127,15 +131,22 @@ test.describe('FEA-185: the project name in the header', () => {
     expect(whole.lines).toBe(1)
     await page.goto(`/w/${workspaceId}/projects/${long.id}`)
     await expect(page.locator('.project-title-name')).toBeVisible()
+    // A long name wraps to two lines before it is cut (FEA-229), never over the actions or wider than the window.
     const wide = await measure()
-    expect(wide.rowHeight).toBe(whole.rowHeight)
-    expect(wide.lines).toBe(1)
-    for (const width of [1000, 700]) {
+    expect(wide).toMatchObject({ overlap: false, hscroll: false })
+    expect(wide.lines).toBeLessThanOrEqual(2)
+    // Where it is cut depends on the engine's font metrics; once it is, hovering shows the whole name.
+    let cutAt: number | null = null
+    for (const width of [1000, 700, 560]) {
       await page.setViewportSize({ width, height: 900 })
       const narrow = await measure()
-      expect(narrow).toMatchObject({ cut: true, overlap: false, hscroll: false, rowHeight: whole.rowHeight })
-      expect(narrow.lines).toBe(1)
+      expect(narrow).toMatchObject({ overlap: false, hscroll: false })
+      expect(narrow.lines).toBeLessThanOrEqual(2)
+      if (narrow.cut && cutAt === null) cutAt = width
+      if (!narrow.cut) await expect(page.locator('.project-title-name')).not.toHaveAttribute('data-full', /./)
     }
+    expect(cutAt, 'the long name is cut somewhere down to 560px').not.toBeNull()
+    await page.setViewportSize({ width: cutAt!, height: 900 })
     await page.locator('.project-title-name').hover()
     await expect(page.locator('.project-title-name')).toHaveAttribute('data-full', /A very long project name/)
   })
@@ -200,7 +211,9 @@ test.describe('FEA-187: the Work toolbar', () => {
     const state = () => page.evaluate(() => {
       const bar = document.querySelector('.view-bar-row') as HTMLElement
       const tops = [...bar.querySelectorAll('button, input, select')].map((element) => Math.round(element.getBoundingClientRect().top))
-      return { oneLine: Math.max(...tops) - Math.min(...tops) < 20, scrolls: bar.scrollWidth > bar.clientWidth, height: Math.round(bar.getBoundingClientRect().height), board: Math.round(document.querySelector('.board-viewport')!.getBoundingClientRect().top), hscroll: document.documentElement.scrollWidth > innerWidth }
+      // `board` is where the Board starts below the bar: the Project name above may wrap to a second line in a
+      // narrow header (FEA-229), which moves both alike.
+      return { oneLine: Math.max(...tops) - Math.min(...tops) < 20, scrolls: bar.scrollWidth > bar.clientWidth, height: Math.round(bar.getBoundingClientRect().height), board: Math.round(document.querySelector('.board-viewport')!.getBoundingClientRect().top - bar.getBoundingClientRect().bottom), hscroll: document.documentElement.scrollWidth > innerWidth }
     })
     const wide = await state()
     expect(wide.oneLine).toBe(true)

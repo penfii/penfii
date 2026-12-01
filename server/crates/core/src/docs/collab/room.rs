@@ -9,6 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::{mpsc, oneshot};
@@ -19,6 +20,7 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{ClientID, Doc, ReadTxn, Transact, Update};
 
+use super::queue::{Budget, Charge, Signals};
 use super::store::{self, AppendError, Loaded};
 use super::{Outbound, UserInfo, close};
 use crate::docs::materialize::{self, Applied, Refused};
@@ -31,6 +33,7 @@ pub(super) enum RoomCmd {
         conn: u64,
         user: UserInfo,
         tx: mpsc::UnboundedSender<Outbound>,
+        outbound: Arc<Budget>,
         reply: oneshot::Sender<Result<JoinInfo, JoinDenied>>,
     },
     Leave {
@@ -38,16 +41,12 @@ pub(super) enum RoomCmd {
     },
     Frame {
         conn: u64,
-        data: Vec<u8>,
+        data: Bytes,
+        /// Holds the frame's bytes in the connection's and the room's budget until it is handled.
+        charge: Charge,
     },
-    /// Re-evaluate every connection against PostgreSQL now.
-    Recheck,
-    /// The page was deleted.
-    Deleted,
-    Meta {
-        title: String,
-    },
-    CommentsChanged,
+    /// Look at the [`Signals`] (permissions changed, page deleted, title or comments changed).
+    Signal,
     /// Flush, close the clients (1001) and stop.
     Shutdown {
         done: oneshot::Sender<()>,
@@ -73,6 +72,8 @@ pub enum JoinDenied {
 struct Client {
     user: UserInfo,
     tx: mpsc::UnboundedSender<Outbound>,
+    /// What is queued for this connection and its socket has not taken yet.
+    outbound: Arc<Budget>,
     last_auth: Instant,
     /// Awareness client ids this connection speaks for. A connection may not set another's.
     owned: HashSet<ClientID>,
@@ -108,6 +109,16 @@ struct Room {
     materialized_seq: i64,
     state_bytes: u64,
     pending: Vec<(Option<Uuid>, Vec<u8>)>,
+    /// Bytes of `pending`; with the room queue budget it bounds what waits for the log.
+    pending_bytes: usize,
+    pending_peak: usize,
+    signals: Arc<Signals>,
+    input: Arc<Budget>,
+    /// The most bytes a connection of this room had queued (diagnostics).
+    outbound_peak: usize,
+    /// Connections closed because their queue was full, or because the log was too far behind.
+    closed_too_slow: u64,
+    closed_busy: u64,
     persist_failing_since: Option<Instant>,
     clients: HashMap<u64, Client>,
     awareness: HashMap<ClientID, AwarenessEntry>,
@@ -133,6 +144,8 @@ struct Room {
 
 pub(super) struct Spawned {
     pub tx: mpsc::UnboundedSender<RoomCmd>,
+    pub signals: Arc<Signals>,
+    pub input: Arc<Budget>,
 }
 
 /// Starts the task. `on_exit` is called once when the room has stopped.
@@ -144,6 +157,8 @@ pub(super) fn spawn(
     on_exit: impl FnOnce() + Send + 'static,
 ) -> Spawned {
     let (tx, rx) = mpsc::unbounded_channel();
+    let signals = Arc::new(Signals::default());
+    let input = Arc::new(Budget::new(config.collab_room_queue_bytes));
     let now = Instant::now();
     let behind = loaded.materialized_seq < loaded.last_seq;
     let room = Room {
@@ -157,6 +172,13 @@ pub(super) fn spawn(
         materialized_seq: loaded.materialized_seq,
         state_bytes: loaded.state_bytes,
         pending: Vec::new(),
+        pending_bytes: 0,
+        pending_peak: 0,
+        signals: signals.clone(),
+        input: input.clone(),
+        outbound_peak: 0,
+        closed_too_slow: 0,
+        closed_busy: 0,
         persist_failing_since: None,
         clients: HashMap::new(),
         awareness: HashMap::new(),
@@ -180,7 +202,7 @@ pub(super) fn spawn(
         room.run(rx).await;
         on_exit();
     });
-    Spawned { tx }
+    Spawned { tx, signals, input }
 }
 
 fn text(value: Value) -> Outbound {
@@ -271,25 +293,24 @@ impl Room {
                 conn,
                 user,
                 tx,
+                outbound,
                 reply,
             } => {
-                let result = self.join(conn, user, tx).await;
+                let result = self.join(conn, user, tx, outbound).await;
                 let _ = reply.send(result);
             }
             RoomCmd::Leave { conn } => self.leave(conn).await,
-            RoomCmd::Frame { conn, data } => self.frame(conn, data).await,
-            RoomCmd::Recheck => self.sweep().await,
-            RoomCmd::Deleted => {
-                self.finish(close::GONE, "page deleted", false).await;
-                return false;
+            RoomCmd::Frame { conn, data, charge } => {
+                self.frame(conn, &data).await;
+                drop(charge);
             }
-            RoomCmd::Meta { title } => {
-                self.broadcast(None, text(json!({"type": "meta", "title": title})));
-            }
-            RoomCmd::CommentsChanged => {
-                self.broadcast(None, text(json!({"type": "comments_changed"})));
-            }
+            RoomCmd::Signal => return self.on_signal().await,
             RoomCmd::Stats { reply } => {
+                let outbound_peak = self
+                    .clients
+                    .values()
+                    .map(|c| c.outbound.peak())
+                    .fold(self.outbound_peak, usize::max);
                 let _ = reply.send(json!({
                     "clients": self.clients.len(),
                     "dirty": self.dirty,
@@ -298,6 +319,12 @@ impl Room {
                     "persistedSeq": self.persisted_seq,
                     "materializedSeq": self.materialized_seq,
                     "pending": self.pending.len(),
+                    "pendingBytes": self.pending_bytes,
+                    "pendingPeakBytes": self.pending_peak,
+                    "inboundPeakBytes": self.input.peak(),
+                    "outboundPeakBytes": outbound_peak,
+                    "closedTooSlow": self.closed_too_slow,
+                    "closedBusy": self.closed_busy,
                     "degraded": self.degraded,
                 }));
             }
@@ -311,6 +338,7 @@ impl Room {
         conn: u64,
         user: UserInfo,
         tx: mpsc::UnboundedSender<Outbound>,
+        outbound: Arc<Budget>,
     ) -> Result<JoinInfo, JoinDenied> {
         if self.degraded {
             return Err(JoinDenied::Busy);
@@ -321,28 +349,50 @@ impl Room {
             Err(()) => return Err(JoinDenied::Busy),
         }
         let state_vector = self.doc.transact().state_vector();
-        let _ = tx.send(text(json!({
+        let hello = text(json!({
             "type": "hello", "v": 1, "epoch": self.epoch, "role": "EDITOR",
             "maxUpdateBytes": self.config.collab_max_update_bytes,
             "user": {"userId": user.id, "name": user.name, "color": color_of(user.id)},
-        })));
-        let _ = tx.send(Outbound::Binary(
-            Message::Sync(SyncMessage::SyncStep1(state_vector)).encode_v1(),
-        ));
-        if let Some(update) = self.awareness_snapshot() {
-            let _ = tx.send(Outbound::Binary(Message::Awareness(update).encode_v1()));
-        }
+        }));
         self.clients.insert(
             conn,
             Client {
                 user,
                 tx,
+                outbound,
                 last_auth: Instant::now(),
                 owned: HashSet::new(),
             },
         );
         self.empty_since = None;
+        self.send(conn, hello);
+        self.send(
+            conn,
+            binary(Message::Sync(SyncMessage::SyncStep1(state_vector)).encode_v1()),
+        );
+        if let Some(update) = self.awareness_snapshot() {
+            self.send(conn, binary(Message::Awareness(update).encode_v1()));
+        }
         Ok(JoinInfo { epoch: self.epoch })
+    }
+
+    /// Notifications from requests. Several of one kind that came before the room looked are one.
+    async fn on_signal(&mut self) -> bool {
+        self.signals.woken();
+        if Signals::take(&self.signals.deleted) {
+            self.finish(close::GONE, "page deleted", false).await;
+            return false;
+        }
+        if Signals::take(&self.signals.recheck) {
+            self.sweep().await;
+        }
+        if let Some(title) = self.signals.take_title() {
+            self.broadcast(None, text(json!({"type": "meta", "title": title})));
+        }
+        if Signals::take(&self.signals.comments) {
+            self.broadcast(None, text(json!({"type": "comments_changed"})));
+        }
+        true
     }
 
     async fn leave(&mut self, conn: u64) {
@@ -361,6 +411,7 @@ impl Room {
         let Some(client) = self.clients.remove(&conn) else {
             return;
         };
+        self.outbound_peak = self.outbound_peak.max(client.outbound.peak());
         if let Some((code, reason)) = close {
             let _ = client.tx.send(Outbound::Close(code, reason));
         }
@@ -379,25 +430,52 @@ impl Room {
             }
         }
         if !removed.clients.is_empty() {
-            self.broadcast(
-                None,
-                Outbound::Binary(Message::Awareness(removed).encode_v1()),
-            );
+            self.broadcast(None, binary(Message::Awareness(removed).encode_v1()));
         }
     }
 
     fn revoke(&mut self, conn: u64) {
+        // Like the closing frame, the notice is sent whatever the queue holds: it is the last.
         if let Some(client) = self.clients.get(&conn) {
             let _ = client.tx.send(text(json!({"type": "revoked"})));
         }
         self.drop_client(conn, Some((close::REVOKED, "access revoked")));
     }
 
-    fn broadcast(&self, except: Option<u64>, frame: Outbound) {
-        for (id, client) in &self.clients {
-            if Some(*id) != except {
-                let _ = client.tx.send(clone_frame(&frame));
-            }
+    /// Queues a frame for one connection if its budget allows. Returns false when it does not.
+    fn queue_for(client: &Client, frame: Outbound) -> bool {
+        if !client.outbound.try_take(frame.cost()) {
+            return false;
+        }
+        let _ = client.tx.send(frame);
+        true
+    }
+
+    /// A connection whose socket does not take what the room sends is closed with "try again
+    /// later" instead of holding more; the client reconnects and syncs. The others go on.
+    fn too_slow(&mut self, conn: u64) {
+        if let Some(client) = self.clients.get(&conn) {
+            tracing::warn!(
+                page = %self.page_id,
+                queued = client.outbound.queued(),
+                limit = client.outbound.limit(),
+                "doc_collab_outbound_queue_full"
+            );
+        }
+        self.closed_too_slow += 1;
+        self.drop_client(conn, Some((close::TRY_LATER, "connection too slow")));
+    }
+
+    fn broadcast(&mut self, except: Option<u64>, frame: Outbound) {
+        let slow: Vec<u64> = self
+            .clients
+            .iter()
+            .filter(|(id, _)| Some(**id) != except)
+            .filter(|(_, client)| !Self::queue_for(client, clone_frame(&frame)))
+            .map(|(id, _)| *id)
+            .collect();
+        for conn in slow {
+            self.too_slow(conn);
         }
     }
 
@@ -481,7 +559,7 @@ impl Room {
     // Frames
     // -----------------------------------------------------------------------------------------
 
-    async fn frame(&mut self, conn: u64, data: Vec<u8>) {
+    async fn frame(&mut self, conn: u64, data: &[u8]) {
         if !self.clients.contains_key(&conn) {
             return;
         }
@@ -490,7 +568,7 @@ impl Room {
             return;
         }
         let mut messages = Vec::new();
-        let mut decoder = yrs::updates::decoder::DecoderV1::from(data.as_slice());
+        let mut decoder = yrs::updates::decoder::DecoderV1::from(data);
         let mut reader = yrs::sync::MessageReader::new(&mut decoder);
         for message in &mut reader {
             match message {
@@ -510,7 +588,7 @@ impl Room {
                     let update = self.doc.transact().encode_state_as_update_v1(&sv);
                     self.send(
                         conn,
-                        Outbound::Binary(Message::Sync(SyncMessage::SyncStep2(update)).encode_v1()),
+                        binary(Message::Sync(SyncMessage::SyncStep2(update)).encode_v1()),
                     );
                 }
                 Message::Sync(SyncMessage::SyncStep2(bytes))
@@ -520,10 +598,7 @@ impl Room {
                 Message::Awareness(update) => self.on_awareness(conn, update),
                 Message::AwarenessQuery => {
                     if let Some(update) = self.awareness_snapshot() {
-                        self.send(
-                            conn,
-                            Outbound::Binary(Message::Awareness(update).encode_v1()),
-                        );
+                        self.send(conn, binary(Message::Awareness(update).encode_v1()));
                     }
                 }
                 Message::Auth(_) | Message::Custom(..) => {}
@@ -531,9 +606,11 @@ impl Room {
         }
     }
 
-    fn send(&self, conn: u64, frame: Outbound) {
-        if let Some(client) = self.clients.get(&conn) {
-            let _ = client.tx.send(frame);
+    fn send(&mut self, conn: u64, frame: Outbound) {
+        if let Some(client) = self.clients.get(&conn)
+            && !Self::queue_for(client, frame)
+        {
+            self.too_slow(conn);
         }
     }
 
@@ -550,6 +627,21 @@ impl Room {
             || self.state_bytes + bytes.len() as u64 > self.config.collab_max_state_bytes
         {
             self.drop_client(conn, Some((close::TOO_LARGE, "update too large")));
+            return;
+        }
+        // The log is behind (PostgreSQL is slow or failing): what waits for it is bounded. The
+        // update is not applied, so nothing the client sent is lost: it sends it again after it
+        // reconnects.
+        let limit = usize::try_from(self.config.collab_room_queue_bytes).unwrap_or(usize::MAX);
+        if !self.pending.is_empty() && self.pending_bytes + bytes.len() > limit {
+            tracing::warn!(
+                page = %self.page_id,
+                queued = self.pending_bytes,
+                limit,
+                "doc_collab_persist_queue_full"
+            );
+            self.closed_busy += 1;
+            self.drop_client(conn, Some((close::TRY_LATER, "storage busy")));
             return;
         }
         let decoded = match Update::decode_v1(&bytes) {
@@ -578,7 +670,10 @@ impl Room {
             self.editors.insert(actor);
         }
         self.state_bytes += bytes.len() as u64;
-        self.pending.push((actor, bytes.clone()));
+        let frame = binary(Message::Sync(SyncMessage::Update(bytes.clone())).encode_v1());
+        self.pending_bytes += bytes.len();
+        self.pending_peak = self.pending_peak.max(self.pending_bytes);
+        self.pending.push((actor, bytes));
         let now = Instant::now();
         self.last_update_at = Some(now);
         if !self.dirty {
@@ -587,10 +682,7 @@ impl Room {
         }
         // New state: a refusal of the previous state says nothing about this one.
         self.invalid = false;
-        self.broadcast(
-            Some(conn),
-            Outbound::Binary(Message::Sync(SyncMessage::Update(bytes)).encode_v1()),
-        );
+        self.broadcast(Some(conn), frame);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -691,7 +783,7 @@ impl Room {
         if !forwarded.clients.is_empty() {
             self.broadcast(
                 Some(conn),
-                Outbound::Binary(Message::Awareness(forwarded).encode_v1()),
+                binary(Message::Awareness(forwarded).encode_v1()),
             );
         }
     }
@@ -739,6 +831,11 @@ impl Room {
     }
 }
 
+fn binary(encoded: Vec<u8>) -> Outbound {
+    Outbound::Binary(Bytes::from(encoded))
+}
+
+/// A copy for one more connection; a binary frame shares its buffer.
 fn clone_frame(frame: &Outbound) -> Outbound {
     match frame {
         Outbound::Binary(b) => Outbound::Binary(b.clone()),
@@ -758,6 +855,7 @@ impl Room {
         let items = std::mem::take(&mut self.pending);
         match store::append(&self.pool, self.page_id, self.epoch, &items).await {
             Ok(last) => {
+                self.pending_bytes = self.pending.iter().map(|(_, u)| u.len()).sum();
                 self.persisted_seq = last;
                 self.persist_failing_since = None;
                 self.persist_retry_at = None;

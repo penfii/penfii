@@ -1098,8 +1098,8 @@ pub async fn read_avatar(
     match store.get(&key).await {
         Ok(bytes) if !bytes.is_empty() => Ok((bytes, mime)),
         Ok(_) => Err(CoreError::NotFound),
-        Err(error) if error.to_ascii_lowercase().contains("not found") => Err(CoreError::NotFound),
-        Err(error) => Err(CoreError::Internal(error)),
+        Err(crate::files::StoreError::Missing(_)) => Err(CoreError::NotFound),
+        Err(error) => Err(error.into()),
     }
 }
 

@@ -124,37 +124,58 @@ async fn pump(
                         // A session that has just ended is refused here; the session check closes the socket.
                         let _ = identity::authenticate(&pool, &token).await;
                     }
-                    conn.frame(data.to_vec());
+                    if conn.frame(data).is_err() {
+                        // The room is behind: the client reconnects and sends again what it lacks.
+                        let _ = within(SEND_TIMEOUT, sink.send(close_frame(close::TRY_LATER, "too busy, try again later"))).await;
+                        break;
+                    }
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => last_heard = tokio::time::Instant::now(),
             },
-            outgoing = conn.rx.recv() => match outgoing {
+            outgoing = conn.recv() => match outgoing {
                 Some(Outbound::Binary(data)) => {
-                    if sink.send(Message::Binary(data.into())).await.is_err() { break; }
+                    if !within(SEND_TIMEOUT, sink.send(Message::Binary(data))).await { break; }
                 }
                 Some(Outbound::Text(text)) => {
-                    if sink.send(Message::Text(text.into())).await.is_err() { break; }
+                    if !within(SEND_TIMEOUT, sink.send(Message::Text(text.into()))).await { break; }
                 }
                 Some(Outbound::Close(code, reason)) => {
-                    let _ = sink.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+                    let _ = within(SEND_TIMEOUT, sink.send(close_frame(code, reason))).await;
                     break;
                 }
                 None => break,
             },
             _ = ping.tick() => {
                 if last_heard.elapsed() > Duration::from_secs(60) { break; }
-                if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
+                if !within(SEND_TIMEOUT, sink.send(Message::Ping(Vec::new().into()))).await { break; }
             }
             _ = session_check.tick() => {
                 if identity::session_is_live(&pool, &token).await.is_err() {
-                    let _ = sink.send(Message::Close(Some(CloseFrame { code: close::SESSION, reason: "session ended".into() }))).await;
+                    let _ = within(SEND_TIMEOUT, sink.send(close_frame(close::SESSION, "session ended"))).await;
                     break;
                 }
             }
         }
     }
     // Dropping `conn` leaves the room.
+}
+
+/// The longest one frame may take to go out. A socket that takes nothing for this long is treated
+/// as gone (like one that is silent for 60 s): the connection ends and leaves its room, instead of
+/// keeping its queue and its place in the per-person connection cap.
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Whether `send` finished in time and without an error.
+async fn within<E>(limit: Duration, send: impl Future<Output = Result<(), E>>) -> bool {
+    matches!(tokio::time::timeout(limit, send).await, Ok(Ok(())))
+}
+
+fn close_frame(code: u16, reason: &'static str) -> Message {
+    Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }))
 }
 
 /// Whether a frame from the browser is a y-protocols sync `Update` (message type 0, sync type 2): a change the person

@@ -508,3 +508,117 @@ pub fn totp_code(secret: &str, offset: i64) -> String {
     ]);
     format!("{:06}", number % 1_000_000)
 }
+
+/// Copies an archived Ticket `count` times straight in the database, for lists too long to make through the API:
+/// keys `<prefix>-<first + n>`, titles `Archived <nnnn> <tag>`, in `channel_id` (or none), archived one second
+/// apart going back from `newest` with every pair sharing a time (n = 1, 2, ...), every third one an Epic when it
+/// has no channel. Returns the ids, n = 1 first.
+pub async fn clone_archived(
+    pool: &PgPool,
+    template: Uuid,
+    count: i64,
+    first: i64,
+    tag: &str,
+    channel_id: Option<Uuid>,
+    newest: chrono::DateTime<chrono::Utc>,
+) -> Vec<Uuid> {
+    sqlx::query_scalar(
+        "INSERT INTO penfii.tickets
+         SELECT (jsonb_populate_record(NULL::penfii.tickets, to_jsonb(t) || jsonb_build_object(
+             'id', gen_random_uuid(),
+             'public_key', split_part(t.public_key, '-', 1) || '-' || ($3 + g),
+             'project_sequence', $3 + g,
+             'title', format('Archived %s %s', lpad(g::text, 4, '0'), $4::text),
+             'hierarchy_kind', CASE WHEN g % 3 = 0 AND $5::uuid IS NULL THEN 'EPIC' ELSE 'TASK' END,
+             'channel_id', $5::uuid,
+             'archived_at', $6::timestamptz - make_interval(secs => (g / 2)),
+             'description', COALESCE(NULLIF(t.description, 'null'::jsonb), '{}'::jsonb),
+             'trashed_at', NULL,
+             'purged_at', NULL))).*
+         FROM penfii.tickets t, generate_series(1, $2::bigint) g
+         WHERE t.id = $1
+         ORDER BY g
+         RETURNING id",
+    )
+    .bind(template)
+    .bind(count)
+    .bind(first)
+    .bind(tag)
+    .bind(channel_id)
+    .bind(newest)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// An S3 object store at `port` of this machine, with the settings the product reads.
+fn s3_store_at(port: u16) -> ObjectStore {
+    let env = std::collections::HashMap::from([
+        ("PENFII_S3_ENDPOINT", format!("http://127.0.0.1:{port}")),
+        ("PENFII_S3_BUCKET", "outage-test".to_owned()),
+        ("PENFII_S3_ACCESS_KEY", "outage-key".to_owned()),
+        ("PENFII_S3_SECRET_KEY", "outage-secret".to_owned()),
+    ]);
+    let lookup = move |name: &str| env.get(name).cloned();
+    ObjectStore::from_lookup(&lookup).unwrap().unwrap()
+}
+
+/// An S3 object store where nothing listens, as when MinIO is stopped: every request fails to
+/// connect.
+pub fn stopped_store() -> ObjectStore {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    s3_store_at(port)
+}
+
+/// An S3 object store whose server takes every connection and never answers, as a hung MinIO.
+pub async fn silent_store() -> ObjectStore {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    s3_store_at(port)
+}
+
+thread_local! {
+    static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts, on the thread that runs it, the SQL statements sqlx logs under `sqlx::query`.
+struct StatementCounter;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCounter {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "sqlx::query" {
+            STATEMENTS.with(|count| count.set(count.get() + 1));
+        }
+    }
+}
+
+/// Runs `request` and returns its answer with the number of PostgreSQL statements it ran. `sqlx::test` runs a test
+/// and everything it awaits on one thread, so a per-thread count is that test's own.
+///
+/// The counting subscriber is installed once for the whole process instead of per call: a subscriber set and dropped
+/// per call makes tracing recompute, for every callsite, whether anyone listens, and a callsite that other test
+/// threads had just seen without a listener could answer "no one" for a moment, so a request counted 0 statements.
+/// With one subscriber that never goes away the answer cannot change under a test.
+pub async fn count_statements<T>(request: impl std::future::Future<Output = T>) -> (T, usize) {
+    use tracing_subscriber::layer::SubscriberExt;
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let subscriber = tracing_subscriber::registry().with(StatementCounter);
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other tracing subscriber is installed in the integration tests");
+    });
+    let before = STATEMENTS.with(std::cell::Cell::get);
+    let answer = request.await;
+    let after = STATEMENTS.with(std::cell::Cell::get);
+    (answer, after - before)
+}

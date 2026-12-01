@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { highlightCode, resolveHighlightLanguage } from './highlight'
+import { HIGHLIGHT_ENTRY_MAX_BYTES, clearHighlightCache } from './highlightCache'
 
 const SAMPLES: Record<string, string> = {
   javascript: 'const n = 1;',
@@ -54,5 +55,38 @@ describe('highlightCode', () => {
     const darkColor = dark.flat().find((token) => token.text === 'const')?.color
     expect(lightColor).toBe('#D73A49')
     expect(darkColor).toBe('#F97583')
+  })
+
+  it('reuses the lines of the same block, alias and theme, and keeps the themes apart', async () => {
+    clearHighlightCache()
+    const source = 'const reused = 1;'
+    const first = await highlightCode(source, 'ts', 'light')
+    expect(await highlightCode(source, 'typescript', 'light')).toBe(first)
+    expect(await highlightCode(source, ' TS ', 'light')).toBe(first)
+    const dark = await highlightCode(source, 'ts', 'dark')
+    expect(dark).not.toBe(first)
+    expect(await highlightCode(source, 'typescript', 'dark')).toBe(dark)
+    expect(await highlightCode(source, 'ts', 'light')).toBe(first)
+  })
+
+  it('shows a block too large to keep, without keeping it', async () => {
+    clearHighlightCache()
+    const line = 'const value = "a fairly ordinary line of code";'
+    const source = Array.from({ length: Math.ceil(HIGHLIGHT_ENTRY_MAX_BYTES / line.length) }, () => line).join('\n')
+    const lines = await highlightCode(source, 'typescript', 'light')
+    expect(lines.map((tokens) => tokens.map((token) => token.text).join('')).join('\n')).toBe(source)
+    expect(lines.some((tokens) => tokens.some((token) => token.color))).toBe(true)
+    expect(await highlightCode(source, 'typescript', 'light')).not.toBe(lines)
+  })
+
+  it('does not keep a result whose session ended while it was being highlighted', async () => {
+    clearHighlightCache()
+    const pending = highlightCode('const earlier = "person";', 'typescript', 'light')
+    clearHighlightCache()
+    const lines = await pending
+    expect(lines.flat().map((token) => token.text).join('')).toBe('const earlier = "person";')
+    const again = await highlightCode('const earlier = "person";', 'typescript', 'light')
+    expect(again).not.toBe(lines)
+    expect(await highlightCode('const earlier = "person";', 'typescript', 'light')).toBe(again)
   })
 })

@@ -14,6 +14,7 @@ import { CloseIcon } from '../../design/icons'
 import { isArchivedTeam } from '../spaces/teamState'
 import { notify } from '../../design/notices'
 import { useFavorite } from './SavedButtons'
+import { messageHref } from '../conversations/messageHref'
 
 /** Where a saved shortcut leads. A kind this build does not know leads nowhere (no guessed link). */
 export function savedLink(workspaceId: string, ref: SavedRef): string | null {
@@ -34,7 +35,7 @@ export function savedLink(workspaceId: string, ref: SavedRef): string | null {
     case 'MESSAGE':
     case 'FILE':
       if (!ref.conversationId) return null
-      return ref.threadRootId ? `${base}/c/${ref.conversationId}/t/${ref.threadRootId}` : `${base}/c/${ref.conversationId}`
+      return messageHref(workspaceId, { conversationId: ref.conversationId, threadRootId: ref.threadRootId, messageId: ref.messageId })
     case 'VIEW':
       if (ref.viewTarget === 'TEAM' && ref.teamId) return `${base}/teams/${ref.teamId}?v=${ref.targetId}`
       if (ref.viewTarget === 'WORKSPACE') return `${base}/my-work?v=${ref.targetId}`

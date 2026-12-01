@@ -126,6 +126,7 @@ export const planningKo = {
   'planning.readOnly': 'Sprint와 Milestone은 프로젝트 관리자가 만들고 바꿉니다.',
   'planning.loadError': '계획을 불러오지 못했습니다.',
   'planning.error.generic': '저장하지 못했습니다. 다시 시도해 주세요.',
+  'planning.stateRefused': '{key}의 상태를 바꾸지 못했습니다. {reason}',
   'planning.error.conflict': '다른 사용자가 먼저 바꿨습니다. 최신 내용을 불러왔습니다.',
   'planning.error.state': '지금 상태에서는 할 수 없는 동작입니다.',
   'planning.sprint.empty': '아직 Sprint가 없습니다. “Sprint 만들기”로 이름과 기간을 넣어 첫 Sprint를 만드세요. 만든 뒤 백로그의 작업을 담을 수 있습니다.',

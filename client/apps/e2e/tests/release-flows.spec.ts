@@ -262,6 +262,7 @@ test.describe('a Ticket kept, binned and brought back', () => {
     await openPanel()
     await page.getByRole('button', { name: 'Move to trash' }).click()
     await page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Move to trash' })).last().getByRole('button', { name: 'Move to trash' }).click()
+    await expect(page).toHaveURL(new RegExp(`${work}$`))
     await page.goto(`/w/${workspaceId}/projects/${project.id}/settings`)
     await trash.getByRole('button', { name: 'Purge' }).click()
     const purgeAsk = page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Purge' })).last()

@@ -146,6 +146,8 @@ describe('Saved (FEA-207, FEA-208)', () => {
   it('links every kind explicitly and never guesses for an unknown one', () => {
     const ref = (kind: string, extra: Partial<SavedRef> = {}) => ({ ...fav('PROJECT', 'x', 't'), kind, ...extra }) as SavedRef
     expect(savedLink('w', ref('DM'))).toBe('/w/w/c/x')
+    expect(savedLink('w', ref('MESSAGE', { conversationId: 'c', messageId: 'm' }))).toBe('/w/w/c/c?message=m')
+    expect(savedLink('w', ref('MESSAGE', { conversationId: 'c', threadRootId: 'r', messageId: 'm' }))).toBe('/w/w/c/c/t/r?message=m')
     expect(savedLink('w', ref('DOC'))).toBe('/w/w/docs?doc=x')
     expect(savedLink('w', ref('CHANNEL', { projectId: 'p' }))).toBe('/w/w/projects/p/chat/x')
     expect(savedLink('w', ref('VIEW', { viewTarget: 'TEAM', teamId: 'tm' }))).toBe('/w/w/teams/tm?v=x')

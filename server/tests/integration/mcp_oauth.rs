@@ -3825,3 +3825,231 @@ async fn authorization_starts_have_their_own_larger_budget_per_address(pool: PgP
             .unwrap();
     assert_eq!(login_ip, 0);
 }
+
+/// What the consent page relies on when a decision does not go through: a decision the server refuses
+/// (recent authentication needed, nothing chosen, a scope not asked for) leaves the request undecided and
+/// still readable, so the page can ask again and send the same choice; a decided request answers the
+/// same 404 as a foreign one; denying never ends the connection the person already has; and a `write`
+/// scope granted alone covers the `read` of its domain.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_refused_decision_leaves_the_request_and_a_denial_keeps_the_existing_connection(
+    pool: PgPool,
+) {
+    let env = setup(pool).await;
+    let (existing, _) = token_pair(&env, "workspace:read", &["workspace:read"]).await;
+    let start = get_plain(
+        &env.app,
+        &authorize_path(
+            CLIENT,
+            CALLBACK,
+            "workspace:read ticket:write project:manage",
+            &challenge_of(VERIFIER),
+            "s",
+        ),
+    )
+    .await;
+    let id = request_id(&start.location.unwrap());
+    let view_path = format!("/v1/oauth/requests/{id}");
+    let decision_path = format!("/v1/oauth/requests/{id}/decision");
+    let view = api(&env.app, "GET", &view_path, Some(&env.owner_cookie), None).await;
+    assert_eq!(view.status, StatusCode::OK);
+    assert_eq!(view.body["replacesExisting"], true);
+    assert_eq!(view.body["clientId"], CLIENT);
+    assert!(view.body["expiresAt"].is_string());
+
+    // A stale session: the high-risk choice is refused with `reauth_required`, and nothing is decided.
+    sqlx::query("UPDATE penfii.sessions SET last_reauth_at = now() - interval '2 hours'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let chosen = json!({"approve": true, "scopes": ["workspace:read", "project:manage"]});
+    let stale = api(
+        &env.app,
+        "POST",
+        &decision_path,
+        Some(&env.owner_cookie),
+        Some(chosen.clone()),
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::FORBIDDEN);
+    assert_eq!(stale.body["code"], "reauth_required");
+    let still = api(&env.app, "GET", &view_path, Some(&env.owner_cookie), None).await;
+    assert_eq!(
+        still.status,
+        StatusCode::OK,
+        "a refused decision keeps the request"
+    );
+    // Nothing chosen, or a scope that was not requested, is refused and keeps the request too.
+    for scopes in [json!([]), json!(["workspace:read", "doc:delete"])] {
+        let refused = api(
+            &env.app,
+            "POST",
+            &decision_path,
+            Some(&env.owner_cookie),
+            Some(json!({"approve": true, "scopes": scopes})),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{scopes}");
+        let still = api(&env.app, "GET", &view_path, Some(&env.owner_cookie), None).await;
+        assert_eq!(still.status, StatusCode::OK);
+    }
+    // The existing connection is untouched by all of it.
+    assert_eq!(
+        modern_list(&env.app, &existing).await.status,
+        StatusCode::OK
+    );
+
+    // Proving oneself moves the current session's `lastReauthAt` forward (what the page compares
+    // after a provider round trip), and the very same choice then goes through.
+    let current_reauth = |reply: &Reply| -> String {
+        reply.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["current"] == true)
+            .and_then(|item| item["lastReauthAt"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let before = api(
+        &env.app,
+        "GET",
+        "/v1/me/sessions",
+        Some(&env.owner_cookie),
+        None,
+    )
+    .await;
+    let proof = api(
+        &env.app,
+        "POST",
+        "/v1/me/reauth/password",
+        Some(&env.owner_cookie),
+        Some(json!({"password": OWNER_PASSWORD})),
+    )
+    .await;
+    assert_eq!(proof.status, StatusCode::NO_CONTENT);
+    let after = api(
+        &env.app,
+        "GET",
+        "/v1/me/sessions",
+        Some(&env.owner_cookie),
+        None,
+    )
+    .await;
+    let (before, after) = (current_reauth(&before), current_reauth(&after));
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&after).unwrap()
+            > chrono::DateTime::parse_from_rfc3339(&before).unwrap(),
+        "{before} -> {after}"
+    );
+    let fresh = api(
+        &env.app,
+        "POST",
+        &decision_path,
+        Some(&env.owner_cookie),
+        Some(chosen),
+    )
+    .await;
+    assert_eq!(fresh.status, StatusCode::OK, "{:?}", fresh.body);
+    let code = query_of(fresh.body["redirectTo"].as_str().unwrap())["code"].clone();
+    assert_eq!(
+        exchange(&env, &code).await.body["scope"],
+        "workspace:read project:manage"
+    );
+    // A decided request answers like a foreign one: the page cannot tell which, and says the result
+    // is unknown rather than guessing.
+    let decided = api(&env.app, "GET", &view_path, Some(&env.owner_cookie), None).await;
+    assert_eq!(decided.status, StatusCode::NOT_FOUND);
+    let foreign = get_plain(
+        &env.app,
+        &authorize_path(
+            CLIENT,
+            CALLBACK,
+            "workspace:read",
+            &challenge_of(VERIFIER),
+            "s",
+        ),
+    )
+    .await;
+    let foreign_path = format!(
+        "/v1/oauth/requests/{}",
+        request_id(&foreign.location.unwrap())
+    );
+    let claimed = api(
+        &env.app,
+        "GET",
+        &foreign_path,
+        Some(&env.outsider_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(claimed.status, StatusCode::OK);
+    let not_mine = api(
+        &env.app,
+        "GET",
+        &foreign_path,
+        Some(&env.owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(not_mine.status, decided.status);
+    assert_eq!(not_mine.body["code"], decided.body["code"]);
+
+    // Denying a new request ends that request only: the connection made above keeps working.
+    let grants = api(
+        &env.app,
+        "GET",
+        "/v1/me/oauth-grants",
+        Some(&env.owner_cookie),
+        None,
+    )
+    .await;
+    let live_grant = grants.body["items"][0]["id"].clone();
+    let start = get_plain(
+        &env.app,
+        &authorize_path(
+            CLIENT,
+            CALLBACK,
+            "ticket:write",
+            &challenge_of(VERIFIER),
+            "s",
+        ),
+    )
+    .await;
+    let id = request_id(&start.location.unwrap());
+    let denied = api(
+        &env.app,
+        "POST",
+        &format!("/v1/oauth/requests/{id}/decision"),
+        Some(&env.owner_cookie),
+        Some(json!({"approve": false})),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::OK);
+    assert_eq!(
+        query_of(denied.body["redirectTo"].as_str().unwrap())["error"],
+        "access_denied"
+    );
+    let grants = api(
+        &env.app,
+        "GET",
+        "/v1/me/oauth-grants",
+        Some(&env.owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(grants.body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(grants.body["items"][0]["id"], live_grant);
+
+    // `ticket:write` asked for and granted alone: reading tickets is part of it, as the page says.
+    let (writer, _) = token_pair(&env, "ticket:write", &["ticket:write"]).await;
+    let read = modern_call(
+        &env.app,
+        &writer,
+        "ticket_get",
+        json!({"ticketId": Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{:?}", read.body);
+    assert!(read.header("www-authenticate").is_none());
+}

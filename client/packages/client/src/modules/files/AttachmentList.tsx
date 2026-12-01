@@ -5,9 +5,10 @@ import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { attachmentContentUrl, openMediaViewer, type ViewerItem } from './mediaViewer'
 import { CsvPreview } from './CsvPreview'
+import { DownloadLink } from './DownloadLink'
 import { previewKind } from './kind'
 import type { UploadItem } from './useFileUploads'
-import { CloseIcon, DownloadIcon, ExpandIcon, FileIcon, PlayIcon } from '../../design/icons'
+import { CloseIcon, ExpandIcon, FileIcon, PlayIcon } from '../../design/icons'
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`
@@ -66,7 +67,7 @@ export function AttachmentList<T extends MessageAttachment>({
                 <div className="attachment-tools">
                   <span className="attachment-caption" title={item.filename}>{images.length === 1 ? item.filename : ''}{images.length === 1 ? ' · ' : ''}{formatSize(item.byteSize)}</span>
                   {actions?.(item)}
-                  <a className="attachment-action" href={attachmentContentUrl(item.id)} download={item.filename} aria-label={`${t('composer.download')}: ${item.filename}`} title={t('composer.download')}><DownloadIcon /></a>
+                  <DownloadLink href={attachmentContentUrl(item.id)} name={item.filename} />
                 </div>
               ) : null}
             </li>
@@ -80,7 +81,7 @@ export function AttachmentList<T extends MessageAttachment>({
             const kind = kindOf(item)
             const unavailable = item.state !== 'AVAILABLE'
             const download = item.state === 'AVAILABLE' ? (
-              <a className="attachment-action" href={href} download={item.filename} aria-label={`${t('composer.download')}: ${item.filename}`} title={t('composer.download')}><DownloadIcon /></a>
+              <DownloadLink href={href} name={item.filename} />
             ) : null
             const card = (
               <li key={item.id} className={`attachment-card file ${item.state.toLowerCase()}`}>

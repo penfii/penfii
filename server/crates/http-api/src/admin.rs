@@ -364,22 +364,48 @@ async fn unarchive_ticket(
     Ok(no_content())
 }
 
+/// The query of a page of the archive or the trash. Every parameter is optional.
+#[derive(serde::Deserialize)]
+struct TicketListParams {
+    q: Option<String>,
+    kind: Option<String>,
+    archived: Option<bool>,
+    sort: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+impl From<TicketListParams> for ticket_lifecycle::TicketListQuery {
+    fn from(params: TicketListParams) -> Self {
+        ticket_lifecycle::TicketListQuery {
+            text: params.q,
+            kind: params.kind,
+            archived: params.archived,
+            sort: params.sort,
+            cursor: params.cursor,
+            limit: params.limit,
+        }
+    }
+}
+
 async fn project_archive(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Actor(user_id): Actor,
+    Q(params): Q<TicketListParams>,
 ) -> Result<Response, ApiError> {
-    let items = ticket_lifecycle::list_archived(&state.pool, user_id, id).await?;
-    Ok(Json(json!({ "items": items })).into_response())
+    let page = ticket_lifecycle::list_archived(&state.pool, user_id, id, &params.into()).await?;
+    Ok(Json(page).into_response())
 }
 
 async fn project_trash(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Actor(user_id): Actor,
+    Q(params): Q<TicketListParams>,
 ) -> Result<Response, ApiError> {
-    let items = ticket_lifecycle::list_trash(&state.pool, user_id, id).await?;
-    Ok(Json(json!({ "items": items })).into_response())
+    let page = ticket_lifecycle::list_trash(&state.pool, user_id, id, &params.into()).await?;
+    Ok(Json(page).into_response())
 }
 
 /// Liveness: the process answers. It touches nothing else, so a database outage does not make an
@@ -388,35 +414,58 @@ async fn healthz() -> Response {
     Json(json!({"status": "ok"})).into_response()
 }
 
-/// Readiness: PostgreSQL answers (required) and, when search is configured, OpenSearch is not red
-/// (optional: chat, work and docs keep working without it, so it only marks the instance `degraded`).
-/// 503 when the database does not answer.
+/// How long each readiness check may take. The checks run at the same time, so the answer comes
+/// within about this long even when every service hangs, well inside the 5 s timeout of the
+/// container health checks.
+const READY_CHECK_LIMIT: Duration = Duration::from_secs(2);
+
+/// Readiness: PostgreSQL answers (required) and, when configured, OpenSearch is not red and the
+/// object storage answers (optional: chat, work and docs keep working without them, so they only
+/// mark the instance `degraded`). 503 when the database does not answer.
 async fn readyz(State(state): State<AppState>) -> Response {
-    let database = tokio::time::timeout(
-        Duration::from_secs(2),
-        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&state.pool),
-    )
-    .await
-    .is_ok_and(|result| result.is_ok());
-    let search = match &state.search {
-        None => "disabled",
-        Some(engine) => {
-            let health = engine
-                .indexer
-                .client
-                .request(
-                    http::Method::GET,
-                    "/_cluster/health",
-                    None,
-                    Duration::from_secs(2),
-                )
-                .await;
-            match health {
-                Ok((200, body)) if body["status"] != "red" => "ok",
-                _ => "unavailable",
+    let database = async {
+        tokio::time::timeout(
+            READY_CHECK_LIMIT,
+            sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&state.pool),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok())
+    };
+    let search = async {
+        match &state.search {
+            None => "disabled",
+            Some(engine) => {
+                let health = engine
+                    .indexer
+                    .client
+                    .request(
+                        http::Method::GET,
+                        "/_cluster/health",
+                        None,
+                        READY_CHECK_LIMIT,
+                    )
+                    .await;
+                match health {
+                    Ok((200, body)) if body["status"] != "red" => "ok",
+                    _ => "unavailable",
+                }
             }
         }
     };
+    // A metadata request for a key that is never written: it changes nothing and reads no file.
+    let storage = async {
+        match &state.objects {
+            None => "disabled",
+            Some(store) => match store.probe(READY_CHECK_LIMIT).await {
+                Ok(()) => "ok",
+                Err(error) => {
+                    tracing::warn!(%error, "readiness: object storage does not answer");
+                    "unavailable"
+                }
+            },
+        }
+    };
+    let (database, search, storage) = tokio::join!(database, search, storage);
     // Workers: how far the event consumers are behind. Only said when the process keeps a reading; a
     // problem here makes the instance `degraded` and never fails readiness (the status code stays 200).
     let receipts = state.health.as_ref().map(|health| health.current());
@@ -428,7 +477,7 @@ async fn readyz(State(state): State<AppState>) -> Response {
     };
     let status = if !database {
         "unavailable"
-    } else if search == "unavailable" || workers == Some("degraded") {
+    } else if search == "unavailable" || storage == "unavailable" || workers == Some("degraded") {
         "degraded"
     } else {
         "ok"
@@ -443,6 +492,7 @@ async fn readyz(State(state): State<AppState>) -> Response {
         "checks": {
             "database": if database { "ok" } else { "unavailable" },
             "search": search,
+            "storage": storage,
         }
     });
     if let Some(workers) = workers {

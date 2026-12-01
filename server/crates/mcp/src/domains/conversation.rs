@@ -627,6 +627,7 @@ async fn execute(
                 user,
                 id,
                 optional_seq(args, "beforeSeq")?,
+                None,
                 Some(limit),
             )
             .await?;
@@ -646,6 +647,7 @@ async fn execute(
                 pool,
                 user,
                 id,
+                None,
                 optional_seq(args, "afterSeq")?,
                 Some(limit),
             )

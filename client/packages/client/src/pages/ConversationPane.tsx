@@ -23,7 +23,8 @@ import {
   type TimelineHandle,
 } from '../modules/conversations'
 import { useServerDraft } from '../modules/conversations/useServerDraft'
-import { useMentionSearch, type MentionScope } from '../modules/conversations/useMentionSearch'
+import { MentionSearchContext, useMentionSearch, type MentionScope } from '../modules/conversations/useMentionSearch'
+import { TARGET_MESSAGE_PARAM, targetMessageOf, withoutTargetMessage } from '../modules/conversations/messageHref'
 
 export function ConversationPane({
   workspaceId,
@@ -50,6 +51,12 @@ export function ConversationPane({
   const { t } = useI18n()
   const location = useLocation()
   const navigate = useNavigate()
+  // A link aimed at one message opens the history around it; the address keeps it, so a reload or Back returns there.
+  const targetMessageId = targetMessageOf(location.search)
+  const keepTarget = targetMessageId ? `?${TARGET_MESSAGE_PARAM}=${encodeURIComponent(targetMessageId)}` : ''
+  const leaveTarget = () => {
+    void navigate({ pathname: location.pathname, search: withoutTargetMessage(location.search), hash: location.hash }, { replace: true })
+  }
   const frame = useRef<HTMLDivElement>(null)
   // While the person sets the thread's width the conversation stays scrolled to its right end, so the handle stays under the
   // pointer (or in view, from the keyboard). Otherwise the sideways scroll is theirs and is left alone, so
@@ -60,7 +67,7 @@ export function ConversationPane({
     // A Ticket panel beside the conversation takes its own width, so the thread's room is what it leaves (320 of the work area stays in view).
     panel: new URLSearchParams(location.search).get('panel'),
     onTooNarrow: () => {
-      if (threadRootId) void navigate(threadBase)
+      if (threadRootId) void navigate(`${threadBase}${keepTarget}`)
     },
     onUserResize: (width) => {
       widthAskedFor.current = width
@@ -182,6 +189,7 @@ export function ConversationPane({
   if (notFound) return <ConversationUnavailable workspaceId={workspaceId} projectId={projectId} />
 
   return (
+    <MentionSearchContext.Provider value={searchMentions ?? null}>
     <ConversationLiveProvider conversationId={conversationId}>
       <div
         ref={frame}
@@ -203,6 +211,8 @@ export function ConversationPane({
             attempt={channelOutbound.attempt}
             onRetry={() => void send('channel')}
             onNotFound={() => setNotFound(true)}
+            targetMessageId={targetMessageId}
+            onLeaveTarget={leaveTarget}
           />
           {serverInfo.isError ? <p className="form-error">{t('error.generic')}</p> : null}
           {readOnly ? readOnlyBar : mustJoin ? joinBar : (
@@ -235,13 +245,14 @@ export function ConversationPane({
                   currentUserId={currentUserId}
                   channelRole={channelRole}
                   names={names}
-                  conversationHref={threadBase}
+                  conversationHref={`${threadBase}${keepTarget}`}
                   attempt={threadOutbound.attempt}
                   onRetry={() => void send('thread')}
                   onNotFound={() => setThreadGone(true)}
                   commentOnId={commentOnId}
                   onComment={setCommentOnId}
                   onClearComment={() => setCommentOnId(null)}
+                  targetMessageId={targetMessageId}
                 />
                 {readOnly ? readOnlyBar : mustJoin ? joinBar : (
                   <Composer
@@ -264,6 +275,7 @@ export function ConversationPane({
         ) : null}
       </div>
     </ConversationLiveProvider>
+    </MentionSearchContext.Provider>
   )
 }
 

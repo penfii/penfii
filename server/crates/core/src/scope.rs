@@ -316,6 +316,13 @@ fn failure(error: CoreError) -> (String, String) {
         CoreError::MfaRequired => ("mfa_required".into(), "sign in again".into()),
         CoreError::MfaCodeInvalid => ("mfa_code_invalid".into(), "the code is not valid".into()),
         CoreError::RateLimited { .. } => ("rate_limited".into(), "too many attempts".into()),
+        CoreError::StorageUnavailable(cause) => {
+            tracing::warn!(%cause, "bulk change item: object storage unavailable");
+            (
+                "storage_unavailable".into(),
+                "file storage is temporarily unavailable".into(),
+            )
+        }
         CoreError::DbUnavailable(cause) => {
             tracing::warn!(cause, "bulk change item: database unavailable");
             (

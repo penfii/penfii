@@ -222,7 +222,20 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/TicketOrigin",
+            "description": "The chat message the Ticket was made from. Only in GET /v1/tickets/{id}, and only when the caller can read that message now; absent otherwise."
           }
+        }
+      },
+      "TicketOrigin": {
+        "type": "object",
+        "required": ["messageId", "conversationId", "threadRootId"],
+        "properties": {
+          "messageId": { "type": "string", "format": "uuid" },
+          "conversationId": { "type": "string", "format": "uuid" },
+          "threadRootId": { "type": ["string", "null"], "format": "uuid" }
         }
       },
       "TicketLabel": {
@@ -416,6 +429,183 @@
           }
         }
       },
+      "BoardTicket": {
+        "type": "object",
+        "description": "A Ticket as the Board lists it: every field of Ticket but description. No card or row shows the description, so the list leaves it out; read the Ticket (GET /v1/tickets/{id}) for it. Its absence here never means an empty description.",
+        "required": [
+          "id",
+          "workspaceId",
+          "projectId",
+          "key",
+          "title",
+          "hierarchyKind",
+          "statusId",
+          "labels",
+          "revisionNo",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channelId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "hierarchyKind": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "statusId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assigneeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "assigneeName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TicketLabel"
+            }
+          },
+          "priority": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "ticketType": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "childSummary": {
+            "$ref": "#/components/schemas/ChildSummary"
+          },
+          "dependencies": {
+            "$ref": "#/components/schemas/DependencySummary"
+          },
+          "sprint": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SprintRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "milestones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MilestoneRef"
+            }
+          },
+          "movedToTopAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "estimate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketEstimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TicketSchedule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revisionNo": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "archivedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "BoardColumn": {
         "type": "object",
         "required": [
@@ -464,7 +654,7 @@
           "tickets": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Ticket"
+              "$ref": "#/components/schemas/BoardTicket"
             }
           }
         }
@@ -1370,6 +1560,40 @@
             "type": "string",
             "format": "date-time"
           }
+        }
+      },
+      "ReferenceCandidates": {
+        "type": "object",
+        "required": ["tickets", "moreTickets", "docs", "moreDocs"],
+        "properties": {
+          "tickets": { "type": "array", "items": { "$ref": "#/components/schemas/ReferenceCandidate" } },
+          "moreTickets": { "type": "boolean" },
+          "docs": { "type": "array", "items": { "$ref": "#/components/schemas/ReferenceCandidate" } },
+          "moreDocs": { "type": "boolean" }
+        }
+      },
+      "ReferenceCandidate": {
+        "type": "object",
+        "required": ["kind", "id", "title", "key", "context", "status", "restricted"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["TICKET", "DOC"] },
+          "id": { "type": "string", "format": "uuid" },
+          "title": { "type": "string" },
+          "key": { "type": ["string", "null"], "description": "A Ticket's key." },
+          "context": { "type": ["string", "null"], "description": "A Ticket's Project name (none for a Doc)." },
+          "status": { "type": ["string", "null"], "description": "A Ticket's workflow status name." },
+          "restricted": { "type": "boolean", "description": "A Doc shared only with chosen people." }
+        }
+      },
+      "MessageLocation": {
+        "type": "object",
+        "required": ["conversationId", "messageId", "threadRootId", "streamSeq", "rootStreamSeq"],
+        "properties": {
+          "conversationId": { "type": "string", "format": "uuid" },
+          "messageId": { "type": "string", "format": "uuid" },
+          "threadRootId": { "type": ["string", "null"], "format": "uuid", "description": "The thread root, when the message is a reply." },
+          "streamSeq": { "type": "integer" },
+          "rootStreamSeq": { "type": "integer", "description": "The position on the conversation's root timeline: the message's own, or its thread root's." }
         }
       },
       "MessageHistory": {
@@ -3228,6 +3452,39 @@
           "items"
         ]
       },
+      "ArchivePage": {
+        "type": "object",
+        "description": "One page of a Project's archive.",
+        "required": [
+          "items",
+          "nextCursor",
+          "matched",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchivedTicket"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continues with the same sort; null on the last page."
+          },
+          "matched": {
+            "type": "integer",
+            "description": "Tickets the reader may see that match the filters, over every page."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Every archived Ticket the reader may see, before the filters."
+          }
+        }
+      },
       "ArchivedTicket": {
         "type": "object",
         "properties": {
@@ -3318,6 +3575,39 @@
           "version"
         ]
       },
+      "TrashPage": {
+        "type": "object",
+        "description": "One page of a Project's trash.",
+        "required": [
+          "items",
+          "nextCursor",
+          "matched",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrashedTicket"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Continues with the same sort; null on the last page."
+          },
+          "matched": {
+            "type": "integer",
+            "description": "Tickets the reader may see that match the filters, over every page."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Every Ticket in the trash, before the filters."
+          }
+        }
+      },
       "TrashedTicket": {
         "type": "object",
         "properties": {
@@ -3401,6 +3691,15 @@
                   "unavailable",
                   "disabled"
                 ]
+              },
+              "storage": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "unavailable",
+                  "disabled"
+                ],
+                "description": "The object storage answered a metadata request within 2 seconds (`unavailable` marks the instance degraded; `disabled` when no storage is configured)."
               }
             },
             "required": [
@@ -5385,6 +5684,7 @@
     "/v1/conversations/{id}/messages": {
       "get": {
         "summary": "Root messages, newest first",
+        "description": "Without a cursor: the newest page. `beforeSeq` pages toward older messages; `afterSeq` returns the page right after that seq (toward newer). The page is newest first either way. Giving both cursors is a validation error.",
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
@@ -5561,6 +5861,7 @@
     "/v1/messages/{id}/thread": {
       "get": {
         "summary": "Thread root and replies, oldest first",
+        "description": "Without a cursor: the first page, starting at the root. `afterSeq` pages toward newer replies; `beforeSeq` returns the page right before that seq (toward older). The page is oldest first either way. Giving both cursors is a validation error.",
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
@@ -5801,6 +6102,36 @@
           {
             "sessionCookie": []
           }
+        ]
+      }
+    },
+    "/v1/conversations/{id}/messages/{message_id}/location": {
+      "get": {
+        "summary": "Where one message sits, for opening it in place",
+        "description": "The message's conversation, its thread root when it is a reply, and its positions. A message that does not exist, is deleted, belongs to another conversation or Workspace, or sits in a conversation the caller cannot read is answered the same way: 404 not_found.",
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "location",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MessageLocation" } } }
+          },
+          "400": {
+            "description": "validation",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "not_found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "message_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
         ]
       }
     },
@@ -7063,7 +7394,7 @@
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
-            "description": "Board with active states, visible tickets in shared order, per-column ticketCount and wipLimit, and each Ticket's dependency summary, Sprint and Milestones",
+            "description": "Board with active states, visible tickets in shared order, per-column ticketCount and wipLimit, and each Ticket's dependency summary, Sprint and Milestones. The Tickets are BoardTicket: every Ticket field but description, which GET /v1/tickets/{id} returns.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ProjectBoard" }
@@ -7196,6 +7527,11 @@
                       "format": "uuid"
                     },
                     "description": "Finished uploads of the author to attach to the new Ticket in the same transaction. A file already attached anywhere fails the request with file_attached."
+                  },
+                  "originMessageId": {
+                    "type": ["string", "null"],
+                    "format": "uuid",
+                    "description": "The chat message the Ticket is made from (a reply keeps its own id). Its conversation and thread are read from the message. It must be a live message, in this Workspace, that the creator can read; otherwise the request fails with validation and no Ticket is made. Part of what an Idempotency-Key retry must repeat."
                   }
                 }
               }
@@ -12606,7 +12942,10 @@
           }
         ],
         "responses": {
-          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "503": {
+            "description": "db_unavailable (see DbUnavailable), or storage_unavailable: the caller may read the file but the object storage could not give its bytes right now (unreachable, not answering in time, or overloaded). The body is `{code, message, retryAfterSeconds}` and says nothing about the storage; try again later. A file whose object is gone is 404. A failure after the first bytes were sent ends the transfer early.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
           "200": {
             "description": "File bytes. Only a type recognised from the file's own bytes and on the server's inline list (PNG, JPEG, GIF, WebP, MP4, WebM, MP3, Ogg, WAV, M4A) is shown inline; anything else is a download"
           },
@@ -12787,7 +13126,10 @@
           }
         ],
         "responses": {
-          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "503": {
+            "description": "db_unavailable (see DbUnavailable), or storage_unavailable: the caller may read the file but the object storage could not give its bytes right now (unreachable, not answering in time, or overloaded). The body is `{code, message, retryAfterSeconds}` and says nothing about the storage; try again later. A file whose object is gone is 404. A failure after the first bytes were sent ends the transfer early.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
           "200": {
             "description": "File bytes. Only a type recognised from the file's own bytes and on the server's inline list (PNG, JPEG, GIF, WebP, MP4, WebM, MP3, Ogg, WAV, M4A) is shown inline; anything else is a download"
           },
@@ -13051,10 +13393,30 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Page titles are not unique. With a key, sending the same request again (an answer that was lost) makes no second page: it answers the page the first one made (201), as it is now and as far as the caller may still read it (404 when they cannot or it is gone), with `createdRevisionNo` beside `revisionNo` so a caller can tell whether it changed since. The same key with a different request is refused (409 idempotency_conflict). Without a key every request makes a page.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
           }
         ],
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "409": {
+            "description": "idempotency_conflict (the Idempotency-Key was used with a different request)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "201": {
             "description": "The page",
             "content": {
@@ -14083,10 +14445,43 @@
         }
       }
     },
+    "/v1/workspaces/{id}/references/candidates": {
+      "get": {
+        "summary": "Tickets and Docs to offer while writing `@`",
+        "description": "Live Tickets (by key or title) and Doc pages (by title) of the Workspace that the caller can read now, read from PostgreSQL (it works while search is down). Each kind returns at most `limit` items and says only whether more readable items match (`moreTickets`, `moreDocs`), never a count. Nothing about an unreadable, archived, trashed or deleted item is returned. A caller who is not an active member of the Workspace gets 404.",
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "candidates",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReferenceCandidates" } } }
+          },
+          "400": {
+            "description": "validation",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "not_found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "q", "in": "query", "required": true, "schema": { "type": "string", "minLength": 1, "maxLength": 100 } },
+          { "name": "kinds", "in": "query", "description": "Comma-separated `ticket`, `doc`; both when absent.", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "description": "Items per kind, 1 to 8 (default 3).", "schema": { "type": "integer", "minimum": 1, "maximum": 8 } }
+        ]
+      }
+    },
     "/v1/workspaces/{id}/references/resolve": {
       "post": {
         "operationId": "resolveReferences",
         "summary": "Titles for reference/mention nodes; a target the caller cannot read is available:false with no title",
+        "description": "A readable Ticket also reports whether it is archived. Unreadable targets omit that state.",
         "parameters": [
           {
             "name": "id",
@@ -17237,7 +17632,7 @@
     "/readyz": {
       "get": {
         "operationId": "getReadiness",
-        "summary": "Readiness: PostgreSQL answers (503 if not); OpenSearch, when configured, only marks the instance degraded.",
+        "summary": "Readiness: PostgreSQL answers (503 if not); OpenSearch and the object storage, when configured, only mark the instance degraded. The checks run at the same time, each for at most 2 seconds.",
         "responses": {
           "200": {
             "description": "ready or degraded",
@@ -18929,7 +19324,7 @@
     "/v1/projects/{id}/archive": {
       "get": {
         "operationId": "listProjectArchive",
-        "summary": "Archived Tickets of the Project, newest first, for anyone who can read the Project.",
+        "summary": "Archived Tickets of the Project, a page at a time, for anyone who can read the Project.",
         "parameters": [
           {
             "name": "id",
@@ -18939,27 +19334,75 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the key or title, ignoring case; % and _ are taken literally. Searches the whole list, not a page."
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "EPIC",
+                "TASK",
+                "SUBTASK"
+              ]
+            },
+            "description": "Only Tickets of this kind."
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "recent",
+                "oldest",
+                "key"
+              ]
+            },
+            "description": "recent (newest archived first, the default), oldest, or key (prefix, then the number as a number). Ties go by id."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "nextCursor of the previous page, opaque. It belongs to the sort it was made with: a cursor that does not decode, or one of another sort, is a 400 (never an empty page)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "Rows per page; 500 when left out, so a call without parameters gets the newest 500 as before."
           }
         ],
         "responses": {
-          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
           "200": {
-            "description": "archived tickets",
+            "description": "one page of archived tickets",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "items": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/ArchivedTicket"
-                      }
-                    }
-                  },
-                  "required": [
-                    "items"
-                  ]
+                  "$ref": "#/components/schemas/ArchivePage"
                 }
               }
             }
@@ -18983,13 +19426,24 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "validation_failed: an invalid cursor, sort, kind or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "security": [
           {
             "sessionCookie": []
           }
-        ]
+        ],
+        "description": "A Ticket in a private channel the reader cannot read is left out before anything is searched, counted, sorted or paged. Archived Tickets that are also in the trash are listed with trashed set. Without parameters: the newest 500 and nextCursor for the rest."
       }
     },
     "/v1/sprints/{id}/archive-schedule": {
@@ -19262,7 +19716,7 @@
     "/v1/projects/{id}/trash": {
       "get": {
         "operationId": "listProjectTrash",
-        "summary": "Tickets in the Project's trash. Project admin only.",
+        "summary": "Tickets in the Project's trash, a page at a time. Project admin only.",
         "parameters": [
           {
             "name": "id",
@@ -19272,27 +19726,70 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the key or title, ignoring case; % and _ are taken literally. Searches the whole list, not a page."
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "true: only Tickets that were also archived; false: only the others."
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "recent",
+                "purge",
+                "key"
+              ]
+            },
+            "description": "recent (most recently trashed first, the default), purge (the first the automatic purge takes, that is the longest in the trash, first), or key. Ties go by id."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "nextCursor of the previous page, opaque. It belongs to the sort it was made with: a cursor that does not decode, or one of another sort, is a 400 (never an empty page)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "Rows per page; 500 when left out, so a call without parameters gets the newest 500 as before."
           }
         ],
         "responses": {
-          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
           "200": {
-            "description": "trashed tickets",
+            "description": "one page of trashed tickets",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "items": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/TrashedTicket"
-                      }
-                    }
-                  },
-                  "required": [
-                    "items"
-                  ]
+                  "$ref": "#/components/schemas/TrashPage"
                 }
               }
             }
@@ -19326,13 +19823,24 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "validation_failed: an invalid cursor, sort, filter or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "security": [
           {
             "sessionCookie": []
           }
-        ]
+        ],
+        "description": "Without parameters: the 500 most recently trashed and nextCursor for the rest."
       }
     },
     "/v1/tickets/{id}/commands/trash": {

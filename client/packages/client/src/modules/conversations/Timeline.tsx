@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ConversationChange, Message } from '@penfii/contracts'
 import { isApiError, isNotFound, newIdempotencyKey } from '@penfii/api-client'
@@ -10,7 +10,8 @@ import type { DisplayNames } from '../../richtext'
 import { errorText } from '../../ui/errorText'
 import { useConversationLive } from './live'
 import { MessageRow } from './MessageRow'
-import { dedupeMessages, mergeMessages, presentMessage } from './messages'
+import { dedupeMessages, mergeMessages, openTimeline, presentMessage } from './messages'
+import { TARGET_MESSAGE_PARAM } from './messageHref'
 import { loadNewestOverlap, planTimelineSync, refreshOlderLoaded } from './realtime'
 import { OutgoingRow } from './OutgoingRow'
 import {
@@ -24,16 +25,16 @@ import {
 import { useAutoRead } from './useAutoRead'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
-import { useFollowScroll } from './scroll'
+import { centerMessage, useFollowScroll } from './scroll'
 import { useVisibleSeqs } from './useVisibleSeqs'
 import { useShown } from './useShown'
 
-/** Loads the previous page when scrolling brings it into view; re-keyed per page so a still-visible top retriggers. */
-function OlderSentinel({ root, onReach }: { root: HTMLElement | null; onReach: () => void }) {
+/** Loads the next page when scrolling brings it into view; re-keyed per page so a still-visible edge retriggers. */
+export function PageSentinel({ root, onReach, newer = false }: { root: HTMLElement | null; onReach: () => void; newer?: boolean }) {
   const ref = useShown(root, 0, (_seq, shown) => {
     if (shown) onReach()
   })
-  return <div ref={ref} className="older-sentinel" aria-hidden="true" />
+  return <div ref={ref} className={newer ? 'newer-sentinel' : 'older-sentinel'} aria-hidden="true" />
 }
 
 export type TimelineHandle = {
@@ -56,6 +57,8 @@ export function Timeline({
   attempt,
   onRetry,
   onNotFound,
+  targetMessageId = null,
+  onLeaveTarget,
 }: {
   ref?: Ref<TimelineHandle>
   workspaceId: string
@@ -71,6 +74,10 @@ export function Timeline({
   attempt: OutboundAttempt | null
   onRetry: () => void
   onNotFound: () => void
+  /** A message to open in place (from a link aimed at it); a reply opens around its thread root. */
+  targetMessageId?: string | null
+  /** Back to the latest messages: the address stops aiming at a message. */
+  onLeaveTarget?: () => void
 }) {
   const { locale, t } = useI18n()
   const queryClient = useQueryClient()
@@ -83,6 +90,20 @@ export function Timeline({
   const messagesRef = useRef<Message[]>([])
   messagesRef.current = messages
   const [hasOlder, setHasOlder] = useState(false)
+  // An older message was opened in place and the messages after the loaded ones are not loaded: live messages are not
+  // appended across that gap, and the newest loaded message is not the newest one.
+  const [hasNewer, setHasNewerState] = useState(false)
+  const hasNewerRef = useRef(false)
+  const setHasNewer = useCallback((value: boolean) => {
+    hasNewerRef.current = value
+    setHasNewerState(value)
+  }, [])
+  const [anchorId, setAnchorId] = useState<string | null>(null)
+  const [targetMissing, setTargetMissing] = useState(false)
+  const revealPending = useRef<string | null>(null)
+  const newerRequested = useRef<number | null>(null)
+  const onLeaveTargetRef = useRef(onLeaveTarget)
+  onLeaveTargetRef.current = onLeaveTarget
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
@@ -98,8 +119,26 @@ export function Timeline({
   const applyChain = useRef(Promise.resolve())
   const visible = useVisibleSeqs()
   const follow = useFollowScroll(scrollRoot, messages.length, conversationId)
+  const followRef = useRef(follow)
+  followRef.current = follow
+
+  // An opened message is brought into view once its surroundings are on screen (after the list's own scroll handling).
+  useLayoutEffect(() => {
+    const id = revealPending.current
+    if (!id || !scrollRoot) return
+    if (centerMessage(scrollRoot, id)) {
+      revealPending.current = null
+      followRef.current.settle()
+    }
+  }, [messages, scrollRoot])
 
   const upsert = useCallback((message: Message) => {
+    // A new message (one's own, just sent) belongs after the newest one; with an older stretch open it is reached by
+    // going back to the latest messages, never appended across the gap.
+    if (hasNewerRef.current && !messagesRef.current.some((item) => item.id === message.id)) {
+      onLeaveTargetRef.current?.()
+      return
+    }
     snapshotEpoch.current += 1
     setMessages((current) => mergeMessages(current, [presentMessage(message)]))
   }, [])
@@ -126,6 +165,22 @@ export function Timeline({
     if (batch.length === 0 || gen !== loadGeneration.current) return Promise.resolve()
     return (async () => {
       try {
+        if (hasNewerRef.current) {
+          // An older stretch is open: only the messages on screen are refreshed; new ones wait for the way back to the latest.
+          const loaded = messagesRef.current
+          const plan = planTimelineSync(loaded, [], batch)
+          const refreshed: Message[] = []
+          for (const id of plan.refreshLoadedIds) {
+            const current = loaded.find((message) => message.id === id)
+            if (!current) continue
+            const page = dedupeMessages(await api.listMessages(conversationId, { beforeSeq: current.streamSeq + 1, limit: 1 }))
+            const updated = page.find((message) => message.id === id)
+            if (updated) refreshed.push(updated)
+          }
+          if (gen !== loadGeneration.current || refreshed.length === 0) return
+          setMessages((current) => mergeMessages(current, refreshed))
+          return
+        }
         const fetched = await loadNewestOverlap(conversationId, messagesRef.current)
         if (gen !== loadGeneration.current) return
         const loaded = messagesRef.current
@@ -157,9 +212,14 @@ export function Timeline({
     const gen = ++loadGeneration.current
     historyReady.current = false
     olderRequested.current = null
+    newerRequested.current = null
+    revealPending.current = null
     appliedCount.current = 0
     setMessages([])
     setHasOlder(false)
+    setHasNewer(false)
+    setAnchorId(null)
+    setTargetMissing(false)
     setLoading(true)
     setError(null)
     const conversation = live.snapshot
@@ -181,12 +241,18 @@ export function Timeline({
     }))
     // History is read after the snapshot, so it includes everything up to lastChangeSeq.
     // Changes that arrive while this read is in flight stay queued and are applied on top.
-    void api.listMessages(conversationId, { limit: 50 })
-      .then((page) => {
+    // With a message aimed at, the history is read around it instead of from the newest end.
+    void openTimeline(conversationId, targetMessageId)
+      .then((opened) => {
         if (cancelled || gen !== loadGeneration.current) return
-        const newest = dedupeMessages(page)
-        setMessages((current) => (requestEpoch === snapshotEpoch.current ? newest : mergeMessages(current, newest)))
-        setHasOlder(page.length >= 50)
+        const loaded = opened.messages
+        setMessages((current) => (requestEpoch === snapshotEpoch.current ? loaded : mergeMessages(current, loaded)))
+        setHasOlder(opened.hasOlder)
+        setHasNewer(opened.hasNewer)
+        setAnchorId(opened.anchorId)
+        setTargetMissing(opened.missing)
+        if (opened.anchorId) revealPending.current = opened.anchorId
+        else followRef.current.pin()
         setLoading(false)
         const queued = changesRef.current.slice(appliedCount.current)
         appliedCount.current = changesRef.current.length
@@ -202,7 +268,7 @@ export function Timeline({
     return () => {
       cancelled = true
     }
-  }, [conversationId, live.snapshot, live.snapshotError, schedule, t])
+  }, [conversationId, live.snapshot, live.snapshotError, schedule, setHasNewer, t, targetMessageId])
 
   useEffect(() => {
     if (!historyReady.current) return
@@ -216,7 +282,8 @@ export function Timeline({
   useEffect(() => {
     if (live.resyncCount === seenResync.current) return
     seenResync.current = live.resyncCount
-    if (live.resyncCount === 0 || !historyReady.current) return
+    // An older stretch that is open is not joined to the newest page (that would leave a gap in the list).
+    if (live.resyncCount === 0 || !historyReady.current || hasNewerRef.current) return
     const gen = loadGeneration.current
     void api
       .listMessages(conversationId, { limit: 50 })
@@ -252,6 +319,7 @@ export function Timeline({
     ownSeqs,
     loadedSeqs: messages.map((message) => message.streamSeq),
     hasOlder,
+    hasNewer,
     manualUnread: read?.manualUnread ?? false,
     post: postRead,
     refreshGeneration,
@@ -293,6 +361,44 @@ export function Timeline({
   loadOlderRef.current = loadOlder
   const reachTop = useCallback(() => void loadOlderRef.current(), [])
 
+  async function loadNewer() {
+    const newest = messages[messages.length - 1]
+    if (!newest || newerRequested.current === newest.streamSeq) return
+    newerRequested.current = newest.streamSeq
+    const gen = loadGeneration.current
+    follow.holdPosition()
+    try {
+      const page = await api.listMessages(conversationId, { afterSeq: newest.streamSeq, limit: 50 })
+      if (gen !== loadGeneration.current) {
+        follow.releaseHold()
+        return
+      }
+      if (page.length === 0) follow.releaseHold()
+      const merged = mergeMessages(messagesRef.current, page)
+      setMessages((current) => mergeMessages(current, page))
+      const more = page.length >= 50
+      setHasNewer(more)
+      if (more) return
+      // Caught up with the latest: what arrived while the gap was open is read now, and live messages follow as usual.
+      const fetched = await loadNewestOverlap(conversationId, merged)
+      if (gen !== loadGeneration.current) return
+      setMessages((current) => mergeMessages(current, fetched))
+    } catch (caught) {
+      newerRequested.current = null
+      follow.releaseHold()
+      if (isNotFound(caught)) onNotFound()
+      else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+    }
+  }
+  const loadNewerRef = useRef(loadNewer)
+  loadNewerRef.current = loadNewer
+  const reachBottom = useCallback(() => void loadNewerRef.current(), [])
+
+  function jumpToLatest() {
+    if (onLeaveTargetRef.current) onLeaveTargetRef.current()
+    else follow.jump()
+  }
+
   function markUnread(fromSeq: number) {
     bumpEpoch()
     setRead((current) => (current ? applyManualUnread(current, fromSeq) : current))
@@ -311,6 +417,8 @@ export function Timeline({
     (read?.manualUnread ?? false) ||
     messages.some((message) => message.streamSeq > (read?.readThroughSeq ?? 0) && !own.has(message.streamSeq))
   let previousDay = ''
+  // Opening a thread keeps the opened message, so the list does not jump back to the latest.
+  const keepTarget = targetMessageId ? `?${TARGET_MESSAGE_PARAM}=${encodeURIComponent(targetMessageId)}` : ''
 
   return (
     <section className="transcript">
@@ -321,9 +429,10 @@ export function Timeline({
         </header>
       )}
       {showDmWarning ? <p className="dm-warning">{t('dm.history')}</p> : null}
+      {targetMissing ? <p className="target-missing" role="status">{t('timeline.targetMissing')}</p> : null}
       <div className="scroller" ref={setScrollRoot}>
         {hasOlder && !loading && messages.length > 0 ? (
-          <OlderSentinel key={messages[0]?.id} root={scrollRoot} onReach={reachTop} />
+          <PageSentinel key={messages[0]?.id} root={scrollRoot} onReach={reachTop} />
         ) : null}
         {loading ? <p>{t('loading')}</p> : null}
         {!loading && messages.length === 0 ? <p>{t('timeline.empty')}</p> : null}
@@ -348,15 +457,23 @@ export function Timeline({
                 onMessage={upsert}
                 onNotFound={onNotFound}
                 onManualUnread={markUnread}
-                threadHref={`${base}/t/${message.id}`}
+                threadHref={`${base}/t/${message.id}${keepTarget}`}
                 threadActive={message.id === activeThreadId}
+                targeted={message.id === anchorId && anchorId === targetMessageId}
               />
             </div>
           )
         })}
+        {hasNewer && !loading && messages.length > 0 ? (
+          <PageSentinel key={`newer-${messages[messages.length - 1]?.id ?? ''}`} root={scrollRoot} onReach={reachBottom} newer />
+        ) : null}
         {attempt ? <OutgoingRow attempt={attempt} userId={currentUserId} names={names} onRetry={onRetry} /> : null}
       </div>
-      {follow.pending > 0 ? (
+      {hasNewer ? (
+        <button type="button" className="jump-latest" onClick={jumpToLatest}>
+          {t('timeline.jumpLatest')}
+        </button>
+      ) : follow.pending > 0 ? (
         <button type="button" className="jump-latest" onClick={follow.jump}>
           {t('timeline.newMessages', { count: String(follow.pending) })}
         </button>

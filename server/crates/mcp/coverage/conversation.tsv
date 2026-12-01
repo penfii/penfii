@@ -33,3 +33,4 @@ POST	/v1/workspaces/{id}/dms	tool	dm_create
 GET	/v1/ws	excluded	WebSocket; use conversation_changes_list to follow a conversation
 GET	/v1/ws/projects/{id}	excluded	WebSocket; use conversation_changes_list to follow a conversation
 GET	/v1/ws/user	excluded	WebSocket; use conversation_changes_list to follow a conversation
+GET	/v1/conversations/{id}/messages/{message_id}/location	excluded	web navigation helper (where to open a message); message_list pages back with beforeSeq and thread_messages_list forward with afterSeq

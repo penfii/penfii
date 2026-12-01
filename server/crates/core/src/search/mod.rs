@@ -10,12 +10,13 @@ pub mod index;
 pub mod mapping;
 pub mod query;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
@@ -975,7 +976,7 @@ pub async fn search(
     };
     let size = (limit * 3 + 5).min(100);
     let mut cursor_sort = after;
-    let mut collected: Vec<(Candidate, Option<String>)> = Vec::new();
+    let mut collected: Vec<(Candidate, Option<String>, Option<FileLink>)> = Vec::new();
     let mut examined = 0usize;
     let mut exhausted = false;
     let mut stopped_at: Option<Value> = None;
@@ -1012,12 +1013,18 @@ pub async fn search(
         let visible = visible_candidates(pool, actor, &batch).await?;
         let mut stop = false;
         for candidate in batch {
-            if !visible.contains(&(candidate.kind.clone(), candidate.id)) {
+            if !visible
+                .ids
+                .contains(&(candidate.kind.clone(), candidate.id))
+            {
                 continue;
             }
             let sort_here = candidate.sort.clone();
             let highlight = candidate.highlight.clone();
-            collected.push((candidate, highlight));
+            let file_link = (candidate.kind == "file")
+                .then(|| visible.file_links.get(&candidate.id).copied())
+                .flatten();
+            collected.push((candidate, highlight, file_link));
             if collected.len() == limit {
                 stopped_at = Some(sort_here);
                 stop = true;
@@ -1043,7 +1050,7 @@ pub async fn search(
     } else {
         None
     };
-    let results = display(pool, actor, collected).await?;
+    let results = display(pool, collected).await?;
     let stale = {
         let oldest: Option<i64> = sqlx::query_scalar(
             "SELECT extract(epoch FROM now() - min(updated_at))::bigint FROM penfii.consumer_receipts
@@ -1062,12 +1069,31 @@ pub async fn search(
     })
 }
 
+/// The source a file result opens: the first one the person can read, a message before a Ticket and
+/// a Ticket before a Doc page (its body before its comments). Only one is set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FileLink {
+    /// (message, conversation, thread root of a reply)
+    message: Option<(Uuid, Uuid, Option<Uuid>)>,
+    /// (Ticket, Project)
+    ticket: Option<(Uuid, Uuid)>,
+    /// (page, comment)
+    doc: Option<(Uuid, Option<Uuid>)>,
+}
+
+/// What the person may be shown of one round of candidates, and where each file of it opens.
+#[derive(Default)]
+struct Visible {
+    ids: HashSet<(String, Uuid)>,
+    file_links: HashMap<Uuid, FileLink>,
+}
+
 /// The shared visibility service decides, per kind, which candidates may be shown.
 async fn visible_candidates(
     pool: &PgPool,
     actor: Uuid,
     batch: &[Candidate],
-) -> Result<HashSet<(String, Uuid)>, SearchError> {
+) -> Result<Visible, SearchError> {
     let mut conn = pool.acquire().await?;
     let ids_of = |kind: &str, space: Option<&str>| -> Vec<Uuid> {
         batch
@@ -1076,44 +1102,206 @@ async fn visible_candidates(
             .map(|c| c.id)
             .collect()
     };
-    let mut visible: HashSet<(String, Uuid)> = HashSet::new();
+    let mut visible = Visible::default();
     for id in visibility::messages(&mut conn, actor, &ids_of("message", None)).await? {
-        visible.insert(("message".into(), id));
+        visible.ids.insert(("message".into(), id));
     }
     for id in visibility::tickets(&mut conn, actor, &ids_of("ticket", None)).await? {
-        visible.insert(("ticket".into(), id));
+        visible.ids.insert(("ticket".into(), id));
     }
-    for id in visibility::files(&mut conn, actor, &ids_of("file", None)).await? {
-        visible.insert(("file".into(), id));
+    visible.file_links = readable_files(&mut conn, actor, &ids_of("file", None)).await?;
+    for id in visible.file_links.keys() {
+        visible.ids.insert(("file".into(), *id));
     }
     for id in visibility::views(&mut conn, actor, &ids_of("view", None)).await? {
-        visible.insert(("view".into(), id));
+        visible.ids.insert(("view".into(), id));
     }
     for id in visibility::docs(&mut conn, actor, &ids_of("doc", None)).await? {
-        visible.insert(("doc".into(), id));
+        visible.ids.insert(("doc".into(), id));
     }
     for id in visibility::channels(&mut conn, actor, &ids_of("space", Some("CHANNEL"))).await? {
-        visible.insert(("space".into(), id));
+        visible.ids.insert(("space".into(), id));
     }
     for id in visibility::projects(&mut conn, actor, &ids_of("space", Some("PROJECT"))).await? {
-        visible.insert(("space".into(), id));
+        visible.ids.insert(("space".into(), id));
     }
     for id in visibility::teams(&mut conn, actor, &ids_of("space", Some("TEAM"))).await? {
-        visible.insert(("space".into(), id));
+        visible.ids.insert(("space".into(), id));
     }
     Ok(visible)
 }
 
+/// Files the person may find: available, and in at least one place they can open now (the rule the
+/// index is built with, [`docs::file_sources`]). Being allowed to download a file is wider (a Doc
+/// keeps files of its Versions, and a file may sit where this person cannot look); a result never
+/// names a place the person cannot open.
+async fn readable_files(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, FileLink>, SearchError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let available: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.files WHERE id = ANY($1) AND state = 'AVAILABLE' AND deleted_at IS NULL",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let sources = docs::file_sources(conn, &available).await?;
+    let mut messages = Vec::new();
+    let mut tickets = Vec::new();
+    let mut pages = Vec::new();
+    for found in sources.values() {
+        messages.extend(found.messages.iter().map(|(message, _, _)| *message));
+        tickets.extend(found.tickets.iter().map(|(ticket, _)| *ticket));
+        pages.extend(found.doc_bodies.iter().copied());
+        pages.extend(found.doc_comments.iter().map(|(_, page)| *page));
+    }
+    let messages = visibility::messages(conn, actor, &messages).await?;
+    let tickets = visibility::tickets(conn, actor, &tickets).await?;
+    let pages = visibility::docs(conn, actor, &pages).await?;
+    let mut out = HashMap::new();
+    for (file, found) in sources {
+        let link =
+            if let Some(message) = found.messages.iter().find(|(m, _, _)| messages.contains(m)) {
+                FileLink {
+                    message: Some(*message),
+                    ..FileLink::default()
+                }
+            } else if let Some(ticket) = found.tickets.iter().find(|(t, _)| tickets.contains(t)) {
+                FileLink {
+                    ticket: Some(*ticket),
+                    ..FileLink::default()
+                }
+            } else if let Some(page) = found.doc_bodies.iter().find(|p| pages.contains(p)) {
+                FileLink {
+                    doc: Some((*page, None)),
+                    ..FileLink::default()
+                }
+            } else if let Some((comment, page)) =
+                found.doc_comments.iter().find(|(_, p)| pages.contains(p))
+            {
+                FileLink {
+                    doc: Some((*page, Some(*comment))),
+                    ..FileLink::default()
+                }
+            } else {
+                continue;
+            };
+        out.insert(file, link);
+    }
+    Ok(out)
+}
+
+/// Rows of one kind by id, read with one statement.
+async fn rows_by_id(
+    conn: &mut PgConnection,
+    sql: &str,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, PgRow>, SearchError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut out = HashMap::new();
+    for row in sqlx::query(sql).bind(ids).fetch_all(&mut *conn).await? {
+        out.insert(row.try_get("id")?, row);
+    }
+    Ok(out)
+}
+
 /// Reads what is shown from PostgreSQL. Nothing shown comes from the index except the highlight,
-/// and the highlight is dropped when the index is behind the current version.
+/// and the highlight is dropped when the index is behind the current version. Each kind is read with
+/// one statement for the whole page, whatever its length; the results keep the order they were found in,
+/// and one that is gone by now is left out.
 async fn display(
     pool: &PgPool,
-    actor: Uuid,
-    collected: Vec<(Candidate, Option<String>)>,
+    collected: Vec<(Candidate, Option<String>, Option<FileLink>)>,
 ) -> Result<Vec<SearchResult>, SearchError> {
     let mut conn = pool.acquire().await?;
+    let ids_of = |kind: &str, space: Option<&str>| -> Vec<Uuid> {
+        collected
+            .iter()
+            .filter(|(c, _, _)| {
+                c.kind == kind && (space.is_none() || c.space_kind.as_deref() == space)
+            })
+            .map(|(c, _, _)| c.id)
+            .collect()
+    };
+    let messages = rows_by_id(
+        &mut conn,
+        "SELECT m.id, m.conversation_id, m.thread_root_id, m.version, m.body, m.created_at, u.display_name,
+                ch.name AS channel_name, c.kind AS conv_kind
+         FROM penfii.messages m JOIN penfii.users u ON u.id=m.author_id
+         JOIN penfii.conversations c ON c.id=m.conversation_id
+         LEFT JOIN penfii.channels ch ON ch.id=c.id WHERE m.id = ANY($1)",
+        &ids_of("message", None),
+    )
+    .await?;
+    let tickets = rows_by_id(
+        &mut conn,
+        "SELECT t.id, t.public_key, t.title, t.description, t.revision_no, t.project_id, t.created_at, p.name AS project_name,
+                ws.name AS status_name, ws.category, au.display_name AS assignee_name
+         FROM penfii.tickets t JOIN penfii.projects p ON p.id=t.project_id
+         JOIN penfii.workflow_statuses ws ON ws.id=t.status_id
+         LEFT JOIN penfii.users au ON au.id=t.assignee_id WHERE t.id = ANY($1)",
+        &ids_of("ticket", None),
+    )
+    .await?;
+    let mut spaces = rows_by_id(
+        &mut conn,
+        "SELECT id, name, NULL::text AS description, id AS project_id, NULL::uuid AS team_id FROM penfii.projects WHERE id = ANY($1)",
+        &ids_of("space", Some("PROJECT")),
+    )
+    .await?;
+    spaces.extend(
+        rows_by_id(
+            &mut conn,
+            "SELECT id, name, NULL::text AS description, NULL::uuid AS project_id, id AS team_id FROM penfii.teams WHERE id = ANY($1)",
+            &ids_of("space", Some("TEAM")),
+        )
+        .await?,
+    );
+    // A Space without a kind was a channel before kinds were written down.
+    let channel_ids: Vec<Uuid> = collected
+        .iter()
+        .filter(|(c, _, _)| {
+            c.kind == "space" && !matches!(c.space_kind.as_deref(), Some("PROJECT" | "TEAM"))
+        })
+        .map(|(c, _, _)| c.id)
+        .collect();
+    let channels = rows_by_id(
+        &mut conn,
+        "SELECT id, name, description, project_id, team_id FROM penfii.channels WHERE id = ANY($1)",
+        &channel_ids,
+    )
+    .await?;
+    let files = rows_by_id(
+        &mut conn,
+        "SELECT f.id, f.filename, f.byte_size, f.detected_mime, f.created_at, u.display_name
+         FROM penfii.files f JOIN penfii.users u ON u.id=f.created_by WHERE f.id = ANY($1)",
+        &ids_of("file", None),
+    )
+    .await?;
+    let pages = rows_by_id(
+        &mut conn,
+        "SELECT d.id, d.title, d.content, d.revision_no, d.project_id, d.parent_id, d.created_at, d.updated_at, u.display_name
+         FROM penfii.doc_pages d JOIN penfii.users u ON u.id = d.created_by
+         WHERE d.id = ANY($1) AND d.deleted_at IS NULL",
+        &ids_of("doc", None),
+    )
+    .await?;
+    let views = rows_by_id(
+        &mut conn,
+        "SELECT id, name, scope, target_kind, project_id, team_id, created_at FROM penfii.project_views WHERE id = ANY($1) AND deleted_at IS NULL",
+        &ids_of("view", None),
+    )
+    .await?;
+    drop(conn);
+
     let mut out = Vec::new();
-    for (candidate, highlight) in collected {
+    for (candidate, highlight, file_link) in collected {
         let snippet_of = |current_version: i64, text: &str| -> Vec<Segment> {
             match &highlight {
                 Some(fragment) if candidate.source_version >= current_version => segments(fragment),
@@ -1122,17 +1310,7 @@ async fn display(
         };
         let result = match candidate.kind.as_str() {
             "message" => {
-                let Some(row) = sqlx::query(
-                    "SELECT m.conversation_id, m.thread_root_id, m.version, m.body, m.created_at, u.display_name,
-                            ch.name AS channel_name, c.kind AS conv_kind
-                     FROM penfii.messages m JOIN penfii.users u ON u.id=m.author_id
-                     JOIN penfii.conversations c ON c.id=m.conversation_id
-                     LEFT JOIN penfii.channels ch ON ch.id=c.id WHERE m.id=$1",
-                )
-                .bind(candidate.id)
-                .fetch_optional(&mut *conn)
-                .await?
-                else {
+                let Some(row) = messages.get(&candidate.id) else {
                     continue;
                 };
                 let body: Value = row.try_get("body")?;
@@ -1154,17 +1332,7 @@ async fn display(
                 }
             }
             "ticket" => {
-                let Some(row) = sqlx::query(
-                    "SELECT t.public_key, t.title, t.description, t.revision_no, t.project_id, t.created_at, p.name AS project_name,
-                            ws.name AS status_name, ws.category, au.display_name AS assignee_name
-                     FROM penfii.tickets t JOIN penfii.projects p ON p.id=t.project_id
-                     JOIN penfii.workflow_statuses ws ON ws.id=t.status_id
-                     LEFT JOIN penfii.users au ON au.id=t.assignee_id WHERE t.id=$1",
-                )
-                .bind(candidate.id)
-                .fetch_optional(&mut *conn)
-                .await?
-                else {
+                let Some(row) = tickets.get(&candidate.id) else {
                     continue;
                 };
                 let description =
@@ -1194,13 +1362,9 @@ async fn display(
             "space" => {
                 let kind = candidate.space_kind.clone().unwrap_or_default();
                 let row = match kind.as_str() {
-                    "PROJECT" => sqlx::query("SELECT name, NULL::text AS description, id AS project_id, NULL::uuid AS team_id FROM penfii.projects WHERE id=$1"),
-                    "TEAM" => sqlx::query("SELECT name, NULL::text AS description, NULL::uuid AS project_id, id AS team_id FROM penfii.teams WHERE id=$1"),
-                    _ => sqlx::query("SELECT name, description, project_id, team_id FROM penfii.channels WHERE id=$1"),
-                }
-                .bind(candidate.id)
-                .fetch_optional(&mut *conn)
-                .await?;
+                    "PROJECT" | "TEAM" => spaces.get(&candidate.id),
+                    _ => channels.get(&candidate.id),
+                };
                 let Some(row) = row else { continue };
                 let description: Option<String> = row.try_get("description")?;
                 SearchResult {
@@ -1218,47 +1382,12 @@ async fn display(
                 }
             }
             "file" => {
-                let Some(row) = sqlx::query(
-                    "SELECT f.filename, f.byte_size, f.detected_mime, f.created_at, u.display_name FROM penfii.files f JOIN penfii.users u ON u.id=f.created_by WHERE f.id=$1",
-                )
-                .bind(candidate.id)
-                .fetch_optional(&mut *conn)
-                .await?
-                else {
+                let Some(row) = files.get(&candidate.id) else {
                     continue;
                 };
-                // Link to a message of this file that the person can read.
-                let attachments = sqlx::query(
-                    "SELECT m.id AS message_id, m.conversation_id FROM penfii.message_attachments a
-                     JOIN penfii.messages m ON m.id=a.message_id AND m.deleted_at IS NULL WHERE a.file_id=$1 ORDER BY m.created_at",
-                )
-                .bind(candidate.id)
-                .fetch_all(&mut *conn)
-                .await?;
-                let mut link = None;
-                for attachment in &attachments {
-                    let conversation: Uuid = attachment.try_get("conversation_id")?;
-                    if access::load_conversation(&mut conn, actor, conversation)
-                        .await?
-                        .is_some_and(|a| a.can_read())
-                    {
-                        link = Some((attachment.try_get::<Uuid, _>("message_id")?, conversation));
-                        break;
-                    }
-                }
-                // Otherwise the live Ticket it is attached to (the filter has already checked access).
-                let ticket: Option<(Uuid, Uuid)> = if link.is_none() {
-                    sqlx::query_as(
-                        "SELECT a.ticket_id, t.project_id FROM penfii.ticket_attachments a
-                         JOIN penfii.tickets t ON t.id=a.ticket_id AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
-                         WHERE a.file_id=$1",
-                    )
-                    .bind(candidate.id)
-                    .fetch_optional(&mut *conn)
-                    .await?
-                } else {
-                    None
-                };
+                // Where it opens was found when the candidate was checked, among the places this
+                // person can open; a file with none was not collected.
+                let link = file_link.unwrap_or_default();
                 let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
                 SearchResult {
                     kind: "file".into(),
@@ -1270,23 +1399,18 @@ async fn display(
                     fields: json!({
                         "byteSize": row.try_get::<i64, _>("byte_size")?,
                         "mime": row.try_get::<Option<String>, _>("detected_mime")?,
-                        "messageId": link.map(|l| l.0),
-                        "conversationId": link.map(|l| l.1),
-                        "ticketId": ticket.map(|t| t.0),
-                        "projectId": ticket.map(|t| t.1),
+                        "messageId": link.message.map(|l| l.0),
+                        "conversationId": link.message.map(|l| l.1),
+                        "threadRootId": link.message.and_then(|l| l.2),
+                        "ticketId": link.ticket.map(|t| t.0),
+                        "projectId": link.ticket.map(|t| t.1),
+                        "docId": link.doc.map(|d| d.0),
+                        "commentId": link.doc.and_then(|d| d.1),
                     }),
                 }
             }
             "doc" => {
-                let Some(row) = sqlx::query(
-                    "SELECT d.title, d.content, d.revision_no, d.project_id, d.parent_id, d.created_at, d.updated_at, u.display_name
-                     FROM penfii.doc_pages d JOIN penfii.users u ON u.id = d.created_by
-                     WHERE d.id = $1 AND d.deleted_at IS NULL",
-                )
-                .bind(candidate.id)
-                .fetch_optional(&mut *conn)
-                .await?
-                else {
+                let Some(row) = pages.get(&candidate.id) else {
                     continue;
                 };
                 let content: Value = row.try_get("content")?;
@@ -1310,13 +1434,7 @@ async fn display(
                 }
             }
             "view" => {
-                let Some(row) = sqlx::query(
-                    "SELECT name, scope, target_kind, project_id, team_id, created_at FROM penfii.project_views WHERE id=$1 AND deleted_at IS NULL",
-                )
-                .bind(candidate.id)
-                .fetch_optional(&mut *conn)
-                .await?
-                else {
+                let Some(row) = views.get(&candidate.id) else {
                     continue;
                 };
                 let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;

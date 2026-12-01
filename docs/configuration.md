@@ -213,7 +213,7 @@ A channel manager can add an incoming webhook to a channel (channel settings, re
 
 ### Docs and co-editing
 
-Initial values for a self-hosted install; none of them is a product limit. A value that is set must be a positive integer, and `PENFII_DOC_MATERIALIZE_MAX_WAIT_MS` must not be smaller than `PENFII_DOC_MATERIALIZE_DEBOUNCE_MS`, or core-api refuses to start and names the variable.
+Initial values for a self-hosted install; none of them is a product limit. A value that is set must be a positive integer, `PENFII_DOC_MATERIALIZE_MAX_WAIT_MS` must not be smaller than `PENFII_DOC_MATERIALIZE_DEBOUNCE_MS`, and the two queue sizes must not be smaller than `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES`, or core-api refuses to start and names the variable.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -227,6 +227,8 @@ Initial values for a self-hosted install; none of them is a product limit. A val
 | `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES` | `1048576` | One update message (larger closes that socket); must not exceed the next value |
 | `PENFII_DOC_COLLAB_MAX_STATE_BYTES` | `16777216` | Encoded live state of one page |
 | `PENFII_DOC_COLLAB_AUTH_TTL_SECONDS` | `5` | The longest a connection goes without being checked against PostgreSQL |
+| `PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES` | `8388608` | What one open page holds that it has not handled yet: the frames waiting for it, and apart from them the edits waiting to be written to the update log. A frame or edit that does not fit closes its socket with `1013` (try again later); must be at least `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES` |
+| `PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES` | `4194304` | What is queued for one socket in each direction (from the client to its page, and from the page to a client that reads slowly). More closes that socket with `1013`; must be at least `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES` |
 | `PENFII_DOC_MAX_CONTENT_BYTES` | `4194304` | The stored content of one page |
 | `PENFII_DOC_FILE_ORPHAN_GRACE_SECONDS` | `3600` | How long an attached file that no node uses stays attached |
 

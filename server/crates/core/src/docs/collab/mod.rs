@@ -8,19 +8,22 @@
 //! The Yjs state is a recoverable working copy. `doc_pages.content` is what the application reads,
 //! and it is written only by the materializer (`docs::materialize`).
 
+mod queue;
 mod room;
 pub mod store;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bytes::Bytes;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
+use self::queue::{Budget, Charge, FRAME_OVERHEAD, Signals};
 use self::room::{JoinDenied, RoomCmd};
 use crate::knowledge::KnowledgeConfig;
 use crate::visibility;
@@ -29,6 +32,14 @@ pub use self::room::{JoinInfo, color_of};
 
 /// Fixed key of the advisory lock that makes one process the owner of all rooms.
 pub const COLLAB_LOCK_KEY: i64 = 0x7065_6e66_6969_0001;
+
+/// How long the owner task waits before it tries the lock again after an attempt failed (another
+/// session held it, or PostgreSQL could not be reached).
+pub const LOCK_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the owner checks its lock connection and whether the process is stopping. A stopping
+/// owner lets the lock go at its next check, so the lock outlives a stop by at most this long.
+pub const LOCK_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// WebSocket close codes (section F.3).
 pub mod close {
@@ -43,13 +54,30 @@ pub mod close {
     pub const TOO_MANY: u16 = 4429;
 }
 
-/// What a room sends to one connection.
+/// What a room sends to one connection. A binary frame sent to several connections is one
+/// shared buffer.
 #[derive(Debug)]
 pub enum Outbound {
-    Binary(Vec<u8>),
+    Binary(Bytes),
     Text(String),
     Close(u16, &'static str),
 }
+
+impl Outbound {
+    /// What the frame counts against the connection's queue budget. The closing frame is not
+    /// counted: it is the last one a connection gets.
+    fn cost(&self) -> usize {
+        match self {
+            Outbound::Binary(data) => data.len() + FRAME_OVERHEAD,
+            Outbound::Text(text) => text.len() + FRAME_OVERHEAD,
+            Outbound::Close(..) => 0,
+        }
+    }
+}
+
+/// A frame from a client did not fit in its queue; the socket is closed with "try again later".
+#[derive(Debug)]
+pub struct Overloaded;
 
 #[derive(Debug, Clone)]
 pub struct UserInfo {
@@ -71,12 +99,68 @@ pub enum JoinError {
 struct RoomHandle {
     token: u64,
     tx: mpsc::UnboundedSender<RoomCmd>,
+    signals: Arc<Signals>,
+    /// Frames from all connections that wait for the room.
+    input: Arc<Budget>,
+}
+
+impl RoomHandle {
+    /// Sets a notification and wakes the room if it is not woken already. It never waits.
+    fn signal(&self, set: impl FnOnce(&Signals)) {
+        set(&self.signals);
+        if self.signals.needs_wake() {
+            let _ = self.tx.send(RoomCmd::Signal);
+        }
+    }
+}
+
+/// A page in the room table. A page that is being loaded already counts against the room cap.
+enum Slot {
+    /// The room is being loaded; the receiver wakes when the load ends either way.
+    Loading {
+        id: u64,
+        done: watch::Receiver<()>,
+    },
+    Open(RoomHandle),
+}
+
+/// The place of a room that is being loaded. Dropping it (a failed or cancelled load) frees the
+/// place; `open` turns it into the room.
+struct Reservation {
+    hub: Arc<CollabHub>,
+    page: Uuid,
+    id: u64,
+    armed: bool,
+    _done: watch::Sender<()>,
+}
+
+impl Reservation {
+    fn open(mut self, handle: RoomHandle) {
+        if let Ok(mut rooms) = self.hub.rooms.lock() {
+            rooms.insert(self.page, Slot::Open(handle));
+            self.armed = false;
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(mut rooms) = self.hub.rooms.lock()
+            && matches!(rooms.get(&self.page), Some(Slot::Loading { id, .. }) if *id == self.id)
+        {
+            rooms.remove(&self.page);
+        }
+        // `_done` is dropped after this: whoever waits for the load looks again.
+    }
 }
 
 pub struct CollabHub {
     pool: PgPool,
     config: Arc<KnowledgeConfig>,
-    rooms: Mutex<HashMap<Uuid, RoomHandle>>,
+    rooms: Mutex<HashMap<Uuid, Slot>>,
+    /// The most rooms (open or being loaded) there have been at once.
+    rooms_peak: AtomicUsize,
     /// Open connections per (user, page), for the per-user cap.
     connections: Mutex<HashMap<(Uuid, Uuid), usize>>,
     lock_key: i64,
@@ -90,7 +174,12 @@ pub struct CollabHub {
 pub struct CollabConnection {
     pub id: u64,
     pub epoch: Uuid,
-    pub rx: mpsc::UnboundedReceiver<Outbound>,
+    rx: mpsc::UnboundedReceiver<Outbound>,
+    /// What the room has queued for this connection and the socket has not taken yet.
+    outbound: Arc<Budget>,
+    /// What this connection has sent and the room has not handled yet.
+    inbound: Arc<Budget>,
+    room_input: Arc<Budget>,
     sender: mpsc::UnboundedSender<RoomCmd>,
     hub: Arc<CollabHub>,
     user: Uuid,
@@ -98,11 +187,40 @@ pub struct CollabConnection {
 }
 
 impl CollabConnection {
-    pub fn frame(&self, data: Vec<u8>) {
+    /// Hands a frame from the client to the room. When this connection's queue or the room's is
+    /// full, nothing is queued and the caller closes the socket with "try again later"; the
+    /// client sends what the room has not taken again after it reconnects.
+    pub fn frame(&self, data: Bytes) -> Result<(), Overloaded> {
+        let cost = data.len() + FRAME_OVERHEAD;
+        for (queue, budget) in [("connection", &self.inbound), ("room", &self.room_input)] {
+            if !budget.try_take(cost) {
+                if queue == "room" {
+                    self.inbound.give_back(cost);
+                }
+                tracing::warn!(
+                    page = %self.page,
+                    queue,
+                    queued = budget.queued(),
+                    limit = budget.limit(),
+                    "doc_collab_inbound_queue_full"
+                );
+                return Err(Overloaded);
+            }
+        }
+        let charge = Charge::new([self.inbound.clone(), self.room_input.clone()], cost);
         let _ = self.sender.send(RoomCmd::Frame {
             conn: self.id,
             data,
+            charge,
         });
+        Ok(())
+    }
+
+    /// The next frame for the socket; `None` once the room has let go of the connection.
+    pub async fn recv(&mut self) -> Option<Outbound> {
+        let frame = self.rx.recv().await?;
+        self.outbound.give_back(frame.cost());
+        Some(frame)
     }
 }
 
@@ -126,6 +244,7 @@ impl CollabHub {
             pool,
             config: Arc::new(config),
             rooms: Mutex::new(HashMap::new()),
+            rooms_peak: AtomicUsize::new(0),
             connections: Mutex::new(HashMap::new()),
             holds_lock: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -143,10 +262,27 @@ impl CollabHub {
     }
 
     pub fn is_open(&self, page: Uuid) -> bool {
-        self.rooms
-            .lock()
-            .map(|r| r.contains_key(&page))
-            .unwrap_or(false)
+        self.handle_of(page).is_some()
+    }
+
+    /// Rooms that are open or being loaded (diagnostics and tests).
+    pub fn room_count(&self) -> usize {
+        self.rooms.lock().map(|r| r.len()).unwrap_or(0)
+    }
+
+    /// The most rooms (open or being loaded) there have been at once since the start.
+    pub fn rooms_peak(&self) -> usize {
+        self.rooms_peak.load(Ordering::SeqCst)
+    }
+
+    /// The inbound queue of a loaded room, read without asking the room (which may be busy).
+    pub fn queue_stats(&self, page: Uuid) -> Option<Value> {
+        let handle = self.handle_of(page)?;
+        Some(json!({
+            "inboundQueuedBytes": handle.input.queued(),
+            "inboundPeakBytes": handle.input.peak(),
+            "inboundLimitBytes": handle.input.limit(),
+        }))
     }
 
     /// Takes the advisory lock (and keeps trying), then recovers rooms that were behind when the
@@ -175,7 +311,7 @@ impl CollabHub {
                                         .await;
                                     return;
                                 }
-                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                tokio::time::sleep(LOCK_CHECK_INTERVAL).await;
                                 if conn.ping().await.is_err() {
                                     break;
                                 }
@@ -188,7 +324,7 @@ impl CollabHub {
                     }
                     Err(error) => tracing::warn!(?error, "doc co-editing: lock connection failed"),
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(LOCK_RETRY_INTERVAL).await;
             }
         })
     }
@@ -208,21 +344,46 @@ impl CollabHub {
         }
     }
 
+    /// The room of a page, loaded if needed. The place of a room is reserved before it is loaded,
+    /// so rooms being loaded count against the cap as much as open ones and rooms that are
+    /// stopping (they stay in the table until they have stored everything); a second opener of the
+    /// same page waits for the first load instead of loading it again.
     async fn ensure_room(self: &Arc<Self>, page: Uuid) -> Result<RoomHandle, JoinError> {
-        if !self.holds_lock() {
-            return Err(JoinError::Unavailable);
-        }
-        if let Some(handle) = self.rooms.lock().ok().and_then(|r| r.get(&page).cloned())
-            && !handle.tx.is_closed()
-        {
-            return Ok(handle);
-        }
-        {
-            let rooms = self.rooms.lock().map_err(|_| JoinError::Busy)?;
-            if rooms.len() as u64 >= self.config.collab_max_rooms {
-                return Err(JoinError::TooManyRooms);
+        let reservation = loop {
+            if !self.holds_lock() {
+                return Err(JoinError::Unavailable);
             }
-        }
+            let mut wait = {
+                let mut rooms = self.rooms.lock().map_err(|_| JoinError::Busy)?;
+                match rooms.get(&page) {
+                    Some(Slot::Open(handle)) if !handle.tx.is_closed() => {
+                        return Ok(handle.clone());
+                    }
+                    Some(Slot::Loading { done, .. }) => done.clone(),
+                    stopped => {
+                        // A room that has ended but whose exit has not removed it yet gives its
+                        // place to the new one.
+                        let taken = rooms.len() - usize::from(stopped.is_some());
+                        if taken as u64 >= self.config.collab_max_rooms {
+                            return Err(JoinError::TooManyRooms);
+                        }
+                        let id = self.next_token.fetch_add(1, Ordering::SeqCst);
+                        let (sender, done) = watch::channel(());
+                        rooms.insert(page, Slot::Loading { id, done });
+                        self.rooms_peak.fetch_max(rooms.len(), Ordering::SeqCst);
+                        break Reservation {
+                            hub: self.clone(),
+                            page,
+                            id,
+                            armed: true,
+                            _done: sender,
+                        };
+                    }
+                }
+            };
+            // Another request is loading this page: wait for it, then look again.
+            let _ = wait.changed().await;
+        };
         let loaded = match store::load_or_seed(&self.pool, page).await {
             Ok(loaded) => loaded,
             Err(store::LoadError::Gone) => return Err(JoinError::NoAccess),
@@ -240,7 +401,7 @@ impl CollabHub {
             loaded,
             move || {
                 if let Ok(mut rooms) = hub.rooms.lock()
-                    && rooms.get(&page).is_some_and(|h| h.token == token)
+                    && matches!(rooms.get(&page), Some(Slot::Open(h)) if h.token == token)
                 {
                     rooms.remove(&page);
                 }
@@ -249,17 +410,10 @@ impl CollabHub {
         let handle = RoomHandle {
             token,
             tx: spawned.tx,
+            signals: spawned.signals,
+            input: spawned.input,
         };
-        let mut rooms = self.rooms.lock().map_err(|_| JoinError::Busy)?;
-        // Two openers may have raced; the first one wins and the second room is told to stop.
-        if let Some(existing) = rooms.get(&page)
-            && !existing.tx.is_closed()
-        {
-            let (done, _) = oneshot::channel();
-            let _ = handle.tx.send(RoomCmd::Shutdown { done });
-            return Ok(existing.clone());
-        }
-        rooms.insert(page, handle.clone());
+        reservation.open(handle.clone());
         Ok(handle)
     }
 
@@ -295,12 +449,14 @@ impl CollabHub {
             let conn = self.next_conn.fetch_add(1, Ordering::SeqCst);
             let (tx, rx) = mpsc::unbounded_channel();
             let (reply, answer) = oneshot::channel();
+            let outbound = Arc::new(Budget::new(self.config.collab_connection_queue_bytes));
             if handle
                 .tx
                 .send(RoomCmd::Join {
                     conn,
                     user: user.clone(),
                     tx,
+                    outbound: outbound.clone(),
                     reply,
                 })
                 .is_err()
@@ -313,6 +469,9 @@ impl CollabHub {
                         id: conn,
                         epoch: info.epoch,
                         rx,
+                        outbound,
+                        inbound: Arc::new(Budget::new(self.config.collab_connection_queue_bytes)),
+                        room_input: handle.input.clone(),
                         sender: handle.tx,
                         hub: self.clone(),
                         user: user.id,
@@ -339,35 +498,57 @@ impl CollabHub {
     }
 
     fn handle_of(&self, page: Uuid) -> Option<RoomHandle> {
-        self.rooms.lock().ok().and_then(|r| r.get(&page).cloned())
+        self.rooms.lock().ok().and_then(|r| match r.get(&page) {
+            Some(Slot::Open(handle)) => Some(handle.clone()),
+            _ => None,
+        })
     }
+
+    fn open_handles(&self) -> Vec<RoomHandle> {
+        self.rooms
+            .lock()
+            .map(|r| {
+                r.values()
+                    .filter_map(|slot| match slot {
+                        Slot::Open(handle) => Some(handle.clone()),
+                        Slot::Loading { .. } => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    // The notifications below come from requests (HTTP and MCP). They set a flag on the room and
+    // never wait, whatever the room's queues hold.
 
     /// Permission, visibility or participants of a page changed: every connection is checked
     /// against PostgreSQL now (section F.9).
     pub async fn recheck(&self, page: Uuid) {
         if let Some(handle) = self.handle_of(page) {
-            let _ = handle.tx.send(RoomCmd::Recheck);
+            handle.signal(|s| s.recheck.store(true, Ordering::SeqCst));
         }
     }
 
     /// The page was deleted: connections get 4404.
     pub async fn page_deleted(&self, page: Uuid) {
         if let Some(handle) = self.handle_of(page) {
-            let _ = handle.tx.send(RoomCmd::Deleted);
+            handle.signal(|s| s.deleted.store(true, Ordering::SeqCst));
         }
     }
 
     pub fn page_meta_changed(&self, page: Uuid, title: &str) {
         if let Some(handle) = self.handle_of(page) {
-            let _ = handle.tx.send(RoomCmd::Meta {
-                title: title.to_owned(),
+            handle.signal(|s| {
+                if let Ok(mut slot) = s.title.lock() {
+                    *slot = Some(title.to_owned());
+                }
             });
         }
     }
 
     pub fn comments_changed(&self, page: Uuid) {
         if let Some(handle) = self.handle_of(page) {
-            let _ = handle.tx.send(RoomCmd::CommentsChanged);
+            handle.signal(|s| s.comments.store(true, Ordering::SeqCst));
         }
     }
 
@@ -380,11 +561,7 @@ impl CollabHub {
     }
 
     async fn close_all(&self, code: u16, reason: &'static str) {
-        let handles: Vec<RoomHandle> = self
-            .rooms
-            .lock()
-            .map(|r| r.values().cloned().collect())
-            .unwrap_or_default();
+        let handles = self.open_handles();
         let _ = (code, reason);
         for handle in handles {
             let (done, wait) = oneshot::channel();
@@ -397,12 +574,7 @@ impl CollabHub {
     /// Test hook: every room stops at once without storing anything, as a crash would.
     pub fn crash_for_tests(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
-        let handles: Vec<RoomHandle> = self
-            .rooms
-            .lock()
-            .map(|r| r.values().cloned().collect())
-            .unwrap_or_default();
-        for handle in handles {
+        for handle in self.open_handles() {
             let _ = handle.tx.send(RoomCmd::Crash);
         }
     }

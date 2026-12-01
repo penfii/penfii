@@ -112,9 +112,12 @@ test('a Project and its channels made by the owner show up only for the people i
     const permissions = owner.page.getByRole('region', { name: 'Permissions' })
     for (const person of [people.member, people.member2]) {
       await permissions.getByRole('combobox', { name: 'Role to give' }).selectOption({ label: 'Editor' })
-      const saved = apiResponse(owner.page, 'PUT', /\/grants\//)
-      await permissions.getByRole('listitem').getByRole('button', { name: person.name, exact: true }).click()
-      expect((await saved).status()).toBe(204)
+      await permissions.getByRole('textbox', { name: 'Add a person' }).fill(person.name)
+      const [saved] = await Promise.all([
+        apiResponse(owner.page, 'PUT', /\/grants\//),
+        permissions.getByRole('listitem').getByRole('button', { name: person.name, exact: true }).click(),
+      ])
+      expect(saved.status()).toBe(204)
       await expect(permissions.getByRole('combobox', { name: `${person.name}: Role` })).toHaveValue('EDITOR')
     }
   })
@@ -136,9 +139,12 @@ test('a Project and its channels made by the owner show up only for the people i
     await owner.page.goto(projectUrl(`/chat/${secret.id}?settings=1`))
     await owner.page.getByRole('dialog', { name: 'Channel settings' }).getByRole('button', { name: 'Add people' }).click()
     const dialog = owner.page.getByRole('dialog', { name: 'Add people to this channel' })
-    const added = apiResponse(owner.page, 'PUT', /\/channels\/.*\/members\//)
-    await dialog.getByRole('button', { name: people.member.name, exact: true }).click()
-    expect((await added).status()).toBeLessThan(300)
+    await dialog.getByRole('textbox', { name: 'Find people to add' }).fill(people.member.name)
+    const [added] = await Promise.all([
+      apiResponse(owner.page, 'PUT', /\/channels\/.*\/members\//),
+      dialog.getByRole('button', { name: people.member.name, exact: true }).click(),
+    ])
+    expect(added.status()).toBeLessThan(300)
     await expect(dialog.getByRole('list', { name: 'Members' })).toContainText(people.member.name)
     await dialog.getByRole('button', { name: 'Close' }).click()
   })
@@ -709,9 +715,12 @@ test('private channel membership and Project participation change while the pers
   await owner.act('give MU Member Two the Editor role again', async () => {
     const permissions = owner.page.getByRole('region', { name: 'Permissions' })
     await permissions.getByRole('combobox', { name: 'Role to give' }).selectOption({ label: 'Editor' })
-    const done = apiResponse(owner.page, 'PUT', /\/grants\//)
-    await permissions.getByRole('listitem').getByRole('button', { name: people.member2.name, exact: true }).click()
-    expect((await done).status()).toBe(204)
+    await permissions.getByRole('textbox', { name: 'Add a person' }).fill(people.member2.name)
+    const [done] = await Promise.all([
+      apiResponse(owner.page, 'PUT', /\/grants\//),
+      permissions.getByRole('listitem').getByRole('button', { name: people.member2.name, exact: true }).click(),
+    ])
+    expect(done.status()).toBe(204)
   })
   await member2.act('read the Project-members channel again (it follows participation)', async () => {
     await member2.page.goto(projectUrl(`/chat/${room.id}`))

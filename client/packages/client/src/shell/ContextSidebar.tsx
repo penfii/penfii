@@ -1,14 +1,17 @@
 import { QueryError } from '../ui/QueryError'
-import { useEffect,useState,type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useLocation,useParams } from 'react-router'
+import { useLocation, useParams, useSearchParams } from 'react-router'
 import { useI18n } from '../i18n/I18nProvider'
 import { queries } from '../queries'
-import { canCreateChannel } from '../modules/spaces/capabilities'
+import { canCreateChannel, isWorkspaceManager } from '../modules/spaces/capabilities'
+import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { TeamsNav } from '../pages/TeamsNav'
+import { useCreate } from './create'
 import { ChatNav } from './nav/ChatNav'
-import { ProjectList,ProjectNav,projectViews } from './nav/ProjectNav'
-import { DocsNav,HomeNav,InboxNav,SearchNav,SettingsNav } from './nav/SectionNavs'
+import { ProjectList, ProjectNav, projectViews } from './nav/ProjectNav'
+import { DocsNav, HomeNav, InboxNav, SearchNav, SettingsNav } from './nav/SectionNavs'
+import { useStacked, useStackedNavHeight } from './stackedNav'
 
 export function ContextSidebar({
   workspaceId,
@@ -27,19 +30,89 @@ export function ContextSidebar({
 }) {
   const { t } = useI18n()
   const { projectId, conversationId } = useParams()
+  const [params, setParams] = useSearchParams()
   const space = useQuery(queries.space(workspaceId))
   const workspaceName = useQuery(queries.workspaces()).data?.find((item) => item.id === workspaceId)?.name
   const projectMode = section === 'projects' && Boolean(projectId)
   // With a conversation open the list of conversations folds behind a button on a narrow screen, like a Project's sections.
   const chatMode = section === 'chat' && Boolean(conversationId)
-  const collapsible = projectMode || chatMode
+  // Docs and Teams fold behind a bar where the shell stacks, so the page starts right under it: open while nothing is
+  // chosen (the Docs home), closed once a page is (a document, the org chart, a Team).
+  const browseMode = section === 'docs' || section === 'teams'
+  const collapsible = projectMode || chatMode || browseMode
   const location = useLocation()
+  const stacked = useStacked()
+  const docId = section === 'docs' ? params.get('doc') : null
+  const drafting = section === 'docs' && params.get('draft') === '1'
+  const chosen = section === 'teams' || Boolean(docId) || drafting
+  const docTree = useQuery({ ...queries.docTree(workspaceId), enabled: section === 'docs' && Boolean(docId) })
+  const role = useWorkspaceRole(workspaceId)
+  const create = useCreate()
   // On a narrow screen the Project's sections collapse behind one button; a choice closes it again.
-  const [menuOpen, setMenuOpen] = useState(false)
-  useEffect(() => setMenuOpen(false), [location.pathname])
+  const [menuOpen, setMenuOpenState] = useState(() => browseMode && !chosen)
+  const aside = useRef<HTMLElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const restoreToggleFocus = useRef(false)
+  // The list keeps where it was scrolled while it is folded away (it is not rendered then, so the browser forgets it).
+  const listScroll = useRef(0)
+  const setMenuOpen = (open: boolean) => {
+    if (!open && stacked && body.current && body.current.offsetParent !== null) listScroll.current = body.current.scrollTop
+    setMenuOpenState(open)
+  }
+  // A choice (another page, another document) closes the list; going back to the Docs home opens it.
+  const place = `${location.pathname}|${docId ?? ''}|${drafting ? 'draft' : ''}`
+  useEffect(() => setMenuOpen(browseMode && !chosen), [place]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Crossing the stacked width (rotation, a resized window) starts from the same rule: the page first once something is chosen.
+  useEffect(() => {
+    if (browseMode) setMenuOpen(!chosen)
+  }, [stacked]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Focus never stays on what was just hidden: the list folded away goes back to its toggle; the toggle hidden on a wide
+  // screen goes to the current place in the list.
+  useLayoutEffect(() => {
+    if (restoreToggleFocus.current) {
+      restoreToggleFocus.current = false
+      toggle.current?.focus({ preventScroll: true })
+      return
+    }
+    const active = document.activeElement
+    if (!active || active === document.body) return
+    if (stacked && collapsible && !menuOpen && body.current?.contains(active)) toggle.current?.focus()
+    if (!stacked && active === toggle.current) aside.current?.querySelector<HTMLElement>('[aria-current="page"], [aria-selected="true"], a, button:not(.nav-menu-toggle)')?.focus()
+  }, [menuOpen, stacked, collapsible])
+  useLayoutEffect(() => {
+    if (menuOpen && stacked && body.current) body.current.scrollTop = listScroll.current
+  }, [menuOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  useStackedNavHeight(browseMode && stacked && menuOpen, aside, body)
+
+  function onKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (event.key !== 'Escape' || event.defaultPrevented || !browseMode || !stacked || !menuOpen) return
+    const target = event.target as HTMLElement
+    // Escape in a rename box or a dialog belongs to them.
+    if (target.closest('[role="dialog"]') || (target instanceof HTMLInputElement && !target.classList.contains('doc-tree-search'))) return
+    event.preventDefault()
+    restoreToggleFocus.current = true
+    setMenuOpen(false)
+  }
+
   const currentView = projectViews.find(([id]) => (id === 'overview' ? !/\/projects\/[^/]+\/[^/]+/.test(location.pathname) : location.pathname.includes(`/projects/${projectId ?? ''}/${id}`)))
   const openConversation = space.data?.channels.find((item) => item.conversationId === conversationId)
-  const menuLabel = chatMode ? (openConversation ? `# ${openConversation.name}` : t('nav.chat')) : currentView ? t(currentView[1]) : t('nav.projects')
+  const teamId = /\/directory\/teams\/([^/]+)/.exec(location.pathname)?.[1]
+  const browseLabel = section === 'docs'
+    ? drafting
+      ? t('shell.docs.new')
+      : docId
+        ? (docTree.data?.find((node) => node.id === docId)?.title || t('docs.untitled'))
+        : t('shell.docs.home')
+    : teamId
+      ? (space.data?.teams.find((team) => team.id === teamId)?.name ?? t('nav.teams'))
+      : /\/directory\/teams\/?$/.test(location.pathname)
+        ? t('teams.all')
+        : /\/directory\/members/.test(location.pathname)
+          ? t('teams.members')
+          : t('teams.org')
+  const menuLabel = browseMode ? browseLabel : chatMode ? (openConversation ? `# ${openConversation.name}` : t('nav.chat')) : currentView ? t(currentView[1]) : t('nav.projects')
+  const menuName = section === 'docs' ? t('shell.docs.menu') : section === 'teams' ? t('shell.teams.menu') : chatMode ? t('shell.chat.menu') : t('shell.project.menu')
   const title = projectMode
     ? (space.data?.projects.find((item) => item.id === projectId)?.name ?? t('nav.projects'))
     : section === 'home'
@@ -57,9 +130,15 @@ export function ContextSidebar({
               : section === 'search'
                 ? t('nav.search')
                 : t('nav.settings')
+  // The bar's own "+" (stacked only): a new document, or a new Team for those who may create one.
+  const barAction = section === 'docs'
+    ? { label: t('shell.docs.new'), run: () => { const next = new URLSearchParams(params); next.delete('doc'); next.delete('edit'); next.delete('parent'); next.set('draft', '1'); setParams(next) } }
+    : section === 'teams' && isWorkspaceManager(role)
+      ? { label: t('create.team'), run: () => create('team') }
+      : null
 
   return (
-    <aside id="workspace-nav" data-section={section} className={['workspace-nav', collapsible ? 'is-collapsible' : '', section === 'home' ? 'is-home' : '', menuOpen ? 'menu-open' : ''].filter(Boolean).join(' ')}>
+    <aside ref={aside} id="workspace-nav" data-section={section} onKeyDown={onKeyDown} className={['workspace-nav', collapsible ? 'is-collapsible' : '', browseMode ? 'is-browse' : '', section === 'home' ? 'is-home' : '', menuOpen ? 'menu-open' : ''].filter(Boolean).join(' ')}>
       <div className="nav-head">
         <div className="nav-titles">
           {workspaceName ? <small className="nav-workspace" title={workspaceName}>{workspaceName}</small> : null}
@@ -67,16 +146,18 @@ export function ContextSidebar({
         </div>
         {collapsible ? (
           <button
+            ref={toggle}
             type="button"
             className="nav-menu-toggle"
             aria-expanded={menuOpen}
             aria-controls="nav-collapse-body"
-            aria-label={`${chatMode ? t('shell.chat.menu') : t('shell.project.menu')}: ${menuLabel}`}
-            onClick={() => setMenuOpen((open) => !open)}
+            aria-label={`${menuName}: ${menuLabel}`}
+            onClick={() => setMenuOpen(!menuOpen)}
           >
-            {menuLabel} <span aria-hidden="true">{menuOpen ? '▴' : '▾'}</span>
+            <span className="nav-menu-label">{menuLabel}</span> <span aria-hidden="true">{menuOpen ? '▴' : '▾'}</span>
           </button>
         ) : null}
+        {barAction ? <button type="button" className="nav-bar-action" aria-label={barAction.label} title={barAction.label} onClick={barAction.run}>+</button> : null}
       </div>
       {space.isError && (section === 'chat' || section === 'projects') ? <QueryError query={space} compact /> : null}
       {section === 'home' ? <HomeNav workspaceId={workspaceId} /> : null}
@@ -97,8 +178,11 @@ export function ContextSidebar({
         />
       ) : null}
       {section === 'projects' && !projectId ? <ProjectList workspaceId={workspaceId} apiProjects={space.data?.projects ?? []} /> : null}
-      {section === 'docs' ? <DocsNav workspaceId={workspaceId} /> : null}
-      {section === 'teams' ? <TeamsNav workspaceId={workspaceId} /> : null}
+      {browseMode ? (
+        <div ref={body} className="nav-collapse-body" id="nav-collapse-body">
+          {section === 'docs' ? <DocsNav workspaceId={workspaceId} /> : <TeamsNav workspaceId={workspaceId} />}
+        </div>
+      ) : null}
       {section === 'search' ? <SearchNav workspaceId={workspaceId} /> : null}
       {section === 'settings' || section === 'account' ? <SettingsNav workspaceId={workspaceId} /> : null}
       {onResizePointerDown ? (
@@ -117,4 +201,3 @@ export function ContextSidebar({
     </aside>
   )
 }
-

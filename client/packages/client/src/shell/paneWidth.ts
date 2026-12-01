@@ -131,6 +131,19 @@ export function maxContextNav(viewport: number, threadWidth: number, detailWidth
   return viewport - RAIL_WIDTH - MAIN_VISIBLE_MIN - threadWidth - detailWidth
 }
 
+/**
+ * Widest the context nav is shown, for the room the window leaves. On a narrow desktop (961–1180px) where the grid holds
+ * only the rail, the nav and the page (no thread, no side panel column), the page keeps {@link MAIN_MIN}: a wide stored
+ * nav is shown narrower (never under {@link NAV_MIN}) instead of squeezing the page. With another column in the grid the
+ * existing room rule applies and `shouldCollapseNav` decides whether the nav steps aside. This only limits what is shown;
+ * the stored preference is kept and comes back when the window is wide enough again.
+ */
+export function navRoom(viewport: number, threadWidth: number, detailWidth: number): number {
+  const room = maxContextNav(viewport, threadWidth, detailWidth)
+  if (viewport <= STACKED_MAX_WIDTH || viewport > OVERLAY_MAX_WIDTH || threadWidth > 0 || detailWidth > 0) return room
+  return Math.max(NAV_MIN, Math.min(room, viewport - RAIL_WIDTH - MAIN_MIN))
+}
+
 /** The thread may grow until only {@link MAIN_VISIBLE_MIN} of the work area beside it is left in view. */
 export function maxThreadWidth(viewport: number, navWidth: number, detailWidth: number): number {
   return viewport - RAIL_WIDTH - navWidth - MAIN_VISIBLE_MIN - detailWidth
@@ -156,6 +169,6 @@ export function shouldCollapseNav(viewport: number, navWidth: number, sideWidth:
 export function paneRoom(kind: 'nav' | 'thread', viewport: number, otherWidth: number, detailWidth: number): number {
   if (viewport <= STACKED_MAX_WIDTH) return viewport
   return kind === 'nav'
-    ? maxContextNav(viewport, otherWidth, detailWidth)
+    ? navRoom(viewport, otherWidth, detailWidth)
     : maxThreadWidth(viewport, otherWidth, detailWidth)
 }

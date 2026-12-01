@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPenfiiClient, getAuthEpoch, isApiError } from '@penfii/api-client'
 import { dropReturn, peekReturn, rememberReturn, takeReturn } from './returnTo'
 import { adoptUser, endUserSession, lastUserId, purgeUserStorage } from './userBoundary'
+import { highlightGeneration, readHighlight, storeHighlight } from '../richtext/highlightCache'
 
 describe('the boundary between two people on one browser', () => {
   beforeEach(() => {
@@ -77,6 +78,22 @@ describe('the boundary between two people on one browser', () => {
     adoptUser('u-a')
     adoptUser('u-b')
     expect(localStorage.getItem('penfii.login.email')).toBe('kept@example.test')
+  })
+
+  it('drops the highlighted code blocks when the session ends, however it ends, and when someone else signs in', () => {
+    const key = 'github-light\0typescript\0const secret = 1'
+    const keep = () => storeHighlight(key, [[{ text: 'const secret = 1' }]], highlightGeneration())
+    for (const forget of [false, true]) {
+      keep()
+      endUserSession(new QueryClient(), { forget })
+      expect(readHighlight(key)).toBeUndefined()
+    }
+    adoptUser('u-a')
+    keep()
+    adoptUser('u-a')
+    expect(readHighlight(key)).toBeDefined()
+    adoptUser('u-b')
+    expect(readHighlight(key)).toBeUndefined()
   })
 
   it('purges every key that is not a device setting', () => {

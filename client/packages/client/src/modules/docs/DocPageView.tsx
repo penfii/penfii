@@ -22,6 +22,7 @@ import type { EditorController } from './DocEditor'
 import { useOpenReference } from './docContext'
 import { useDocLive } from './docLive'
 import { FavoriteButton } from '../personal/SavedButtons'
+import { blockOfFile, quoted, useRevealTarget } from './revealTarget'
 
 // BlockNote is large: it loads only when a page is opened.
 const DocEditor = lazy(() => import('./DocEditor'))
@@ -60,6 +61,7 @@ export function DocPageView({
   docId,
   startEditing = false,
   onEditStarted,
+  target,
 }: {
   workspaceId: string
   docId: string
@@ -67,6 +69,8 @@ export function DocPageView({
   startEditing?: boolean
   /** Called once that request was carried out, so the address stops asking for it. */
   onEditStarted?: () => void
+  /** What a link pointed at in the page: a file of its body or a comment. */
+  target?: { file: string | null; comment: string | null }
 }) {
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
@@ -109,6 +113,9 @@ export function DocPageView({
   }, [])
 
   const open = useOpenReference(workspaceId)
+  // A file of the saved body is shown while the page is read; a file it no longer has opens the page alone.
+  const fileBlock = !editing && target?.file && page.data ? blockOfFile(page.data.content.blocks, target.file) : null
+  useRevealTarget(fileBlock ? `.doc-editor [data-id="${quoted(fileBlock)}"]` : null)
 
   /** Starts a draft from the page as it is now on the server, or from a Version's content. */
   const beginEdit = useCallback(
@@ -388,7 +395,7 @@ export function DocPageView({
         />
       </Suspense>
       {user ? (
-        <DocComments workspaceId={workspaceId} docId={docId} userId={user.id} canManage={data.myRole === 'MANAGER'} refreshTick={0} autoFocus={editing === null} />
+        <DocComments workspaceId={workspaceId} docId={docId} userId={user.id} canManage={data.myRole === 'MANAGER'} refreshTick={0} autoFocus={editing === null && !target?.comment && !fileBlock} targetCommentId={target?.comment ?? null} />
       ) : null}
       </div>
       {editing ? null : <DocAside page={data} workspaceId={workspaceId} sharedWith={sharedWith} locale={locale} />}

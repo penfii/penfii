@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react'
+import { createContext, useCallback, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ConversationPeer } from '@penfii/contracts'
 import { api } from '../../api'
@@ -85,5 +85,19 @@ export function useMentionSearch(workspaceId: string, scope: MentionScope | null
       return [...ranked.filter((c) => c.member), ...ranked.filter((c) => !c.member)]
     },
     [workspaceId, selfId, queryClient],
+  )
+}
+
+/** The people search of the conversation on screen, for editors inside it that are not its composer (editing a message). */
+export const MentionSearchContext = createContext<((query: string) => Promise<MentionCandidate[]>) | null>(null)
+
+/** People of the Workspace for `@` where there is no channel to rank by (Ticket comments). */
+export function useDirectoryMentionSearch(workspaceId: string): (query: string) => Promise<MentionCandidate[]> {
+  return useCallback(
+    async (query: string): Promise<MentionCandidate[]> => {
+      const found = await api.searchDirectory(workspaceId, { q: query, types: 'person', limit: 8 })
+      return found.results.flatMap((hit) => (hit.type === 'person' && hit.person ? [{ id: hit.person.id, name: hit.person.displayName, member: true }] : []))
+    },
+    [workspaceId],
   )
 }

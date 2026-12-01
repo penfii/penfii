@@ -44,6 +44,7 @@ pub mod project_access;
 mod project_role;
 pub mod project_schedule;
 pub mod push;
+pub mod reference_candidates;
 pub mod references;
 pub mod reminders;
 pub mod reports;

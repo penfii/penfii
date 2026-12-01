@@ -15,6 +15,7 @@ import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
 import { EMPTY_RICH_TEXT, isBlankDoc, RichTextEditor, RichTextView, type RichTextEditorHandle } from '../../richtext'
 import { CommentEditBox, focusEditButton } from '../comments/CommentEditBox'
+import { useDirectoryMentionSearch } from '../conversations/useMentionSearch'
 import { editableBody, showsRich, withoutBlankEdges } from '../comments/commentBody'
 import { descriptionText } from './ticketModel'
 
@@ -47,6 +48,7 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
   const queryClient = useQueryClient()
   const comments = useQuery(queries.ticketComments(ticketId))
   const session = useSession()
+  const searchPeople = useDirectoryMentionSearch(workspaceId)
   const meId = session.data?.id
   const [editing, setEditing] = useState<{ id: string; initial: RichTextDoc } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -144,6 +146,7 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
                     cancelLabel={t('work.comments.cancel')}
                     onSave={(body) => saveEdit(comment.id, body)}
                     onCancel={() => finishEditing(comment.id)}
+                    mentions={{ search: searchPeople }}
                   />
                 ) : (
                   // A comment written with formatting (here or by MCP) is shown with it; a plain one keeps its line breaks as before.
@@ -175,6 +178,7 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
 /** The comment box lives outside the scrolling area so it is always at the bottom of the panel. */
 export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; workspaceId: string }) {
   const { t } = useI18n()
+  const searchPeople = useDirectoryMentionSearch(workspaceId)
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<RichTextDoc>(EMPTY_RICH_TEXT)
   const [busy, setBusy] = useState(false)
@@ -228,6 +232,7 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
           onFiles={addFiles}
           label={t('work.comments.placeholder')}
           placeholder={t('work.comments.placeholder')}
+          mentions={{ search: searchPeople }}
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}

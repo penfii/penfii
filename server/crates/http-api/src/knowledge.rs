@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use penfii_core::docs;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{Actor, Body, Q, present_or_null};
+use crate::extract::{Actor, Body, Q, optional_idempotency_key, present_or_null};
 
 use axum::Router;
 use axum::routing::{delete, get, patch, post, put};
@@ -57,6 +57,10 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/workspaces/{id}/references/resolve",
             post(resolve_references),
         )
+        .route(
+            "/v1/workspaces/{id}/references/candidates",
+            get(reference_candidates),
+        )
         .route("/v1/tickets/{id}/references", get(ticket_references))
         .route("/v1/docs/{id}/references", get(doc_references))
 }
@@ -101,10 +105,13 @@ struct CreateDocBody {
 async fn create_doc(
     State(state): State<AppState>,
     Path(workspace_id): Path<Uuid>,
+    headers: HeaderMap,
     Actor(user): Actor,
     Body(body): Body<CreateDocBody>,
 ) -> Result<Response, ApiError> {
-    let page = docs::create(
+    // Optional: with a key, a retry of the same save answers the page it made instead of making another.
+    let key = optional_idempotency_key(&headers)?;
+    let page = docs::create_once(
         &state.pool,
         &state.knowledge,
         user,
@@ -124,6 +131,7 @@ async fn create_doc(
             template_id: body.template_id,
             content: body.content,
         },
+        key.as_deref(),
     )
     .await?;
     Ok((StatusCode::CREATED, Json(page)).into_response())
@@ -497,6 +505,44 @@ async fn resolve_references(
         Json(docs::resolve_references(&state.pool, user, workspace_id, items).await?)
             .into_response(),
     )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidatesQuery {
+    q: String,
+    /// Comma-separated `ticket`, `doc`; both when absent.
+    kinds: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn reference_candidates(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Q(query): Q<CandidatesQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    let kinds: Vec<&str> = query
+        .kinds
+        .as_deref()
+        .map(|value| value.split(',').map(str::trim).collect())
+        .unwrap_or_else(|| vec!["ticket", "doc"]);
+    if kinds.is_empty() || kinds.iter().any(|kind| !matches!(*kind, "ticket" | "doc")) {
+        return Err(ApiError::validation("kinds is ticket, doc or both"));
+    }
+    let found = penfii_core::reference_candidates::candidates(
+        &state.pool,
+        user,
+        workspace_id,
+        penfii_core::reference_candidates::CandidateQuery {
+            q: query.q,
+            tickets: kinds.contains(&"ticket"),
+            docs: kinds.contains(&"doc"),
+            limit: query.limit,
+        },
+    )
+    .await?;
+    Ok(Json(found).into_response())
 }
 
 // ---------------------------------------------------------------------------------------------

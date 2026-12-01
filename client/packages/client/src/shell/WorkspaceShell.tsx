@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation } from 'react-router'
-import { Avatar, Button, useDismiss } from '../design/ui'
+import { Avatar, Button } from '../design/ui'
+import { useFloatingPanel, useOutsideDismiss } from '../design/useFloatingPanel'
+import type { FloatingOptions } from '../design/floatingPosition'
 import { useI18n } from '../i18n/I18nProvider'
 import { LogoutButton, useSession } from '../modules/identity'
 import { ContextSidebar } from './ContextSidebar'
-import { THREAD_DEFAULT, THREAD_MIN, THREAD_WIDTH_KEY, detailColumnWidth, readStoredWidth, shouldCollapseNav } from './paneWidth'
+import { STACKED_MAX_WIDTH, THREAD_DEFAULT, THREAD_MIN, THREAD_WIDTH_KEY, detailColumnWidth, readStoredWidth, shouldCollapseNav } from './paneWidth'
 import { useLiveWidth, usePaneWidth } from './usePaneWidth'
 import { useCreate, type CreateKind } from './create'
 import { HostSlot, type ShellSlots } from './stableSlots'
@@ -36,7 +38,8 @@ export function WorkspaceShell({
   workspaceId: string
   slots: ShellSlots
   ticketPane: PaneControls
-}) {  const { t } = useI18n()
+}) {
+  const { t } = useI18n()
   const session = useSession()
   const location = useLocation()
   const panel = new URLSearchParams(location.search).get('panel')
@@ -138,6 +141,16 @@ export function WorkspaceShell({
   )
 }
 
+/**
+ * Where a rail menu opens. Beside the vertical rail it opens to the right of its button (the workspace switch lined up with
+ * the button's top, the profile menu with its bottom). Where the shell stacks (the rail is a row at the top that scrolls
+ * sideways) it opens below the button instead, inside the viewport, so every item can be reached.
+ */
+function railMenuPlacement(align: 'start' | 'end'): FloatingOptions {
+  const stacked = window.matchMedia(`(max-width: ${String(STACKED_MAX_WIDTH)}px)`).matches
+  return stacked ? { placement: 'block', align } : { placement: 'inline', align }
+}
+
 function WorkspaceMark({
   name,
   workspaceId,
@@ -150,15 +163,21 @@ function WorkspaceMark({
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  useDismiss(open, () => setOpen(false), ref)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  const { style } = useFloatingPanel(open, trigger, panel, () => railMenuPlacement('start'))
+  useOutsideDismiss(open, (reason) => {
+    setOpen(false)
+    if (reason === 'escape') trigger.current?.focus()
+  }, [ref])
   const initial = name.trim().slice(0, 1).toUpperCase() || 'O'
   return (
     <div className="popover rail-mark" ref={ref}>
-      <button type="button" className="brand-mark" aria-label={`${t('shell.switcher')}: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      <button ref={trigger} type="button" className="brand-mark" aria-label={`${t('shell.switcher')}: ${name}`} title={name} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         {initial}
       </button>
       {open ? (
-        <div className="popover-panel">
+        <div ref={panel} className="popover-panel" style={style}>
           {workspaces.map((item) => (
             <NavLink key={item.id} to={`/w/${item.id}`} aria-current={item.id === workspaceId ? 'page' : undefined} onClick={() => setOpen(false)}>
               {item.name}
@@ -208,7 +227,12 @@ function UserMenu({
     close()
     trigger.current?.focus()
   }
-  useDismiss(open, () => setOpen(false), ref)
+  const panel = useRef<HTMLDivElement>(null)
+  const { style } = useFloatingPanel(open, trigger, panel, () => railMenuPlacement('end'))
+  useOutsideDismiss(open, (reason) => {
+    setOpen(false)
+    if (reason === 'escape') trigger.current?.focus()
+  }, [ref])
   const status = [statusEmoji, statusText].filter(Boolean).join(' ')
   const snooze = useSnooze()
   return (
@@ -217,7 +241,7 @@ function UserMenu({
         <Avatar name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} />
       </button>
       {open ? (
-        <div className="popover-panel" style={{ top: 'auto', bottom: 0, left: 'calc(100% + 8px)', right: 'auto' }}>
+        <div ref={panel} className="popover-panel" style={style}>
           <div className="menu-identity">
             <Avatar name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} />
             <span>

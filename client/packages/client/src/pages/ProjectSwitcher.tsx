@@ -33,30 +33,63 @@ export function ProjectTitle({ workspaceId, projectId, name, section, projects }
 }
 
 /**
- * The Project's name on one line: it shows whole while there is room and ends in an ellipsis only when there is none (the
- * header never grows taller, and the actions beside it keep their place). The whole name is then in a tooltip that opens on
- * hover and on keyboard focus (the name takes focus when it is cut and is not a button already).
+ * The Project's name, wrapped instead of cut: two lines on a desktop or tablet, three on a phone, and only then an ellipsis.
+ * The whole name is never behind hover alone: the switcher's menu starts with it, a cut plain name takes keyboard focus for
+ * its tooltip, and on a phone a "Show full name" button unfolds it (and "Show less" folds it again).
  */
+/**
+ * Whether a name clamped to a few lines is cut. `scrollHeight` cannot say it the same way in every engine (WebKit reports the
+ * clamped height, Firefox a pixel more than the box for an uncut name), so the text is laid out once more without the clamp
+ * and the two heights are compared; a name too long for one word's width is cut sideways.
+ */
+function isTextCut(element: HTMLElement): boolean {
+  if (element.scrollWidth > element.clientWidth + 1) return true
+  const shown = element.getBoundingClientRect().height
+  const style = element.style
+  const saved = { display: style.display, clamp: style.getPropertyValue('-webkit-line-clamp'), lineClamp: style.getPropertyValue('line-clamp'), overflow: style.overflow }
+  style.display = 'block'
+  style.setProperty('-webkit-line-clamp', 'unset')
+  style.setProperty('line-clamp', 'none')
+  style.overflow = 'visible'
+  const full = element.getBoundingClientRect().height
+  style.display = saved.display
+  style.setProperty('-webkit-line-clamp', saved.clamp)
+  style.setProperty('line-clamp', saved.lineClamp)
+  style.overflow = saved.overflow
+  return full > shown + 2
+}
+
 function TitleName({ name, plain = false, children }: { name: string; plain?: boolean; children: ReactNode }) {
+  const { t } = useI18n()
+  const mobile = useIsMobile()
   const box = useRef<HTMLSpanElement>(null)
   const [cut, setCut] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => setExpanded(false), [name])
   useLayoutEffect(() => {
     const root = box.current
-    if (!root) return
+    if (!root || expanded) return
     const measure = () => {
       const fit = root.querySelector<HTMLElement>('[data-fit]')
-      setCut(fit !== null && fit.scrollWidth > fit.clientWidth + 1)
+      setCut(fit !== null && isTextCut(fit))
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(root)
     return () => observer.disconnect()
-  }, [name])
+  }, [name, expanded, mobile])
   return (
-    <span ref={box} className="project-title-name" data-full={cut ? name : undefined} tabIndex={cut && plain ? 0 : undefined}>
-      {children}
-    </span>
+    <>
+      <span ref={box} className={expanded ? 'project-title-name is-expanded' : 'project-title-name'} data-full={cut && !mobile && !expanded ? name : undefined} tabIndex={cut && plain && !mobile ? 0 : undefined}>
+        {children}
+      </span>
+      {mobile && (cut || expanded) ? (
+        <button type="button" className="link-button project-title-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          {expanded ? t('projects.title.showLess') : t('projects.title.showAll')}
+        </button>
+      ) : null}
+    </>
   )
 }
 
@@ -119,8 +152,10 @@ function SwitcherPanel({
     onClose()
     if (target.id !== projectId) void navigate(switchTarget(workspaceId, target, section))
   }
+  const current = projects.find((item) => item.id === projectId)
   return (
     <div className="project-switch" ref={list} onKeyDown={onKeyDown}>
+      {current ? <p className="project-switch-name">{current.name}</p> : null}
       <input
         ref={search}
         type="search"

@@ -18,6 +18,7 @@ import { clearTicketDraft, readTicketDraft, restorable, ticketDraftKey, writeTic
 import { isEstimateText, normalizeEstimateText } from './planValues'
 import { recallPrefill } from './fromChat'
 import { refreshTicket } from './refresh'
+import { boardTicket } from './boardMoves'
 import { allTickets, parentCandidates, parentKind, textToDescription } from './ticketModel'
 import { useProjectContext } from './useProjectContext'
 import { CloseIcon } from '../../design/icons'
@@ -82,7 +83,9 @@ function formSignature(form: Form, attachments: number): string {
   return JSON.stringify([form.title.trim(), form.description.trim(), form.kind, form.parentId, form.channelId, form.assigneeId, form.priority, form.dueOn, form.typeId, [...form.labelIds].sort(), form.estimate.trim(), attachments > 0])
 }
 
-function withBoardAdded(board: ProjectBoard, ticket: Ticket): ProjectBoard {
+function withBoardAdded(board: ProjectBoard, created: Ticket): ProjectBoard {
+  // The Board lists Tickets without their description; the cache holds what the server would send.
+  const ticket = boardTicket(created)
   return {
     ...board,
     columns: board.columns.map((column) => (column.stateIds.includes(ticket.statusId) ? { ...column, tickets: [...column.tickets, ticket] } : column)),
@@ -384,6 +387,8 @@ function CreateForm({
       estimate: estimateWanted && form.estimate.trim() !== '' ? { value: normalizeEstimateText(form.estimate) } : undefined,
       // The files are created with the Ticket, in the same request.
       fileIds: readyIds.length > 0 ? readyIds : undefined,
+      // Made from a chat message: every Ticket of this form (Create another included) remembers it.
+      originMessageId: context.source?.messageId,
     }
     // A retry of the same form reuses its key, so a lost response cannot create twice.
     const signature = JSON.stringify(body)

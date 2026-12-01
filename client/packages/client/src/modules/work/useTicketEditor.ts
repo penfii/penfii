@@ -38,7 +38,9 @@ export function useTicketEditor(ticket: Ticket | undefined) {
 
   const store = useCallback(
     (updated: Ticket) => {
-      queryClient.setQueryData(queryKeys.ticket(updated.id), updated)
+      // An edit's answer has no origin (only the single read carries it); the one on screen stays until the re-read.
+      const previous = queryClient.getQueryData<Ticket>(queryKeys.ticket(updated.id))
+      queryClient.setQueryData(queryKeys.ticket(updated.id), previous?.origin && !updated.origin ? { ...updated, origin: previous.origin } : updated)
       // The answer is what this tab changed; the feed's echo of it need not be read again. The lists are read in the
       // background: the controls are free as soon as the server has answered.
       noteOwnChange(updated.id, updated.revisionNo)

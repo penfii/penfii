@@ -11,8 +11,10 @@ import type {
   TeamMember,
   TeamRole,
   ProjectRole,
-  TrashedTicket,
-  ArchivedTicket,
+  TrashPage,
+  TrashSort,
+  ArchivePage,
+  ArchiveSort,
   SprintArchiveChoice,
   SprintArchiveSchedule,
   WorkspaceMember,
@@ -108,6 +110,8 @@ import type {
   Message,
   WorkspacePerson,
   MessageHistory,
+  MessageLocation,
+  ReferenceCandidates,
   OrganizationDirectory,
   Project,
   ReactionRequest,
@@ -286,7 +290,7 @@ function subscriptionPath(kind: WatchTargetKind, targetId: string): string {
   return `/v1/${base}/${targetId}/subscription`
 }
 
-type Query = Record<string, string | number | undefined>
+type Query = Record<string, string | number | boolean | undefined>
 
 type RequestOptions = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -1043,8 +1047,9 @@ export function createPenfiiClient() {
         return { items: payload.items, nextCursor: typeof payload.nextCursor === 'string' ? payload.nextCursor : null } as AuditPage
       })
     },
-    listProjectTrash(projectId: string): Promise<TrashedTicket[]> {
-      return request(`/v1/projects/${projectId}/trash`).then((payload) => itemsOf<TrashedTicket>(payload))
+    /** A page of the Project's trash; without a query the 500 most recently trashed. */
+    listProjectTrash(projectId: string, query: { q?: string; archived?: boolean; sort?: TrashSort; cursor?: string; limit?: number } = {}): Promise<TrashPage> {
+      return request(`/v1/projects/${projectId}/trash`, { query }) as Promise<TrashPage>
     },
     trashTicket(ticketId: string): Promise<void> {
       return request(`/v1/tickets/${ticketId}/commands/trash`, { method: 'POST', body: {} }).then(() => undefined)
@@ -1052,8 +1057,9 @@ export function createPenfiiClient() {
     restoreTicketFromTrash(ticketId: string): Promise<void> {
       return request(`/v1/tickets/${ticketId}/commands/restore-from-trash`, { method: 'POST', body: {} }).then(() => undefined)
     },
-    listProjectArchive(projectId: string): Promise<ArchivedTicket[]> {
-      return request(`/v1/projects/${projectId}/archive`).then((payload) => itemsOf<ArchivedTicket>(payload))
+    /** A page of the Project's archive; without a query the newest 500. */
+    listProjectArchive(projectId: string, query: { q?: string; kind?: string; sort?: ArchiveSort; cursor?: string; limit?: number } = {}): Promise<ArchivePage> {
+      return request(`/v1/projects/${projectId}/archive`, { query }) as Promise<ArchivePage>
     },
     archiveTicket(ticketId: string): Promise<void> {
       return request(`/v1/tickets/${ticketId}/commands/archive`, { method: 'POST', body: {} }).then(() => undefined)
@@ -1321,6 +1327,8 @@ export function createPenfiiClient() {
       estimate?: EstimateInput | null
       schedule?: ScheduleInput | null
       fileIds?: string[]
+      /** The chat message the Ticket is made from; the server derives its conversation and thread. */
+      originMessageId?: string
     }, idempotencyKey: string): Promise<Ticket> {
       return request(`/v1/projects/${projectId}/tickets`, { method: 'POST', body, idempotencyKey }) as Promise<Ticket>
     },
@@ -1520,11 +1528,13 @@ export function createPenfiiClient() {
     getDocTree(workspaceId: string, projectId?: string): Promise<DocNode[]> {
       return (request(`/v1/workspaces/${workspaceId}/docs/tree`, { query: { projectId } }) as Promise<{ nodes: DocNode[] }>).then((r) => r.nodes)
     },
+    /** With `idempotencyKey`, sending the same request again (an answer that was lost) answers the page it made. */
     createDoc(
       workspaceId: string,
-      body: { title: string; parentId?: string | null; projectId?: string | null; visibility: DocVisibility; scopeProjectId?: string | null; scopeTeamId?: string | null; participants?: Array<{ userId: string; role: DocAccessRole }>; templateId?: string },
+      body: { title: string; parentId?: string | null; projectId?: string | null; visibility: DocVisibility; scopeProjectId?: string | null; scopeTeamId?: string | null; participants?: Array<{ userId: string; role: DocAccessRole }>; templateId?: string; content?: DocContent },
+      idempotencyKey?: string,
     ): Promise<DocPage> {
-      return request(`/v1/workspaces/${workspaceId}/docs`, { method: 'POST', body }) as Promise<DocPage>
+      return request(`/v1/workspaces/${workspaceId}/docs`, { method: 'POST', body, idempotencyKey }) as Promise<DocPage>
     },
     getDoc(docId: string): Promise<DocPage> {
       return request(`/v1/docs/${docId}`) as Promise<DocPage>
@@ -1793,10 +1803,22 @@ export function createPenfiiClient() {
     getConversation(conversationId: string): Promise<Conversation> {
       return request(`/v1/conversations/${conversationId}`).then(normalizeConversation)
     },
-    listMessages(conversationId: string, query: { beforeSeq?: number; limit: number }): Promise<Message[]> {
+    /** Root messages, newest first. `beforeSeq` reads older; `afterSeq` reads the page right after it (newer). */
+    listMessages(conversationId: string, query: { beforeSeq?: number; afterSeq?: number; limit: number }): Promise<Message[]> {
       return request(`/v1/conversations/${conversationId}/messages`, { query }).then(normalizeMessages)
     },
-    listThread(rootId: string, query: { afterSeq?: number; limit: number }): Promise<ThreadPage> {
+    referenceCandidates(
+      workspaceId: string,
+      query: { q: string; kinds?: string; limit?: number },
+      signal?: AbortSignal,
+    ): Promise<ReferenceCandidates> {
+      return request(`/v1/workspaces/${workspaceId}/references/candidates`, { query, signal }) as Promise<ReferenceCandidates>
+    },
+    locateMessage(conversationId: string, messageId: string): Promise<MessageLocation> {
+      return request(`/v1/conversations/${conversationId}/messages/${messageId}/location`) as Promise<MessageLocation>
+    },
+    /** A thread, oldest first. `afterSeq` reads newer; `beforeSeq` reads the page right before it (older). */
+    listThread(rootId: string, query: { afterSeq?: number; beforeSeq?: number; limit: number }): Promise<ThreadPage> {
       return request(`/v1/messages/${rootId}/thread`, { query }).then(normalizeThread)
     },
     createFile(workspaceId: string, body: { filename: string; byteSize: number }): Promise<FileObject> {

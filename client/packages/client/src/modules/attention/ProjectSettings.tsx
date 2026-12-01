@@ -3,7 +3,7 @@ import { GearIcon } from '../../design/icons'
 import { Link } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import type { PermissionMember, ProjectPermissions, ProjectRole } from '@penfii/contracts'
+import type { PermissionMember, ProjectPermissions, ProjectRole, WorkflowState } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, EmptyState, Select } from '../../design/ui'
 import { formatStamp } from '../../format'
@@ -15,6 +15,7 @@ import { TrashSection } from '../admin/TrashSection'
 import { PersonPicker } from '../spaces/PersonPicker'
 import { AddFromTeam } from './AddFromTeam'
 import { CalendarSection, EstimateUnitSection } from '../work/ProjectPlanSettings'
+import { WorkflowIcon, type OpenWorkflowIntent } from '../work/workflowUi'
 
 /** A link to the Project's settings, shown only to someone who administers the Project. */
 export function SettingsLink({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
@@ -38,13 +39,37 @@ export function ProjectSettings({ workspaceId, projectId }: { workspaceId: strin
   return (
     <div className="project-settings">
       <h2>{t('projectSettings.title')}</h2>
-      <p className="hint">{t('projectSettings.workflowHint')} <Link to={`/w/${workspaceId}/projects/${projectId}/work`}>{t('projects.openBoard')}</Link></p>
+      <WorkflowCard workspaceId={workspaceId} projectId={projectId} states={board.data.states} />
       <EstimateUnitSection projectId={projectId} unit={board.data.estimateUnit ?? 'NONE'} />
       <CalendarSection projectId={projectId} />
       <Permissions workspaceId={workspaceId} projectId={projectId} />
       <ProjectPrivateChannels workspaceId={workspaceId} projectId={projectId} />
       <TrashSection projectId={projectId} canPurge={board.data.canManageWorkflow} />
     </div>
+  )
+}
+
+/**
+ * The Workflow lives on the Work screen; this card leads there and opens it once (router state, not a URL parameter, so a
+ * reload, Back or another Project never opens it again). Leaving this page with unsaved changes asks first, as any link does.
+ */
+function WorkflowCard({ workspaceId, projectId, states }: { workspaceId: string; projectId: string; states: WorkflowState[] }) {
+  const { t } = useI18n()
+  const ordered = [...states].sort((a, b) => a.position - b.position)
+  const intent: OpenWorkflowIntent = { openWorkflow: projectId }
+  return (
+    <section className="workflow-card" aria-labelledby="workflow-card-title">
+      <div className="workflow-card-main">
+        <h3 id="workflow-card-title"><WorkflowIcon /> {t('workflow.title')}</h3>
+        <p className="hint">{t('workflow.settings.lead')}</p>
+        <ul className="workflow-card-states" aria-label={t('workflow.title')}>
+          {ordered.map((state) => <li key={state.id} className={`state-chip category-${state.category.toLowerCase()}`}>{state.name}</li>)}
+        </ul>
+      </div>
+      <Link className="btn btn-secondary workflow-card-open" to={`/w/${workspaceId}/projects/${projectId}/work`} state={intent}>
+        {t('workflow.settings.open')} <span aria-hidden="true">→</span>
+      </Link>
+    </section>
   )
 }
 

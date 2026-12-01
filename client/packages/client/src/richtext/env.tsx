@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react'
-import type { ReferenceKind, ResolvedReference, Space } from '@penfii/contracts'
+import type { ReferenceCandidates, ReferenceKind, ResolvedReference, Space } from '@penfii/contracts'
 import type { MentionName } from './text'
+import type { ObjectKind } from './reference'
 
 /**
  * What the rich text renderer needs from the app and cannot know itself: the names behind ids and
@@ -18,6 +19,11 @@ export type RichTextEnv = {
   space: Space | undefined
   /** Moves within the app (a plain click on an in-app link). */
   navigate: (to: string) => void
+  /**
+   * Tickets and Docs the writer can read now that match what follows `@` (bounded, no counts). Absent: `@` offers people
+   * only.
+   */
+  searchReferences?: (query: string, signal: AbortSignal, kind?: ObjectKind) => Promise<ReferenceCandidates>
 }
 
 export const RichTextEnvContext = createContext<RichTextEnv | null>(null)

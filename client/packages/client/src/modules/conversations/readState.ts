@@ -74,14 +74,15 @@ export function nextReadThroughSeq(
   readThroughSeq: number,
   visibleSeqs: readonly number[],
   ownSeqs: readonly number[] = [],
-  options?: { loadedSeqs?: readonly number[]; hasOlder?: boolean },
+  options?: { loadedSeqs?: readonly number[]; hasOlder?: boolean; hasNewer?: boolean },
 ): number | null {
   const loaded = options?.loadedSeqs
   if (!loaded || loaded.length === 0) return strictReadThrough(readThroughSeq, visibleSeqs, ownSeqs)
   const seen = new Set([...visibleSeqs, ...ownSeqs])
-  // Having the newest message on screen counts as reading the conversation up to it.
+  // Having the newest message on screen counts as reading the conversation up to it. Not so when newer messages are
+  // not loaded (an older message opened in place): the last loaded one is not the newest.
   const newest = Math.max(...loaded)
-  if (newest > readThroughSeq && seen.has(newest)) return newest
+  if (!options?.hasNewer && newest > readThroughSeq && seen.has(newest)) return newest
   const first = Math.min(...loaded)
   if (options?.hasOlder && first > readThroughSeq + 1) return strictReadThrough(readThroughSeq, visibleSeqs, ownSeqs)
   const points = [...new Set([...loaded, ...ownSeqs])].sort((left, right) => left - right)

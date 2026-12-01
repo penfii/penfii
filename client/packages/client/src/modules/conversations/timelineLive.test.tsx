@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 import { I18nProvider } from '../../i18n/I18nProvider'
 import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
+import { ApiError } from '@penfii/api-client'
 import { ConversationLiveProvider } from './live'
 import { Timeline } from './Timeline'
 
 const api = vi.hoisted(() => ({
   getConversation: vi.fn(),
   listMessages: vi.fn(),
+  locateMessage: vi.fn(),
   listChanges: vi.fn(),
   markConversationRead: vi.fn(),
   getSpace: vi.fn(),
@@ -110,7 +112,7 @@ function newest(count: number, start: number, text: (seq: number) => string): Me
   })
 }
 
-function mount(conversationId = 'c1') {
+function mount(conversationId = 'c1', target: { targetMessageId?: string; onLeaveTarget?: () => void } = {}) {
   localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
@@ -127,6 +129,7 @@ function mount(conversationId = 'c1') {
               attempt={null}
               onRetry={() => undefined}
               onNotFound={() => undefined}
+              {...target}
             />
           </ConversationLiveProvider>
         </I18nProvider>
@@ -159,6 +162,7 @@ beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', FakeObserver)
   api.getConversation.mockReset()
   api.listMessages.mockReset()
+  api.locateMessage.mockReset()
   api.listChanges.mockReset()
   api.markConversationRead.mockReset()
   api.getSpace.mockReset()
@@ -290,5 +294,44 @@ describe('conversation realtime cursor', () => {
     expect(await screen.findByText('old-c-edited')).toBeTruthy()
     const deleted = document.querySelector('[data-message-id="old-b"]')
     expect(deleted?.querySelector('[data-message-state="deleted"]')).toBeTruthy()
+  })
+
+  it('opens an old message in place, keeps live messages out of the gap and goes back to the latest on request', async () => {
+    api.getConversation.mockResolvedValue(conversation('c1', 300))
+    api.locateMessage.mockResolvedValue({ conversationId: 'c1', messageId: 'm100', threadRootId: null, streamSeq: 100, rootStreamSeq: 100 })
+    api.listMessages.mockImplementation(async (_id: string, query: { beforeSeq?: number; afterSeq?: number; limit: number }) => {
+      if (query.beforeSeq === 101) return newest(50, 51, (seq) => `old-${String(seq)}`).reverse()
+      if (query.afterSeq === 100) return newest(50, 101, (seq) => `later-${String(seq)}`).reverse()
+      return []
+    })
+    const leave = vi.fn()
+    mount('c1', { targetMessageId: 'm100', onLeaveTarget: leave })
+    expect(await screen.findByText('old-100')).toBeTruthy()
+    const target = document.querySelector('[data-message-id="m100"]')
+    expect(target?.classList.contains('message-target')).toBe(true)
+    expect(target?.getAttribute('aria-current')).toBe('location')
+    // Both directions are paged, and the newest page is never read for this view.
+    expect(api.listMessages.mock.calls.some(([, query]) => query.beforeSeq == null && query.afterSeq == null)).toBe(false)
+    expect(document.querySelector('.older-sentinel')).toBeTruthy()
+    expect(document.querySelector('.newer-sentinel')).toBeTruthy()
+
+    const before = api.listMessages.mock.calls.length
+    FakeSocket.sockets.find((socket) => socket.sent.length > 0)?.receive(frame(change(301, 'brand-new', 'message.created')))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(api.listMessages.mock.calls.length).toBe(before)
+    expect(document.querySelector('[data-message-id="brand-new"]')).toBeNull()
+
+    act(() => screen.getByRole('button', { name: /Jump to latest/ }).click())
+    expect(leave).toHaveBeenCalledTimes(1)
+  })
+
+  it('says a message cannot be opened and shows the latest messages instead', async () => {
+    api.getConversation.mockResolvedValue(conversation('c1', 10))
+    api.locateMessage.mockRejectedValue(new ApiError(404, 'not_found', 'not found'))
+    api.listMessages.mockResolvedValue([message('m9', 9, 'latest')])
+    mount('c1', { targetMessageId: 'gone' })
+    expect(await screen.findByText('latest')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('can’t be opened')
+    expect(document.querySelector('.message-target')).toBeNull()
   })
 })

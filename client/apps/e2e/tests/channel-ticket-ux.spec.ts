@@ -259,9 +259,9 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     await page.keyboard.type('Ask ')
     await page.keyboard.type('@E2E')
     // The directory search leaves the signed-in person out: mention whoever else it offers first.
-    const person = page.locator('.bn-suggestion-menu-item').first()
+    const person = page.getByRole('group', { name: 'People' }).getByRole('option').first()
     await expect(person).toBeVisible()
-    const personName = (await person.locator('.bn-mt-suggestion-menu-item-title').textContent())?.trim() ?? ''
+    const personName = (await person.locator('.mention-name').textContent())?.trim() ?? ''
     expect(personName).not.toBe('')
     await clickMenuItem(page, person)
     await expect(editor.locator('.doc-chip-user')).toHaveCount(1)

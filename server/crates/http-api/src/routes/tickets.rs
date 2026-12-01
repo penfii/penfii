@@ -74,6 +74,7 @@ struct CreateTicketBody {
     schedule: Option<ScheduleBody>,
     #[serde(default)]
     file_ids: Vec<Uuid>,
+    origin_message_id: Option<Uuid>,
 }
 
 /// An estimate as sent: a decimal string and, optionally, the unit it is written in.
@@ -215,12 +216,9 @@ async fn project_tickets(
     Path(project_id): Path<Uuid>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let board = work::board(&state.pool, project_id, user_id).await?;
-    let tickets = board
-        .columns
-        .into_iter()
-        .flat_map(|column| column.tickets)
-        .collect::<Vec<_>>();
+    let tickets = work::full_board(&state.pool, project_id, user_id)
+        .await?
+        .into_tickets();
     Ok(Json(tickets).into_response())
 }
 
@@ -250,6 +248,7 @@ async fn create_ticket(
             estimate: body.estimate.map(Into::into),
             schedule: body.schedule.map(Into::into),
             file_ids: body.file_ids,
+            origin_message_id: body.origin_message_id,
         },
         &key(&headers)?,
     )

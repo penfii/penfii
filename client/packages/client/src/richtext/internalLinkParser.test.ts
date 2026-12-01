@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isBareUrlText, parseInternalLink } from './internalLink'
+import { isBareUrlText, parseInternalLink } from './internalLinkParser'
 
 const O = 'https://app.penfii.test'
 const parse = (path: string) => parseInternalLink(`${O}${path}`, O)

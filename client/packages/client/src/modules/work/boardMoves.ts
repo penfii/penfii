@@ -1,4 +1,4 @@
-import type { MovePlacement, ProjectBoard, SprintRef, Ticket } from '@penfii/contracts'
+import type { BoardTicket, MovePlacement, ProjectBoard, SprintRef, Ticket } from '@penfii/contracts'
 
 /*
  * Where a dragged card goes. A drop is described by a neighbour (before or after another
@@ -37,6 +37,12 @@ export function placementForStep(ids: string[], ticketId: string, step: -1 | 1):
   return step === -1 ? { beforeId: neighbour } : { afterId: neighbour }
 }
 
+/** A whole Ticket as the Board lists it: without its description, which only the Ticket itself carries. */
+export function boardTicket(ticket: Ticket): BoardTicket {
+  const { description, ...rest } = ticket
+  return rest
+}
+
 /**
  * The board as it will look once the server accepts the move, so the card lands at once.
  * The next fetch replaces it with what the server holds.
@@ -48,7 +54,7 @@ export function placeInBoard(
 ): ProjectBoard {
   const moving = board.columns.flatMap((column) => column.tickets).find((item) => item.id === ticketId)
   if (!moving) return board
-  const moved: Ticket = {
+  const moved: BoardTicket = {
     ...moving,
     statusId: change.statusId ?? moving.statusId,
     sprint: change.sprint === undefined ? moving.sprint : change.sprint,

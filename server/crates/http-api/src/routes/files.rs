@@ -260,10 +260,11 @@ async fn object_response(
     source: files::FileSource,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
+    // The person may read the file (checked before this): from here on a failure is the store's.
     let size = store
         .size(&source.storage_key)
         .await
-        .map_err(CoreError::Internal)?;
+        .map_err(CoreError::from)?;
     let range_header = headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok());
@@ -281,7 +282,7 @@ async fn object_response(
     let opened = store
         .open(&source.storage_key, Some(range.clone()))
         .await
-        .map_err(CoreError::Internal)?;
+        .map_err(CoreError::from)?;
     let mut response = bytes_headers(
         &source.filename,
         source.mime.as_deref(),

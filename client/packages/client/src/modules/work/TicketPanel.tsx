@@ -17,6 +17,7 @@ import { TrashTicketButton } from '../admin/TrashTicketButton'
 import { ArchiveTicketButton } from './ArchiveTicketButton'
 import { OpenChildrenNote, ParentArchivedNote } from './ParentNotices'
 import { ReferencedBy } from '../docs/ReferencedBy'
+import { messageHref } from '../conversations/messageHref'
 import { HistoryTab } from './HistoryTab'
 import { ScheduleSection } from './PlanFields'
 import { SavedButtons } from '../personal/SavedButtons'
@@ -31,6 +32,7 @@ import { ticketDescriptionToDocContent } from './ticketDescriptionContent'
 import { FileDropZone } from '../files/FileDropZone'
 import { TicketAttachments, type TicketAttachmentHandle } from './TicketAttachments'
 import { useTicketEditor } from './useTicketEditor'
+import { TicketTitle } from './TicketTitle'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from '../../design/icons'
 import { TicketActionsMenu } from './TicketActionsMenu'
 
@@ -254,6 +256,9 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const editor = useTicketEditor(ticket)
   const [tab, setTab] = useState<TabId>('comments')
   const [titleDraft, setTitleDraft] = useState(ticket.title)
+  const [titleSaveFailed, setTitleSaveFailed] = useState(false)
+  // Any other save (or a retry) starts by clearing the failure, which also ends the title's own failure note.
+  useEffect(() => { if (!editor.failure) setTitleSaveFailed(false) }, [editor.failure])
   const lastTitle = useRef(ticket.title)
   const [descriptionResets, setDescriptionResets] = useState(0)
   const [propsOpen, setPropsOpen] = useState(false)
@@ -280,18 +285,11 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const channel = ticket.channelId ? space.data?.channels.find((item) => item.id === ticket.channelId) : undefined
   const project = space.data?.projects.find((item) => item.id === ticket.projectId)
 
-  function commitTitle() {
-    const value = titleDraft.trim()
-    if (!canEdit || !value || value === ticket.title) {
-      if (!value) setTitleDraft(ticket.title)
-      return
-    }
-    void editor.save({ title: value })
-  }
-
   const stateName = ctx.board.states.find((state) => state.id === ticket.statusId)?.name ?? ''
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView?.({ block: 'start' })
   const failureText = editor.failure ? t(failureMessageKey(editor.failure)) : ''
+  // A failed title save is shown at the title with its own retry and cancel; the panel's general line would repeat it.
+  const titleFailure = titleSaveFailed && editor.failure === 'save'
 
   return (
     <>
@@ -338,29 +336,17 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
           editor.discard()
         }} />
       ) : null}
-      {failureText ? <p className="board-error" role="alert">{failureText}</p> : null}
+      {failureText && !titleFailure ? <p className="board-error" role="alert">{failureText}</p> : null}
 
-      {canEdit ? (
-        <input
-          className="ticket-title-input"
-          aria-label={t('work.field.title')}
-          value={titleDraft}
-          maxLength={300}
-          onChange={(event) => setTitleDraft(event.target.value)}
-          onBlur={commitTitle}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              event.currentTarget.blur()
-            } else if (event.key === 'Escape' && titleDraft !== ticket.title) {
-              event.preventDefault()
-              setTitleDraft(ticket.title)
-            }
-          }}
-        />
-      ) : (
-        <h2 className="ticket-title">{ticket.title}</h2>
-      )}
+      <TicketTitle
+        title={ticket.title}
+        canEdit={canEdit}
+        draft={titleDraft}
+        onDraft={setTitleDraft}
+        onSave={(title) => editor.save({ title }).then((ok) => { setTitleSaveFailed(!ok); return ok })}
+        failed={titleFailure}
+        onDismissFailure={editor.clearFailure}
+      />
       </div>
 
       <div className="ticket-columns">
@@ -399,6 +385,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
           <div id="ticket-deps">
             <DependenciesSection ticket={ticket} ctx={ctx} onOpen={onOpenTicket} />
           </div>
+          <TicketOriginLink ticket={ticket} workspaceId={workspaceId} />
           <ReferencedBy ticketId={ticket.id} workspaceId={workspaceId} />
           <section className="ticket-section" id="ticket-comments">
             <Tabs
@@ -520,6 +507,24 @@ function DescriptionSection({
           </div>
         </>
       )}
+    </section>
+  )
+}
+
+/**
+ * The chat message the Ticket was made from. The server sends it only to someone who can read that message now, so
+ * without it nothing is shown (no hint that there is one). The link opens the message itself, however old.
+ */
+function TicketOriginLink({ ticket, workspaceId }: { ticket: Ticket; workspaceId: string }) {
+  const { t } = useI18n()
+  const origin = ticket.origin
+  if (!origin) return null
+  return (
+    <section className="referenced-by ticket-origin" aria-label={t('work.origin.title')}>
+      <h3>{t('work.origin.title')}</h3>
+      <Link to={messageHref(workspaceId, origin)}>
+        {origin.threadRootId ? t('work.origin.openReply') : t('work.origin.open')}
+      </Link>
     </section>
   )
 }

@@ -9,7 +9,6 @@ import { test } from '../support/test'
 // own accounts (`seed-security.sh`), so a failed run never locks the shared test accounts. Needs Mailpit for the mail.
 const mailpit = process.env.E2E_MAILPIT
 const MFA_EMAIL = process.env.E2E_EMAIL_MFA ?? 'e2e-mfa@example.test'
-const CHANGE_EMAIL = process.env.E2E_EMAIL_CHANGE ?? 'e2e-chg@example.test'
 
 /** RFC 6238 (SHA-1, 6 digits, 30 s) from the base32 key the setup screen shows. */
 function totp(secret: string, offsetSteps = 0): string {
@@ -157,7 +156,8 @@ test.describe('two-step verification (FEA-150)', () => {
 
 test.describe('e-mail change (FEA-140)', () => {
   // The server allows 5 change requests an hour per account and 3 an hour per target address; one run makes two requests
-  // (there and back), so a third run within the hour is answered 429 on purpose. Wait, or clear `auth_throttle` of a throwaway DB.
+  // (there and back), so a third run of the same account within the hour is answered 429 on purpose. Each engine of a
+  // run therefore has its own account; a repeat run within the hour needs a wait or a cleared `auth_throttle` of a throwaway DB.
   test.skip(!mailpit, 'set E2E_MAILPIT to the Mailpit the stack sends to')
 
   async function mailedLink(address: string, since: number): Promise<string> {
@@ -186,10 +186,11 @@ test.describe('e-mail change (FEA-140)', () => {
     allowProblem(/failed to load resource.*(401|409)/i)
     // The second use of a single-use link is refused with 409 on purpose.
     allowProblem(/409 POST .*\/v1\/auth\/email-change\/confirm/)
+    const changeEmail = process.env.E2E_EMAIL_CHANGE ?? `e2e-chg-${browser.browserType().name()}@example.test`
     const stamp = Date.now().toString(36)
     const newEmail = `e2e-chg-${stamp}@example.test`
     const { context, page } = await stranger(browser, watchPage)
-    await passwordLogin(page, CHANGE_EMAIL)
+    await passwordLogin(page, changeEmail)
     await expect(page).not.toHaveURL(/\/login/)
     await page.goto('/account')
 
@@ -225,14 +226,14 @@ test.describe('e-mail change (FEA-140)', () => {
     await passwordLogin(fresh.page, newEmail)
     await expect(fresh.page).not.toHaveURL(/\/login/)
     const old = await stranger(browser, watchPage)
-    await passwordLogin(old.page, CHANGE_EMAIL)
+    await passwordLogin(old.page, changeEmail)
     await expect(old.page).toHaveURL(/\/login/)
     await old.context.close()
 
     // The old address was told.
     await expect
       .poll(async () => {
-        const search = await fetch(`${mailpit}/api/v1/search?query=${encodeURIComponent(`to:"${CHANGE_EMAIL}"`)}`)
+        const search = await fetch(`${mailpit}/api/v1/search?query=${encodeURIComponent(`to:"${changeEmail}"`)}`)
         // The notice is in the instance's default language (the account has no locale of its own).
         const found = (await search.json()) as { messages: Array<{ Subject: string }> }
         return found.messages.filter((message) => /e-mail address of your Penfii account was changed|이메일 주소가 변경되었습니다/.test(message.Subject)).length
@@ -242,13 +243,13 @@ test.describe('e-mail change (FEA-140)', () => {
     // Put the account back, so the test can run again.
     const backSince = Date.now() - 2000
     await fresh.page.goto('/account')
-    await fresh.page.getByLabel('New e-mail address').fill(CHANGE_EMAIL)
+    await fresh.page.getByLabel('New e-mail address').fill(changeEmail)
     await fresh.page.getByRole('button', { name: 'Send confirmation link' }).click()
     await confirmPasswordIfAsked(fresh.page)
     if (await fresh.page.getByRole('button', { name: 'Send confirmation link' }).isEnabled().catch(() => false)) {
       await fresh.page.getByRole('button', { name: 'Send confirmation link' }).click()
     }
-    const backLink = await mailedLink(CHANGE_EMAIL, backSince)
+    const backLink = await mailedLink(changeEmail, backSince)
     const closer = await stranger(browser, watchPage)
     await closer.page.goto(backLink)
     await expect(closer.page.getByText(/confirmed|changed|now/i).first()).toBeVisible()

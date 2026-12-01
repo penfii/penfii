@@ -1516,3 +1516,121 @@ async fn a_delete_during_upload_leaves_no_object(pool: PgPool) {
         "the late upload must not leave an object"
     );
 }
+
+/// A GET through `app`, with a `Range` header when one is given.
+async fn get_from(app: &axum::Router, who: &Person, path: &str, range: Option<&str>) -> Reply {
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("x-penfii-client", "1")
+        .header("cookie", &who.cookie);
+    if let Some(range) = range {
+        request = request.header("range", range);
+    }
+    common::send(app, request.body(Body::empty()).unwrap()).await
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_attachment_read_tells_a_storage_outage_from_a_missing_object_after_the_access_check(
+    pool: PgPool,
+) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let project = project_with_editor(&env, &editor).await;
+    let content: Vec<u8> = (0..4096u32).map(|n| (n % 251) as u8).collect();
+    let file = env.upload(&editor, "report.bin", &content).await;
+    let created = env
+        .send(
+            &editor,
+            "POST",
+            &format!("/v1/projects/{project}/tickets"),
+            Some(json!({"title": "with a file", "hierarchyKind": "TASK", "fileIds": [file]})),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let ticket = created.body["id"].as_str().unwrap().to_string();
+    let listed = env
+        .send(
+            &editor,
+            "GET",
+            &format!("/v1/tickets/{ticket}/attachments"),
+            None,
+        )
+        .await;
+    let attachment = listed.body[0]["id"].as_str().unwrap().to_string();
+    let url = format!("/v1/attachments/{attachment}/content");
+    let key: String = sqlx::query_scalar("SELECT storage_key FROM penfii.files WHERE id = $1")
+        .bind(file)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+
+    // The object storage is stopped; the same database serves the requests.
+    let down = penfii_http_api::router_from(penfii_http_api::RouterConfig {
+        objects: Some(common::stopped_store()),
+        ..penfii_http_api::RouterConfig::new(env.pool.clone(), common::limits(), false)
+    });
+    for range in [None, Some("bytes=0-0")] {
+        let reply = get_from(&down, &editor, &url, range).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            reply.body
+        );
+        assert_eq!(reply.body["code"], "storage_unavailable");
+        assert_eq!(reply.body["retryAfterSeconds"], 5);
+        let text = reply.body.to_string();
+        assert!(
+            !text.contains("127.0.0.1") && !text.contains(&key) && !text.contains("outage-"),
+            "nothing about the store: {text}"
+        );
+    }
+    // Access is decided before the store is asked: no access and no such attachment stay 404.
+    let outsider = env.outsider().await;
+    assert_eq!(
+        get_from(&down, &outsider, &url, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let unknown = format!("/v1/attachments/{}/content", Uuid::new_v4());
+    assert_eq!(
+        get_from(&down, &editor, &unknown, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // Work that PostgreSQL serves goes on.
+    let read = get_from(&down, &editor, &format!("/v1/tickets/{ticket}"), None).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let comment = raw(
+        &down,
+        "POST",
+        &format!("/v1/tickets/{ticket}/comments"),
+        Some(&editor.cookie),
+        Some(json!({"body": doc("while the store is down")})),
+        None,
+    )
+    .await;
+    assert_eq!(comment.status, StatusCode::CREATED, "{}", comment.body);
+
+    // The store is back: the same attachment whole and in part.
+    let whole = get_from(&env.app, &editor, &url, None).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(whole.bytes, content);
+    let first = get_from(&env.app, &editor, &url, Some("bytes=0-0")).await;
+    assert_eq!(first.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(first.bytes, content[..1]);
+    assert_eq!(header(&first, "content-range"), "bytes 0-0/4096");
+    assert!(header(&first, "content-disposition").starts_with("attachment"));
+
+    // An object that is gone while PostgreSQL still has the file is not an outage: an internal
+    // error, with nothing about the store in the answer.
+    env.objects.delete(&key).await.unwrap();
+    let gone = get_from(&env.app, &editor, &url, None).await;
+    assert_eq!(
+        gone.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        gone.body
+    );
+    assert_eq!(gone.body["code"], "internal");
+    assert!(!gone.body.to_string().contains(&key));
+}

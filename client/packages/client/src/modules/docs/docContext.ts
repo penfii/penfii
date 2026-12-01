@@ -1,7 +1,9 @@
-import { createContext, useCallback, useContext } from 'react'
+import { createContext, useCallback, useContext, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import type { ReferenceKind } from '@penfii/contracts'
-import type { ReferenceResolver } from './referenceCache'
+import { api } from '../../api'
+import { useRichTextEnv } from '../../richtext/env'
+import { ReferenceResolver } from './referenceCache'
 
 export type DocEditorContext = {
   workspaceId: string
@@ -16,6 +18,15 @@ export const DocContext = createContext<DocEditorContext>(empty)
 
 export function useDocContext(): DocEditorContext {
   return useContext(DocContext)
+}
+
+export function useDocReferenceResolver(workspaceId: string): ReferenceResolver {
+  const env = useRichTextEnv()
+  const resolver = env?.workspaceId === workspaceId && env.resolver instanceof ReferenceResolver ? env.resolver : null
+  return useMemo(
+    () => resolver ?? new ReferenceResolver((items) => api.resolveReferences(workspaceId, items)),
+    [resolver, workspaceId],
+  )
 }
 
 /** Opens what a reference points at: a Ticket in its Project's panel, a Doc page. */

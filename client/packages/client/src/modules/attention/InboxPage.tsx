@@ -11,6 +11,7 @@ import { queryKeys } from '../../queryKeys'
 import { InboxChips, InboxRows, InboxViewOptionsMenu } from './InboxParts'
 import { DEFAULT_VIEW_OPTIONS, emptyKind, inboxSearch, parseInboxLocation, readState, type InboxLocation } from './inboxModel'
 import { useInboxViewOptions } from './useInboxViewOptions'
+import { messageHref } from '../conversations/messageHref'
 
 /** Where an Inbox item leads. */
 export function inboxHref(workspaceId: string, link: InboxLink): string | null {
@@ -19,7 +20,7 @@ export function inboxHref(workspaceId: string, link: InboxLink): string | null {
   if (link.type === 'project') return `${base}/projects/${link.projectId}`
   if (link.type === 'doc') return `${base}/docs?doc=${link.docId}`
   if (!link.conversationId) return null
-  return link.threadRootId ? `${base}/c/${link.conversationId}/t/${link.threadRootId}` : `${base}/c/${link.conversationId}`
+  return messageHref(workspaceId, { conversationId: link.conversationId, threadRootId: link.threadRootId, messageId: link.messageId })
 }
 
 /**

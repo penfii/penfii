@@ -114,6 +114,9 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
 .reference.missing { cursor: default; }
 .message, .comment-origin { transition: background-color 0.45s ease; }
 .message.flash, .comment-origin.flash { background: var(--accent-soft); }
+/* The message a link opened stays marked (not only flashed), so it can be found again after scrolling. */
+.message.message-target, .comment-origin.message-target { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.target-missing { margin: var(--space-2) var(--space-4) 0; padding: 0.4rem 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 0.82rem; }
 .comment-target { margin: 0 var(--space-4) 0.35rem; }
 .comment-target-head { display: flex; justify-content: space-between; align-items: center; color: var(--text-muted); font-size: 0.75rem; }
 .comment-target-head button { border: 0; background: transparent; color: var(--text-muted); padding: 0; }
@@ -515,6 +518,13 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
   padding: 16px;
   background: rgba(20, 24, 32, 0.45);
 }
+.reauth-note {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--info-soft);
+  font-size: 0.88rem;
+}
+
 .reauth-overlay .reauth-dialog {
   width: min(24rem, 100%);
   max-height: 100%;
@@ -531,17 +541,6 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
   gap: 8px;
 }
 
-.consent-card {
-  max-width: 34rem;
-  margin: 3rem auto;
-  padding: 1.5rem 1.75rem;
-}
-.consent-card .plain-list label {
-  display: flex;
-  gap: 0.6rem;
-  align-items: center;
-  padding: 0.25rem 0;
-}
 
 .file-drop.over { border-radius: var(--radius-md); }
 .ticket-attachments .attachment-actions { display: flex; gap: 0.35rem; margin-top: 0.35rem; }

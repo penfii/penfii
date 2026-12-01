@@ -10,8 +10,8 @@ mod tickets;
 
 pub use activity::{activity, revision_detail, revisions, ticket_activity};
 pub use board::{
-    board, create_project_label, project_labels, project_members, project_readable,
-    project_ticket_types, ticket_change_visible,
+    FullBoard, FullBoardColumn, board, create_project_label, full_board, project_labels,
+    project_members, project_readable, project_ticket_types, ticket_change_visible,
 };
 pub use changes::{ProjectChange, ProjectChanges, project_changes_since};
 pub(crate) use changes::{project_change, record_change, record_status_category};
@@ -139,6 +139,7 @@ pub(crate) fn ticket(row: TicketRow) -> Ticket {
         created_at: row.created_at,
         updated_at: row.updated_at,
         archived_at: row.archived_at,
+        origin: None,
     }
 }
 

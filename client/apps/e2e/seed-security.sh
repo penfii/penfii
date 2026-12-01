@@ -12,9 +12,8 @@ PASSWORD="${E2E_PASSWORD:-E2E-Pass-2026-local-only}"
 source "$seed_dir/seed-common.sh"
 setup_seed "$@"
 
-# e2e-mfa: turns MFA on and off, and is removed from the Workspace and invited back. e2e-chg: changes its e-mail address
-# and back. e2e-pwd: changes its password and back. Each is left as it was found when the test passes.
-for spec in "e2e-mfa@example.test|E2E e2e-mfa" "e2e-chg@example.test|E2E e2e-chg" "e2e-pwd@example.test|E2E e2e-pwd"; do
-  IFS='|' read -r email name <<<"$spec"
-  add_fixture "$email" "$name" "$E2E_WORKSPACE_ID" MEMBER
+# Each browser needs its own e-mail change account to stay within the hourly account limit.
+# Keep the original account available for external stacks that use an explicit override.
+for account in e2e-mfa e2e-pwd e2e-chg e2e-chg-chromium e2e-chg-firefox e2e-chg-webkit; do
+  add_fixture "$account@example.test" "E2E $account" "$E2E_WORKSPACE_ID" MEMBER
 done

@@ -275,7 +275,7 @@ describe('bulk archive and trash on the Board', () => {
 describe('archived tickets', () => {
   it('lists them for reading and opens one', async () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard([]))
-    api.listProjectArchive.mockResolvedValue([{ id: 'x', key: 'PFI-009', title: 'Old release', hierarchyKind: 'TASK', archivedAt: '2026-11-01T00:00:00Z', archivedBy: null, archivedByName: 'felix', trashed: false }])
+    api.listProjectArchive.mockResolvedValue({ items: [{ id: 'x', key: 'PFI-009', title: 'Old release', hierarchyKind: 'TASK', archivedAt: '2026-11-01T00:00:00Z', archivedBy: null, archivedByName: 'felix', trashed: false }], nextCursor: null, matched: 1, total: 1 })
     mount(BOARD_PATH)
     fireEvent.click(await screen.findByRole('button', { name: 'Archived tickets' }))
     expect(await screen.findByText('Old release')).toBeTruthy()
@@ -370,8 +370,9 @@ describe('ordering, blocking and WIP on the Board', () => {
     api.updateWorkflowState.mockResolvedValue({ version: 8, state: fixtureStates[0] })
     mount(BOARD_PATH)
     await screen.findByText('One')
-    fireEvent.click(within(screen.getByRole('region', { name: 'Todo' })).getByRole('button', { name: 'Settings for column Todo' }))
-    fireEvent.change(screen.getByLabelText('WIP limit'), { target: { value: '3' } })
+    fireEvent.click(within(screen.getByRole('region', { name: 'Todo' })).getByRole('button', { name: 'Column menu for Todo' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Set WIP limit/ }))
+    fireEvent.change(await screen.findByLabelText('WIP limit'), { target: { value: '3' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.updateWorkflowState).toHaveBeenCalledWith('p', 's-todo', { expectedWorkflowVersion: 7, wipLimit: 3 }))
   })
@@ -595,11 +596,11 @@ describe('parent groups on the Board', () => {
   })
 })
 
-describe('Board settings: Workflow', () => {
+describe('Workflow', () => {
   const board = (manage: boolean) => ({ ...fixtureBoard([ticket({ id: 'a', title: 'One' })]), canManageWorkflow: manage, workflowVersion: 4 })
   const openSettings = async () => {
     await screen.findByText('One')
-    fireEvent.click(screen.getByRole('button', { name: /Board settings/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Workflow' }))
   }
 
   it('lets anyone read the States in Workflow order but gives no controls to a non-admin', async () => {
@@ -636,6 +637,68 @@ describe('Board settings: Workflow', () => {
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete' })).getByRole('button', { name: 'Delete' }))
     expect((await screen.findByRole('alert')).textContent).toContain('3 ticket')
     expect(api.deleteWorkflowState).toHaveBeenCalledWith('p', 's-done', 4)
+  })
+
+  it('keeps an unsaved rename when the popover closes by itself and brings it back; Cancel forgets it', async () => {
+    api.getProjectBoard.mockResolvedValue(board(true))
+    mount(BOARD_PATH)
+    await openSettings()
+    fireEvent.change(screen.getByLabelText('Name of In Progress'), { target: { value: 'Doing (draft)' } })
+    // Another column's menu takes over: the Workflow closes, nothing is saved.
+    fireEvent.click(within(screen.getByRole('region', { name: 'Todo' })).getByRole('button', { name: 'Column menu for Todo' }))
+    expect(screen.queryByLabelText('Name of In Progress')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Workflow' }))
+    expect((await screen.findByLabelText('Name of In Progress') as HTMLInputElement).value).toBe('Doing (draft)')
+    expect(screen.getByText('Your unsaved changes were brought back.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect((screen.getByLabelText('Name of In Progress') as HTMLInputElement).value).toBe('In Progress')
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Workflow' }))
+    expect((await screen.findByLabelText('Name of In Progress') as HTMLInputElement).value).toBe('In Progress')
+    expect(api.updateWorkflowState).not.toHaveBeenCalled()
+  })
+
+  it('gives a reader the same column menu, read-only, and shows the State in the Workflow without opening both', async () => {
+    const states = fixtureStates.map((state) => (state.id === 's-doing' ? { ...state, wipLimit: 3 } : state))
+    const limited = { ...fixtureBoard([ticket({ id: 'a', title: 'One' })], true, states), canManageWorkflow: false, workflowVersion: 4 }
+    api.getProjectBoard.mockResolvedValue(limited)
+    mount(BOARD_PATH)
+    await screen.findByText('One')
+    const trigger = within(screen.getByRole('region', { name: 'In Progress' })).getByRole('button', { name: 'Column menu for In Progress' })
+    fireEvent.click(trigger)
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getByText('WIP limit 3 (admins change it)')).toBeTruthy()
+    expect(within(menu).queryByRole('menuitem', { name: /Set WIP limit/ })).toBeNull()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /View this state in workflow/ }))
+    expect(screen.queryByRole('menu')).toBeNull()
+    const marked = await waitFor(() => {
+      const row = document.querySelector('.workflow-item.is-focus')
+      if (!row) throw new Error('not marked yet')
+      return row
+    })
+    expect(marked.textContent).toContain('In Progress')
+    // Escape closes the Workflow and gives focus back to the column's menu button.
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(document.querySelector('.workflow-panel')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('keeps a typed WIP limit when the menu is closed by a press outside, and forgets it on Cancel', async () => {
+    api.getProjectBoard.mockResolvedValue(board(true))
+    mount(BOARD_PATH)
+    await screen.findByText('One')
+    const openWip = async () => {
+      fireEvent.click(within(screen.getByRole('region', { name: 'Todo' })).getByRole('button', { name: 'Column menu for Todo' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Set WIP limit/ }))
+      return (await screen.findByLabelText('WIP limit')) as HTMLInputElement
+    }
+    fireEvent.change(await openWip(), { target: { value: '5' } })
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByLabelText('WIP limit')).toBeNull()
+    expect((await openWip()).value).toBe('5')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect((await openWip()).value).toBe('')
+    expect(api.updateWorkflowState).not.toHaveBeenCalled()
   })
 })
 
@@ -707,6 +770,90 @@ describe('Planning page', () => {
     mountPlanning()
     expect((await screen.findByRole('button', { name: 'Start' })).hasAttribute('disabled')).toBe(true)
     expect(screen.getByText(/Sprint A is already active/)).toBeTruthy()
+  })
+
+  describe('State changes in the Sprint and Milestone lists', () => {
+    const sprint = { id: 's1', projectId: 'p', name: 'Sprint 1', goal: null, state: 'ACTIVE', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 2, startedAt: null, endedAt: null }
+    const sprintRef = { id: 's1', name: 'Sprint 1', state: 'ACTIVE' as const, inherited: false }
+    const milestoneRef = { id: 'm1', name: 'Launch', state: 'OPEN' as const }
+    const refusal = (code: string, details: Record<string, unknown> = {}) => Object.assign(new Error(code), { code, details })
+    const rowOf = (title: string) => {
+      const row = screen.getByText(title).closest('li')
+      if (!row) throw new Error(`no row for ${title}`)
+      return row as HTMLElement
+    }
+    async function pick(title: string, state: string) {
+      fireEvent.click(within(rowOf(title)).getByRole('button', { name: 'Todo' }))
+      fireEvent.click(await screen.findByRole('button', { name: state }))
+    }
+
+    beforeEach(() => {
+      const tickets = [
+        ticket({ id: 'a', key: 'PFI-001', title: 'Parent task', sprint: sprintRef, milestones: [milestoneRef], childSummary: { total: 1, done: 0, canceled: 0 } }),
+        ticket({ id: 'b', key: 'PFI-002', title: 'Waiting task', sprint: sprintRef, milestones: [milestoneRef], dependencies: { openBlockers: 1, blockedBy: 1, blocks: 0 } }),
+        ticket({ id: 'c', key: 'PFI-003', title: 'Free task', sprint: sprintRef, milestones: [milestoneRef] }),
+      ]
+      api.getProjectBoard.mockResolvedValue(fixtureBoard(tickets))
+      api.getProjectPlanning.mockResolvedValue({
+        canManage: true,
+        sprints: [sprint],
+        milestones: [{ id: 'm1', projectId: 'p', name: 'Launch', description: null, targetOn: null, state: 'OPEN', reachedAt: null, version: 1 }],
+      })
+      api.getSprintResults.mockResolvedValue({ sprint, baselineCount: null, baselineRecordedAt: null, results: [] })
+    })
+
+    it('names the refused Ticket and the reason in the Sprint list, keeps each row\'s message, and clears it on the next change', async () => {
+      api.changeTicketStatus.mockImplementation((id: string) => {
+        if (id === 'a') return Promise.reject(refusal('unfinished_subtasks'))
+        if (id === 'b') return Promise.reject(refusal('dependency_blocked', { canceledBlockers: 0 }))
+        return Promise.resolve({})
+      })
+      mountPlanning()
+      await screen.findByText('Parent task')
+      await pick('Parent task', 'Done')
+      const alert = await screen.findByText(/The state of PFI-001 was not changed\. This task has unfinished subtasks/)
+      expect(alert.closest('[role="alert"]')).toBeTruthy()
+      await pick('Waiting task', 'Done')
+      expect(await screen.findByText(/The state of PFI-002 was not changed\. Unfinished predecessors block/)).toBeTruthy()
+      // The first row's message stays while another row is refused.
+      expect(screen.getByText(/PFI-001 was not changed/)).toBeTruthy()
+      // Another row still works on its own.
+      await pick('Free task', 'Done')
+      await waitFor(() => expect(api.changeTicketStatus).toHaveBeenCalledWith('c', { expectedRevision: 1, statusId: 's-done' }, expect.any(String)))
+      // Once the subtask is finished the same row completes, and its message goes away.
+      api.changeTicketStatus.mockResolvedValue({})
+      await pick('Parent task', 'Done')
+      await waitFor(() => expect(screen.queryByText(/PFI-001 was not changed/)).toBeNull())
+      expect(screen.getByText(/PFI-002 was not changed/)).toBeTruthy()
+    })
+
+    it('ignores a second pick on a row while its change is on the way', async () => {
+      let finish: (value: unknown) => void = () => undefined
+      api.changeTicketStatus.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+      mountPlanning()
+      await screen.findByText('Parent task')
+      await pick('Parent task', 'Done')
+      await waitFor(() => expect(api.changeTicketStatus).toHaveBeenCalledTimes(1))
+      // The row's State control rests until the answer arrives.
+      expect(within(rowOf('Parent task')).queryByRole('button', { name: 'Todo' })).toBeNull()
+      finish({})
+      await waitFor(() => expect(within(rowOf('Parent task')).getByRole('button', { name: 'Todo' })).toBeTruthy())
+    })
+
+    it('explains a refusal in the Milestone list the same way, and a network failure as one to retry', async () => {
+      api.changeTicketStatus.mockImplementation((id: string) => {
+        if (id === 'b') return Promise.reject(refusal('dependency_blocked', { canceledBlockers: 1 }))
+        return Promise.reject(new TypeError('Failed to fetch'))
+      })
+      mountPlanning()
+      fireEvent.click(await screen.findByRole('tab', { name: /Milestone/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Show tickets' }))
+      await screen.findByText('Waiting task')
+      await pick('Waiting task', 'Done')
+      expect(await screen.findByText(/The state of PFI-002 was not changed\. A canceled predecessor blocks/)).toBeTruthy()
+      await pick('Free task', 'Done')
+      expect(await screen.findByText(/The state of PFI-003 was not changed\. Could not change the state\. Try again\./)).toBeTruthy()
+    })
   })
 
   it('tells a member that an admin creates Sprints', async () => {

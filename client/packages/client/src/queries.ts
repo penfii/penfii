@@ -1,5 +1,5 @@
-import { queryOptions } from '@tanstack/react-query'
-import type { LaterState, ProjectSchedule, ScopeLens, WatchTargetKind } from '@penfii/contracts'
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
+import type { ArchiveSort, LaterState, ProjectSchedule, ScopeLens, TrashSort, WatchTargetKind } from '@penfii/contracts'
 import { withSignal } from '@penfii/api-client'
 import { api } from './api'
 import { queryKeys } from './queryKeys'
@@ -26,6 +26,9 @@ type Scope = { kind: 'TEAM'; teamId: string } | { kind: 'WORKSPACE' }
  * One key and one fetch per server resource. Screens spread these into `useQuery` and add only what
  * differs there (`enabled`, polling), so every screen shares one cache entry for the same thing.
  */
+/** Rows per page of the archive and the trash lists. */
+const LIFECYCLE_PAGE = 100
+
 export const queries = {
   // Session and server
   me: () => queryOptions({ queryKey: queryKeys.me, queryFn: ({ signal }) => withSignal(signal, () => api.me()), retry: false }),
@@ -103,8 +106,20 @@ export const queries = {
   projectPermissions: (projectId: string) => queryOptions({ queryKey: queryKeys.projectPermissions(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectPermissions(projectId)) }),
   projectTeamMembers: (projectId: string, teamId: string) => queryOptions({ queryKey: queryKeys.projectTeamMembers(projectId, teamId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectTeamMembers(projectId, teamId)) }),
   projectPins: (projectId: string) => queryOptions({ queryKey: queryKeys.projectPins(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectPins(projectId)) }),
-  projectTrash: (projectId: string) => queryOptions({ queryKey: queryKeys.projectTrash(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.listProjectTrash(projectId)) }),
-  projectArchive: (projectId: string) => queryOptions({ queryKey: queryKeys.projectArchive(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.listProjectArchive(projectId)) }),
+  /** The trash a page at a time, searched, filtered and sorted by the server over the whole trash. */
+  projectTrash: (projectId: string, list: { q: string; archived: boolean | null; sort: TrashSort }) => infiniteQueryOptions({
+    queryKey: queryKeys.projectTrashPages(projectId, list),
+    queryFn: ({ pageParam, signal }) => withSignal(signal, () => api.listProjectTrash(projectId, { q: list.q.trim() || undefined, archived: list.archived ?? undefined, sort: list.sort, cursor: pageParam, limit: LIFECYCLE_PAGE })),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  }),
+  /** The archive a page at a time, searched, filtered and sorted by the server over every archived Ticket the person may see. */
+  projectArchive: (projectId: string, list: { q: string; kind: string; sort: ArchiveSort }) => infiniteQueryOptions({
+    queryKey: queryKeys.projectArchivePages(projectId, list),
+    queryFn: ({ pageParam, signal }) => withSignal(signal, () => api.listProjectArchive(projectId, { q: list.q.trim() || undefined, kind: list.kind || undefined, sort: list.sort, cursor: pageParam, limit: LIFECYCLE_PAGE })),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  }),
   sprintArchiveSchedule: (sprintId: string) => queryOptions({ queryKey: queryKeys.sprintArchiveSchedule(sprintId), queryFn: ({ signal }) => withSignal(signal, () => api.getSprintArchiveSchedule(sprintId)) }),
   projectSchedule: (projectId: string) => queryOptions({ queryKey: queryKeys.projectSchedule(projectId), queryFn: ({ signal }) => loadSchedule(projectId, signal) }),
   projectCalendar: (projectId: string) => queryOptions({ queryKey: queryKeys.projectCalendar(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectCalendar(projectId)) }),

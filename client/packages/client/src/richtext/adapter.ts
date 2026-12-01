@@ -17,7 +17,11 @@ import { isSafeHttpUrl } from './url'
 type FlowNode = RichTextBlock | RichTextInline
 
 function isInline(node: { type?: string } | null | undefined): node is RichTextInline {
-  return node?.type === 'text' || node?.type === 'mention'
+  return node?.type === 'text' || node?.type === 'mention' || node?.type === 'reference'
+}
+
+function referenceKind(value: unknown): 'TICKET' | 'DOC' | null {
+  return value === 'TICKET' || value === 'DOC' ? value : null
 }
 
 function markFromEditor(mark: JSONContent): RichTextMark | null {
@@ -71,6 +75,13 @@ function inlinesFromEditor(nodes: readonly JSONContent[] | undefined): RichTextI
       if (occurrenceId.length > 0 && userId.length > 0) {
         result.push({ type: 'mention', attrs: { occurrenceId, kind: 'USER', userId } })
       }
+      continue
+    }
+    if (node.type === 'reference') {
+      flush()
+      const kind = referenceKind(node.attrs?.kind)
+      const id = typeof node.attrs?.id === 'string' ? node.attrs.id : ''
+      if (kind && id.length > 0) result.push({ type: 'reference', attrs: { kind, id } })
       continue
     }
     if (node.type === 'text') {
@@ -173,6 +184,10 @@ function inlinesToEditor(nodes: readonly RichTextInline[] | undefined): JSONCont
       })
       continue
     }
+    if (node.type === 'reference') {
+      result.push({ type: 'reference', attrs: { kind: node.attrs.kind, id: node.attrs.id } })
+      continue
+    }
     const parts = node.text.split('\n')
     const marks = marksToEditor(node.marks)
     parts.forEach((part, index) => {
@@ -269,6 +284,7 @@ function canonicalInline(node: RichTextInline): RichTextInline {
       attrs: { occurrenceId: node.attrs.occurrenceId, kind: 'USER', userId: node.attrs.userId },
     }
   }
+  if (node.type === 'reference') return { type: 'reference', attrs: { kind: node.attrs.kind, id: node.attrs.id } }
   const marks = (node.marks ?? [])
     .map(canonicalMark)
     .sort((left, right) => left.type.localeCompare(right.type))

@@ -15,6 +15,8 @@ export class ReferenceResolver {
   private timer: ReturnType<typeof setTimeout> | null = null
   private listeners = new Set<() => void>()
   private version = 0
+  /** Bumped by `refresh`: an answer to a request made before it is dropped, so a title the reader may no longer see does not come back. */
+  private generation = 0
 
   constructor(
     private readonly fetchAll: (items: Array<{ kind: ReferenceKind; id: string }>) => Promise<ResolvedReference[]>,
@@ -45,9 +47,20 @@ export class ReferenceResolver {
 
   /** Forgets every answer (permissions may have changed) and asks again for what is on screen. */
   refresh(): void {
-    const again = Array.from(this.cache.values()).map((r) => ({ kind: r.kind, id: r.id }))
+    this.generation += 1
+    const again = [
+      ...Array.from(this.cache.values()).map((r) => ({ kind: r.kind, id: r.id })),
+      // Asked for before the refresh and not answered yet: asked again, the old answer is dropped.
+      ...Array.from(this.inflight).map((key) => {
+        const [kind, ...rest] = key.split(':')
+        return { kind: kind as ReferenceKind, id: rest.join(':') }
+      }),
+    ]
     this.cache.clear()
+    this.inflight.clear()
     for (const item of again) this.want(item.kind, item.id)
+    this.version += 1
+    for (const listener of this.listeners) listener()
   }
 
   private async flush(): Promise<void> {
@@ -58,18 +71,23 @@ export class ReferenceResolver {
       this.inflight.add(key)
     }
     if (batch.length === 0) return
+    const generation = this.generation
     try {
       const answers = await this.fetchAll(batch.map(([, item]) => item))
+      if (generation !== this.generation) return
       for (const answer of answers) this.cache.set(keyOf(answer.kind, answer.id), answer)
     } catch {
+      if (generation !== this.generation) return
       // Unanswered items render as unavailable; asking again happens on the next refresh.
       for (const [key, item] of batch) {
         if (!this.cache.has(key)) this.cache.set(key, { kind: item.kind, id: item.id, available: false })
       }
     } finally {
-      for (const [key] of batch) this.inflight.delete(key)
-      this.version += 1
-      for (const listener of this.listeners) listener()
+      if (generation === this.generation) {
+        for (const [key] of batch) this.inflight.delete(key)
+        this.version += 1
+        for (const listener of this.listeners) listener()
+      }
     }
     if (this.waiting.size > 0 && !this.timer) this.timer = setTimeout(() => void this.flush(), this.delayMs)
   }

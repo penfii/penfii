@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import type { ProjectMember, Ticket, TicketLabel, TicketType } from '@penfii/contracts'
+import type { BoardTicket, ProjectMember, Ticket, TicketLabel, TicketType } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -162,7 +162,7 @@ export function ParentField({
   label,
 }: {
   value: string | null
-  options: Ticket[]
+  options: BoardTicket[]
   fallback?: { id: string; key: string; title: string } | null
   allowNone: boolean
   onChange: (value: string | null) => void

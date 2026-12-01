@@ -1,67 +1,63 @@
 import { useMemo, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
+import type { TrashSort } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, useConfirm } from '../../design/ui'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
-import { compareKeys, matchesText } from '../work/listTools'
+import { LoadMore, useSettledText } from '../work/LoadMore'
 import { useAdminAction } from './useAdminAction'
-
-type Sort = 'recent' | 'purge' | 'key'
 
 /**
  * A Project's trash, for the Project admin: when each Ticket is purged automatically (or why that is on
- * hold), whether it was archived, restore, and purge for good (`canPurge`: the server lets only the Project's admin do it). Search and sort work on the
- * loaded list.
+ * hold), whether it was archived, restore, and purge for good (`canPurge`: the server lets only the Project's admin do it). The server
+ * searches, filters, sorts and counts the whole trash and hands it out a page at a time.
  */
 export function TrashSection({ projectId, canPurge }: { projectId: string; canPurge: boolean }) {
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
-  const trash = useQuery(queries.projectTrash(projectId))
   const { perform, busy, error, dialog } = useAdminAction()
   const { confirm, dialog: confirmDialog } = useConfirm()
   const [query, setQuery] = useState('')
-  const [sort, setSort] = useState<Sort>('recent')
+  const [sort, setSort] = useState<TrashSort>('recent')
   const [archivedOnly, setArchivedOnly] = useState(false)
+  const q = useSettledText(query)
+  const trash = useInfiniteQuery({ ...queries.projectTrash(projectId, { q, archived: archivedOnly ? true : null, sort }), placeholderData: (previous) => previous })
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: queryKeys.projectTrash(projectId) })
     await queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) })
     await queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) })
   }
-  const all = trash.data
+  const first = trash.data?.pages[0]
+  const shown = useMemo(() => trash.data?.pages.flatMap((page) => page.items) ?? [], [trash.data])
+  const any = first !== undefined && first.total > 0
   const retentionDays = useMemo(() => {
-    const sample = all?.find((ticket) => ticket.purgeAt)
+    const sample = shown.find((ticket) => ticket.purgeAt)
     return sample?.purgeAt ? Math.round((Date.parse(sample.purgeAt) - Date.parse(sample.trashedAt)) / 86_400_000) : null
-  }, [all])
-  const shown = useMemo(() => {
-    const rows = (all ?? []).filter((ticket) => (!archivedOnly || ticket.archived) && matchesText(ticket.key, ticket.title, query))
-    const far = Number.MAX_SAFE_INTEGER
-    const by = {
-      recent: (a: (typeof rows)[number], b: (typeof rows)[number]) => b.trashedAt.localeCompare(a.trashedAt),
-      purge: (a: (typeof rows)[number], b: (typeof rows)[number]) => (a.purgeAt ? Date.parse(a.purgeAt) : far) - (b.purgeAt ? Date.parse(b.purgeAt) : far),
-      key: (a: (typeof rows)[number], b: (typeof rows)[number]) => compareKeys(a.key, b.key),
-    }[sort]
-    return [...rows].sort(by)
-  }, [all, query, sort, archivedOnly])
+  }, [shown])
 
   return (
     <section className="permissions" aria-labelledby="trash-title">
       <h3 id="trash-title">{t('admin.trash.title')}</h3>
       <p className="hint">{retentionDays ? t('admin.trash.leadRetention', { days: String(retentionDays) }) : t('admin.trash.lead')}</p>
-      {all && all.length > 0 && !retentionDays ? <p className="hint">{t('admin.trash.purgeOff')}</p> : null}
+      {any && shown.length > 0 && !retentionDays ? <p className="hint">{t('admin.trash.purgeOff')}</p> : null}
       {trash.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {trash.isError ? <p className="board-error" role="alert">{t('admin.loadError')}</p> : null}
+      {trash.isError && !trash.isFetchNextPageError ? (
+        <p className="board-error" role="alert">
+          {t('admin.loadError')} <Button variant="secondary" onClick={() => void trash.refetch()}>{t('admin.trash.retry')}</Button>
+        </p>
+      ) : null}
       {error ? <p className="board-error" role="alert">{error}</p> : null}
-      {all && all.length === 0 ? <p className="hint">{t('admin.trash.empty')}</p> : null}
-      {all && all.length > 0 ? (
+      {first && !any ? <p className="hint">{t('admin.trash.empty')}</p> : null}
+      {first && any ? (
         <>
           <div className="list-tools">
             <input type="search" aria-label={t('admin.trash.search')} placeholder={t('admin.trash.searchPlaceholder')} value={query} onChange={(event) => setQuery(event.target.value)} />
             <label className="view-select">
               <span>{t('admin.trash.sort')}</span>
-              <select value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
+              <select value={sort} onChange={(event) => setSort(event.target.value as TrashSort)}>
                 <option value="recent">{t('admin.trash.sort.recent')}</option>
                 <option value="purge">{t('admin.trash.sort.purge')}</option>
                 <option value="key">{t('admin.trash.sort.key')}</option>
@@ -71,8 +67,9 @@ export function TrashSection({ projectId, canPurge }: { projectId: string; canPu
               <input type="checkbox" checked={archivedOnly} onChange={(event) => setArchivedOnly(event.target.checked)} />
               <span>{t('admin.trash.filter.archived')}</span>
             </label>
+            <small className="field-hint" role="status">{t('admin.trash.count', { shown: String(first.matched), total: String(first.total) })}</small>
           </div>
-          {shown.length === 0 ? <p className="hint">{t('admin.trash.noMatch')}</p> : null}
+          {first.matched === 0 ? <p className="hint">{t('admin.trash.noMatch')}</p> : null}
           <ul className="plain-list">
             {shown.map((ticket) => (
               <li key={ticket.id} className="row-actions trash-row">
@@ -110,6 +107,10 @@ export function TrashSection({ projectId, canPurge }: { projectId: string; canPu
               </li>
             ))}
           </ul>
+          <LoadMore
+            list={trash}
+            labels={{ more: t('admin.trash.more', { loaded: String(shown.length), matched: String(first.matched) }), loading: t('admin.trash.loadingMore'), error: t('admin.trash.moreError'), retry: t('admin.trash.retry') }}
+          />
         </>
       ) : null}
       {dialog}

@@ -39,6 +39,10 @@ pub enum CoreError {
     /// that went away. HTTP 503 `db_unavailable`. The text is a fixed, driver-free name of the
     /// cause (for the log); nothing the database said reaches a client.
     DbUnavailable(&'static str),
+    /// The object storage could not be reached or did not answer in time while a file the person
+    /// may read was being fetched (HTTP 503 `storage_unavailable`). The text is the cause for the
+    /// log; no client sees it.
+    StorageUnavailable(String),
     Internal(String),
 }
 

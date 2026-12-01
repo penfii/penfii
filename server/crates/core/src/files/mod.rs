@@ -16,7 +16,7 @@ use crate::limits::Limits;
 
 pub(crate) use binding::{bound_anywhere, bound_outside_docs, claim_unbound, retire};
 pub use cleanup::consumer as storage_consumer;
-pub use store::ObjectStore;
+pub use store::{ObjectStore, StoreError};
 
 /// The content of an upload, as the chunks it arrived in. It is kept as they are (no one contiguous copy of a
 /// file that may be 100 MB): the store writes the chunks, and the type of the file is read from its first

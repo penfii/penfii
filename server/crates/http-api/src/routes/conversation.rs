@@ -39,6 +39,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/v1/conversations/{id}/messages",
             get(list_messages).post(send_message),
         )
+        .route(
+            "/v1/conversations/{id}/messages/{message_id}/location",
+            get(locate_message),
+        )
         .route("/v1/messages/{id}/thread", get(list_thread))
         .route(
             "/v1/messages/{id}",
@@ -184,10 +188,25 @@ async fn list_messages(
     Q(query): Q<SeqLimitQuery>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let messages =
-        conversation::list_messages(&state.pool, user_id, id, query.before_seq, query.limit)
-            .await?;
+    let messages = conversation::list_messages(
+        &state.pool,
+        user_id,
+        id,
+        query.before_seq,
+        query.after_seq,
+        query.limit,
+    )
+    .await?;
     Ok(Json(messages).into_response())
+}
+
+async fn locate_message(
+    State(state): State<AppState>,
+    Path((id, message_id)): Path<(Uuid, Uuid)>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    let location = conversation::locate_message(&state.pool, user_id, id, message_id).await?;
+    Ok(Json(location).into_response())
 }
 
 async fn send_message(
@@ -224,8 +243,15 @@ async fn list_thread(
     Q(query): Q<SeqLimitQuery>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let messages =
-        conversation::list_thread(&state.pool, user_id, id, query.after_seq, query.limit).await?;
+    let messages = conversation::list_thread(
+        &state.pool,
+        user_id,
+        id,
+        query.before_seq,
+        query.after_seq,
+        query.limit,
+    )
+    .await?;
     Ok(Json(messages).into_response())
 }
 

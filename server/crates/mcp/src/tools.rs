@@ -85,6 +85,13 @@ impl From<CoreError> for Failure {
                 tracing::warn!(cause, "mcp tool: database unavailable");
                 Self::new("db_unavailable", "the database is temporarily unavailable")
             }
+            CoreError::StorageUnavailable(cause) => {
+                tracing::warn!(%cause, "mcp tool: object storage unavailable");
+                Self::new(
+                    "storage_unavailable",
+                    "file storage is temporarily unavailable; try again in a moment",
+                )
+            }
             CoreError::Internal(message) => {
                 tracing::error!(%message, "mcp tool internal error");
                 Self::new("internal_error", "internal error")
@@ -681,6 +688,7 @@ async fn ticket_create(
         estimate: nullable(args, "estimate", parse_estimate)?.flatten(),
         schedule: nullable(args, "schedule", parse_schedule)?.flatten(),
         file_ids: uuid_list(args, "fileIds")?.unwrap_or_default(),
+        origin_message_id: None,
     };
     let (ticket, change) = work::create_ticket(
         &ctx.pool,

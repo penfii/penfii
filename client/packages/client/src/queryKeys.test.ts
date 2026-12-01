@@ -58,7 +58,9 @@ describe('query keys live in queryKeys.ts', () => {
   it('has no screen writing a key of its own, which no test of the keys would protect', async () => {
     const fs = await import('node:fs')
     const path = await import('node:path')
-    const root = path.dirname(new URL(import.meta.url).pathname)
+    const { fileURLToPath } = await import('node:url')
+    // A file URL's pathname is not a path on Windows (/C:/…, %20 for a space); fileURLToPath is.
+    const root = path.dirname(fileURLToPath(import.meta.url))
     const found: string[] = []
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

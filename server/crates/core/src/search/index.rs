@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::client::{OsClient, OsError};
 use super::docs::{self, Built};
-use super::mapping::{KINDS, MAPPING_VERSION, index_body};
+use super::mapping::{KINDS, index_body, version_of};
 use crate::error::CoreError;
 use crate::events::{EventRow, ExternalConsumer, HandlerFuture};
 
@@ -62,7 +62,7 @@ impl Indexer {
             "INSERT INTO penfii.search_index_state(kind, mapping_version) VALUES($1,$2) ON CONFLICT DO NOTHING",
         )
         .bind(kind)
-        .bind(MAPPING_VERSION)
+        .bind(version_of(kind))
         .execute(&self.pool)
         .await?;
         let row = sqlx::query(
@@ -103,7 +103,7 @@ impl Indexer {
                 tracing::warn!(kind, index = %live, "the live search index is missing in OpenSearch; rebuilding it from PostgreSQL");
                 state = self.state(kind).await?;
             }
-            let stale = state.live_index.is_some() && state.mapping_version != MAPPING_VERSION;
+            let stale = state.live_index.is_some() && state.mapping_version != version_of(kind);
             let needs_build =
                 state.building_index.is_none() && (state.live_index.is_none() || stale);
             if needs_build {
@@ -235,7 +235,7 @@ impl Indexer {
         let name = format!(
             "{}-v{}-{}-{}",
             self.client.config.prefix,
-            MAPPING_VERSION,
+            version_of(kind),
             kind,
             chrono::Utc::now().format("%Y%m%d%H%M%S%3f")
         );
@@ -344,7 +344,24 @@ impl Indexer {
             "FILE" => vec![("file", vec![event.target_id])],
             "CHANNEL" | "PROJECT" | "TEAM" => vec![("space", vec![event.target_id])],
             "VIEW" => vec![("view", vec![event.target_id])],
-            "DOC" => vec![("doc", vec![event.target_id])],
+            "DOC" => {
+                // A save, a comment or a delete can change which of the page's files are in it now.
+                // Files the body stopped naming keep their row for a while, so they are rebuilt (and
+                // dropped) too; a deleted comment's files are retired, which their own event handles.
+                let files: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT file_id FROM penfii.doc_page_files WHERE page_id=$1
+                     UNION SELECT cf.file_id FROM penfii.doc_comment_files cf
+                           JOIN penfii.doc_comments c ON c.id = cf.comment_id WHERE c.page_id=$1",
+                )
+                .bind(event.target_id)
+                .fetch_all(&self.pool)
+                .await?;
+                let mut out = vec![("doc", vec![event.target_id])];
+                if !files.is_empty() {
+                    out.push(("file", files));
+                }
+                out
+            }
             _ => Vec::new(),
         })
     }
@@ -521,7 +538,7 @@ impl Indexer {
         )
         .bind(kind)
         .bind(building)
-        .bind(MAPPING_VERSION)
+        .bind(version_of(kind))
         .execute(&self.pool)
         .await?;
         // Keep one previous generation; remove older ones.
@@ -618,6 +635,10 @@ impl ExternalConsumer for SearchConsumer {
                     | "doc.version_created"
                     | "doc.layout_changed"
             );
+        }
+        // A retired file (a deleted Doc comment takes its files with it) leaves the index.
+        if kind == "storage.file_delete" {
+            return true;
         }
         [
             "message.", "file.", "channel.", "project.", "team.", "view.",

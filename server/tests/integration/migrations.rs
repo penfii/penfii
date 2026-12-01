@@ -56,7 +56,7 @@ async fn exists(pool: &PgPool, table: &str) -> bool {
 async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(pool: PgPool) {
     let _turn = crate::common::MIGRATING.acquire().await.unwrap();
     apply_migrations(&pool).await.expect("first run");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii' AND tablename <> '_sqlx_migrations'",
     )
@@ -71,7 +71,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
         .unwrap();
     apply_migrations(&pool).await.expect("second run");
     apply_migrations(&pool).await.expect("third run");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.foundation_state WHERE key = 'kept'")
             .fetch_one(&pool)
@@ -100,7 +100,7 @@ async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     for run in runs {
         run.await.unwrap().expect("every instance succeeds");
     }
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -391,7 +391,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
 
     // What admin-cli migrate does on the upgrade: 0002 and the later files are applied, and the build accepts the result.
     apply_migrations(&pool).await.expect("0002 over v0.1.0");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
     penfii_core::require_current_schema(&pool)
         .await
         .expect("the history matches this build");
@@ -437,7 +437,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     assert!(duplicate.is_err());
     // Applying again changes nothing.
     apply_migrations(&pool).await.expect("second run");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
 }
 
 /// The migrations a development build between v0.3.1 and the consolidated 0003 recorded: 0001 and 0002
@@ -540,8 +540,8 @@ async fn the_split_0003_history_becomes_the_consolidated_0003(pool: PgPool) {
     assert!(run.consolidated_split_0003);
     let after = history(&pool).await;
     // The consolidated 0003 stands in for the five split files, and the build's own later
-    // migrations (0004, 0005) are applied after it.
-    assert_eq!(after.len(), 5);
+    // migrations (0004 onward) are applied after it.
+    assert_eq!(after.len(), 6);
     assert_eq!(after[3].0, 4);
     assert_eq!(after[3].1, "after v0 4 1");
     assert_eq!(after[4].0, 5);
@@ -588,7 +588,7 @@ async fn instances_that_start_together_consolidate_the_split_history_once(pool: 
         }
     }
     assert_eq!(rewrote, 1);
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
 }
 
 /// A history with only some of the split files, one with a split file changed, and one whose tables
@@ -728,8 +728,8 @@ async fn the_split_0004_history_becomes_the_consolidated_0004_and_keeps_the_data
     assert!(run.consolidated_split_0004);
     assert!(!run.consolidated_split_0003);
     let after = history(&pool).await;
-    // The consolidated 0004 stands in for the two split files; the later 0005 is applied after it.
-    assert_eq!(after.len(), 5);
+    // The consolidated 0004 stands in for the two split files; the later ones are applied after it.
+    assert_eq!(after.len(), 6);
     assert_eq!(after[4].0, 5);
     assert_eq!(after[..3], before[..3], "0001 to 0003 are untouched");
     assert_eq!(after[3].0, 4);
@@ -781,7 +781,7 @@ async fn instances_that_start_together_consolidate_the_split_0004_once(pool: PgP
         }
     }
     assert_eq!(rewrote, 1);
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
 }
 
 /// Only one of the two split files, a split file with another checksum, and a missing column are refused and
@@ -838,7 +838,7 @@ async fn a_v0_4_1_database_upgrades_through_the_consolidated_0004(pool: PgPool) 
     run_migrator(&pool, &v0_4_1, "penfii").await.unwrap();
     let run = apply_migrations(&pool).await.expect("upgrade");
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
     penfii_core::require_current_schema(&pool).await.unwrap();
     // Existing pages and sessions behave as they did: off and ordinary.
     let columns: Vec<String> = sqlx::query_scalar(
@@ -917,7 +917,7 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
             .unwrap();
 
     apply_migrations(&pool).await.expect("upgrade");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
     let after: Vec<(String, i64, Option<Uuid>)> =
         sqlx::query_as("SELECT kind, position, folder_id FROM penfii.favorites ORDER BY position")
             .fetch_all(&pool)
@@ -934,4 +934,43 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
         error.to_string().contains("favorites_kind_check"),
         "{error}"
     );
+}
+
+/// A v0.5.1 database (history 0001-0005) upgrades in place: 0006 only adds the table of Ticket origins, empty,
+/// so no existing Ticket is given an origin.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_v0_5_1_database_takes_ticket_origins_without_guessing_any(pool: PgPool) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    let released = migrator(&[
+        (
+            1,
+            include_str!("../../../database/migrations/0001_initial.sql"),
+        ),
+        (
+            2,
+            include_str!("../../../database/migrations/0002_after_v0_1_0.sql"),
+        ),
+        (
+            3,
+            include_str!("../../../database/migrations/0003_after_v0_3_1.sql"),
+        ),
+        (
+            4,
+            include_str!("../../../database/migrations/0004_after_v0_4_1.sql"),
+        ),
+        (
+            5,
+            include_str!("../../../database/migrations/0005_after_v0_5_0.sql"),
+        ),
+    ]);
+    run_migrator(&pool, &released, "penfii").await.unwrap();
+    assert!(!exists(&pool, "penfii.ticket_origins").await);
+    apply_migrations(&pool).await.expect("upgrade");
+    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6]);
+    assert!(exists(&pool, "penfii.ticket_origins").await);
+    let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_origins")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(origins, 0);
 }

@@ -121,3 +121,27 @@ describe('the shell across the phone width', () => {
     expect(container.querySelector('.product-shell')).toBeNull()
   })
 })
+
+describe('the profile menu of the rail', () => {
+  it('opens as a fixed panel where the rail stacks, keeps its items clickable, and closes on Escape and outside presses', async () => {
+    resizableWindow(820)
+    const { container } = mount()
+    const button = await screen.findByRole('button', { name: 'Bob' })
+    fireEvent.click(button)
+    const status = await screen.findByRole('button', { name: 'Set a status' })
+    const panel = status.closest<HTMLElement>('.popover-panel')!
+    expect(panel.style.position).toBe('fixed')
+    // A press on an item is inside the menu: it is not closed before the click lands.
+    fireEvent.pointerDown(status)
+    expect(screen.getByRole('button', { name: 'About' })).toBeTruthy()
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(screen.queryByRole('button', { name: 'Set a status' })).toBeNull()
+    expect(document.activeElement).toBe(button)
+
+    fireEvent.click(button)
+    await screen.findByRole('button', { name: 'Set a status' })
+    fireEvent.pointerDown(container.querySelector('.product-main')!)
+    expect(screen.queryByRole('button', { name: 'Set a status' })).toBeNull()
+  })
+})

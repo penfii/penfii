@@ -65,9 +65,23 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
       notify({ message: t('work.create.created', { key: ticket.key }), action: { label, run: () => void navigate(ticketHref(ticket.id)) } })
     const created = source
       ? async (ticket: Ticket) => {
+          const postNotice = () => announceTicket(source, ticket, workspaceId, t('work.create.announced'))
+          const showNoticeFailure = () => notify({
+            kind: 'error',
+            message: t('work.create.announcementFailed'),
+            action: {
+              label: t('work.create.retryAnnouncement'),
+              run: () => {
+                void postNotice().then(
+                  () => notify({ message: t('work.create.announcementSent') }),
+                  showNoticeFailure,
+                )
+              },
+            },
+          })
           // The Ticket exists either way; when the thread cannot be told, the Ticket is shown instead.
           try {
-            await announceTicket(source, ticket, workspaceId, t('work.create.announced'))
+            await postNotice()
             // Show the result: the thread now holds the message that links to the Ticket.
             const next = new URLSearchParams(params)
             for (const key of CREATE_KEYS) next.delete(key)
@@ -78,10 +92,8 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
             // The conversation keeps its place; the new Ticket is one press away.
             announceCreated(ticket, t('work.create.openWork'))
           } catch {
-            const next = new URLSearchParams(params)
-            for (const key of CREATE_KEYS) next.delete(key)
-            next.set('panel', panelOpen('ticket', ticket.id))
-            setParams(next)
+            openMade(ticket)
+            showNoticeFailure()
           }
         }
       : (ticket: Ticket) => {

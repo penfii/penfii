@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { Message, MessageVersion, RichTextDoc } from '@penfii/contracts'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -11,6 +11,8 @@ import { displayedMinute } from './group'
 import { useI18n } from '../../i18n/I18nProvider'
 import { isBlankDoc, mentionedUserIds, plainText, RichTextEditor, RichTextView, type DisplayNames } from '../../richtext'
 import { useMentionNameOf } from '../../richtext/env'
+import { useReferenceText } from '../../richtext/useReferenceText'
+import { MentionSearchContext } from './useMentionSearch'
 import { errorText } from '../../ui/errorText'
 import { Avatar, Button, useConfirm } from '../../design/ui'
 import { AuthorCard } from '../people/AuthorCard'
@@ -43,6 +45,7 @@ export function MessageRow({
   onManualUnread,
   threadHref,
   threadActive = false,
+  targeted = false,
   onReply,
   replyActive,
   referenced,
@@ -64,6 +67,8 @@ export function MessageRow({
   onManualUnread: (fromSeq: number) => void
   threadHref?: string
   threadActive?: boolean
+  /** The message a link opened: marked until the reader leaves it. */
+  targeted?: boolean
   onReply?: () => void
   replyActive?: boolean
   referenced?: Message | null
@@ -76,6 +81,8 @@ export function MessageRow({
 }) {
   const { locale, t } = useI18n()
   const nameOf = useMentionNameOf(names)
+  const referenceUrl = useReferenceText('url')
+  const searchMentions = useContext(MentionSearchContext)
   const ref = useShown(scrollRoot, message.streamSeq, onVisible)
   const [editDoc, setEditDoc] = useState<RichTextDoc | null>(null)
   const editBox = useRef<HTMLDivElement>(null)
@@ -127,7 +134,7 @@ export function MessageRow({
       const name = nameOf(id)
       if (name) known[id] = name
     }
-    rememberPrefill(message.id, prefillFromMessage(message, known))
+    rememberPrefill(message.id, prefillFromMessage(message, known, referenceUrl))
     const next = new URLSearchParams(searchParams)
     for (const key of CREATE_KEYS) next.delete(key)
     next.set('panel', CREATE_PANEL)
@@ -220,7 +227,7 @@ export function MessageRow({
   }
 
   async function copyText() {
-    const text = message.body ? plainText(message.body, nameOf) : ''
+    const text = message.body ? plainText(message.body, nameOf, referenceUrl) : ''
     try {
       await navigator.clipboard.writeText(text)
       closeMenu()
@@ -332,7 +339,8 @@ export function MessageRow({
   return (
     <article
       ref={ref}
-      className={[compact ? 'message compact' : 'message group-start', threadActive ? 'thread-active' : ''].filter(Boolean).join(' ')}
+      className={[compact ? 'message compact' : 'message group-start', threadActive ? 'thread-active' : '', targeted ? 'message-target' : ''].filter(Boolean).join(' ')}
+      aria-current={targeted ? 'location' : undefined}
       data-stream-seq={message.streamSeq}
       data-message-id={message.id}
       onMouseLeave={() => setMore(false)}
@@ -390,7 +398,7 @@ export function MessageRow({
       ) : null}
       {editDoc ? (
         <div className="edit-box" ref={editBox}>
-          <RichTextEditor value={editDoc} baseline={message.body} onChange={setEditDoc} label={t('edit.local')} autoFocus />
+          <RichTextEditor value={editDoc} baseline={message.body} onChange={setEditDoc} label={t('edit.local')} autoFocus mentions={searchMentions ? { search: searchMentions } : undefined} />
           <Button type="button" onClick={() => void saveEdit()}>
             {t('message.save')}
           </Button>

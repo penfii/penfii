@@ -1,13 +1,11 @@
 import { useRef, useState, type DragEvent } from 'react'
-import type { Ticket, WorkflowState } from '@penfii/contracts'
-import { Button } from '../../design/ui'
+import type { BoardTicket, WorkflowState } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
 import { slotFromY } from './boardMoves'
-import { Popover } from './Popover'
 import { TICKET_DRAG_TYPE, TicketCard } from './TicketCard'
 import { TriCheck } from './TriCheck'
 import type { ColumnModel } from './viewModel'
-import { GearIcon } from '../../design/icons'
+import { ColumnMenu } from './workflowUi'
 
 /**
  * One Board column. The whole column, header to bottom edge, is the drop target, so an empty
@@ -23,6 +21,8 @@ export function BoardColumn({
   canDrop,
   canReorder,
   canSetWip,
+  columnMenu = false,
+  projectId = '',
   showCreate,
   dragging,
   draggingId,
@@ -53,6 +53,9 @@ export function BoardColumn({
   /** Whether the place inside the column is meaningful (the View shows the shared order). */
   canReorder: boolean
   canSetWip: boolean
+  /** The column is one State: its ⋯ menu (WIP limit, the State in the Workflow) is offered. */
+  columnMenu?: boolean
+  projectId?: string
   showCreate: boolean
   dragging: boolean
   draggingId: string | null
@@ -63,15 +66,15 @@ export function BoardColumn({
   onCreate: () => void
   /** `slot` is where in the column the pointer was, or null when the View does not order by hand. */
   onDropTicket: (ticketId: string, slot: number | null, ids: string[]) => void
-  onOpen: (ticket: Ticket) => void
+  onOpen: (ticket: BoardTicket) => void
   /** Opens a parent shown as context. */
   onOpenRef: (ticketId: string) => void
-  onMoveBy: (ticket: Ticket, step: -1 | 1) => void
+  onMoveBy: (ticket: BoardTicket, step: -1 | 1) => void
   moveChoices: Array<{ id: string; name: string }>
-  onMoveTo: (ticket: Ticket, columnId: string) => void
-  onReorder: (ticket: Ticket, step: -1 | 1) => void
+  onMoveTo: (ticket: BoardTicket, columnId: string) => void
+  onReorder: (ticket: BoardTicket, step: -1 | 1) => void
   /** Returns null when moving this card to the top would change nothing. */
-  moveToTopFor: (ticket: Ticket) => (() => void) | null
+  moveToTopFor: (ticket: BoardTicket) => (() => void) | null
   onSetWip: (stateId: string, limit: number | null) => Promise<boolean>
   /** The Tickets chosen for a bulk archive/trash. Only Completed and Canceled cards can be chosen. */
   picked?: Set<string>
@@ -145,8 +148,8 @@ export function BoardColumn({
             {warn ? `${t('work.wip.over')} · ` : ''}{t('work.wip.label', { count: String(column.total), limit: String(column.wipLimit) })}
           </span>
         ) : null}
-        {canSetWip && column.stateId ? (
-          <WipEditor name={column.name} limit={column.wipLimit} onSave={(limit) => onSetWip(column.stateId ?? '', limit)} />
+        {columnMenu && column.stateId ? (
+          <ColumnMenu projectId={projectId} stateId={column.stateId} name={column.name} wipLimit={column.wipLimit} canManage={canSetWip} onSetWip={(limit) => onSetWip(column.stateId ?? '', limit)} />
         ) : null}
       </h3>
       {showCreate ? (
@@ -208,49 +211,4 @@ export function BoardColumn({
 
 function isFinished(state: WorkflowState | undefined): boolean {
   return state?.category === 'DONE' || state?.category === 'CANCELED'
-}
-
-function WipEditor({ name, limit, onSave }: { name: string; limit: number | null; onSave: (limit: number | null) => Promise<boolean> }) {
-  const { t } = useI18n()
-  const [draft, setDraft] = useState(limit === null ? '' : String(limit))
-  const [error, setError] = useState('')
-  const parsed = draft.trim() === '' ? null : Number(draft)
-  const valid = parsed === null || (Number.isInteger(parsed) && parsed >= 1 && parsed <= 1000)
-
-  async function save(value: number | null, close: () => void) {
-    if (!valid) {
-      setError(t('work.wip.invalid'))
-      return
-    }
-    const ok = await onSave(value)
-    if (ok) close()
-    else setError(t('work.wip.error'))
-  }
-
-  return (
-    <span className="wip-editor">
-      <Popover label={t('work.wip.settings', { name })} icon={<GearIcon />} iconOnly align="end">
-        {(close) => (
-          <form
-            className="view-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void save(parsed, close)
-            }}
-          >
-            <label className="field">
-              <span>{t('work.wip.edit', { name })}</span>
-              <input type="number" min={1} max={1000} inputMode="numeric" aria-label={t('work.wip.field')} value={draft} onChange={(event) => { setDraft(event.target.value); setError('') }} />
-            </label>
-            <small className="field-hint">{t('work.wip.help')}</small>
-            {error ? <p className="board-error" role="alert">{error}</p> : null}
-            <div className="dialog-actions">
-              <Button type="button" variant="ghost" onClick={() => { setDraft(''); void save(null, close) }}>{t('work.wip.clear')}</Button>
-              <Button type="submit">{t('work.wip.save')}</Button>
-            </div>
-          </form>
-        )}
-      </Popover>
-    </span>
-  )
 }

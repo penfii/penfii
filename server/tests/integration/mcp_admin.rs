@@ -197,3 +197,106 @@ async fn trash_archive_and_recovery_lists_are_read_only_views_of_the_web_lists(p
         );
     }
 }
+
+/// archive_list and trash_list page through the whole list with an opaque cursor, `total` is the whole list the
+/// person may see (no longer capped at 500), and an old numeric cursor is refused instead of answered empty.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn archive_and_trash_lists_page_past_500_with_the_whole_count(pool: PgPool) {
+    let env = setup(pool).await;
+    let ws = env.workspace_id;
+    let token = token_for(&env, &env.owner_cookie, "admin:read workspace:read").await;
+    let project = rest(
+        &env,
+        "POST",
+        &format!("/v1/workspaces/{ws}/projects"),
+        &env.owner_cookie,
+        Some("p-long"),
+        Some(json!({"name": "Long", "teamIds": []})),
+    )
+    .await;
+    let project_id = project.body["id"].as_str().unwrap().to_string();
+    let ticket = rest(&env, "POST", &format!("/v1/projects/{project_id}/tickets"), &env.owner_cookie, Some("t-long"),
+        Some(json!({"title": "template", "description": null, "hierarchyKind": "TASK", "fileIds": []}))).await;
+    let template: uuid::Uuid = ticket.body["id"].as_str().unwrap().parse().unwrap();
+    let archived = rest(
+        &env,
+        "POST",
+        &format!("/v1/tickets/{template}/commands/archive"),
+        &env.owner_cookie,
+        Some("a-long"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(archived.status, 204, "{}", archived.body);
+    let copies = crate::common::clone_archived(
+        &env.pool,
+        template,
+        540,
+        10_000,
+        "mcp",
+        None,
+        chrono::Utc::now(),
+    )
+    .await;
+    // The oldest 60 copies go on to the trash too.
+    sqlx::query("UPDATE penfii.tickets SET trashed_at = now() WHERE id = ANY($1)")
+        .bind(&copies[480..])
+        .execute(&env.pool)
+        .await
+        .unwrap();
+
+    for (tool, whole) in [("archive_list", 541), ("trash_list", 60)] {
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut args = json!({"projectId": project_id, "limit": 50});
+            if let Some(cursor) = &cursor {
+                args["cursor"] = json!(cursor);
+            }
+            let page = mcp_ok(&env, &token, tool, args).await;
+            assert_eq!(page["total"], whole, "{tool}");
+            for item in page["items"].as_array().unwrap() {
+                assert!(
+                    seen.insert(item["id"].as_str().unwrap().to_owned()),
+                    "{tool}: repeated"
+                );
+            }
+            match page["nextCursor"].as_str() {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), whole, "{tool}");
+        // The offsets the tools used to hand out are not cursors any more: refused, not an empty page.
+        assert_eq!(
+            mcp_err(
+                &env,
+                &token,
+                tool,
+                json!({"projectId": project_id, "cursor": "20"})
+            )
+            .await,
+            "invalid_arguments",
+            "{tool}"
+        );
+    }
+    // The web list and the tool agree on the first page.
+    let web = rest(
+        &env,
+        "GET",
+        &format!("/v1/projects/{project_id}/archive?limit=50"),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    let tool = mcp_ok(
+        &env,
+        &token,
+        "archive_list",
+        json!({"projectId": project_id, "limit": 50}),
+    )
+    .await;
+    assert_eq!(tool["items"], web.body["items"]);
+    assert_eq!(tool["nextCursor"], web.body["nextCursor"]);
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { QueryError } from '../ui/QueryError'
 import { DocsScreen } from '../modules/docs/DocsScreen'
 import { Link, NavLink, Navigate, useParams, useSearchParams } from 'react-router'
@@ -64,14 +64,19 @@ const PROJECT_TABS = [
   ['chat', 'shell.project.chat'],
 ] as const
 
-/** The members, the settings button (for people who manage the Project) and the primary action (frame 2.1). */
-function ProjectHeaderActions({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
+/**
+ * The Project's actions beside its name (frame 2.1): Favorite and Watch (`children`), the members, the settings button (for
+ * people who manage the Project) and the primary action. They never shrink or cut their labels; where the name needs the
+ * width they move to their own line, and on a narrow phone the primary action takes a line of its own.
+ */
+function ProjectHeaderActions({ workspaceId, projectId, children }: { workspaceId: string; projectId: string; children: ReactNode }) {
   const { t } = useI18n()
   const members = useQuery(queries.projectMembers(projectId))
   const board = useQuery(queries.projectBoard(projectId))
   const { openCreate } = useTicketPanel()
   return (
     <div className="project-title-right">
+      {children}
       <MemberStack members={members.data ?? []} />
       <SettingsLink workspaceId={workspaceId} projectId={projectId} />
       {board.data?.canEdit ? (
@@ -108,10 +113,13 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
         <div className="project-title-row">
           <div className="project-title-left">
             <h1><ProjectTitle workspaceId={workspaceId} projectId={projectId} name={name ?? t('loading')} section={view} projects={space.data?.projects ?? []} /></h1>
-            {apiProject ? <FavoriteButton workspaceId={workspaceId} kind="PROJECT" targetId={projectId} label={name} /> : null}
-            {apiProject ? <WatchButton kind="PROJECT" targetId={projectId} className="btn watch-chip" /> : null}
           </div>
-          {apiProject ? <ProjectHeaderActions workspaceId={workspaceId} projectId={projectId} /> : null}
+          {apiProject ? (
+            <ProjectHeaderActions workspaceId={workspaceId} projectId={projectId}>
+              <FavoriteButton workspaceId={workspaceId} kind="PROJECT" targetId={projectId} label={name} />
+              <WatchButton kind="PROJECT" targetId={projectId} className="btn watch-chip" />
+            </ProjectHeaderActions>
+          ) : null}
         </div>
         <nav ref={tabs} className="project-tabs" aria-label={name ?? t('nav.projects')}>
           {PROJECT_TABS.map(([id, key]) => (

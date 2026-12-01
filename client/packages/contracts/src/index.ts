@@ -34,7 +34,16 @@ export type RichTextMention = {
   }
 }
 
-export type RichTextInline = RichTextText | RichTextMention
+/** A Ticket or Doc picked from `@`: kind and id only. The title is resolved for each reader, never stored. */
+export type RichTextReference = {
+  type: 'reference'
+  attrs: {
+    kind: 'TICKET' | 'DOC'
+    id: string
+  }
+}
+
+export type RichTextInline = RichTextText | RichTextMention | RichTextReference
 
 export type RichTextParagraph = {
   type: 'paragraph'
@@ -264,7 +273,18 @@ export type Ticket = {
   updatedAt: string
   /** Set while the Ticket is archived: readable, read-only, out of the default lists. */
   archivedAt?: string | null
+  /** The chat message the Ticket was made from: only in the single Ticket read, and only when that message can be read. */
+  origin?: TicketOrigin
 }
+
+/**
+ * A Ticket as the Board lists it: every field but `description`, which no card or row shows. A Ticket that needs its
+ * description (the panel, an edit) is read on its own; a missing description here never means an empty one.
+ */
+export type BoardTicket = Omit<Ticket, 'description'>
+
+/** Where a Ticket made from chat came from: the message (a reply keeps its own id) and its thread. */
+export type TicketOrigin = { messageId: string; conversationId: string; threadRootId: string | null }
 
 /** Dependency counts the viewer can see. A Ticket they cannot see is never counted. */
 export type DependencySummary = Schema<'DependencySummary'>
@@ -287,7 +307,7 @@ export type BoardColumn = {
   /** Tickets the server counted for this viewer before any View filter. */
   ticketCount: number
   wipLimit: number | null
-  tickets: Ticket[]
+  tickets: BoardTicket[]
 }
 
 export type ProjectBoard = {
@@ -614,6 +634,30 @@ export type PutDraftRequest = {
 export type DraftPointer = {
   generation: string
   version: number
+}
+
+/** A Ticket or Doc that `@` may offer: only what the writer can read now. */
+export type ReferenceCandidate = {
+  kind: 'TICKET' | 'DOC'
+  id: string
+  title: string
+  key: string | null
+  context: string | null
+  status: string | null
+  restricted: boolean
+}
+/** Each kind is bounded; `more*` says only whether more readable items match, never how many. */
+export type ReferenceCandidates = { tickets: ReferenceCandidate[]; moreTickets: boolean; docs: ReferenceCandidate[]; moreDocs: boolean }
+
+/** Where a message sits in its conversation, for opening it in place. */
+export type MessageLocation = {
+  conversationId: string
+  messageId: string
+  /** The thread root, when the message is a reply. */
+  threadRootId: string | null
+  streamSeq: number
+  /** The position on the conversation's root timeline: the message's own, or its thread root's. */
+  rootStreamSeq: number
 }
 
 export type ThreadPage = {
@@ -1105,6 +1149,8 @@ export type DocPage = {
   content: DocContent
   /** The concurrency token Save compares. Unrelated to `latestVersionNo`. */
   revisionNo: number
+  /** Only in the answer to a create sent with an Idempotency-Key: the revision the page was created at. `revisionNo` above it means someone has saved since. */
+  createdRevisionNo?: number
   /** The page's layout: across the whole space between the panels instead of the reading column. A setting of the page, the same for every reader, apart from `content` and `revisionNo`. Absent from an older server: off. */
   fullWidth?: boolean
   /** The number of the latest Version a person created; null while the page has none. */
@@ -1158,6 +1204,8 @@ export type ResolvedReference = {
   context?: string
   /** Where a readable Ticket lives (opens its panel). */
   projectId?: string
+  /** On readable Tickets. Archived Tickets remain readable. */
+  archived?: boolean
 }
 
 export type TicketReference = {
@@ -1402,6 +1450,18 @@ export type ArchivedTicket = {
   /** Also in the trash: restore it from there before unarchiving. */
   trashed: boolean
 }
+
+/**
+ * One page of a Project's archive. `total` counts every archived Ticket the reader may see, `matched` those that match the
+ * search and kind; neither depends on the pages read. `nextCursor` continues with the same sort, null on the last page.
+ */
+export type ArchivePage = { items: ArchivedTicket[]; nextCursor: string | null; matched: number; total: number }
+
+/** One page of a Project's trash: `total` is the whole trash, `matched` what matches the search and the archived filter. */
+export type TrashPage = { items: TrashedTicket[]; nextCursor: string | null; matched: number; total: number }
+
+export type ArchiveSort = 'recent' | 'oldest' | 'key'
+export type TrashSort = 'recent' | 'purge' | 'key'
 
 /** When the finished work of a completed Sprint is archived, if that was scheduled for later. */
 export type SprintArchiveSchedule = Schema<'SprintArchiveSchedule'>

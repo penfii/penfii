@@ -27,7 +27,8 @@ export const test = base.extend<Watch>({
         /^sign-in page session check:/,
       ]
       const problems: string[] = []
-      let lastMainNavigationAt = 0
+      const consoleDetails: Array<Promise<void>> = []
+      const checkSocketCloses: Array<() => void> = []
       const note = (text: string) => {
         if (!allowed.some((pattern) => pattern.test(text))) {
           problems.push(text)
@@ -37,24 +38,40 @@ export const test = base.extend<Watch>({
         }
       }
       const watch = (target: Page) => {
+        let lastMainNavigationAt = Number.NEGATIVE_INFINITY
+        const documentRequests: number[] = []
+        const unexplainedCloses: Array<{ at: number; description: string }> = []
         // A navigation (goto, reload, a link) ends the old document's requests and sockets before the new one
         // commits, so its start counts as well as its commit.
         target.on('request', (request) => {
-          if (request.isNavigationRequest() && request.frame() === target.mainFrame()) lastMainNavigationAt = Date.now()
+          if (request.isNavigationRequest() && request.frame() === target.mainFrame()) {
+            lastMainNavigationAt = performance.now()
+            documentRequests.push(lastMainNavigationAt)
+          }
         })
         target.on('framenavigated', (frame) => {
-          if (frame === target.mainFrame()) lastMainNavigationAt = Date.now()
+          if (frame === target.mainFrame()) lastMainNavigationAt = performance.now()
         })
         // Only `/v1/me`, only answered 401, only while the sign-in page is open: any other failure there still counts.
         target.on('console', (message) => {
           if (message.type() !== 'error' && message.type() !== 'warning') return
+          if (message.text().includes('JSHandle@object')) {
+            // Firefox's text only identifies the handle. Include the Error message without dumping arbitrary logged data.
+            consoleDetails.push(Promise.all(message.args().map((arg) =>
+              arg.evaluate((value: unknown) => value instanceof Error ? `${value.name}: ${value.message}` : '').catch(() => ''),
+            )).then((details) => {
+              const suffix = details.filter(Boolean).join(' | ')
+              note(`console.${message.type()}: ${message.text()}${suffix ? ` (${suffix})` : ''}`)
+            }))
+            return
+          }
           const where = message.location().url
           const sessionCheck = message.type() === 'error' && /status of 401/.test(message.text()) && Boolean(where) && isSignInSessionCheck(target.url(), where)
           // WebKit also logs what a navigation cut off: a lazily loaded screen whose script request was cancelled, and a socket
           // still connecting; Firefox logs that socket as well, in its own words. The request itself is checked above (a
           // cancellation only right after a navigation; a real failure or an HTTP error still counts), so only these messages,
           // only right after a navigation, are that.
-          const recentNavigation = Date.now() - lastMainNavigationAt < 2_000
+          const recentNavigation = performance.now() - lastMainNavigationAt < 2_000
           const cutOff = recentNavigation && (
             /^(TypeError: Importing a module script failed\.|WebSocket connection to .* failed: WebSocket is closed before the connection is established\.)$/.test(message.text())
             || /^\[JavaScript Error: "(The connection to ws:\/\/\S+ was interrupted while the page was loading\.|Firefox can.t establish a connection to the server at ws:\/\/\S+\.)"/.test(message.text())
@@ -64,12 +81,12 @@ export const test = base.extend<Watch>({
         target.on('pageerror', (error) => {
           // WebKit reports a fetch that a navigation cut off as "... due to access control checks"; the app's query
           // handles the rejection. Only right after a navigation does it count as that.
-          const recentNavigation = Date.now() - lastMainNavigationAt < 2_000
+          const recentNavigation = performance.now() - lastMainNavigationAt < 2_000
           note(recentNavigation && /due to access control checks/.test(error.message) ? `navigation cancellation: page error: ${error.message}` : `page error: ${error.message}`)
         })
         target.on('requestfailed', (request) => {
           const reason = request.failure()?.errorText ?? 'unknown'
-          const recentNavigation = Date.now() - lastMainNavigationAt < 2_000
+          const recentNavigation = performance.now() - lastMainNavigationAt < 2_000
           if (recentNavigation && /Load request cancelled|NS_BINDING_ABORTED|ERR_ABORTED/.test(reason)) {
             note(`navigation cancellation: ${request.method()} ${request.url()} (${reason})`)
           } else {
@@ -82,17 +99,30 @@ export const test = base.extend<Watch>({
           note(`${sessionCheck ? 'sign-in page session check: ' : ''}${response.status()} ${response.request().method()} ${response.url()}`)
         })
         target.on('websocket', (socket) => socket.on('socketerror', (error) => {
-          const recentNavigation = Date.now() - lastMainNavigationAt < 2_000
+          const at = performance.now()
+          const recentNavigation = at - lastMainNavigationAt < 2_000
+          const description = `${socket.url()} (${error}) at ${target.url()}`
           if (recentNavigation && /CLOSE_ABNORMAL|closed before the connection is established/.test(String(error))) {
-            note(`navigation WebSocket close: ${socket.url()} (${error}) at ${target.url()}`)
+            note(`navigation WebSocket close: ${description}`)
+          } else if (/CLOSE_ABNORMAL/.test(String(error))) {
+            // Firefox can emit the close before reporting the request for the same page's new document.
+            unexplainedCloses.push({ at, description })
           } else {
-            note(`WebSocket error: ${socket.url()} (${error}) at ${target.url()}`)
+            note(`WebSocket error: ${description}`)
           }
         }))
+        checkSocketCloses.push(() => {
+          for (const { at, description } of unexplainedCloses) {
+            const unloaded = documentRequests.some((start) => start >= at && start - at <= 100)
+            note(`${unloaded ? 'navigation WebSocket close' : 'WebSocket error'}: ${description}`)
+          }
+        })
       }
       watch(page)
       allowedPatterns.set(page, allowed)
       await provide(watch)
+      await Promise.all(consoleDetails)
+      for (const check of checkSocketCloses) check()
       expect(problems, 'the browser reported problems').toEqual([])
     },
     { auto: true },

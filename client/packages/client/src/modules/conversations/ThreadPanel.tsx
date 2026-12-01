@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import type { Message } from '@penfii/contracts'
 import { isApiError, isNotFound, newIdempotencyKey } from '@penfii/api-client'
 import { Link } from 'react-router'
@@ -14,7 +14,8 @@ import { useConversationLive, useRegisteredMessage } from './live'
 import { MessageBody } from './MessageBody'
 import { MessageRow } from './MessageRow'
 import { AuthorCard } from '../people/AuthorCard'
-import { loadThreadPages, mergeMessages, presentMessage } from './messages'
+import { loadThreadPage, loadThreadPages, mergeMessages, openThread, presentMessage, refreshThreadWindow } from './messages'
+import { PageSentinel } from './Timeline'
 import { OutgoingRow } from './OutgoingRow'
 import { MessageReference } from './ReplyQuote'
 import {
@@ -28,7 +29,7 @@ import {
 import { useAutoRead } from './useAutoRead'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
-import { revealMessage, useFollowScroll } from './scroll'
+import { centerMessage, revealMessage, useFollowScroll } from './scroll'
 import { useVisibleSeqs } from './useVisibleSeqs'
 import { CloseIcon } from '../../design/icons'
 
@@ -52,6 +53,7 @@ export function ThreadPanel({
   commentOnId,
   onComment,
   onClearComment,
+  targetMessageId = null,
 }: {
   ref?: Ref<ThreadHandle>
   workspaceId: string
@@ -68,6 +70,8 @@ export function ThreadPanel({
   commentOnId: string | null
   onComment: (messageId: string) => void
   onClearComment: () => void
+  /** A message to open in place; used when it is one of this thread's replies. */
+  targetMessageId?: string | null
 }) {
   const { locale, t } = useI18n()
   const leave = useLeaveOverlay()
@@ -87,11 +91,47 @@ export function ThreadPanel({
   const snapshotEpoch = useRef(0)
   const visible = useVisibleSeqs()
   const follow = useFollowScroll(scrollRoot, messages.length, rootId)
+  const followRef = useRef(follow)
+  followRef.current = follow
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  // Opened at a reply: only the replies around it are loaded, and more are read as the reader scrolls.
+  const [targetId, setTargetId] = useState<string | null>(null)
+  const [hasOlder, setHasOlder] = useState(false)
+  const [hasNewer, setHasNewer] = useState(false)
+  const windowRef = useRef({ windowed: false, hasNewer: false })
+  windowRef.current = { windowed: targetId != null, hasNewer }
+  const revealPending = useRef<string | null>(null)
+  const pageRequested = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    const id = revealPending.current
+    if (!id || !scrollRoot) return
+    if (centerMessage(scrollRoot, id)) {
+      revealPending.current = null
+      followRef.current.settle()
+    }
+  }, [messages, scrollRoot])
+
+  /** Reads the rest of an opened thread up to its latest reply (after one's own reply, which belongs at the end). */
+  const catchUp = useCallback(() => {
+    const requestEpoch = ++snapshotEpoch.current
+    void refreshThreadWindow(rootId, messagesRef.current, true)
+      .then((page) => {
+        if (requestEpoch !== snapshotEpoch.current) return
+        setMessages((current) => mergeMessages(current, page))
+        setHasNewer(false)
+      })
+      .catch((caught: unknown) => {
+        if (isNotFound(caught)) onNotFoundRef.current()
+      })
+  }, [rootId])
 
   const upsert = useCallback((message: Message) => {
     snapshotEpoch.current += 1
     setMessages((current) => mergeMessages(current, [presentMessage(message)]))
-  }, [])
+    if (windowRef.current.hasNewer && !messagesRef.current.some((item) => item.id === message.id)) catchUp()
+  }, [catchUp])
   const noteOwnSeq = useCallback((seq: number) => {
     follow.pin()
     setOwnSeqs((current) => (current.includes(seq) ? current : [...current, seq]))
@@ -107,10 +147,20 @@ export function ThreadPanel({
     let cancelled = false
     const requestEpoch = ++snapshotEpoch.current
     setLoading(true)
-    void Promise.all([loadThreadPages(rootId), api.getThreadRead(rootId).catch(() => null)])
+    setTargetId(null)
+    setHasOlder(false)
+    setHasNewer(false)
+    revealPending.current = null
+    pageRequested.current = null
+    void Promise.all([openThread(conversationId, rootId, targetMessageId), api.getThreadRead(rootId).catch(() => null)])
       .then(([page, cursor]) => {
         if (cancelled) return
         if (requestEpoch === snapshotEpoch.current) setMessages(page.messages)
+        setTargetId(page.targetId)
+        setHasOlder(page.hasOlder)
+        setHasNewer(page.hasNewer)
+        windowRef.current = { windowed: page.targetId != null, hasNewer: page.hasNewer }
+        revealPending.current = page.targetId
         setRead(initialReadState({
           generation: cursor?.generation ?? page.generation,
           readThroughSeq: cursor?.readThroughSeq ?? 0,
@@ -127,14 +177,49 @@ export function ThreadPanel({
     return () => {
       cancelled = true
     }
-  }, [rootId, t])
+  }, [conversationId, rootId, t, targetMessageId])
+
+  // A thread opened at a reply re-reads what is loaded (and, once caught up, what follows); otherwise the thread from its root.
+  const reloadThread = useCallback(async (): Promise<{ generation: number | null; messages: Message[] }> => {
+    if (!windowRef.current.windowed) return loadThreadPages(rootId)
+    const messages = await refreshThreadWindow(rootId, messagesRef.current, !windowRef.current.hasNewer)
+    return { generation: null, messages }
+  }, [rootId])
+
+  async function loadPage(direction: 'before' | 'after') {
+    const edge = direction === 'before'
+      ? messages.find((message) => message.id !== rootId)
+      : messages[messages.length - 1]
+    if (!edge) return
+    const key = `${direction}:${edge.id}`
+    if (pageRequested.current === key) return
+    pageRequested.current = key
+    if (direction === 'before') follow.holdScroll()
+    else follow.holdPosition()
+    try {
+      const page = await loadThreadPage(rootId, direction, edge.streamSeq)
+      if (page.messages.length === 0) follow.releaseHold()
+      setMessages((current) => mergeMessages(current, page.messages))
+      if (direction === 'before') setHasOlder(page.more)
+      else setHasNewer(page.more)
+    } catch (caught) {
+      pageRequested.current = null
+      follow.releaseHold()
+      if (isNotFound(caught)) onNotFoundRef.current()
+      else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+    }
+  }
+  const loadPageRef = useRef(loadPage)
+  loadPageRef.current = loadPage
+  const reachOlder = useCallback(() => void loadPageRef.current('before'), [])
+  const reachNewer = useCallback(() => void loadPageRef.current('after'), [])
 
   const seenChange = useRef(0)
   useEffect(() => {
     if (live.changeCount === seenChange.current) return
     seenChange.current = live.changeCount
     const requestEpoch = ++snapshotEpoch.current
-    void loadThreadPages(rootId)
+    void reloadThread()
       .then((page) => {
         if (requestEpoch !== snapshotEpoch.current) return
         setMessages((current) => mergeMessages(current, page.messages))
@@ -145,7 +230,7 @@ export function ThreadPanel({
       .catch((caught: unknown) => {
         if (isNotFound(caught)) onNotFoundRef.current()
       })
-  }, [live.changeCount, rootId])
+  }, [live.changeCount, reloadThread])
 
   const seenResync = useRef(0)
   useEffect(() => {
@@ -153,7 +238,7 @@ export function ThreadPanel({
     seenResync.current = live.resyncCount
     if (live.resyncCount === 0) return
     const requestEpoch = ++snapshotEpoch.current
-    void loadThreadPages(rootId)
+    void reloadThread()
       .then((page) => {
         if (requestEpoch !== snapshotEpoch.current) return
         setMessages((current) => mergeMessages(current, page.messages))
@@ -161,7 +246,7 @@ export function ThreadPanel({
       .catch((caught: unknown) => {
         if (isNotFound(caught)) onNotFoundRef.current()
       })
-  }, [live.resyncCount, rootId])
+  }, [live.resyncCount, reloadThread])
 
   const postRead = useCallback(
     (body: Parameters<typeof api.markThreadRead>[1], key: string) => api.markThreadRead(rootId, body, key),
@@ -184,7 +269,8 @@ export function ThreadPanel({
     visibleSeqs: visible.seqs,
     ownSeqs,
     loadedSeqs: messages.map((message) => message.streamSeq),
-    hasOlder: false,
+    hasOlder,
+    hasNewer,
     manualUnread: read?.manualUnread ?? false,
     post: postRead,
     refreshGeneration,
@@ -268,6 +354,7 @@ export function ThreadPanel({
         ) : null}
         <p className="comment-count">{t('message.replies', { count: String(commentCount) })}</p>
         {loading ? <p>{t('loading')}</p> : null}
+        {hasOlder && !loading ? <PageSentinel key={`older-${comments[0]?.id ?? ''}`} root={scrollRoot} onReach={reachOlder} /> : null}
         {comments.map((message, index) => {
           const day = dayLabel(message.createdAt, locale)
           const separator = index > 0 && Boolean(day) && day !== previousDay
@@ -298,10 +385,12 @@ export function ThreadPanel({
                 onOpenReference={(messageId) => focusMessages([messageId])}
                 onComment={() => onComment(message.id)}
                 commentActive={commentOnId === message.id}
+                targeted={message.id === targetId}
               />
             </div>
           )
         })}
+        {hasNewer && !loading ? <PageSentinel key={`newer-${comments[comments.length - 1]?.id ?? ''}`} root={scrollRoot} onReach={reachNewer} newer /> : null}
         {attempt ? <OutgoingRow attempt={attempt} userId={currentUserId} names={names} onRetry={onRetry} /> : null}
       </div>
       {follow.pending > 0 ? (

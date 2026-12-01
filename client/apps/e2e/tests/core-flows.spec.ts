@@ -18,6 +18,9 @@ test.describe('core flows', () => {
     await title.fill('Renamed by the browser')
     await title.press('Enter')
     await expect(page.getByText('Renamed by the browser').first()).toBeVisible()
+    // The new title shows at once; wait for the save to be answered before the reload (which would cancel it).
+    await expect(title).not.toHaveAttribute('aria-busy', 'true')
+    await expect(title).not.toHaveAttribute('readonly', /.*/)
 
     await page.reload()
     await expect(page.getByText('Renamed by the browser').first()).toBeVisible()

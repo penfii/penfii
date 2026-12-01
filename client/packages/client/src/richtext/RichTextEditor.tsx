@@ -4,8 +4,11 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import { Selection } from '@tiptap/pm/state'
 import { useI18n } from '../i18n/I18nProvider'
 import { editorToRichText, richTextToEditor, sameRichText } from './adapter'
-import { editorExtensions, mentionSuggestionKey, type MentionCandidate } from './editorExtensions'
-import { MENTION_LIST_ID, MentionList, mentionOptionId, type MentionUi } from './MentionList'
+import { exitSuggestion } from '@tiptap/suggestion'
+import type { Range } from '@tiptap/core'
+import { editorExtensions, mentionSuggestionKey, paintReference, type MentionCandidate } from './editorExtensions'
+import { MENTION_LIST_ID, MentionList, mentionOptionId, mentionRows, mergeMentionCandidates, type MentionRow, type MentionUi, type ReferenceState } from './MentionList'
+import { referenceShown, type ObjectKind } from './reference'
 import { useMentionNameOf, useRichTextEnv, useResolverVersion } from './env'
 import { containsFence, fenceOpening } from './fence'
 import { pastedLink } from './linkPaste'
@@ -56,7 +59,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
   onFiles?: (files: File[]) => void
   /** Puts the cursor at the end of the text when the editor appears. */
   autoFocus?: boolean
-  /** `@` opens a list of people from `search` (from the first `@`). Absent: no mention picking. */
+  /**
+   * `@` opens a list of people from `search` (from the first `@`). Tickets and Docs the writer can read are offered in the same
+   * list wherever the app provides them (`searchReferences` of the rich text environment), with or without people.
+   */
   mentions?: { search: (query: string) => Promise<MentionCandidate[]> }
   /**
    * What sends (`onSend`): `enter` (a message: Enter sends, Shift+Enter breaks the line) or `mod-enter` (a comment: Enter
@@ -76,6 +82,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
   sendWith = 'enter',
 }, ref) {
   const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const onChangeRef = useRef(onChange)
   const onSendRef = useRef(onSend)
   const baselineRef = useRef(baseline ?? null)
@@ -89,6 +97,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
   const [revision, setRevision] = useState(0)
   const searchRef = useRef(mentions?.search)
   const mentionUiRef = useRef<MentionUi | null>(null)
+  const mentionMenuRef = useRef<HTMLDivElement>(null)
   const [mentionUi, setMentionUiState] = useState<MentionUi | null>(null)
   const nameOf = useMentionNameOf()
   const nameOfRef = useRef(nameOf)
@@ -100,8 +109,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
     mentionUiRef.current = next
     setMentionUiState(next)
   }
-  // Only a composer that was given a search offers mentions; the choice is made when the editor is made.
-  const mentionsEnabled = useRef(Boolean(mentions)).current
+  const envRef = useRef(env)
+  envRef.current = env
+  // `@` is offered where people or Tickets and Docs can be searched; the choice is made when the editor is made.
+  const mentionsEnabled = useRef(Boolean(mentions) || Boolean(env?.searchReferences)).current
   onChangeRef.current = onChange
   onSendRef.current = onSend
   baselineRef.current = baseline ?? null
@@ -140,35 +151,151 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
             },
             render: () => {
               let selected = 0
-              const show = (props: { items: MentionCandidate[]; query: string; clientRect?: (() => DOMRect | null) | null; command: (item: MentionCandidate) => void }) => {
-                selected = Math.min(selected, Math.max(0, props.items.length - 1))
-                setMentionUi({ items: props.items, selected, loading: false, rect: props.clientRect?.() ?? null, choose: props.command })
+              let people: MentionCandidate[] = []
+              let range: Range | null = null
+              let rect: DOMRect | null = null
+              let pick: ((item: MentionCandidate) => void) | null = null
+              let refs: ReferenceState | null = null
+              // Each search of Tickets and Docs has its own number; an answer to an earlier one (the query changed, the list
+              // closed, Try again was pressed) is dropped, so an older list never replaces the current one.
+              let generation = 0
+              let pending: AbortController | null = null
+              let timer: ReturnType<typeof setTimeout> | undefined
+              const objects = () => envRef.current?.searchReferences
+              const draw = () => {
+                const rows = mentionRows(people, refs)
+                selected = rows.length === 0 ? 0 : Math.min(selected, rows.length - 1)
+                setMentionUi({ people, refs, rows, selected, rect, choose, retry, more })
+              }
+              const stopSearch = () => {
+                generation += 1
+                pending?.abort()
+                pending = null
+                if (timer !== undefined) clearTimeout(timer)
+                timer = undefined
+              }
+              const searchObjects = (query: string, delay: number, kind?: ObjectKind) => {
+                stopSearch()
+                const search = objects()
+                if (!search) {
+                  refs = null
+                  return
+                }
+                if (query.length === 0) {
+                  refs = { query, status: 'idle', found: null }
+                  return
+                }
+                const previous = kind && refs?.query === query ? refs : null
+                const kept = previous?.found ?? null
+                refs = { query, status: 'loading', found: kept, kind, expanded: previous?.expanded }
+                const mine = generation
+                timer = setTimeout(() => {
+                  timer = undefined
+                  const controller = new AbortController()
+                  pending = controller
+                  const request = kind ? search(query, controller.signal, kind) : search(query, controller.signal)
+                  request.then(
+                    (found) => {
+                      if (mine !== generation) return
+                      refs = {
+                        query,
+                        status: 'ok',
+                        found: mergeMentionCandidates(kept, found, kind),
+                        expanded: kind ? [...(previous?.expanded ?? []), kind] : undefined,
+                      }
+                      draw()
+                    },
+                    () => {
+                      if (mine !== generation) return
+                      refs = { query, status: 'error', found: kept, kind, expanded: previous?.expanded }
+                      draw()
+                    },
+                  )
+                }, delay)
+              }
+              function retry() {
+                if (!refs) return
+                searchObjects(refs.query, 0, refs.kind)
+                draw()
+                editorRef.current?.commands.focus()
+              }
+              function more(kind: ObjectKind) {
+                if (!refs) return
+                searchObjects(refs.query, 0, kind)
+                draw()
+                editorRef.current?.commands.focus()
+              }
+              function choose(row: MentionRow) {
+                if (row.kind === 'person') {
+                  pick?.(row.person)
+                  return
+                }
+                const current = editorRef.current
+                if (!current || !range) return
+                current
+                  .chain()
+                  .focus()
+                  .insertContentAt(range, [
+                    { type: 'reference', attrs: { kind: row.item.kind, id: row.item.id } },
+                    { type: 'text', text: ' ' },
+                  ])
+                  .run()
+              }
+              const take = (props: { items: MentionCandidate[]; query: string; range: Range; clientRect?: (() => DOMRect | null) | null; command: (item: MentionCandidate) => void }) => {
+                people = props.items
+                range = props.range
+                rect = props.clientRect?.() ?? null
+                pick = props.command
+                if (objects() && refs?.query !== props.query) searchObjects(props.query, 150)
+                if (!objects()) refs = null
+                draw()
               }
               return {
                 onStart: (props) => {
                   selected = 0
-                  show(props)
+                  refs = null
+                  take(props)
                 },
-                onUpdate: (props) => show(props),
-                onExit: () => setMentionUi(null),
-                onKeyDown: ({ event }) => {
+                onUpdate: (props) => take(props),
+                onExit: () => {
+                  stopSearch()
+                  refs = null
+                  setMentionUi(null)
+                },
+                onKeyDown: ({ event, view }) => {
                   const ui = mentionUiRef.current
                   if (!ui) return false
+                  // While a word is being composed (Korean and other input methods), the keys are the input method's.
+                  if (event.isComposing || event.keyCode === 229) return false
                   if (event.key === 'Escape') {
+                    exitSuggestion(view, mentionSuggestionKey)
                     setMentionUi(null)
                     return true
                   }
-                  if (ui.items.length === 0) return false
+                  const rows = ui.rows
                   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    if (rows.length === 0) return true
                     const step = event.key === 'ArrowDown' ? 1 : -1
-                    selected = (selected + step + ui.items.length) % ui.items.length
+                    selected = (selected + step + rows.length) % rows.length
                     setMentionUi({ ...ui, selected })
                     return true
                   }
-                  if (event.key === 'Enter' || event.key === 'Tab') {
-                    const picked = ui.items[selected]
+                  if (event.key === 'Enter') {
+                    const picked = rows[selected]
                     if (picked) ui.choose(picked)
                     return true
+                  }
+                  if (event.key === 'Tab') {
+                    const action = mentionMenuRef.current?.querySelector<HTMLElement>('button:not(:disabled)')
+                    if (!event.shiftKey && action) {
+                      event.preventDefault()
+                      action.focus()
+                      return true
+                    }
+                    // No action in the list: Tab closes it and moves on as it would anyway.
+                    exitSuggestion(view, mentionSuggestionKey)
+                    setMentionUi(null)
+                    return false
                   }
                   return false
                 },
@@ -176,6 +303,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
             },
           }
         : null,
+    }, {
+      shownAs: (kind, id) => referenceShown(envRef.current, kind, id),
+      neutral: () => ({ loading: tRef.current('reference.checking'), unavailable: tRef.current('reference.unavailable'), archived: tRef.current('mention.archived') }),
     }),
     content: richTextToEditor(value),
     editorProps: {
@@ -186,8 +316,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
       },
       handleKeyDown: (_view, event) => {
         // With the people list open, Enter and Tab choose from it (the list handles them), they do not send.
+        // With nothing to choose (still looking, nothing found, a failure) Enter does not send either: the list takes it.
         const picking = mentionUiRef.current
-        if (picking && picking.items.length > 0 && (event.key === 'Enter' || event.key === 'Tab') && !event.isComposing && event.keyCode !== 229) return false
+        if (picking && (event.key === 'Enter' || event.key === 'Tab') && !event.isComposing && event.keyCode !== 229) return false
         if (event.key !== 'Enter' || event.shiftKey) return false
         if (event.isComposing || event.keyCode === 229) return true
         const current = editorRef.current
@@ -285,8 +416,11 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
     },
   }), [editor])
 
-  const listOpen = Boolean(mentionUi && mentionUi.items.length > 0)
+  const listOpen = Boolean(mentionUi && mentionUi.rows.length > 0)
   const activeOption = mentionUi && listOpen ? mentionOptionId(mentionUi.selected) : undefined
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) exitSuggestion(editor.view, mentionSuggestionKey)
+  }, [editor, env?.resolver, env?.space])
   useEffect(() => {
     if (!editor) return
     editor.setOptions({
@@ -311,7 +445,13 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
       const name = nameOfRef.current(node.dataset.mentionUser ?? '')
       if (name) node.textContent = `@${name}`
     })
-  }, [editor, resolverVersion])
+    // Titles of Tickets and Docs too, and the neutral chip of one the reader can no longer open.
+    const neutral = { loading: t('reference.checking'), unavailable: t('reference.unavailable'), archived: t('mention.archived') }
+    editor.view.dom.querySelectorAll<HTMLElement>('[data-editor-reference-id]').forEach((node) => {
+      const kind = node.dataset.editorReferenceKind === 'DOC' ? 'DOC' : 'TICKET'
+      paintReference(node, referenceShown(env, kind, node.dataset.editorReferenceId ?? ''), kind, neutral)
+    })
+  }, [editor, resolverVersion, env, t])
 
   useEffect(() => {
     if (!editor) return
@@ -408,7 +548,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
         ) : null}
       </div>
       <EditorContent editor={editor} />
-      {mentionUi ? <MentionList ui={mentionUi} /> : null}
+      {mentionUi ? <MentionList ui={mentionUi} rootRef={mentionMenuRef} /> : null}
     </div>
   )
 })

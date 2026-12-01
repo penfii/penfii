@@ -1,0 +1,214 @@
+import { useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent, type MouseEvent, type PointerEvent } from 'react'
+import { useI18n } from '../../i18n/I18nProvider'
+
+/** The server's limit for a ticket title. */
+const TITLE_MAX = 300
+/** From here the count is marked, so the limit does not come as a surprise. */
+const TITLE_WARN = 280
+/** Line height of the title (20px text on 28px lines) and how many lines it shows before it scrolls inside. */
+const LINE = 28
+const MAX_LINES = 6
+
+/** A title is one line of text: line breaks typed or pasted become spaces. */
+export function singleLineTitle(value: string): string {
+  return value.replace(/\r\n|[\r\n\u2028\u2029]/g, ' ')
+}
+
+/**
+ * Lines the editable title shows before it scrolls inside: {@link MAX_LINES}, fewer when the visible height is short (a
+ * phone with its keyboard up, a landscape tablet), never under two. A display limit only: the title may hold 300 characters.
+ */
+export function titleVisibleLines(visibleHeight: number): number {
+  return Math.max(2, Math.min(MAX_LINES, Math.floor((visibleHeight * 0.3) / LINE)))
+}
+
+/** Keeps the pointer press on a control of the title from taking focus away from the field before its click runs. */
+function keepFocus(event: PointerEvent | MouseEvent) {
+  event.preventDefault()
+}
+
+/**
+ * A ticket's title. Editable, it is a text area that grows with the title up to six lines (fewer on a short screen) and
+ * scrolls inside after that, so the whole title can always be read and edited. It stays one logical line: Enter saves and
+ * line breaks are never inserted. Saving happens on Enter, on Save, and when focus leaves the title's area; moving focus
+ * between the field and its own Save / Cancel buttons is not leaving it. Cancel and Escape restore the saved title and send
+ * nothing. A save that is already on its way is not sent again (Enter followed by the blur it causes is one save), and
+ * while it runs the field cannot change. Read-only, the title shows six lines and a control to show the rest.
+ */
+export function TicketTitle({
+  title,
+  canEdit,
+  draft,
+  onDraft,
+  onSave,
+  failed,
+  onDismissFailure,
+}: {
+  /** The saved title. */
+  title: string
+  canEdit: boolean
+  draft: string
+  onDraft: (value: string) => void
+  /** Sends the title; resolves to false when it was not saved (a failure or a conflict the panel shows). */
+  onSave: (value: string) => Promise<boolean>
+  /** The last save of the panel failed (not a conflict): the title's own retry and cancel are offered. */
+  failed: boolean
+  onDismissFailure: () => void
+}) {
+  const { t } = useI18n()
+  const area = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLTextAreaElement>(null)
+  const pending = useRef<string | null>(null)
+  const skipCommit = useRef(false)
+  const [saving, setSaving] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [titleFailed, setTitleFailed] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [clipped, setClipped] = useState(false)
+  const reading = useRef<HTMLHeadingElement>(null)
+
+  // Grows with the text up to the visible line limit, then scrolls inside (the caret stays in view as the browser scrolls it).
+  useLayoutEffect(() => {
+    const element = field.current
+    if (!element) return
+    const fit = () => {
+      const visible = window.visualViewport?.height ?? window.innerHeight
+      const max = titleVisibleLines(visible) * LINE
+      element.style.height = 'auto'
+      const natural = element.scrollHeight
+      element.style.height = `${String(Math.min(natural, max) + (element.offsetHeight - element.clientHeight))}px`
+      element.style.overflowY = natural > max ? 'auto' : 'hidden'
+    }
+    fit()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => fit())
+    observer?.observe(element.parentElement ?? element)
+    window.visualViewport?.addEventListener('resize', fit)
+    window.addEventListener('resize', fit)
+    return () => {
+      observer?.disconnect()
+      window.visualViewport?.removeEventListener('resize', fit)
+      window.removeEventListener('resize', fit)
+    }
+  }, [draft, canEdit])
+
+  // A read-only title longer than six lines offers the rest behind a button.
+  useLayoutEffect(() => {
+    const element = reading.current
+    if (!element || expanded) return
+    const measure = () => setClipped(element.scrollHeight > element.clientHeight + 1)
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(element)
+    return () => observer?.disconnect()
+  }, [title, expanded, canEdit])
+
+  function commit() {
+    if (!canEdit) return
+    const value = draft.trim()
+    if (!value) {
+      onDraft(title)
+      return
+    }
+    if (value === title || pending.current === value) return
+    pending.current = value
+    setSaving(true)
+    setTitleFailed(false)
+    void onSave(value).then((ok) => {
+      pending.current = null
+      setSaving(false)
+      setTitleFailed(!ok)
+    })
+  }
+
+  /**
+   * Restores the saved title and ends the edit without sending anything. The blur this causes runs with the old draft
+   * still in scope, so it is told not to save. A keyboard user (focus on the Cancel button) is put back in the field.
+   */
+  function cancel() {
+    setTitleFailed(false)
+    onDismissFailure()
+    onDraft(title)
+    const active = document.activeElement
+    skipCommit.current = true
+    if (active instanceof HTMLElement && active !== field.current && area.current?.contains(active)) field.current?.focus()
+    else field.current?.blur()
+    skipCommit.current = false
+  }
+
+  function onAreaBlur(event: FocusEvent<HTMLDivElement>) {
+    // Focus moving to the title's own buttons (or back) is not the end of editing.
+    if (event.relatedTarget instanceof Node && area.current?.contains(event.relatedTarget)) return
+    setEditing(false)
+    if (skipCommit.current) {
+      skipCommit.current = false
+      return
+    }
+    commit()
+  }
+
+  if (!canEdit) {
+    return (
+      <div className="ticket-title-read">
+        <h2 ref={reading} className={expanded ? 'ticket-title is-expanded' : 'ticket-title'}>{title}</h2>
+        {clipped || expanded ? (
+          <button type="button" className="link-button ticket-title-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+            {expanded ? t('work.title.showLess') : t('work.title.showAll')}
+          </button>
+        ) : null}
+      </div>
+    )
+  }
+
+  const length = draft.length
+  const showFailure = titleFailed && failed
+  return (
+    <div ref={area} className={['ticket-title-edit', editing ? 'is-editing' : '', showFailure ? 'is-failed' : ''].filter(Boolean).join(' ')} onFocus={() => setEditing(true)} onBlur={onAreaBlur}>
+      {showFailure ? (
+        <div className="ticket-title-error" role="alert">
+          <p>{t('work.title.saveFailed')}</p>
+          <span className="ticket-title-error-actions">
+            <button type="button" className="btn btn-secondary" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => { setTitleFailed(false); onDismissFailure(); commit() }}>{t('work.title.retry')}</button>
+            <button type="button" className="btn btn-ghost" aria-label={t('work.title.cancelLabel')} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={cancel}>{t('work.title.cancel')}</button>
+          </span>
+        </div>
+      ) : null}
+      <textarea
+        ref={field}
+        rows={1}
+        className="ticket-title-input"
+        aria-label={t('work.field.title')}
+        aria-describedby={editing || showFailure ? 'ticket-title-meta' : undefined}
+        aria-busy={saving || undefined}
+        value={draft}
+        maxLength={TITLE_MAX}
+        readOnly={saving}
+        onChange={(event) => onDraft(singleLineTitle(event.target.value))}
+        onBeforeInput={(event: FormEvent<HTMLTextAreaElement>) => {
+          const type = (event.nativeEvent as InputEvent).inputType
+          if (type === 'insertLineBreak' || type === 'insertParagraph') event.preventDefault()
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            event.preventDefault()
+            commit()
+            event.currentTarget.blur()
+          } else if (event.key === 'Enter') {
+            // Enter while an IME composes only ends the composition; it never adds a line.
+          } else if (event.key === 'Escape' && draft !== title) {
+            // Escape restores the saved title and keeps the field (a second Escape is the panel's).
+            event.preventDefault()
+            setTitleFailed(false)
+            onDismissFailure()
+            onDraft(title)
+          }
+        }}
+      />
+      {editing || showFailure ? <div className="ticket-title-meta" id="ticket-title-meta">
+        <span className="ticket-title-hint">{saving ? <span role="status">{t('work.title.saving')}</span> : t('work.title.hint')}</span>
+        <span className={length >= TITLE_WARN ? 'ticket-title-count is-near' : 'ticket-title-count'} aria-label={`${t('work.title.count')} ${String(length)}/${String(TITLE_MAX)}`}>{length}/{TITLE_MAX}</span>
+        <button type="button" className="btn btn-ghost ticket-title-cancel" aria-label={t('work.title.cancelLabel')} disabled={saving} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={cancel}>{t('work.title.cancel')}</button>
+        <button type="button" className="btn btn-secondary ticket-title-save" aria-label={t('work.title.saveLabel')} disabled={saving} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => { commit(); field.current?.blur() }}>{t('work.title.save')}</button>
+      </div> : null}
+    </div>
+  )
+}

@@ -9,7 +9,8 @@ pub(crate) mod richtext;
 pub(crate) use messages::{CreatedMessage, persist_created_message, prepare_body};
 pub use messages::{
     DeleteMessage, EditMessage, ReactionCommand, SendMessage, add_reaction, delete_message,
-    edit_message, list_messages, list_thread, message_history, remove_reaction, send_message,
+    edit_message, list_messages, list_thread, locate_message, message_history, remove_reaction,
+    send_message,
 };
 pub use reads::{
     ManualUnread, UpdateRead, get_conversation_read, get_thread_read, manual_conversation_unread,

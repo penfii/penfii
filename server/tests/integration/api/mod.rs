@@ -2,8 +2,10 @@
 //! OpenSearch for search).
 
 mod access;
+mod archive_pages;
 mod board_realtime;
 mod collab;
+mod doc_create_retry;
 mod doc_realtime;
 mod docs;
 mod estimates;
@@ -15,11 +17,14 @@ mod personal;
 mod planning;
 mod push;
 mod realtime;
+mod reference_candidates;
 mod reports;
 mod request_bodies;
 mod runtime_role;
 mod search;
+mod search_files;
 mod ticket_archive;
+mod ticket_origin;
 mod tickets;
 mod worker_failures;
 

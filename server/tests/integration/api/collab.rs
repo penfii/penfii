@@ -3,7 +3,7 @@
 use crate::common::{self};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use uuid::Uuid;
 // co-editing: a real HTTP server, real WebSockets and a Yjs client written with yrs
 
@@ -11,7 +11,7 @@ use super::docs::{api, make_doc};
 use super::inbox::member;
 use super::{World, call, invite_member, workspace};
 use futures_util::{SinkExt, StreamExt};
-use penfii_core::docs::collab::CollabHub;
+use penfii_core::docs::collab::{CollabHub, LOCK_CHECK_INTERVAL, LOCK_RETRY_INTERVAL};
 use penfii_core::docs::yjs as docyjs;
 use penfii_core::knowledge::KnowledgeConfig;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -40,6 +40,10 @@ struct CollabServer {
     addr: std::net::SocketAddr,
     hub: std::sync::Arc<CollabHub>,
     server: tokio::task::JoinHandle<()>,
+    /// The hub's owner task, which holds the advisory lock while it runs.
+    owner: tokio::task::JoinHandle<()>,
+    pool: PgPool,
+    lock_key: i64,
 }
 
 impl CollabServer {
@@ -50,13 +54,29 @@ impl CollabServer {
         expect_lock: bool,
     ) -> CollabServer {
         let url = common::database_url(&world.pool);
+        Self::start_on(world, config, lock_key, expect_lock, url).await
+    }
+
+    /// [`Self::start`] with the hub's lock connection going to `url`.
+    async fn start_on(
+        world: &World,
+        config: KnowledgeConfig,
+        lock_key: i64,
+        expect_lock: bool,
+        url: String,
+    ) -> CollabServer {
         let hub = CollabHub::with_lock_key(world.pool.clone(), config.clone(), lock_key);
-        hub.spawn_owner(url);
+        let owner = hub.spawn_owner(url);
         if expect_lock {
-            for _ in 0..100 {
-                if hub.holds_lock() {
-                    break;
-                }
+            // Nobody else should hold the key (a stopped or crashed server let it go before it
+            // returned), so the first attempt normally wins. If another session still held it, the
+            // hub tries again only after its retry interval: the wait covers that one retry, the
+            // time a stopping owner keeps the lock and some room for a slow connection, but it is
+            // not endless.
+            let deadline =
+                LOCK_RETRY_INTERVAL + LOCK_CHECK_INTERVAL + std::time::Duration::from_secs(2);
+            let started = tokio::time::Instant::now();
+            while !hub.holds_lock() && started.elapsed() < deadline {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             assert!(hub.holds_lock(), "the hub should have taken the lock");
@@ -82,6 +102,9 @@ impl CollabServer {
             addr,
             hub,
             server,
+            owner,
+            pool: world.pool.clone(),
+            lock_key,
         }
     }
 
@@ -98,15 +121,49 @@ impl CollabServer {
 
     /// A graceful stop, as SIGTERM does it.
     async fn stop(self) {
+        let held = self.hub.holds_lock();
         self.hub.shutdown().await;
         self.server.abort();
+        self.let_go_of_the_lock(held).await;
     }
 
     /// The process dies: nothing is stored on the way out.
     async fn crash(self) {
+        let held = self.hub.holds_lock();
         self.hub.crash_for_tests();
         self.server.abort();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        self.let_go_of_the_lock(held).await;
+    }
+
+    /// The end of a process closes its lock connection, and PostgreSQL frees the lock with it. In a
+    /// test the hub stays in memory: its owner task sees the stop at its next check and only then
+    /// unlocks. A server started on the same key before that would fail its first attempt and wait
+    /// out the retry interval, so this returns once the lock is really free.
+    async fn let_go_of_the_lock(self, held: bool) {
+        if !held {
+            // It holds nothing and may be sleeping until its next attempt.
+            self.owner.abort();
+            let _ = self.owner.await;
+            return;
+        }
+        tokio::time::timeout(
+            LOCK_CHECK_INTERVAL + std::time::Duration::from_secs(3),
+            self.owner,
+        )
+        .await
+        .expect("the owner task ends after a stop")
+        .expect("the owner task did not fail");
+        let still_held: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = $1",
+        )
+        .bind(self.lock_key)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(still_held, 0, "the stopped hub let go of the lock");
     }
 }
 
@@ -1367,5 +1424,366 @@ async fn only_a_change_to_the_document_is_activity_on_the_co_editing_socket(pool
         "an edit is activity: {left}"
     );
     drop(a);
+    server.stop().await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t30_a_hub_takes_the_lock_after_another_session_lets_it_go(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let key = lock_key();
+    // Another session holds the key for about a second, so the hub's first attempt fails and it
+    // takes the lock on a later one. The hub's lock connection is slow to open, as on a busy runner.
+    let mut holder = sqlx::PgConnection::connect(&common::database_url(&world.pool))
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(key)
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(key)
+            .execute(&mut holder)
+            .await
+            .unwrap();
+        holder
+    });
+    let slow = slow_relay(
+        &common::database_url(&world.pool),
+        std::time::Duration::from_millis(300),
+    )
+    .await;
+    let server = CollabServer::start_on(world, collab_config(), key, true, slow).await;
+    drop(release.await.unwrap());
+    server.stop().await;
+}
+
+/// A TCP relay to the database in `url` that holds every new connection back for `delay`. Returns
+/// the URL to connect through it.
+async fn slow_relay(url: &str, delay: std::time::Duration) -> String {
+    let mut url = url::Url::parse(url).unwrap();
+    let target = format!(
+        "{}:{}",
+        url.host_str().unwrap(),
+        url.port_or_known_default().unwrap()
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    url.set_host(Some("127.0.0.1")).unwrap();
+    url.set_port(Some(listener.local_addr().unwrap().port()))
+        .unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            let target = target.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+            });
+        }
+    });
+    url.to_string()
+}
+
+/// Removes the last `n` characters of a block's inline text.
+fn delete_tail(doc: &Doc, block: usize, n: u32) {
+    let node = content_node(doc, block);
+    let text = {
+        let txn = doc.transact();
+        match node.get(&txn, 0) {
+            Some(XmlOut::Text(t)) => t,
+            other => panic!("no text: {other:?}"),
+        }
+    };
+    let mut txn = doc.transact_mut();
+    let len = text.len(&txn);
+    text.remove_range(&mut txn, len - n, n);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t44_the_room_cap_counts_rooms_while_they_load_and_gives_places_back(pool: PgPool) {
+    use penfii_core::docs::collab::{JoinError, UserInfo};
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p63-cap-{}", Uuid::new_v4())).await;
+    let (alice_id, alice) = member(world, ws, "alice").await;
+    let mut pages = Vec::new();
+    for n in 0..9 {
+        let page = make_doc(world, &alice, ws, &format!("방 {n}"), json!({})).await;
+        pages.push(Uuid::parse_str(page["id"].as_str().unwrap()).unwrap());
+    }
+    let cap = 3;
+    let cfg = KnowledgeConfig {
+        collab_max_rooms: cap,
+        ..collab_config()
+    };
+    let server = CollabServer::start(world, cfg, lock_key(), true).await;
+    let hub = server.hub.clone();
+    let user = UserInfo {
+        id: alice_id,
+        name: "alice".into(),
+    };
+
+    // 3N different pages at once: the places are taken before the pages load.
+    let joins =
+        futures_util::future::join_all(pages.iter().map(|p| hub.join(*p, user.clone()))).await;
+    let opened = joins.iter().filter(|j| j.is_ok()).count();
+    let refused = joins
+        .iter()
+        .filter(|j| matches!(j, Err(JoinError::TooManyRooms)))
+        .count();
+    assert_eq!((opened, refused), (3, 6));
+    assert_eq!(hub.room_count(), 3);
+    assert!(hub.rooms_peak() <= 3, "peak {}", hub.rooms_peak());
+    drop(joins);
+    assert!(
+        wait_for(8000, || async { hub.room_count() == 0 }).await,
+        "idle rooms close"
+    );
+
+    // One page opened by several at once: one room, one lineage.
+    let same =
+        futures_util::future::join_all((0..4).map(|_| hub.join(pages[0], user.clone()))).await;
+    let epochs: std::collections::HashSet<Uuid> =
+        same.iter().map(|j| j.as_ref().unwrap().epoch).collect();
+    assert_eq!(epochs.len(), 1);
+    assert_eq!(hub.room_count(), 1);
+    drop(same);
+
+    // Failed and cancelled loads give their place back.
+    for _ in 0..5 {
+        assert!(matches!(
+            hub.join(Uuid::new_v4(), user.clone()).await,
+            Err(JoinError::NoAccess)
+        ));
+    }
+    for page in &pages[1..9] {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_micros(200),
+            hub.join(*page, user.clone()),
+        )
+        .await;
+    }
+    assert!(
+        wait_for(8000, || async { hub.room_count() == 0 }).await,
+        "no place is kept"
+    );
+
+    // The whole cap is there again.
+    let again =
+        futures_util::future::join_all(pages[3..6].iter().map(|p| hub.join(*p, user.clone())))
+            .await;
+    assert!(again.iter().all(|j| j.is_ok()));
+    assert!(matches!(
+        hub.join(pages[6], user.clone()).await,
+        Err(JoinError::TooManyRooms)
+    ));
+    assert!(hub.rooms_peak() <= 3, "peak {}", hub.rooms_peak());
+    drop(again);
+    server.stop().await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t45_a_socket_that_does_not_read_is_closed_and_does_not_hold_up_the_others(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p63-slow-{}", Uuid::new_v4())).await;
+    let (_, alice) = member(world, ws, "alice").await;
+    let (_, bob) = member(world, ws, "bob").await;
+    let (_, carol) = member(world, ws, "carol").await;
+    let page = make_doc(world, &alice, ws, "느린 수신자", json!({})).await;
+    let id = page["id"].as_str().unwrap().to_owned();
+    let budget: u64 = 1_048_576;
+    let cfg = KnowledgeConfig {
+        collab_connection_queue_bytes: budget,
+        ..collab_config()
+    };
+    let server = CollabServer::start(world, cfg, lock_key(), true).await;
+    let mut a = Editor::open(&server, &alice, &id, None).await.unwrap();
+    let mut b = Editor::open(&server, &bob, &id, None).await.unwrap();
+    // carol's editor stops reading after it opened the page.
+    let mut c = Editor::open(&server, &carol, &id, None).await.unwrap();
+
+    // alice writes and removes large passages; bob reads, carol does not. Once the socket
+    // buffers towards carol are full, her queue fills and the room closes her socket.
+    let chunk = "x".repeat(400_000);
+    let mut rounds = 0;
+    let mut closed_slow = 0;
+    while rounds < 120 && closed_slow == 0 {
+        rounds += 1;
+        a.type_in(0, &chunk).await;
+        a.edit(|doc| delete_tail(doc, 0, 400_000)).await;
+        b.pump(100).await;
+        let stats = server
+            .hub
+            .stats(Uuid::parse_str(&id).unwrap())
+            .await
+            .unwrap();
+        closed_slow = stats["closedTooSlow"].as_u64().unwrap();
+        let peak = stats["outboundPeakBytes"].as_u64().unwrap();
+        assert!(
+            peak <= budget,
+            "a queue stays within its budget: {peak} after {rounds} rounds"
+        );
+    }
+    assert_eq!(
+        closed_slow, 1,
+        "carol's socket is closed after {rounds} rounds"
+    );
+    let stats = server
+        .hub
+        .stats(Uuid::parse_str(&id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stats["clients"], 2, "{stats}");
+    println!("slow receiver closed after {rounds} rounds of 400 kB: {stats}");
+
+    // alice and bob were not held up.
+    a.type_in(0, "끝").await;
+    b.pump(500).await;
+    a.pump(100).await;
+    assert_eq!(a.text_of(), b.text_of());
+    assert!(a.text_of()[0].ends_with('끝'), "{:?}", a.text_of());
+    assert!(b.closed.is_none() && a.closed.is_none());
+
+    // carol reads what was queued, then "try again later"; she reconnects and has it all.
+    for _ in 0..200 {
+        c.pump(200).await;
+        if c.closed.is_some() {
+            break;
+        }
+    }
+    assert_eq!(c.closed, Some(1013));
+    let mut c2 = Editor::open(&server, &carol, &id, Some(c.doc))
+        .await
+        .unwrap();
+    c2.pump(300).await;
+    assert_eq!(c2.text_of(), a.text_of());
+    drop((a, b, c2));
+    server.stop().await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t46_a_slow_log_bounds_what_waits_for_the_room_and_requests_never_wait_for_it(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p63-slowdb-{}", Uuid::new_v4())).await;
+    let (_, alice) = member(world, ws, "alice").await;
+    let (_, bob) = member(world, ws, "bob").await;
+    let page = make_doc(world, &alice, ws, "느린 저장", json!({})).await;
+    let id = page["id"].as_str().unwrap().to_owned();
+    let page_id = Uuid::parse_str(&id).unwrap();
+    let limit: u64 = 512 * 1024;
+    let cfg = KnowledgeConfig {
+        collab_room_queue_bytes: limit,
+        ..collab_config()
+    };
+    let server = CollabServer::start(world, cfg, lock_key(), true).await;
+    let mut a = Editor::open(&server, &alice, &id, None).await.unwrap();
+    let mut b = Editor::open(&server, &bob, &id, None).await.unwrap();
+    a.type_in(0, "처음").await;
+    a.pump(300).await;
+    b.pump(300).await;
+
+    // The log table is held: the room's next append waits, and so does everything behind it.
+    let mut blocker = world.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE penfii.doc_collab_updates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    a.type_in(0, " 대기").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // 1.2 MB in all, more than the room takes; what it turns away (about 0.7 MB) comes back later
+    // as one sync message, which must fit in one update.
+    let chunk = "y".repeat(100_000);
+    for _ in 0..12 {
+        a.type_in(0, &chunk).await;
+    }
+    a.pump(1000).await;
+    assert_eq!(
+        a.closed,
+        Some(1013),
+        "the sender is told to try again later"
+    );
+    let queue = server.hub.queue_stats(page_id).unwrap();
+    let peak = queue["inboundPeakBytes"].as_u64().unwrap();
+    assert!(
+        peak <= limit,
+        "what waits for the room stays within its budget: {queue}"
+    );
+    assert!(peak > limit / 2, "the budget was used: {queue}");
+    println!("room inbound queue while the log was held: {queue}");
+
+    // Notifications from requests do not wait for the busy room, and coalesce.
+    let started = tokio::time::Instant::now();
+    for n in 0..10 {
+        let (s, v) = server
+            .api(
+                "PATCH",
+                &alice,
+                &format!("/v1/docs/{id}"),
+                Some(json!({"title": format!("제목 {n}")})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let body = json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"의견"}]}]});
+        let (s, v) = server
+            .api(
+                "POST",
+                &alice,
+                &format!("/v1/docs/{id}/comments"),
+                Some(json!({"body": body})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "requests went on: {:?}",
+        started.elapsed()
+    );
+    blocker.rollback().await.unwrap();
+    b.controls.clear();
+    b.pump(1500).await;
+    let metas: Vec<&Value> = b.controls.iter().filter(|c| c["type"] == "meta").collect();
+    assert_eq!(metas.len(), 1, "{:?}", b.controls);
+    assert_eq!(metas[0]["title"], "제목 9");
+    assert_eq!(
+        b.controls
+            .iter()
+            .filter(|c| c["type"] == "comments_changed")
+            .count(),
+        1,
+        "{:?}",
+        b.controls
+    );
+
+    // alice reconnects with her document: what the room turned away comes back by the sync, and
+    // nothing is doubled.
+    let mut a2 = Editor::open(&server, &alice, &id, Some(a.doc))
+        .await
+        .unwrap();
+    a2.pump(500).await;
+    b.pump(500).await;
+    assert!(a2.closed.is_none(), "{:?}", a2.closed);
+    let ys = |editor: &Editor| editor.text_of()[0].matches('y').count();
+    assert!(a2.text_of() == b.text_of(), "{} and {}", ys(&a2), ys(&b));
+    assert_eq!(ys(&a2), 1_200_000);
+    assert!(
+        a2.text_of()[0].starts_with("느린 저장처음 대기"),
+        "{:?}",
+        a2.text_of()[0].chars().take(12).collect::<String>()
+    );
+    assert!(
+        wait_for(5000, || async {
+            let content = page_state(world, &id).await.1;
+            let text = penfii_core::docs::content::plain_text(&content, 1 << 24).0;
+            text.matches('y').count() == 1_200_000
+        })
+        .await,
+        "and it reaches PostgreSQL"
+    );
+    drop((a2, b));
     server.stop().await;
 }

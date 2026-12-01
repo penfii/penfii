@@ -8,13 +8,13 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { useDocUploads } from './useDocUploads'
 import { insertFiles } from './docUploads'
 import { FileDropZone } from '../files/FileDropZone'
-import { DocContext, type DocEditorContext } from './docContext'
+import { DocContext, useDocReferenceResolver, type DocEditorContext } from './docContext'
 import { toBlocks, toContent } from './draftModel'
 import { ReferencePicker } from './ReferencePicker'
-import { ReferenceResolver } from './referenceCache'
 import { docSchema, type DocReferenceKind } from './schema'
 import { BlockNoteSurface, blockNoteDictionary } from './BlockNoteSurface'
-import { mentionMenuItems, slashMenuItems } from './suggestionItems'
+import { slashMenuItems } from './suggestionItems'
+import { DocMentionMenu } from './DocMentionMenu'
 
 /** What the page asks of the editor: the draft as DocContent, and whether it differs from the start. */
 export type EditorController = {
@@ -49,7 +49,7 @@ type Props = {
 export default function DocEditor({ docId, projectId, workspaceId, content, editable, onController, onDirtyChange, onContentChange, files = true, autoFocus = false, open }: Props) {
   const { t, locale } = useI18n()
   const openShortcutHelp = useShortcutHelp()
-  const resolver = useMemo(() => new ReferenceResolver((items) => api.resolveReferences(workspaceId, items)), [workspaceId])
+  const resolver = useDocReferenceResolver(workspaceId)
   const [picker, setPicker] = useState<{ kind: DocReferenceKind; insert: (id: string) => void } | null>(null)
 
   // The file is attached to the page at once: Save only accepts files that belong to the page.
@@ -100,19 +100,9 @@ export default function DocEditor({ docId, projectId, workspaceId, content, edit
     }
   }, [editor, onController, onDirtyChange])
 
-  // A reference may have changed what the viewer can read; look again when the tab comes back.
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') resolver.refresh()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [resolver])
-
   const context = useMemo<DocEditorContext>(() => ({ workspaceId, resolver, open }), [workspaceId, resolver, open])
 
   const slashItems = (query: string) => slashMenuItems(editor, query, { files, t, pickReference: (kind, insert) => setPicker({ kind, insert }) })
-  const mentionItems = (query: string) => mentionMenuItems(editor, workspaceId, query)
 
   return (
     <DocContext.Provider value={context}>
@@ -127,7 +117,7 @@ export default function DocEditor({ docId, projectId, workspaceId, content, edit
           <FileDropZone className="doc-drop" disabled={!editable || !files} onFiles={(dropped) => void insertFiles(editor, uploads, dropped)}>
           <BlockNoteSurface editor={editor} editable={editable}>
             {editable ? <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(query)} /> : null}
-            {editable ? <SuggestionMenuController triggerCharacter="@" getItems={mentionItems} /> : null}
+            {editable ? <DocMentionMenu editor={editor} workspaceId={workspaceId} /> : null}
           </BlockNoteSurface>
           </FileDropZone>
         </div>

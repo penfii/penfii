@@ -149,9 +149,29 @@ describe('internal links', () => {
     const chip = container.querySelector('a.link-chip') as HTMLAnchorElement
     expect(chip.textContent).toContain('Link not available')
     expect(chip.getAttribute('href')).toBe(url)
-    expect(chip.getAttribute('title')).toBe(url)
+    // Neutral: no address in a tooltip and no mark saying what kind of thing it was.
+    expect(chip.getAttribute('title')).toBeNull()
+    expect(chip.querySelector('.link-chip-mark')).toBeNull()
     const other = renderWithEnv(link(`${here}/w/w1/c/hidden`)).container.querySelector('a.link-chip') as HTMLAnchorElement
     expect(other.textContent).toContain('Link not available')
+  })
+
+  it('shows a picked Ticket by its current title and opens it in the app, and anything else as one neutral chip', () => {
+    const ref = (kind: 'TICKET' | 'DOC', id: string): RichTextDoc => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'reference', attrs: { kind, id } }] }] })
+    const projectOf = { resolver: { subscribe: () => () => undefined, getVersion: () => 0, want: (kind: 'TICKET' | 'DOC' | 'USER' | 'RECORD', id: string) => (id === 't1' ? { kind, id, available: true, title: 'PEN-1 Fix login', projectId: 'p1' } : id === 'gone' ? { kind, id, available: false } : undefined) } }
+    const { container, navigate } = renderWithEnv(ref('TICKET', 't1'), projectOf)
+    const chip = container.querySelector('a.link-chip') as HTMLAnchorElement
+    expect(chip.textContent).toContain('PEN-1 Fix login')
+    expect(chip.getAttribute('href')).toBe('/w/w1/projects/p1/work?panel=ticket:t1')
+    fireEvent.click(chip)
+    expect(navigate).toHaveBeenCalledWith('/w/w1/projects/p1/work?panel=ticket:t1')
+    for (const id of ['gone', 'checking']) {
+      const view = renderWithEnv(ref('DOC', id), projectOf).container
+      expect(view.querySelector('a')).toBeNull()
+      expect(view.querySelector('.link-chip-mark')).toBeNull()
+      expect(view.textContent).not.toContain(id)
+      expect(view.textContent).toMatch(id === 'gone' ? /Item you can't open/ : /Checking/)
+    }
   })
 
   it('does not resolve another workspace’s link, even on the same origin', () => {

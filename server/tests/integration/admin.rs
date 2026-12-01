@@ -1353,8 +1353,77 @@ async fn health_and_readiness(pool: PgPool) {
     assert_eq!(body["status"], "ok");
     assert_eq!(
         body["checks"],
-        json!({"database": "ok", "search": "disabled"})
+        json!({"database": "ok", "search": "disabled", "storage": "disabled"})
     );
+
+    // Object storage configured and answering.
+    let app = penfii_http_api::router(
+        env.pool.clone(),
+        limits(),
+        false,
+        Some(penfii_core::files::ObjectStore::in_memory()),
+    );
+    let (status, body, _) = call(&app, "GET", "/readyz", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["status"].as_str(), body["checks"]["storage"].as_str()),
+        (Some("ok"), Some("ok"))
+    );
+
+    // Stopped: still serving, reported as degraded, nothing about the store in the answer.
+    let app = penfii_http_api::router(
+        env.pool.clone(),
+        limits(),
+        false,
+        Some(crate::common::stopped_store()),
+    );
+    let (status, body, _) = call(&app, "GET", "/readyz", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["status"].as_str(), body["checks"]["storage"].as_str()),
+        (Some("degraded"), Some("unavailable"))
+    );
+    assert!(!body.to_string().contains("127.0.0.1"), "{body}");
+
+    // Hung, together with a hung search: the checks run at once and each has 2 s, so the answer
+    // comes well inside the 5 s of the container health check.
+    let hung_search = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hung_search_url = format!("http://{}", hung_search.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = hung_search.accept().await {
+            held.push(socket);
+        }
+    });
+    let search = penfii_core::search::SearchEngine::new(
+        env.pool.clone(),
+        penfii_core::search::client::OsClient::new(
+            penfii_core::search::client::OsConfig::with_prefix(
+                &hung_search_url,
+                "penfii-health-test",
+            ),
+        )
+        .unwrap(),
+    );
+    let app = penfii_http_api::router_with(
+        env.pool.clone(),
+        limits(),
+        false,
+        Some(crate::common::silent_store().await),
+        Some(search),
+    );
+    let started = std::time::Instant::now();
+    let (status, body, _) = call(&app, "GET", "/readyz", None, None).await;
+    let took = started.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "degraded");
+    assert_eq!(body["checks"]["storage"], "unavailable");
+    assert_eq!(body["checks"]["search"], "unavailable");
+    assert!(
+        took < std::time::Duration::from_millis(3500),
+        "readiness answered in {took:?}"
+    );
+    println!("readyz with hung storage and search answered in {took:?}");
 
     // Search configured but nobody answers: still serving, reported as degraded.
     let search = penfii_core::search::SearchEngine::new(
@@ -1378,13 +1447,21 @@ async fn health_and_readiness(pool: PgPool) {
         .connect_with(env.pool.connect_options().as_ref().clone())
         .await
         .unwrap();
-    let app = penfii_http_api::router(broken.clone(), limits(), false, None);
+    let app = penfii_http_api::router(
+        broken.clone(),
+        limits(),
+        false,
+        Some(crate::common::stopped_store()),
+    );
     broken.close().await;
     let (status, _, _) = call(&app, "GET", "/healthz", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, body, _) = call(&app, "GET", "/readyz", None, None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["checks"]["database"], "unavailable");
+    // The database comes first: storage down as well does not change the answer.
+    assert_eq!(body["status"], "unavailable");
+    assert_eq!(body["checks"]["storage"], "unavailable");
 }
 
 impl Env {

@@ -1,0 +1,58 @@
+/* Connecting an app: the steps and the note on the sign-in page. */
+
+.connect-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+.connect-steps li { display: inline-flex; align-items: center; gap: 0.4rem; }
+.connect-steps li + li::before {
+  content: '';
+  width: 24px;
+  height: 1px;
+  margin-right: var(--space-1);
+  background: var(--border-strong);
+}
+.connect-steps li[data-state='current'] { color: var(--text); font-weight: 650; }
+.connect-step-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--bg-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.connect-steps li[data-state='current'] .connect-step-mark,
+.connect-steps li[data-state='done'] .connect-step-mark { background: var(--accent); color: #2a2416; }
+
+.login-connect {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.login-connect p { margin: 0; }
+
+/* A phone shows the name of the current step only; the others keep theirs for screen readers. */
+@media (max-width: 640px) {
+  .connect-steps { gap: var(--space-2); }
+  .connect-steps li + li::before { width: 12px; }
+  .connect-steps li:not([data-state='current']) .connect-step-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

@@ -50,7 +50,7 @@ beforeEach(() => {
   Object.values(api).forEach((fn) => fn.mockReset())
   api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [] }], channels: [], dms: [] })
   api.getProjectLabels.mockResolvedValue([])
-  api.listProjectTrash.mockResolvedValue([])
+  api.listProjectTrash.mockResolvedValue({ items: [], nextCursor: null, matched: 0, total: 0 })
   api.listWorkspaces.mockResolvedValue([])
   api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'John Park' }])
   api.getProjectTicketTypes.mockResolvedValue([])

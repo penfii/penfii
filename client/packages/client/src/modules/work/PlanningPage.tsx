@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import type { MessageKey } from '../../i18n/messages'
 import { Link, useSearchParams } from 'react-router'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,6 +13,7 @@ import { queries } from '../../queries'
 import { ListLayout } from './ListLayout'
 import { useProjectLive } from './live'
 import { useTicketPanel } from './panelParam'
+import { moveErrorKey } from './moveErrors'
 import { refreshTicket } from './refresh'
 import { SprintReportPanel, SprintSummaryStrip, VelocityPanel, velocityAverage } from './ReportPanels'
 import { errorCode } from './ticketModel'
@@ -191,13 +193,58 @@ function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint,
   )
 }
 
+/**
+ * A State change from a Sprint or Milestone list. A row waits for its own request (a second pick on it is ignored) while
+ * the other rows stay usable. A refused change leaves the row in the State the server holds and says why, naming the
+ * Ticket, until that row is changed again; each row keeps its own message.
+ */
+function useRowStateChange(projectId: string) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState<Set<string>>(() => new Set())
+  const [refusals, setRefusals] = useState<Map<string, { key: string; reason: MessageKey }>>(() => new Map())
+  const without = <T,>(items: Map<string, T>, id: string) => {
+    const next = new Map(items)
+    next.delete(id)
+    return next
+  }
+  async function change(ticket: WorkTicket, stateId: string) {
+    if (busy.has(ticket.id)) return
+    setBusy((items) => new Set(items).add(ticket.id))
+    setRefusals((items) => without(items, ticket.id))
+    try {
+      await api.changeTicketStatus(ticket.id, { expectedRevision: ticket.revisionNo, statusId: stateId }, newIdempotencyKey())
+    } catch (cause) {
+      setRefusals((items) => new Map(items).set(ticket.id, { key: ticket.key, reason: moveErrorKey(cause) }))
+    } finally {
+      setBusy((items) => {
+        const next = new Set(items)
+        next.delete(ticket.id)
+        return next
+      })
+      await refreshTicket(queryClient, ticket.id, projectId).catch(() => undefined)
+    }
+  }
+  return { busy, refusals, change: (ticket: WorkTicket, stateId: string) => void change(ticket, stateId) }
+}
+
+function StateRefusals({ refusals }: { refusals: Map<string, { key: string; reason: MessageKey }> }) {
+  const { t } = useI18n()
+  return (
+    <div role="alert" className="planning-refusals">
+      {[...refusals.entries()].map(([id, refusal]) => (
+        <p key={id} className="board-error" data-ticket={id}>{t('planning.stateRefused', { key: refusal.key, reason: t(refusal.reason) })}</p>
+      ))}
+    </div>
+  )
+}
+
 /** A PLANNED or ACTIVE Sprint: the Work dataset with a fixed Sprint filter, as a List. */
 function OpenSprintList({ sprint, projectId, workspaceId, manage, run }: { sprint: Sprint; projectId: string; workspaceId: string; manage: boolean; run: Run }) {
   const { t } = useI18n()
-  const queryClient = useQueryClient()
   const { board, tickets } = useProjectRows(projectId, workspaceId)
   const { selectedId, open } = useTicketPanel()
   const [pick, setPick] = useState('')
+  const states = useRowStateChange(projectId)
   const results = useQuery(queries.sprintResults(sprint.id))
   if (!board) return <p className="hint" role="status">{t('loading')}</p>
   const definition = { ...defaultDefinition(), group: 'STATUS' as const, filter: { ...emptyFilter(), sprintIds: [sprint.id] } }
@@ -209,18 +256,17 @@ function OpenSprintList({ sprint, projectId, workspaceId, manage, run }: { sprin
     <div className="sprint-tickets">
       {baseline != null ? <small className="field-hint">{t('planning.sprint.baseline', { count: String(baseline), added: String(added.size) })}</small> : null}
       {sections.length === 0 ? <p className="hint">{t('planning.sprint.noTickets')}</p> : null}
+      <StateRefusals refusals={states.refusals} />
       <ListLayout
         sections={sections}
         selectedId={selectedId}
         compact
         wide={false}
         states={board.states}
-        busy={new Set()}
+        busy={states.busy}
         canEdit={() => board.canEdit}
         onOpen={open}
-        onState={(ticket, stateId) => {
-          void api.changeTicketStatus(ticket.id, { expectedRevision: ticket.revisionNo, statusId: stateId }, newIdempotencyKey()).finally(() => void refreshTicket(queryClient, ticket.id, projectId))
-        }}
+        onState={states.change}
       />
       {manage && backlog.length > 0 ? (
         <div className="dep-add">
@@ -597,7 +643,6 @@ function localDay(iso: string): string {
 
 function MilestoneCard({ milestone, projectId, workspaceId, manage, run }: { milestone: Milestone; projectId: string; workspaceId: string; manage: boolean; run: Run }) {
   const { t } = useI18n()
-  const queryClient = useQueryClient()
   const { tickets } = useProjectRows(projectId, workspaceId)
   const now = useNow()
   const [expanded, setExpanded] = useState(false)
@@ -643,33 +688,33 @@ function MilestoneCard({ milestone, projectId, workspaceId, manage, run }: { mil
           )}
         </div>
       ) : null}
-      {expanded ? <MilestoneTickets milestone={milestone} projectId={projectId} workspaceId={workspaceId} onChanged={(ticket) => void refreshTicket(queryClient, ticket.id, projectId)} /> : null}
+      {expanded ? <MilestoneTickets milestone={milestone} projectId={projectId} workspaceId={workspaceId} /> : null}
     </article>
   )
 }
 
-function MilestoneTickets({ milestone, projectId, workspaceId, onChanged }: { milestone: Milestone; projectId: string; workspaceId: string; onChanged: (ticket: WorkTicket) => void }) {
+function MilestoneTickets({ milestone, projectId, workspaceId }: { milestone: Milestone; projectId: string; workspaceId: string }) {
   const { t } = useI18n()
   const { board, tickets } = useProjectRows(projectId, workspaceId)
   const { selectedId, open } = useTicketPanel()
+  const states = useRowStateChange(projectId)
   if (!board) return <p className="hint" role="status">{t('loading')}</p>
   const definition = { ...defaultDefinition(), group: 'STATUS' as const, filter: { ...emptyFilter(), milestoneIds: [milestone.id] } }
   const sections = buildSections(tickets, definition, { states: board.states, labels: labelSet(t) })
   return (
     <div className="sprint-tickets">
       {sections.length === 0 ? <p className="hint">{t('planning.milestone.noTickets')}</p> : null}
+      <StateRefusals refusals={states.refusals} />
       <ListLayout
         sections={sections}
         selectedId={selectedId}
         compact
         wide={false}
         states={board.states}
-        busy={new Set()}
+        busy={states.busy}
         canEdit={() => board.canEdit}
         onOpen={open}
-        onState={(ticket, stateId) => {
-          void api.changeTicketStatus(ticket.id, { expectedRevision: ticket.revisionNo, statusId: stateId }, newIdempotencyKey()).finally(() => onChanged(ticket))
-        }}
+        onState={states.change}
       />
     </div>
   )

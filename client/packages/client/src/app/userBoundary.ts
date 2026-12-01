@@ -5,6 +5,7 @@ import { THEME_KEY } from '../design/theme'
 import { closeAllProjectLive } from '../modules/work/live'
 import { NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY } from '../shell/paneWidth'
 import { LOGIN_EMAIL_KEY, LOGIN_KEEP_KEY, LOGIN_METHOD_KEY, LOGIN_PENDING_KEY } from '../modules/identity/loginMemory'
+import { clearHighlightCache } from '../richtext/highlightCache'
 
 /**
  * Whose state this tab holds. Everything one person reads or writes (query cache, requests in flight, drafts,
@@ -51,8 +52,8 @@ export function purgeUserStorage(): void {
 }
 
 /**
- * The session is over (signed out, expired). Requests of it are aborted and their answers refused, the cache goes,
- * and with `forget` the person's saved state too. Cheap to call twice. A person whose session merely expired keeps
+ * The session is over (signed out, expired). Requests of it are aborted and their answers refused, the caches go
+ * (queries and highlighted code blocks), and with `forget` the person's saved state too. Cheap to call twice. A person whose session merely expired keeps
  * their saved state, so signing in again picks up where they were; it is purged if someone else signs in.
  */
 export function endUserSession(queryClient: QueryClient, options: { forget: boolean }): void {
@@ -60,6 +61,7 @@ export function endUserSession(queryClient: QueryClient, options: { forget: bool
   closeAllProjectLive()
   void queryClient.cancelQueries()
   queryClient.clear()
+  clearHighlightCache()
   if (options.forget) {
     purgeUserStorage()
     try {
@@ -77,6 +79,7 @@ export function adoptUser(userId: string): boolean {
   const changed = before !== null && before !== userId
   if (changed) {
     purgeUserStorage()
+    clearHighlightCache()
     try {
       sessionStorage.removeItem(RETURN_KEY)
     } catch {

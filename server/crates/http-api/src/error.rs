@@ -9,6 +9,12 @@ use serde_json::{Map, Value, json};
 /// the usual `{code, message}`; it says nothing about the database and offers no retry hint.
 pub const DB_UNAVAILABLE: &str = "db_unavailable";
 
+/// The public error code of a file read whose bytes the object storage could not give right now
+/// (HTTP 503), after the person's access was checked. The body is `{code, message,
+/// retryAfterSeconds}` and says nothing about the store.
+pub const STORAGE_UNAVAILABLE: &str = "storage_unavailable";
+const STORAGE_RETRY_AFTER_SECONDS: u64 = 5;
+
 pub struct ApiError {
     status: StatusCode,
     body: Value,
@@ -111,6 +117,15 @@ impl ApiError {
                     StatusCode::SERVICE_UNAVAILABLE,
                     DB_UNAVAILABLE,
                     "the database is temporarily unavailable",
+                )
+            }
+            CoreError::StorageUnavailable(cause) => {
+                tracing::warn!(%cause, "object storage unavailable for this request");
+                Self::coded_with(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    STORAGE_UNAVAILABLE,
+                    "file storage is temporarily unavailable; try again in a moment",
+                    json!({"retryAfterSeconds": STORAGE_RETRY_AFTER_SECONDS}),
                 )
             }
             CoreError::Internal(message) => {

@@ -1,6 +1,8 @@
 //! Builds index documents from PostgreSQL. The same functions serve the live consumer and the
 //! reindex job, so the index can never hold a shape that only one of them produces.
 
+use std::collections::{BTreeSet, HashMap};
+
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -284,56 +286,144 @@ async fn spaces(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, Cor
     Ok(out)
 }
 
-async fn files(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, CoreError> {
-    let rows = sqlx::query(
-        "SELECT f.id, f.workspace_id, f.filename, f.detected_mime, f.byte_size, f.created_by, f.created_at,
-                array_agg(DISTINCT m.conversation_id) AS conversations, array_agg(DISTINCT m.id) AS messages
-         FROM penfii.files f
-         JOIN penfii.message_attachments a ON a.file_id = f.id
+/// Where a file is now, as search sees it. A file is in the index while it has at least one of these,
+/// and a search shows it only to someone who can read one of them. Each list is in the order the file
+/// was put there (messages by when they were sent).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FileSources {
+    /// Live messages: (message, conversation, thread root of a reply).
+    pub messages: Vec<(Uuid, Uuid, Option<Uuid>)>,
+    /// Live Tickets (not archived, trashed or purged): (Ticket, Project).
+    pub tickets: Vec<(Uuid, Uuid)>,
+    /// Live Doc pages whose saved body names the file now. A file the body stopped naming keeps its
+    /// attachment row for a grace period, and a Version can keep it longer; neither counts here.
+    pub doc_bodies: Vec<Uuid>,
+    /// Live comments on live Doc pages: (comment, page).
+    pub doc_comments: Vec<(Uuid, Uuid)>,
+}
+
+impl FileSources {
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+            && self.tickets.is_empty()
+            && self.doc_bodies.is_empty()
+            && self.doc_comments.is_empty()
+    }
+}
+
+/// The current sources of each file in `ids`, whatever state the file itself is in (callers check
+/// that). Files with no source are absent. The index build, the rebuild count and the check made when
+/// results are shown all use this one rule.
+pub async fn file_sources(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, FileSources>, CoreError> {
+    let mut out: HashMap<Uuid, FileSources> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let messages: Vec<(Uuid, Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT a.file_id, m.id, m.conversation_id, m.thread_root_id FROM penfii.message_attachments a
          JOIN penfii.messages m ON m.id = a.message_id AND m.deleted_at IS NULL
-         WHERE f.id = ANY($1) AND f.state = 'AVAILABLE' AND f.deleted_at IS NULL
-         GROUP BY f.id",
+         WHERE a.file_id = ANY($1) ORDER BY m.created_at, m.id",
     )
     .bind(ids)
     .fetch_all(&mut *conn)
     .await?;
-    // Files on a live Ticket have no conversation; who may see them is decided when results are
-    // filtered, as for every file, and the Ticket is looked up when a result is shown (the mapping
-    // stays as it is, so no reindex is needed).
-    let ticket_rows = sqlx::query(
-        "SELECT f.id, f.workspace_id, f.filename, f.detected_mime, f.byte_size, f.created_by, f.created_at,
-                a.ticket_id
-         FROM penfii.files f
-         JOIN penfii.ticket_attachments a ON a.file_id = f.id
+    for (file, message, conversation, thread_root) in messages {
+        out.entry(file)
+            .or_default()
+            .messages
+            .push((message, conversation, thread_root));
+    }
+    let tickets: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT a.file_id, t.id, t.project_id FROM penfii.ticket_attachments a
          JOIN penfii.tickets t ON t.id = a.ticket_id
               AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
-         WHERE f.id = ANY($1) AND f.state = 'AVAILABLE' AND f.deleted_at IS NULL",
+         WHERE a.file_id = ANY($1) ORDER BY a.attached_at, a.id",
     )
     .bind(ids)
     .fetch_all(&mut *conn)
     .await?;
-    let mut out = Vec::new();
-    for row in ticket_rows {
-        let id: Uuid = row.try_get("id")?;
-        let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
-        out.push(Built {
-            id,
-            version: 0,
-            doc: Some(json!({
-                "workspaceId": row.try_get::<Uuid, _>("workspace_id")?,
-                "kind": "file", "id": id,
-                "createdAt": time(created), "updatedAt": time(created), "sourceVersion": 1,
-                "filename": row.try_get::<String, _>("filename")?,
-                "mime": row.try_get::<Option<String>, _>("detected_mime")?,
-                "byteSize": row.try_get::<i64, _>("byte_size")?,
-                "uploaderId": row.try_get::<Uuid, _>("created_by")?,
-                "conversationIds": Vec::<Uuid>::new(),
-                "messageIds": Vec::<Uuid>::new(),
-            })),
-        });
+    for (file, ticket, project) in tickets {
+        out.entry(file).or_default().tickets.push((ticket, project));
     }
+    let comments: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT cf.file_id, c.id, c.page_id FROM penfii.doc_comment_files cf
+         JOIN penfii.doc_comments c ON c.id = cf.comment_id AND c.deleted_at IS NULL
+         JOIN penfii.doc_pages p ON p.id = c.page_id AND p.deleted_at IS NULL
+         WHERE cf.file_id = ANY($1) ORDER BY cf.attached_at, cf.id",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (file, comment, page) in comments {
+        out.entry(file)
+            .or_default()
+            .doc_comments
+            .push((comment, page));
+    }
+    // Every write of a body attaches again what it names, so each file a saved body names has an
+    // attachment row on that page. The rows narrow which bodies to read; the body decides.
+    let on_pages: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT df.file_id, df.page_id FROM penfii.doc_page_files df
+         JOIN penfii.doc_pages p ON p.id = df.page_id AND p.deleted_at IS NULL
+         WHERE df.file_id = ANY($1) ORDER BY df.attached_at, df.page_id",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    if !on_pages.is_empty() {
+        let mut pages: Vec<Uuid> = on_pages.iter().map(|(_, page)| *page).collect();
+        pages.sort();
+        pages.dedup();
+        let bodies: HashMap<Uuid, BTreeSet<Uuid>> = sqlx::query_as::<_, (Uuid, Value)>(
+            "SELECT id, content FROM penfii.doc_pages WHERE id = ANY($1) AND deleted_at IS NULL",
+        )
+        .bind(&pages)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|(page, content)| (page, crate::docs::content::extract(&content).files))
+        .collect();
+        for (file, page) in on_pages {
+            if bodies.get(&page).is_some_and(|named| named.contains(&file)) {
+                out.entry(file).or_default().doc_bodies.push(page);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One document per file, however many places it sits in.
+async fn files(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, CoreError> {
+    let rows = sqlx::query(
+        "SELECT id, workspace_id, filename, detected_mime, byte_size, created_by, created_at
+         FROM penfii.files WHERE id = ANY($1) AND state = 'AVAILABLE' AND deleted_at IS NULL",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let available: Vec<Uuid> = rows
+        .iter()
+        .map(|row| row.try_get("id"))
+        .collect::<Result<_, _>>()?;
+    let sources = file_sources(conn, &available).await?;
+    let mut out = Vec::new();
     for row in rows {
         let id: Uuid = row.try_get("id")?;
+        // Who may see a file is decided when results are filtered; the index only needs to know
+        // that the file is somewhere, and in which conversations (for `in:`).
+        let Some(found) = sources.get(&id) else {
+            continue;
+        };
+        let mut conversations: Vec<Uuid> = Vec::new();
+        for (_, conversation, _) in &found.messages {
+            if !conversations.contains(conversation) {
+                conversations.push(*conversation);
+            }
+        }
+        let messages: Vec<Uuid> = found.messages.iter().map(|(m, _, _)| *m).collect();
         let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
         out.push(Built {
             id,
@@ -346,8 +436,8 @@ async fn files(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, Core
                 "mime": row.try_get::<Option<String>, _>("detected_mime")?,
                 "byteSize": row.try_get::<i64, _>("byte_size")?,
                 "uploaderId": row.try_get::<Uuid, _>("created_by")?,
-                "conversationIds": row.try_get::<Vec<Uuid>, _>("conversations")?,
-                "messageIds": row.try_get::<Vec<Uuid>, _>("messages")?,
+                "conversationIds": conversations,
+                "messageIds": messages,
             })),
         });
     }
@@ -444,7 +534,9 @@ async fn doc_pages(
     Ok(out)
 }
 
-/// Ids of every indexable object of a kind after `after`, in id order, for the reindex scan.
+/// Ids of every indexable object of a kind after `after`, in id order, for the reindex scan. For
+/// files this is every available file that sits somewhere live, a page included: whether the page's
+/// body still names it is read from the body, so the build decides and leaves the others out.
 pub async fn scan(
     conn: &mut PgConnection,
     kind: &str,
@@ -465,7 +557,11 @@ pub async fn scan(
         "file" => {
             "SELECT f.id FROM penfii.files f WHERE f.state='AVAILABLE' AND f.deleted_at IS NULL AND f.id > $1
              AND (EXISTS(SELECT 1 FROM penfii.message_attachments a JOIN penfii.messages m ON m.id=a.message_id AND m.deleted_at IS NULL WHERE a.file_id=f.id)
-                 OR EXISTS(SELECT 1 FROM penfii.ticket_attachments a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL WHERE a.file_id=f.id)) ORDER BY f.id LIMIT $2"
+                 OR EXISTS(SELECT 1 FROM penfii.ticket_attachments a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL WHERE a.file_id=f.id)
+                 OR EXISTS(SELECT 1 FROM penfii.doc_comment_files cf JOIN penfii.doc_comments c ON c.id=cf.comment_id AND c.deleted_at IS NULL
+                           JOIN penfii.doc_pages p ON p.id=c.page_id AND p.deleted_at IS NULL WHERE cf.file_id=f.id)
+                 OR EXISTS(SELECT 1 FROM penfii.doc_page_files df JOIN penfii.doc_pages p ON p.id=df.page_id AND p.deleted_at IS NULL WHERE df.file_id=f.id))
+             ORDER BY f.id LIMIT $2"
         }
         "view" => {
             "SELECT id FROM penfii.project_views WHERE deleted_at IS NULL AND id > $1 ORDER BY id LIMIT $2"
@@ -492,14 +588,31 @@ pub async fn source_count(conn: &mut PgConnection, kind: &str) -> Result<i64, Co
         "space" => {
             "SELECT (SELECT count(*) FROM penfii.projects) + (SELECT count(*) FROM penfii.teams) + (SELECT count(*) FROM penfii.channels)"
         }
-        "file" => {
-            "SELECT count(*) FROM penfii.files f WHERE f.state='AVAILABLE' AND f.deleted_at IS NULL
-             AND (EXISTS(SELECT 1 FROM penfii.message_attachments a JOIN penfii.messages m ON m.id=a.message_id AND m.deleted_at IS NULL WHERE a.file_id=f.id)
-                 OR EXISTS(SELECT 1 FROM penfii.ticket_attachments a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL WHERE a.file_id=f.id))"
-        }
+        "file" => return file_count(conn).await,
         "view" => "SELECT count(*) FROM penfii.project_views WHERE deleted_at IS NULL",
         "doc" => "SELECT count(*) FROM penfii.doc_pages WHERE deleted_at IS NULL",
         _ => return Ok(0),
     };
     Ok(sqlx::query_scalar(sql).fetch_one(&mut *conn).await?)
+}
+
+/// Files are counted with the rule the build uses ([`file_sources`]), over the same scan, in one
+/// snapshot: a body is JSON that only that rule reads.
+async fn file_count(conn: &mut PgConnection) -> Result<i64, CoreError> {
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let mut count = 0i64;
+    let mut after = None;
+    loop {
+        let ids = scan(&mut tx, "file", after, 1000).await?;
+        let Some(last) = ids.last().copied() else {
+            break;
+        };
+        count += file_sources(&mut tx, &ids).await?.len() as i64;
+        after = Some(last);
+    }
+    tx.rollback().await?;
+    Ok(count)
 }

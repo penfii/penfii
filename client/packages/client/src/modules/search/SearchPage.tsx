@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { DirectoryPerson, SearchResult, SearchTab } from '@penfii/contracts'
 import { isApiError } from '@penfii/api-client'
@@ -38,7 +38,6 @@ export function SearchPage() {
   const { t } = useI18n()
   const { workspaceId = '' } = useParams()
   const [params, setParams] = useSearchParams()
-  const navigate = useNavigate()
   const q = params.get('q') ?? ''
   const tab = (SEARCH_TABS.includes(params.get('tab') as SearchTab) ? params.get('tab') : 'all') as SearchTab
   const stateId = params.get('state') ?? ''
@@ -230,7 +229,8 @@ export function SearchPage() {
           const star = favoriteTarget(result, (id) => space.data?.projects.some((project) => project.id === id && project.participating !== false) ?? false)
           return (
             <li key={`${result.kind}:${result.id}`} className="result-hit search-hit">
-              {href ? <Link to={href} className="saved-open" onClick={(event) => { event.preventDefault(); void navigate(href) }}>{body}</Link> : body}
+              {/* A real link: a plain click or Enter moves within the app; Ctrl/Cmd, Shift, the middle button and the context menu are the browser's. */}
+              {href ? <Link to={href} className="saved-open">{body}</Link> : body}
               {/* Beside the link: starring a result does not open it. */}
               {star ? <FavoriteButton workspaceId={workspaceId} kind={star.kind} targetId={star.targetId} label={result.title} className="icon-button search-favorite" /> : null}
             </li>

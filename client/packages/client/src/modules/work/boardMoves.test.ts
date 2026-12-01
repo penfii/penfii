@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fixtureBoard, fixtureTicket as ticket } from './testFixtures'
-import { isSamePlace, placeInBoard, placementAt, placementForStep, slotFromY } from './boardMoves'
+import { boardTicket, isSamePlace, placeInBoard, placementAt, placementForStep, slotFromY } from './boardMoves'
 
 describe('slots', () => {
   const rects = [{ top: 0, height: 40 }, { top: 48, height: 40 }, { top: 96, height: 40 }]
@@ -72,5 +72,15 @@ describe('optimistic board', () => {
 
   it('leaves the board alone for an unknown card', () => {
     expect(placeInBoard(board, 'zzz', { placement: { position: 'first' } })).toBe(board)
+  })
+})
+
+describe('board tickets', () => {
+  it('drops the description of a whole Ticket and keeps everything else', () => {
+    const whole = { ...ticket({ id: 'a', title: 'Long' }), description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x'.repeat(5000) }] }] } }
+    const listed = boardTicket(whole)
+    expect('description' in listed).toBe(false)
+    const { description: _description, ...rest } = whole
+    expect(listed).toEqual(rest)
   })
 })

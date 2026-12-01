@@ -127,6 +127,14 @@ fn without_pending_files(input: &Value) -> Value {
     out
 }
 
+/// What a stored page names. Stored content went through [`sanitize`] when it was written, so this is
+/// what that write found; content that a stricter rule no longer accepts names nothing.
+pub fn extract(stored: &Value) -> Extracted {
+    sanitize(stored, usize::MAX)
+        .map(|(_, found)| found)
+        .unwrap_or_default()
+}
+
 /// Validates and canonicalises a document. `max_bytes` bounds the canonical JSON.
 pub fn sanitize(input: &Value, max_bytes: usize) -> Result<(Value, Extracted), ContentError> {
     let prepared = without_pending_files(input);
@@ -725,5 +733,21 @@ mod media_block_tests {
         let (kept, _) = sanitize(&page("video", file_url(file)), 1 << 20).unwrap();
         let filtered = filter_files(&kept, &|_| false);
         assert_eq!(filtered["blocks"][0]["type"], "paragraph");
+    }
+
+    #[test]
+    fn extract_names_what_the_stored_body_names_now_nested_blocks_included() {
+        let (shown, nested, linked) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let page = json!({"schema":"penfii.doc","version":1,"blocks":[
+            {"id":"a","type":"file","props":{"url":file_url(shown),"name":"a.pdf"},"children":[
+                {"id":"b","type":"image","props":{"url":file_url(nested),"name":"b.png"},"children":[]}]},
+            // A link to a file's address is text, not an attachment of the page.
+            {"id":"c","type":"paragraph","content":[{"type":"link","href":file_url(linked),"content":[{"type":"text","text":"x"}]}]}
+        ]});
+        let (stored, found) = sanitize(&page, 1 << 20).unwrap();
+        assert_eq!(extract(&stored), found);
+        assert_eq!(found.files, [shown, nested].into_iter().collect());
+        // Content that does not pass any more names nothing.
+        assert_eq!(extract(&json!({"blocks": []})), Extracted::default());
     }
 }

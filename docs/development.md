@@ -107,6 +107,8 @@ make e2e                # end-to-end tests in a disposable Compose stack
 
 There is no formatter. Strict `tsc` is the main check; ESLint (`client/eslint.config.js`) keeps a few bug-class rules (rules of hooks, floating or misused promises, TanStack Query) and Knip (`client/knip.jsonc`) fails on unused files, exports and dependencies, including code that only tests use. Tests run under jsdom and must not open real sockets or networks. A test whose mock leaves a query unanswered fails ("Query data cannot be undefined"): make the mock return what the API returns.
 
+**On Windows** the client checks run on a checkout with Git's default `core.autocrlf=true`, in a path with spaces or non-ASCII characters. Scripts and tests turn `import.meta.url` into a path with `fileURLToPath` and a path into a URL with `pathToFileURL`, never by hand. `contract:types:check` ignores only CRLF against LF in `generated.ts`; `contract:check` compares the two `openapi.json` files byte for byte, so they must share one line-ending rule: do not give only one of them an `eol` attribute in `.gitattributes`.
+
 **Bundle budget.** `client/scripts/check-bundle-size.mjs` (run by `make check` after the build) fails when the JavaScript the first page needs (the entry and its modulepreloads, plus the larger language catalog) grows past the budgets written in the script, or when tiptap/ProseMirror, shiki or BlockNote are in it again. Keep a library that one screen needs behind a lazy import, and import a small helper from its own file, not from a barrel that also exports an editor.
 
 ### End-to-end tests (`client/apps/e2e`)

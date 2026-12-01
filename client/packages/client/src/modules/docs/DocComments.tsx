@@ -14,6 +14,7 @@ import { AttachButton } from '../files/AttachButton'
 import { AttachmentList, UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
+import { quoted, useRevealTarget } from './revealTarget'
 
 /**
  * Comments of a page (`doc_comments`). They are a flat list with no anchor in the text. Anyone who can
@@ -26,6 +27,7 @@ export function DocComments({
   canManage,
   refreshTick,
   autoFocus = false,
+  targetCommentId = null,
 }: {
   workspaceId: string
   docId: string
@@ -35,10 +37,13 @@ export function DocComments({
   refreshTick: number
   /** The comment box is the writing surface while the page is not being edited. */
   autoFocus?: boolean
+  /** The comment a link pointed at: brought into view once the comments are drawn. */
+  targetCommentId?: string | null
 }) {
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
   const comments = useQuery(queries.docComments(docId))
+  useRevealTarget(targetCommentId && comments.isSuccess ? `.doc-comments [data-comment-id="${quoted(targetCommentId)}"]` : null)
   const { confirm, dialog: confirmDialog } = useConfirm()
   const [removing, setRemoving] = useState<string | null>(null)
   const [draft, setDraft] = useState<RichTextDoc>(EMPTY_RICH_TEXT)
@@ -146,7 +151,7 @@ export function DocComments({
       {comments.isSuccess ? (
         <ol className="comment-list" ref={listRef}>
           {comments.data.items.map((comment: DocComment) => (
-            <li key={comment.id} className="comment-item">
+            <li key={comment.id} className="comment-item" data-comment-id={comment.id}>
               <Avatar name={comment.authorName} />
               <div>
                 <p className="comment-head">

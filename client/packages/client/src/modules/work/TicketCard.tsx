@@ -1,5 +1,5 @@
 import { useState, type DragEvent, type KeyboardEvent } from 'react'
-import type { Ticket, WorkflowState } from '@penfii/contracts'
+import type { BoardTicket, WorkflowState } from '@penfii/contracts'
 import { Avatar } from '../../design/ui'
 import { Sheet, SheetRow } from '../../design/Sheet'
 import { useIsMobile } from '../../design/useIsMobile'
@@ -31,7 +31,7 @@ export function TicketCard({
   onMoveToTop,
   pick,
 }: {
-  ticket: Ticket
+  ticket: BoardTicket
   state: WorkflowState | undefined
   selected: boolean
   moving: boolean

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fixtureBoard, fixtureTicket } from './testFixtures'
 import { textToDescription } from './ticketModel'
 
@@ -161,6 +161,13 @@ describe('Ticket panel', () => {
     parent: { id: 'epic', key: 'PFI-010', title: 'Stability', hierarchyKind: 'EPIC' }, parentId: 'epic',
   })
   const epic = ticket({ id: 'epic', key: 'PFI-010', title: 'Stability', hierarchyKind: 'EPIC' })
+
+  // The panel loads the description editor (BlockNote) lazily. Importing it for the first time in a test worker can take
+  // longer than a `waitFor` allows on a slow file system (a Windows checkout during the whole suite took over 13 s), so
+  // it is loaded here, outside the steps under test.
+  beforeAll(async () => {
+    await import('./TicketDescriptionEditor')
+  }, 60_000)
 
   beforeEach(() => {
     api.getProjectBoard.mockResolvedValue(boardOf([task, epic]))

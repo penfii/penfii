@@ -1,6 +1,6 @@
 //! Messages, conversations, Channels, direct messages and read state through the API.
 
-use super::{World, call, channel, invite_member, send, workspace};
+use super::{World, call, channel, get_as, invite_member, send, workspace};
 use crate::common::doc;
 use axum::http::StatusCode;
 use serde_json::json;
@@ -1003,4 +1003,215 @@ async fn a_channel_auditor_who_is_inactive_or_disabled_cannot_read_message_histo
         .await
         .unwrap();
     assert!(history(auditor).await.is_err());
+}
+
+fn seqs(page: &serde_json::Value) -> Vec<i64> {
+    page.as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["streamSeq"].as_i64().unwrap())
+        .collect()
+}
+
+/// Both cursors the routes declare are honoured: `afterSeq` on the root timeline and `beforeSeq` on a thread,
+/// each keeping the order of its route, and the two together are refused.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn message_pages_read_in_both_directions(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let workspace_id = workspace(world, &format!("pages-{}", Uuid::new_v4())).await;
+    let conversation_id = channel(world, workspace_id, "pages", "PUBLIC").await;
+    let mut roots = Vec::new();
+    for index in 0..6 {
+        let (status, sent) = send(
+            world,
+            &world.owner_cookie,
+            conversation_id,
+            &format!("root {index}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        roots.push(sent);
+    }
+    let first_root: Uuid = roots[0]["id"].as_str().unwrap().parse().unwrap();
+    let mut replies = Vec::new();
+    for index in 0..5 {
+        let (status, sent) = send(
+            world,
+            &world.owner_cookie,
+            conversation_id,
+            &format!("reply {index}"),
+            Some(first_root),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        replies.push(sent["streamSeq"].as_i64().unwrap());
+    }
+    let root_seqs: Vec<i64> = roots
+        .iter()
+        .map(|m| m["streamSeq"].as_i64().unwrap())
+        .collect();
+
+    // The default page is unchanged: newest first.
+    let (status, newest) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!("/v1/conversations/{conversation_id}/messages?limit=2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{newest}");
+    assert_eq!(seqs(&newest), vec![root_seqs[5], root_seqs[4]]);
+
+    // afterSeq: the page right after the cursor, still newest first.
+    let (status, after) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!(
+            "/v1/conversations/{conversation_id}/messages?afterSeq={}&limit=2",
+            root_seqs[1]
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(seqs(&after), vec![root_seqs[3], root_seqs[2]]);
+
+    let (status, both) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!("/v1/conversations/{conversation_id}/messages?afterSeq=1&beforeSeq=9"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{both}");
+    let (status, negative) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!("/v1/conversations/{conversation_id}/messages?afterSeq=-1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{negative}");
+
+    // Thread beforeSeq: the replies right before the cursor, oldest first.
+    let (status, before) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!(
+            "/v1/messages/{first_root}/thread?beforeSeq={}&limit=2",
+            replies[4]
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(seqs(&before), vec![replies[2], replies[3]]);
+    // Reaching back far enough includes the root, first.
+    let (status, head) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!(
+            "/v1/messages/{first_root}/thread?beforeSeq={}&limit=10",
+            replies[1]
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{head}");
+    assert_eq!(seqs(&head), vec![root_seqs[0], replies[0]]);
+    let (status, both) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!("/v1/messages/{first_root}/thread?afterSeq=1&beforeSeq=9"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{both}");
+}
+
+/// A message is located for someone who can read its conversation; every other case (unknown id, a deleted message,
+/// another conversation, another Workspace, a private channel the caller is not in) is the same 404.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn message_location_is_found_only_where_it_can_be_read(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let workspace_id = workspace(world, &format!("locate-{}", Uuid::new_v4())).await;
+    let open = channel(world, workspace_id, "open", "PUBLIC").await;
+    let other = channel(world, workspace_id, "other", "PUBLIC").await;
+    let secret = channel(world, workspace_id, "secret", "PRIVATE").await;
+    let (_, member_cookie) = invite_member(world, workspace_id, "MEMBER").await;
+
+    let (_, root) = send(world, &world.owner_cookie, open, "root", None, None).await;
+    let root_id: Uuid = root["id"].as_str().unwrap().parse().unwrap();
+    let (_, reply) = send(
+        world,
+        &world.owner_cookie,
+        open,
+        "reply",
+        Some(root_id),
+        None,
+    )
+    .await;
+    let reply_id = reply["id"].as_str().unwrap();
+    let (_, gone) = send(world, &world.owner_cookie, open, "gone", None, None).await;
+    let gone_id = gone["id"].as_str().unwrap();
+    let (status, _, _) = call(
+        &world.app,
+        "DELETE",
+        &format!("/v1/messages/{gone_id}"),
+        Some(&world.owner_cookie),
+        Some(&Uuid::new_v4().to_string()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, hidden) = send(world, &world.owner_cookie, secret, "hidden", None, None).await;
+    let hidden_id = hidden["id"].as_str().unwrap();
+
+    // A member of the Workspace reads the public channel without joining it.
+    let (status, found) = get_as(
+        world,
+        &member_cookie,
+        &format!("/v1/conversations/{open}/messages/{reply_id}/location"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["conversationId"], json!(open.to_string()));
+    assert_eq!(found["messageId"], json!(reply_id));
+    assert_eq!(found["threadRootId"], json!(root_id.to_string()));
+    assert_eq!(found["streamSeq"], reply["streamSeq"]);
+    assert_eq!(found["rootStreamSeq"], root["streamSeq"]);
+
+    let (status, found) = get_as(
+        world,
+        &member_cookie,
+        &format!("/v1/conversations/{open}/messages/{root_id}/location"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(found["threadRootId"].is_null());
+    assert_eq!(found["rootStreamSeq"], root["streamSeq"]);
+
+    // A Workspace of its own, with its own channel: the first Workspace's message is not there.
+    let elsewhere_ws = workspace(world, &format!("elsewhere-{}", Uuid::new_v4())).await;
+    let elsewhere = channel(world, elsewhere_ws, "elsewhere", "PUBLIC").await;
+
+    let refused = [
+        (&member_cookie, open, Uuid::new_v4().to_string()),
+        (&member_cookie, open, gone_id.to_owned()),
+        (&member_cookie, other, root_id.to_string()),
+        (&member_cookie, secret, hidden_id.to_owned()),
+        (&member_cookie, open, hidden_id.to_owned()),
+        (&world.owner_cookie, elsewhere, root_id.to_string()),
+        (&member_cookie, elsewhere, root_id.to_string()),
+    ];
+    for (cookie, conversation, message) in refused {
+        let (status, body) = get_as(
+            world,
+            cookie,
+            &format!("/v1/conversations/{conversation}/messages/{message}/location"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{conversation}/{message}: {body}"
+        );
+        assert_eq!(body["code"], "not_found");
+    }
 }

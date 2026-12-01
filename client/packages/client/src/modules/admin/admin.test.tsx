@@ -629,6 +629,7 @@ describe('administration pages and the member list', () => {
 })
 
 describe('ticket trash', () => {
+  const trashPage = <T,>(items: T[]) => ({ items, nextCursor: null, matched: items.length, total: items.length })
   const trashed = [{ id: 't1', key: 'PEN-1', title: 'Old plan', hierarchyKind: 'TASK', trashedAt: '2026-10-27T00:00:00Z', trashedBy: 'u1', trashedByName: 'Olivia', archived: false }]
 
   const rich = [
@@ -638,7 +639,7 @@ describe('ticket trash', () => {
   ]
 
   it('shows when each ticket is purged, what is on hold and why, and that a restore comes back archived', async () => {
-    api.listProjectTrash.mockResolvedValue(rich)
+    api.listProjectTrash.mockResolvedValue(trashPage(rich))
     mount('ADMIN', 'u3', <TrashSection projectId="p1" canPurge />)
     await screen.findByText('Alpha plan')
     expect(screen.getByText('Archived')).toBeTruthy()
@@ -652,7 +653,7 @@ describe('ticket trash', () => {
   })
 
   it('says once that the automatic purge is off, instead of repeating it on every ticket', async () => {
-    api.listProjectTrash.mockResolvedValue(rich.map((ticket) => ({ ...ticket, purgeAt: null })))
+    api.listProjectTrash.mockResolvedValue(trashPage(rich.map((ticket) => ({ ...ticket, purgeAt: null }))))
     mount('ADMIN', 'u3', <TrashSection projectId="p1" canPurge />)
     await screen.findByText('Alpha plan')
     expect(screen.getAllByText(/Automatic purge is off/)).toHaveLength(1)
@@ -662,26 +663,36 @@ describe('ticket trash', () => {
     expect(screen.queryByText(/Automatic purge on hold/)).toBeNull()
   })
 
-  it('searches, filters to archived and sorts', async () => {
-    api.listProjectTrash.mockResolvedValue(rich)
+  it('asks the server to search, filter to archived and sort the whole trash, and shows its counts', async () => {
+    api.listProjectTrash.mockResolvedValue({ items: rich, nextCursor: 'more', matched: 612, total: 612 })
     mount('ADMIN', 'u3', <TrashSection projectId="p1" canPurge />)
     await screen.findByText('Alpha plan')
-    const keys = () => screen.getAllByRole('button', { name: /^Restore / }).map((button) => button.getAttribute('aria-label'))
-    expect(keys()).toEqual(['Restore PEN-10', 'Restore PEN-3', 'Restore PEN-2'])
-    fireEvent.change(screen.getByLabelText('Sort'), { target: { value: 'key' } })
-    expect(keys()).toEqual(['Restore PEN-2', 'Restore PEN-3', 'Restore PEN-10'])
-    fireEvent.change(screen.getByLabelText('Search the trash'), { target: { value: 'gamma' } })
-    expect(keys()).toEqual(['Restore PEN-3'])
+    expect(api.listProjectTrash).toHaveBeenCalledWith('p1', { q: undefined, archived: undefined, sort: 'recent', cursor: undefined, limit: 100 })
+    expect(screen.getByText('612 of 612')).toBeTruthy()
+    const last = () => api.listProjectTrash.mock.calls.at(-1)?.[1] as Record<string, unknown>
+    fireEvent.change(screen.getByLabelText('Sort'), { target: { value: 'purge' } })
+    await waitFor(() => expect(last()).toMatchObject({ sort: 'purge' }))
+    api.listProjectTrash.mockResolvedValue({ items: [], nextCursor: null, matched: 0, total: 612 })
     fireEvent.change(screen.getByLabelText('Search the trash'), { target: { value: 'nothing' } })
-    expect(screen.getByText('No tickets match.')).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Search the trash'), { target: { value: '' } })
     fireEvent.click(screen.getByLabelText('Archived only'))
-    expect(keys()).toEqual(['Restore PEN-2'])
+    await waitFor(() => expect(last()).toMatchObject({ q: 'nothing', archived: true, sort: 'purge' }))
+    expect(await screen.findByText('No tickets match.')).toBeTruthy()
+    expect(screen.getByText('0 of 612')).toBeTruthy()
   })
 
+  it('loads the next page of the trash with its cursor', async () => {
+    api.listProjectTrash.mockImplementation((_project: string, query: { cursor?: string }) => Promise.resolve(query.cursor
+      ? { items: [rich[2]], nextCursor: null, matched: 2, total: 2 }
+      : { items: [rich[0]], nextCursor: 'c1', matched: 2, total: 2 }))
+    mount('ADMIN', 'u3', <TrashSection projectId="p1" canPurge />)
+    await screen.findByText('Alpha plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Show more (1 of 2 shown)' }))
+    expect(await screen.findByText('Gamma note')).toBeTruthy()
+    expect(api.listProjectTrash).toHaveBeenLastCalledWith('p1', expect.objectContaining({ cursor: 'c1' }))
+  })
 
   it('lets a Project admin restore and purge after confirming', async () => {
-    api.listProjectTrash.mockResolvedValue(trashed)
+    api.listProjectTrash.mockResolvedValue(trashPage(trashed))
     api.restoreTicketFromTrash.mockResolvedValue(undefined)
     api.purgeTicket.mockResolvedValue(undefined)
     mount('ADMIN', 'u3', <TrashSection projectId="p1" canPurge />)
@@ -695,7 +706,7 @@ describe('ticket trash', () => {
   })
 
   it('offers purge only when the caller may (the server allows only the Project admin), and explains a refused purge', async () => {
-    api.listProjectTrash.mockResolvedValue(trashed)
+    api.listProjectTrash.mockResolvedValue(trashPage(trashed))
     api.restoreTicketFromTrash.mockResolvedValue(undefined)
     mount('MEMBER', 'u2', <TrashSection projectId="p1" canPurge={false} />)
     await screen.findByText('Old plan')

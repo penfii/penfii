@@ -484,3 +484,77 @@ async fn scopes_policy_membership_and_other_peoples_files_are_checked(pool: PgPo
     .await;
     assert_eq!(still.body["result"]["isError"], false, "{:?}", still.body);
 }
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_download_during_a_storage_outage_says_try_again_and_works_after_it(pool: PgPool) {
+    let store = ObjectStore::in_memory();
+    let objects = store.clone();
+    let env = setup_with(pool, move |config| config.objects = Some(objects)).await;
+    let token = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let (_project, ticket) = project_and_ticket(&env, &token).await;
+    let up = modern_call(
+        &env.app,
+        &token,
+        "file_create_small",
+        json!({"workspaceId": env.workspace_id, "filename": "note.txt", "contentBase64": b64(b"kept")}),
+    )
+    .await;
+    let file_id = ok(&up)["id"].as_str().unwrap().to_string();
+    let attach = modern_call(
+        &env.app,
+        &token,
+        "ticket_attachment_add",
+        json!({"ticketId": ticket, "fileId": file_id}),
+    )
+    .await;
+    let attachment_id = ok(&attach)["id"].as_str().unwrap().to_string();
+    // A file of one's own that is not attached anywhere is read with file_download.
+    let loose = modern_call(
+        &env.app,
+        &token,
+        "file_create_small",
+        json!({"workspaceId": env.workspace_id, "filename": "loose.txt", "contentBase64": b64(b"loose")}),
+    )
+    .await;
+    let loose_id = ok(&loose)["id"].as_str().unwrap().to_string();
+
+    store.simulate_outage(true);
+    for (tool, args) in [
+        ("file_download", json!({"fileId": loose_id})),
+        (
+            "attachment_download",
+            json!({"attachmentId": attachment_id}),
+        ),
+    ] {
+        let reply = modern_call(&env.app, &token, tool, args).await;
+        assert_eq!(
+            error_code(&reply),
+            "storage_unavailable",
+            "{tool}: {:?}",
+            reply.body
+        );
+        assert!(
+            !reply.body.to_string().contains("workspaces/"),
+            "no storage key"
+        );
+    }
+    // Somebody who may not read it still learns nothing, outage or not.
+    let other = modern_call(
+        &env.app,
+        &token,
+        "attachment_download",
+        json!({"attachmentId": Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(error_code(&other), "not_found", "{:?}", other.body);
+
+    store.simulate_outage(false);
+    let read = modern_call(
+        &env.app,
+        &token,
+        "attachment_download",
+        json!({"attachmentId": attachment_id}),
+    )
+    .await;
+    assert_eq!(ok(&read)["contentBase64"], b64(b"kept"));
+}

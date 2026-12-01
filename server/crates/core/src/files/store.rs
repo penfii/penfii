@@ -1,7 +1,7 @@
 //! S3-compatible object storage. Binary stays out of PostgreSQL.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{BoxStream, StreamExt as _};
@@ -13,6 +13,84 @@ use object_store::{
     ClientOptions, GetOptions, GetRange, ObjectStoreExt as _, PutPayload, RetryConfig,
 };
 
+/// Why a read from the object store failed. The text is for the server log only: it can carry the
+/// endpoint, the bucket and the key, so no client ever sees it.
+#[derive(Debug)]
+pub enum StoreError {
+    /// The store answered that the object is not there. For a file PostgreSQL knows, the two
+    /// disagree: that is not a passing outage.
+    Missing(String),
+    /// The store could not be reached, did not answer in time, or answered that it is overloaded
+    /// or not ready, also after the client's own retries. Trying again later may work.
+    Unavailable(String),
+    /// Anything else (refused credentials, a malformed answer, ...).
+    Other(String),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(detail) => write!(f, "object missing: {detail}"),
+            Self::Unavailable(detail) => write!(f, "object storage unavailable: {detail}"),
+            Self::Other(detail) => write!(f, "object read failed: {detail}"),
+        }
+    }
+}
+
+impl StoreError {
+    fn from_store(error: object_store::Error) -> Self {
+        if matches!(error, object_store::Error::NotFound { .. }) {
+            return Self::Missing(error.to_string());
+        }
+        if is_transient(&error) {
+            Self::Unavailable(error.to_string())
+        } else {
+            Self::Other(error.to_string())
+        }
+    }
+}
+
+/// The error of a read of a file the person may see: an outage is `StorageUnavailable` (try
+/// again later); a missing object or another failure is an internal error, logged with its cause.
+impl From<StoreError> for crate::CoreError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Unavailable(detail) => Self::StorageUnavailable(detail),
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+/// Whether the failure says the store is out of reach or not ready, as opposed to a refusal or a
+/// defect. The HTTP client of `object_store` names the kind of a transport failure; the status of an
+/// answer is not exposed as a type, so a `5xx` or `429` that is still there after the retries is
+/// recognised by the text the client gives it.
+fn is_transient(error: &(dyn std::error::Error + 'static)) -> bool {
+    use object_store::client::{HttpError, HttpErrorKind};
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(http) = error.downcast_ref::<HttpError>() {
+            return matches!(
+                http.kind(),
+                HttpErrorKind::Connect
+                    | HttpErrorKind::Request
+                    | HttpErrorKind::Timeout
+                    | HttpErrorKind::Interrupted
+            );
+        }
+        let text = error.to_string();
+        if let Some(status) = text
+            .strip_prefix("Server returned non-2xx status code: ")
+            .and_then(|rest| rest.get(..3))
+            && (status.starts_with('5') || status == "429")
+        {
+            return true;
+        }
+        current = error.source();
+    }
+    false
+}
+
 #[derive(Clone)]
 pub struct ObjectStore {
     inner: Arc<dyn object_store::ObjectStore>,
@@ -22,6 +100,9 @@ pub struct ObjectStore {
     /// Test hook: the next this many `delete` calls fail before they touch the store. Shared by
     /// clones. Production leaves it at zero.
     delete_failures: Arc<AtomicU32>,
+    /// Test hook: while set, reads fail as they do when the store cannot be reached. Shared by
+    /// clones. Production never sets it.
+    outage: Arc<AtomicBool>,
 }
 
 impl ObjectStore {
@@ -79,6 +160,7 @@ impl ObjectStore {
             inner: s3.clone(),
             s3: Some(s3),
             delete_failures: Arc::new(AtomicU32::new(0)),
+            outage: Arc::new(AtomicBool::new(false)),
         }))
     }
 
@@ -89,6 +171,7 @@ impl ObjectStore {
             inner: Arc::new(InMemory::new()),
             s3: None,
             delete_failures: Arc::new(AtomicU32::new(0)),
+            outage: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -106,6 +189,7 @@ impl ObjectStore {
             )),
             s3: None,
             delete_failures: Arc::new(AtomicU32::new(0)),
+            outage: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -113,6 +197,19 @@ impl ObjectStore {
     /// share the counter.
     pub fn fail_next_deletes(&self, count: u32) {
         self.delete_failures.store(count, Ordering::SeqCst);
+    }
+
+    /// While `down` is set, reads fail as they do when the store cannot be reached (tests of an
+    /// outage and the recovery after it). Clones share it.
+    pub fn simulate_outage(&self, down: bool) {
+        self.outage.store(down, Ordering::SeqCst);
+    }
+
+    fn check_outage(&self) -> Result<(), StoreError> {
+        if self.outage.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable("simulated outage".into()));
+        }
+        Ok(())
     }
 
     pub async fn ensure_bucket(&self) -> Result<(), String> {
@@ -154,11 +251,12 @@ impl ObjectStore {
             .map_err(|error| format!("object write failed: {error}"))
     }
 
-    pub async fn get(&self, key: &str) -> Result<Vec<u8>, String> {
+    pub async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {
+        self.check_outage()?;
         let read = async { self.inner.get(&Path::from(key)).await?.bytes().await };
         read.await
             .map(|bytes| bytes.to_vec())
-            .map_err(|error| format!("object read failed: {error}"))
+            .map_err(StoreError::from_store)
     }
 
     /// Opens an object for streaming. `range` is a half-open byte range inside the object; without
@@ -167,7 +265,8 @@ impl ObjectStore {
         &self,
         key: &str,
         range: Option<std::ops::Range<u64>>,
-    ) -> Result<Opened, String> {
+    ) -> Result<Opened, StoreError> {
+        self.check_outage()?;
         let options = GetOptions {
             range: range.map(GetRange::Bounded),
             ..GetOptions::default()
@@ -176,12 +275,19 @@ impl ObjectStore {
             .inner
             .get_opts(&Path::from(key), options)
             .await
-            .map_err(|error| format!("object read failed: {error}"))?;
+            .map_err(StoreError::from_store)?;
         let size = result.meta.size;
         let range = result.range.clone();
+        // Once the first bytes are on their way the status cannot change any more: a store that
+        // fails now ends the transfer early, and the client sees an incomplete download.
         let stream = result
             .into_stream()
-            .map(|chunk| chunk.map_err(|error| std::io::Error::other(error.to_string())))
+            .map(|chunk| {
+                chunk.map_err(|error| {
+                    tracing::warn!(%error, "object read failed while it was being sent");
+                    std::io::Error::other(error.to_string())
+                })
+            })
             .boxed();
         Ok(Opened {
             size,
@@ -191,12 +297,28 @@ impl ObjectStore {
     }
 
     /// The size of a stored object, without reading it.
-    pub async fn size(&self, key: &str) -> Result<u64, String> {
+    pub async fn size(&self, key: &str) -> Result<u64, StoreError> {
+        self.check_outage()?;
         self.inner
             .head(&Path::from(key))
             .await
             .map(|meta| meta.size)
-            .map_err(|error| format!("object read failed: {error}"))
+            .map_err(StoreError::from_store)
+    }
+
+    /// Whether the store answers, within `limit`: a metadata request for a key that is never
+    /// written (it reads and changes nothing). "Not found" is an answer. The client's own retries
+    /// are cut off at `limit`.
+    pub async fn probe(&self, limit: Duration) -> Result<(), StoreError> {
+        self.check_outage()?;
+        match tokio::time::timeout(limit, self.inner.head(&Path::from(PROBE_KEY))).await {
+            Ok(Ok(_)) | Ok(Err(object_store::Error::NotFound { .. })) => Ok(()),
+            Ok(Err(error)) => Err(StoreError::from_store(error)),
+            Err(_) => Err(StoreError::Unavailable(format!(
+                "no answer within {} ms",
+                limit.as_millis()
+            ))),
+        }
     }
 
     /// A missing object counts as deleted.
@@ -212,9 +334,137 @@ impl ObjectStore {
     }
 }
 
+/// The key the readiness probe asks about. Nothing is stored under it.
+const PROBE_KEY: &str = "readiness/probe";
+
 /// An object being read: its full size, the byte range the stream carries, and the stream.
 pub struct Opened {
     pub size: u64,
     pub range: std::ops::Range<u64>,
     pub stream: BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// An S3 client for a server on `port` (nothing needs to answer there).
+    fn s3_at(port: u16) -> ObjectStore {
+        let env = std::collections::HashMap::from([
+            ("PENFII_S3_ENDPOINT", format!("http://127.0.0.1:{port}")),
+            ("PENFII_S3_BUCKET", "probe-test".to_owned()),
+            ("PENFII_S3_ACCESS_KEY", "key".to_owned()),
+            ("PENFII_S3_SECRET_KEY", "secret".to_owned()),
+        ]);
+        let lookup = move |name: &str| env.get(name).cloned();
+        ObjectStore::from_lookup(&lookup).unwrap().unwrap()
+    }
+
+    /// A server that answers every request with `status` (or, with `None`, takes the connection and
+    /// never answers).
+    async fn answering(status: Option<&'static str>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buffer = vec![0u8; 8192];
+                    loop {
+                        match socket.read(&mut buffer).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(_) => {}
+                        }
+                        let Some(status) = status else { continue };
+                        let reply = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n");
+                        if socket.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_reached_or_is_not_ready_is_unavailable() {
+        let refused = s3_at(closed_port());
+        assert!(matches!(
+            refused.size("a/b").await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            refused.probe(Duration::from_secs(2)).await,
+            Err(StoreError::Unavailable(_))
+        ));
+        let busy = s3_at(answering(Some("503 Service Unavailable")).await);
+        assert!(matches!(
+            busy.get("a/b").await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            busy.open("a/b", None).await,
+            Err(StoreError::Unavailable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_missing_object_and_a_refusal_are_not_an_outage() {
+        let missing = s3_at(answering(Some("404 Not Found")).await);
+        assert!(matches!(
+            missing.size("a/b").await,
+            Err(StoreError::Missing(_))
+        ));
+        assert!(
+            missing.probe(Duration::from_secs(2)).await.is_ok(),
+            "an answer"
+        );
+        let refused = s3_at(answering(Some("403 Forbidden")).await);
+        assert!(matches!(
+            refused.size("a/b").await,
+            Err(StoreError::Other(_))
+        ));
+        let memory = ObjectStore::in_memory();
+        assert!(matches!(
+            memory.size("a/b").await,
+            Err(StoreError::Missing(_))
+        ));
+        assert!(memory.probe(Duration::from_secs(2)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_probe_of_a_store_that_never_answers_ends_at_its_limit() {
+        let silent = s3_at(answering(None).await);
+        let started = std::time::Instant::now();
+        let probe = silent.probe(Duration::from_millis(500)).await;
+        assert!(matches!(probe, Err(StoreError::Unavailable(_))));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_core_error_of_an_outage_is_unavailable_and_of_the_rest_internal() {
+        assert!(matches!(
+            crate::CoreError::from(StoreError::Unavailable("x".into())),
+            crate::CoreError::StorageUnavailable(_)
+        ));
+        for other in [
+            StoreError::Missing("x".into()),
+            StoreError::Other("x".into()),
+        ] {
+            assert!(matches!(
+                crate::CoreError::from(other),
+                crate::CoreError::Internal(_)
+            ));
+        }
+    }
 }

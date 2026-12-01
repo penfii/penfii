@@ -11,6 +11,8 @@ export function useAutoRead(options: {
   ownSeqs: readonly number[]
   loadedSeqs: readonly number[]
   hasOlder: boolean
+  /** Newer messages than the loaded ones exist (an older message opened in place). */
+  hasNewer?: boolean
   manualUnread: boolean
   post: (body: ReadRequest, idempotencyKey: string) => Promise<ReadResult>
   refreshGeneration: () => Promise<number | null>
@@ -40,6 +42,7 @@ export function useAutoRead(options: {
       // The effect follows the loaded Messages by value (`loadedKey`), not by array identity.
       loadedSeqs: loadedKey === '' ? [] : loadedKey.split(',').map(Number),
       hasOlder: options.hasOlder ?? false,
+      hasNewer: options.hasNewer ?? false,
     })
     if (next == null) return
     const signature = `${String(options.generation)}:${String(next)}`
@@ -76,6 +79,7 @@ export function useAutoRead(options: {
     options.generation,
     options.manualUnread,
     options.hasOlder,
+    options.hasNewer,
     options.ownSeqs,
     options.readThroughSeq,
     options.visibleSeqs,

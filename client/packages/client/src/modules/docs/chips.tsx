@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import type { ReferenceKind } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
+import { onPlainClick } from '../../richtext/InternalLink'
+import { referencePath } from '../../richtext/reference'
 import { useDocContext } from './docContext'
 
 const NO_VERSION = () => 0
@@ -21,19 +23,26 @@ const KIND_MARK: Record<ReferenceKind, string> = { TICKET: '◆', DOC: '▤', RE
  */
 export function ReferenceChip({ kind, id }: { kind: ReferenceKind; id: string }) {
   const { t } = useI18n()
-  const { open } = useDocContext()
+  const { open, workspaceId } = useDocContext()
   const resolved = useResolved(kind, id)
   const loading = resolved === undefined
-  const unavailable = resolved !== undefined && !resolved.available
-  const label = loading ? '…' : unavailable ? t('docs.ref.unavailable') : (resolved.title ?? '')
+  if (loading) return <span className="doc-chip is-loading" aria-busy="true"><span className="visually-hidden">{t('reference.checking')}</span><span aria-hidden="true">…</span></span>
+  if (!resolved.available) return <span className="doc-chip is-unavailable">{t('reference.unavailable')}</span>
+  const path = kind === 'TICKET' || kind === 'DOC' ? referencePath(workspaceId, kind, id, resolved.projectId) : null
+  const label = <><span aria-hidden="true">{KIND_MARK[kind]}</span> {resolved.title}{resolved.archived ? ` · ${t('mention.archived')}` : ''}</>
+  const className = `doc-chip doc-chip-${kind.toLowerCase()}`
+  if (path) return (
+    <a className={className} href={path} contentEditable={false}
+      onClick={(event) => onPlainClick(event, path, () => open(kind, id, { projectId: resolved.projectId }))}>
+      {label}
+    </a>
+  )
   return (
     <span
-      className={['doc-chip', `doc-chip-${kind.toLowerCase()}`, unavailable ? 'is-unavailable' : ''].filter(Boolean).join(' ')}
-      data-reference-kind={kind}
-      data-reference-id={id}
+      className={className}
       contentEditable={false}
-      role={unavailable ? undefined : 'link'}
-      tabIndex={unavailable || loading ? undefined : 0}
+      role="link"
+      tabIndex={0}
       onClick={() => {
         if (resolved?.available) open(kind, id, { projectId: resolved.projectId })
       }}
@@ -41,7 +50,7 @@ export function ReferenceChip({ kind, id }: { kind: ReferenceKind; id: string })
         if (event.key === 'Enter' && resolved?.available) open(kind, id, { projectId: resolved.projectId })
       }}
     >
-      <span aria-hidden="true">{KIND_MARK[kind]}</span> {label}
+      {label}
     </span>
   )
 }

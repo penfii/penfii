@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { Channel, ProjectMember, ProjectPlanning, ProjectView, ScopeProject, TableColumn, TicketLabel, TicketType, ViewDefinition, ViewLayout, ViewTargetKind } from '@penfii/contracts'
 import { useQuery } from '@tanstack/react-query'
 import type { FavoriteItem } from '@penfii/contracts'
@@ -97,6 +97,30 @@ export function ViewBar({
   const [error, setError] = useState<ViewSaveError>(null)
   const errorKey = error ? (`view.error.${error}` as const) : null
 
+  const row = useRef<HTMLDivElement>(null)
+  const [scroll, setScroll] = useState({ back: false, forward: false })
+  const measureScroll = useCallback(() => {
+    const element = row.current
+    if (!element) return
+    const back = element.scrollLeft > 1
+    const forward = element.scrollLeft + element.clientWidth < element.scrollWidth - 1
+    setScroll((now) => (now.back === back && now.forward === forward ? now : { back, forward }))
+  }, [])
+  useLayoutEffect(() => {
+    measureScroll()
+    const element = row.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measureScroll)
+    observer.observe(element)
+    for (const child of element.children) observer.observe(child)
+    return () => observer.disconnect()
+  }, [measureScroll])
+  function scrollRow(direction: -1 | 1) {
+    const element = row.current
+    if (!element) return
+    element.scrollBy?.({ left: direction * element.clientWidth * 0.8, behavior: 'smooth' })
+  }
+
   async function run(action: () => Promise<ViewSaveError>): Promise<boolean> {
     const result = await action()
     setError(result)
@@ -105,8 +129,9 @@ export function ViewBar({
 
   return (
     <div className="view-bar">
+      <div className={['view-bar-line', scroll.back ? 'can-back' : '', scroll.forward ? 'can-forward' : ''].filter(Boolean).join(' ')}>
       {/* One row that does not wrap: when the controls do not fit it scrolls by itself, and the panels open over the page. */}
-      <div className="view-bar-row" data-pop-float>
+      <div ref={row} className="view-bar-row" data-pop-float onScroll={measureScroll}>
       <div className="view-tabs" role="group" aria-label={t('view.bar.label')}>
         <button type="button" className={activeId === null ? 'view-tab on' : 'view-tab'} aria-pressed={activeId === null} onClick={() => onSelect(null)}>
           {t('view.default')}
@@ -174,8 +199,13 @@ export function ViewBar({
         <Popover label={t('view.display')} align="end">
           {() => <DisplayPanel definition={definition} layout={layout} wide={target !== 'PROJECT'} density={density} ownDisplay={ownDisplay} onResetDisplay={onResetDisplay} onChange={onChange} />}
         </Popover>
-        {actions}
       </div>
+      </div>
+      {/* With a mouse, arrows say the row goes on and move it by most of its width; touch screens fade the edge instead. */}
+      {scroll.back ? <button type="button" className="view-bar-hint" aria-label={t('workflow.scroll.back')} title={t('workflow.scroll.back')} onClick={() => scrollRow(-1)}>‹</button> : null}
+      {scroll.forward ? <button type="button" className="view-bar-hint" aria-label={t('workflow.scroll.forward')} title={t('workflow.scroll.forward')} onClick={() => scrollRow(1)}>›</button> : null}
+      {/* What must stay on the first screen (the Workflow) sits outside the scrolling row. */}
+      {actions ? <div className="view-bar-fixed">{actions}</div> : null}
       </div>
 
       {dirty || error ? (

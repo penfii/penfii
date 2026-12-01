@@ -16,6 +16,7 @@ import {
   dragSample,
   fittedThreadDefault,
   isSecondPress,
+  maxContextNav,
   maxTicketWidth,
   navTrackWidth,
   paneRoom,
@@ -100,7 +101,7 @@ export function usePaneWidth(
         ? readStoredWidth(THREAD_WIDTH_KEY, THREAD_DEFAULT, THREAD_MIN)
         : 0
       // A nav that a side pane puts away opens over the page, so only the window limits it.
-      const room = shouldCollapseNav(viewport, value, thread + detail) ? paneRoom('nav', viewport, 0, 0) : paneRoom('nav', viewport, thread, detail)
+      const room = shouldCollapseNav(viewport, value, thread + detail) ? maxContextNav(viewport, 0, 0) : paneRoom('nav', viewport, thread, detail)
       return clampWidth(value, min, room)
     }
     const nav = navTrackWidth(storedNav, shouldCollapseNav(viewport, storedNav, value + detail))

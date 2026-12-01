@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useI18n } from '../../i18n/I18nProvider'
-import { CloseIcon, DownloadIcon } from '../../design/icons'
+import { CloseIcon } from '../../design/icons'
+import { DownloadLink } from './DownloadLink'
 import { IconButton } from '../../design/ui'
 import { useSheetBack } from '../../design/sheetHistory'
 import { CsvTableView, useCsv } from './CsvPreview'
@@ -119,7 +120,7 @@ export function MediaViewerHost() {
       <header className="media-viewer-bar" onMouseDown={(event) => event.stopPropagation()}>
         <strong title={item.name}>{item.name}</strong>
         {total > 1 ? <span className="media-viewer-count">{index + 1} / {total}</span> : null}
-        <a className="attachment-action" href={item.src} download={item.name} aria-label={`${t('composer.download')}: ${item.name}`} title={t('composer.download')}><DownloadIcon /></a>
+        <DownloadLink href={item.src} name={item.name} />
         <IconButton label={t('composer.closePreview')} onClick={() => closeMediaViewer()}><CloseIcon /></IconButton>
       </header>
       {total > 1 ? (

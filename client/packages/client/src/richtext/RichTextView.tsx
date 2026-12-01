@@ -8,8 +8,9 @@ import type {
 } from '@penfii/contracts'
 import { CodeBlockView } from './CodeBlockView'
 import { isSafeHttpUrl } from './url'
-import { useMentionName } from './env'
-import { LinkView } from './InternalLink'
+import { useMentionName, useResolverVersion, useRichTextEnv } from './env'
+import { LinkView, onPlainClick } from './InternalLink'
+import { REFERENCE_MARK, referenceShown, type ObjectKind } from './reference'
 import { useI18n } from '../i18n/I18nProvider'
 
 export type DisplayNames = Readonly<Record<string, string>>
@@ -42,8 +43,37 @@ function MentionView({ userId, names }: { userId: string; names?: DisplayNames }
   return <span className="mention" data-mention-user={userId}>@{label}</span>
 }
 
+/**
+ * A Ticket or Doc picked from `@`. Only a reader who can open it sees its current title, its mark and a link (a plain click
+ * stays in the app, a new-tab click is the browser's). While it is checked, and for anything they cannot open, it shows a
+ * neutral chip with no title, mark, address or link.
+ */
+function ReferenceView({ kind, id }: { kind: ObjectKind; id: string }) {
+  const { t } = useI18n()
+  const env = useRichTextEnv()
+  useResolverVersion(env)
+  const shown = referenceShown(env, kind, id)
+  if (shown.state === 'loading') {
+    return <span className="link-chip is-loading" aria-busy="true"><span className="visually-hidden">{t('reference.checking')}</span><span aria-hidden="true">…</span></span>
+  }
+  if (shown.state === 'unavailable' || !env) return <span className="link-chip is-unavailable">{t('reference.unavailable')}</span>
+  return (
+    <a
+      href={shown.path}
+      title={shown.title}
+      className={`link-chip link-chip-${kind === 'DOC' ? 'doc' : 'ticket'}`}
+      data-reference-kind={kind}
+      onClick={(event) => onPlainClick(event, shown.path, env.navigate)}
+    >
+      <span aria-hidden="true" className="link-chip-mark">{REFERENCE_MARK[kind]}</span> <span className="link-chip-label">{shown.title}</span>
+      {shown.archived ? <span>{t('mention.archived')}</span> : null}
+    </a>
+  )
+}
+
 function InlineView({ node, names }: { node: RichTextInline; names?: DisplayNames }) {
   if (node.type === 'mention') return <MentionView userId={node.attrs.userId} names={names} />
+  if (node.type === 'reference') return <ReferenceView kind={node.attrs.kind} id={node.attrs.id} />
   return <>{renderMarked(node.text, node.marks)}</>
 }
 
@@ -62,7 +92,7 @@ function textOf(nodes: readonly RichTextText[] | undefined): string {
 }
 
 function isInlineNode(node: { type?: string }): boolean {
-  return node.type === 'text' || node.type === 'mention'
+  return node.type === 'text' || node.type === 'mention' || node.type === 'reference'
 }
 
 function Flow({ nodes, names }: { nodes: readonly unknown[] | undefined; names?: DisplayNames }) {

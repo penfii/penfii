@@ -416,6 +416,26 @@ pub async fn create(
     workspace_id: Uuid,
     input: NewPage,
 ) -> Result<Value, CoreError> {
+    create_once(pool, config, actor, workspace_id, input, None).await
+}
+
+/// The command kind a Doc creation is recorded under for its idempotency key.
+const DOC_CREATE: &str = "doc.create";
+
+/// [`create`] that runs at most once per `idempotency_key` of this person in this Workspace. The same key with the
+/// same request again creates nothing: it answers the page that was made, read again now with the person's current
+/// rights (not found when they can no longer read it or it is gone), so another person's later edits are what it
+/// shows. With a key the answer, first or repeated, carries `createdRevisionNo`, the revision the page was created
+/// at: a caller can tell from `revisionNo` whether the page changed since. The same key with a different request is
+/// `idempotency_conflict`. Keys are kept with the person's other command receipts and do not expire.
+pub async fn create_once(
+    pool: &PgPool,
+    config: &KnowledgeConfig,
+    actor: Uuid,
+    workspace_id: Uuid,
+    input: NewPage,
+    idempotency_key: Option<&str>,
+) -> Result<Value, CoreError> {
     let title = clean_title(&input.title)?;
     check_visibility(&input.visibility)?;
     if input.template_id.is_some() && input.content.is_some() {
@@ -423,6 +443,39 @@ pub async fn create(
     }
     let mut tx = pool.begin().await?;
     access::require_member(&mut tx, workspace_id, actor).await?;
+    if let Some(key) = idempotency_key {
+        let request = json!({
+            "title": input.title,
+            "parentId": input.parent_id,
+            "projectId": input.project_id,
+            "visibility": input.visibility,
+            "scopeProjectId": input.scope_project_id,
+            "scopeTeamId": input.scope_team_id,
+            "participants": input.participants,
+            "templateId": input.template_id,
+            "content": input.content,
+        });
+        if let Some(made) = crate::platform::replay::<Value>(
+            &mut tx,
+            workspace_id,
+            actor,
+            key,
+            DOC_CREATE,
+            &request,
+        )
+        .await?
+        {
+            tx.commit().await?;
+            let id = made
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(|| CoreError::Internal("doc.create receipt without an id".into()))?;
+            let mut page = get(pool, actor, id, false).await?;
+            page["createdRevisionNo"] = made.get("revisionNo").cloned().unwrap_or(json!(1));
+            return Ok(page);
+        }
+    }
     check_project(&mut tx, workspace_id, input.project_id).await?;
     if let Some(project) = input.project_id {
         access::require_project_participant(&mut tx, project, actor).await?;
@@ -531,7 +584,20 @@ pub async fn create(
     )
     .await?;
     let page = load_page(&mut tx, id).await?;
-    let value = page_json(&mut tx, actor, page, false).await?;
+    let created_revision = page.revision_no;
+    let mut value = page_json(&mut tx, actor, page, false).await?;
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(
+            &mut tx,
+            workspace_id,
+            actor,
+            key,
+            201,
+            &json!({"id": id, "revisionNo": created_revision}),
+        )
+        .await?;
+        value["createdRevisionNo"] = json!(created_revision);
+    }
     tx.commit().await?;
     Ok(value)
 }
@@ -1672,9 +1738,9 @@ pub async fn resolve_references(
     if !readable.is_empty() {
         let ids: Vec<Uuid> = readable.iter().copied().collect();
         for row in sqlx::query(
-            "SELECT t.id, t.public_key, t.title, t.project_id, p.name AS project_name
+            "SELECT t.id, t.public_key, t.title, t.project_id, p.name AS project_name, t.archived_at IS NOT NULL AS archived
              FROM penfii.tickets t JOIN penfii.projects p ON p.id=t.project_id
-             WHERE t.id = ANY($1) AND t.workspace_id=$2",
+             WHERE t.id = ANY($1) AND t.workspace_id=$2 AND t.trashed_at IS NULL AND t.purged_at IS NULL",
         )
         .bind(&ids)
         .bind(workspace_id)
@@ -1686,7 +1752,8 @@ pub async fn resolve_references(
                 ("TICKET".into(), id),
                 json!({"title": format!("{} {}", row.try_get::<String, _>("public_key")?, row.try_get::<String, _>("title")?),
                        "context": row.try_get::<String, _>("project_name")?,
-                       "projectId": row.try_get::<Uuid, _>("project_id")?}),
+                       "projectId": row.try_get::<Uuid, _>("project_id")?,
+                       "archived": row.try_get::<bool, _>("archived")?}),
             );
         }
     }
@@ -1731,7 +1798,7 @@ pub async fn resolve_references(
                 let mut value = json!({"kind": kind, "id": id, "available": true});
                 value["title"] = info["title"].clone();
                 // Only what the caller may know about a readable target: where it lives, so a chip can open it.
-                for key in ["context", "projectId"] {
+                for key in ["context", "projectId", "archived"] {
                     if let Some(extra) = info.get(key) {
                         value[key] = extra.clone();
                     }

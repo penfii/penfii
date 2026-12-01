@@ -36,6 +36,31 @@ export function isOwnEcho(change: TicketChange): boolean {
  * server has answered would put it back; so Board reads are held back until the move is over, then done once.
  */
 const heldBoards = new Map<string, { holds: number; stale: boolean; queryClient: QueryClient }>()
+const pendingTrash = new WeakMap<QueryClient, Set<string>>()
+
+function belongsToTicket(key: readonly unknown[], ticketId: string): boolean {
+  const [kind, id] = key
+  return id === ticketId && typeof kind === 'string' && (kind === 'ticket' || kind.startsWith('ticket-'))
+}
+
+/** Keep detail reads paused during a local trash command and until its panel closes. */
+export function holdTicketReadsForTrash(queryClient: QueryClient, ticketId: string): () => void {
+  const held = pendingTrash.get(queryClient) ?? new Set()
+  held.add(ticketId)
+  pendingTrash.set(queryClient, held)
+  void queryClient.cancelQueries({ predicate: (query) => belongsToTicket(query.queryKey, ticketId) })
+  return () => { held.delete(ticketId) }
+}
+
+function invalidateTicketReads(queryClient: QueryClient, queryKey: readonly unknown[]): Promise<unknown> {
+  const held = pendingTrash.get(queryClient)
+  if (!held?.size) return queryClient.invalidateQueries({ queryKey })
+  const isHeld = (key: readonly unknown[]) => typeof key[1] === 'string' && held.has(key[1]) && belongsToTicket(key, key[1])
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey, predicate: (query) => isHeld(query.queryKey), refetchType: 'none' }),
+    queryClient.invalidateQueries({ queryKey, predicate: (query) => !isHeld(query.queryKey) }),
+  ])
+}
 
 /** The release reads the Board once if a read was held back, unless the caller is about to read it anyway (`flush: false`). */
 export function holdBoardRefresh(queryClient: QueryClient, projectId: string): (flush?: boolean) => void {
@@ -130,7 +155,7 @@ export function refreshTicketChanges(queryClient: QueryClient, projectId: string
   }
   const board = JSON.stringify(queryKeys.projectBoard(projectId))
   if (keys.has(board) && boardHeld(projectId)) keys.delete(board)
-  return Promise.all([...keys.values()].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
+  return Promise.all([...keys.values()].map((queryKey) => invalidateTicketReads(queryClient, queryKey)))
 }
 
 /**
@@ -144,7 +169,7 @@ export function refreshProjectTickets(queryClient: QueryClient, projectId: strin
     if (ticket?.projectId !== projectId) continue
     for (const key of ticketQueries(queryClient, { ticketId: ticket.id })) keys.set(JSON.stringify(key), key)
   }
-  return Promise.all([...keys.values()].map((queryKey) => queryClient.invalidateQueries({ queryKey })))
+  return Promise.all([...keys.values()].map((queryKey) => invalidateTicketReads(queryClient, queryKey)))
 }
 
 /** Marks everything that shows this Ticket as stale after this tab changed it. */
@@ -173,14 +198,14 @@ export function refreshProject(queryClient: QueryClient, projectId: string): Pro
     queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) }),
     queryClient.invalidateQueries({ queryKey: queryKeys.projectViews(projectId) }),
     // Tickets are keyed by their own id, not by Project: every loaded one, with what hangs off it.
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticket }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticketChildren }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticketDependencies }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticketActivity }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticketComments }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticketAttachments }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticketHistory }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.ticketRevision }),
+    invalidateTicketReads(queryClient, queryKeys.all.ticket),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketChildren),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketDependencies),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketActivity),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketComments),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketAttachments),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketHistory),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketRevision),
     // Sprint lists and reports, and the Team and Workspace scopes that show the same Tickets.
     queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintResults }),
     queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintReport }),

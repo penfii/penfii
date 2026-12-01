@@ -43,7 +43,7 @@ Joining a workspace does not open every project. A project opens only for people
 Open **Chat** in the left bar. **Channels** and **Direct messages** are listed in the sidebar. **+ New conversation** starts a **New direct message** or a **New group conversation**, and, for workspace owners and admins, a **New channel**. A project's admins make that project's channels with the **+** next to **Chat** in the project's sidebar (**Create channel**).
 
 - **Public and private channels.** A public channel can be read by the people it is open to, but you must **Join** it before you can write (the page says so). A private channel is open only to the people in it. A channel manager adds people from **Add people** in the channel's **Channel settings**.
-- **Writing.** Type in the message box and press **Enter** to send, **Shift+Enter** for a new line. Type **@** to mention a person, and use **Attach file** or drop a file onto the page to send a file.
+- **Writing.** Type in the message box and press **Enter** to send, **Shift+Enter** for a new line. Type **@** to mention a person or to point to a Ticket or document you can read (people, Tickets and documents are listed under their own headings; a picked Ticket or document shows its current title to everyone who may open it and *Item you can't open* to anyone else, and notifies nobody), and use **Attach file** or drop a file onto the page to send a file.
 - **Message actions.** Point at a message and open **Message actions**. You can **Copy**, **Create work** (see the next section), **Save for later**, **Mark unread from here** and open the **Thread**. On your own messages you can also **Edit** and see **History**. **Delete** is offered for your own messages and, in a channel you manage, for others'. The quick reactions are 👍 ❤️ 😂 🎉 👀.
 - **Threads.** Keep a discussion together by opening a message's **Thread** (or choosing its **Replies** count). Write in **Write a reply** and choose **Send**. **Watch thread** sends later replies to your Inbox.
 - **Channel settings** (the gear next to a channel) is where the people who run a channel change visibility, people and incoming webhooks; others do not see the gear. **Leave channel** takes you out of one.
@@ -57,6 +57,7 @@ A ticket is a piece of work in a project. You can make one straight from a messa
 2. The **Create ticket** panel opens beside the chat with the text of the message filled in: the first line becomes the **Title** and the whole message the description, as a starting point you can edit. You are the default assignee.
 3. If the channel belongs to a project, the ticket is created in that project and channel. Otherwise you are asked to **Choose the Project for the Ticket** first.
 4. Edit what you need and choose **Create** (or press **Ctrl+Enter**). A new ticket always starts in the project's initial State. A note in the conversation says that a ticket was created from it.
+5. The ticket remembers the message it was made from (every ticket made with **Create another** too). Its detail shows **Created from** with a link that opens that exact message, or the thread reply, however old it is. Only people who can read both the ticket and that conversation see the link; for everyone else the ticket looks as before, and a deleted message shows no link.
 
 If the panel says you do not have permission to create tickets in the project, you need edit access in it (see [Who can do what](#who-can-do-what)). Closing the panel keeps what you typed for 14 days in this browser (**Reopen** brings it back); attached files are not kept.
 
@@ -78,11 +79,13 @@ On the **Work** tab, **Layout** switches between **Board**, **List** and **Table
 
 Documents live under **Docs** in the left bar and under a project's **Docs** tab. Choose **New document**, give it a **Title** and write. A new document stays a draft in this browser until you save it, and you choose who can see it when you save. A document is saved when you choose **Save**; others do not see changes before that, and if someone saved first your draft is not overwritten (you are told, and your text stays so you can copy it). There is no live co-editing. **Version history** keeps versions you create, and **Sharing** sets who can open a document: everyone in the workspace, the people of a project, or only the people you invite by name.
 
+In a tablet-width window the list of documents (and, under **Teams**, the list of teams) folds into a bar above the page once you open a document, so the page starts near the top. The bar names what is open; choose it to show the list again, and press **Esc** to fold it.
+
 To link work and knowledge together, in a document or in a ticket's description:
 
 1. Type **/** and choose **Reference a Ticket** or **Reference a document**.
 2. In **Choose a Ticket** (or **Choose a document**), search with **Find by name** and pick the item. It appears as a link you can follow.
-3. Type **@** to mention a person.
+3. Type **@** to mention a person, or to pick a Ticket or document by its key or title in the same list.
 
 A ticket's panel lists the documents and tickets that mention it under **Referenced by**. A link only opens for people who may open the target; to anyone else it shows as an unavailable item.
 
@@ -91,7 +94,8 @@ A ticket's panel lists the documents and tickets that mention it under **Referen
 Choose **Search** in the left bar and type words, optionally with filters. The tabs narrow the results to **Messages**, **Tickets**, **Docs**, **Files**, **People**, **Channels & projects** or **Views**; **All** mixes them. You only ever see what you can open.
 
 - Filters are written as `key:value` and combined with the words: `deploy status:done assignee:me`. The keys are `in`, `from`, `assignee`, `project`, `team`, `type`, `status`, `label`, `before`, `after`, `has` and `mentions`; not every key applies to every tab. `status` takes `not-started`, `in-progress`, `done` or `canceled`; dates are `YYYY-MM-DD`. The filter chips under the box cover the common ones. `OR`, `NOT` and grouping are not supported.
-- Files are found by their names, not by what is inside them.
+- Files are found by their names, not by what is inside them: files sent in chat, attached to Tickets, placed in a Doc page or attached to a Doc comment. A file result opens where the file is (a Doc file opens the page at that file or at its comment), and only a place you can open; a file taken out of a page or a deleted comment is no longer found.
+- A message result (and a message in **Later** or the Inbox) opens at that message, however far back it is, and marks it; a reply opens in its thread. Scroll to read around it, or choose **Jump to latest**. A message that was deleted or that you can no longer read says **This message can’t be opened** and shows the latest messages instead.
 - If a search finds nothing, the page lists the conditions that applied and offers **Clear all conditions** or **Search everything**.
 - If search is down, the page says **Search is not available right now. Everything else keeps working.** and offers **Try again**; finding people, teams, projects and channels still works. A note that a kind of result is **still being indexed** means it will fill in shortly.
 

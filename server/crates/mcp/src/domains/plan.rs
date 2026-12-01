@@ -725,7 +725,7 @@ async fn run_plan(
                     })? as usize,
                 };
             let state_filter = args.get("stateId").and_then(parse_uuid);
-            let board = work::board(pool, project_id, user).await?;
+            let board = work::full_board(pool, project_id, user).await?;
             let mut value = to_value(&board)?;
             if let Some(columns) = value["columns"].as_array_mut() {
                 if let Some(state) = state_filter {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import { newIdempotencyKey } from '@penfii/api-client'
-import type { MovePlacement, ProjectBoard, ProjectMember, ProjectPlanning, Ticket, ViewDefinition } from '@penfii/contracts'
+import type { MovePlacement, ProjectBoard, ProjectMember, ProjectPlanning, BoardTicket, ViewDefinition } from '@penfii/contracts'
 import { api } from '../../api'
 import { EmptyState, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -232,7 +232,7 @@ export function BoardLayout({
     void drop(ticketId, column, placementAt(ids, slot, ticketId))
   }
 
-  function moveBy(ticket: Ticket, step: -1 | 1) {
+  function moveBy(ticket: BoardTicket, step: -1 | 1) {
     const index = columns.findIndex((column) => column.tickets.some((item) => item.id === ticket.id))
     const target = columns[index + step]
     if (!target || target.stateId === null) return
@@ -241,7 +241,7 @@ export function BoardLayout({
   }
 
   /** A phone cannot drag: a card goes to a State column chosen by name (the same move as Alt+←/→, to any column). */
-  function moveTo(ticket: Ticket, columnId: string) {
+  function moveTo(ticket: BoardTicket, columnId: string) {
     const target = columns.find((column) => column.id === columnId)
     if (!target || target.stateId === null) return
     const at = siblingIds(target, ticket)
@@ -249,7 +249,7 @@ export function BoardLayout({
   }
   const moveChoices = columns.filter((column) => column.stateId !== null).map((column) => ({ id: column.id, name: column.name }))
 
-  function reorderBy(ticket: Ticket, step: -1 | 1) {
+  function reorderBy(ticket: BoardTicket, step: -1 | 1) {
     if (!byOrder) return
     const column = columns.find((item) => item.tickets.some((entry) => entry.id === ticket.id))
     if (!column) return
@@ -263,7 +263,7 @@ export function BoardLayout({
    * top of the newest-first parent groups until something more recent happens. Not offered where the
    * View orders by something else.
    */
-  function moveToTopFor(column: (typeof columns)[number], ticket: Ticket): (() => void) | null {
+  function moveToTopFor(column: (typeof columns)[number], ticket: BoardTicket): (() => void) | null {
     if (!byOrder) return null
     const own = column.rows.find((row) => row.kind === 'ticket' && row.ticket.id === ticket.id)
     if (column.hierarchical && own?.kind === 'ticket' && own.nested) {
@@ -342,6 +342,8 @@ export function BoardLayout({
               canDrop={stateGrouping || (sprintGrouping && column.sprintId !== undefined)}
               canReorder={byOrder}
               canSetWip={data.canManageWorkflow && stateGrouping}
+              columnMenu={stateGrouping}
+              projectId={projectId}
               showCreate={data.canEdit && stateGrouping && column.stateId !== null && column.stateIds.includes(initialId ?? '')}
               dragging={draggingId !== null}
               draggingId={draggingId}

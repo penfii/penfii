@@ -1,7 +1,7 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { queryKeys } from '../../queryKeys'
-import { refreshTicket } from './refresh'
+import { holdTicketReadsForTrash, refreshTicket, refreshTicketChanges } from './refresh'
 
 describe('refreshTicket', () => {
   it('also marks the Project Timeline list stale, so a saved schedule shows without a reload', async () => {
@@ -33,5 +33,27 @@ describe('refreshTicket', () => {
     await refreshTicket(client, 'kid', 'p1')
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.ticket('parent') })
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.ticketChildren('parent') })
+  })
+
+  it('holds detail refetches during trash while refreshing other tickets, and can resume them on failure', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+    const fetchHeld = vi.fn(async () => [])
+    const fetchOther = vi.fn(async () => [])
+    const held = new QueryObserver(client, { queryKey: queryKeys.ticketDependencies('held'), queryFn: fetchHeld, initialData: [] })
+    const other = new QueryObserver(client, { queryKey: queryKeys.ticketDependencies('other'), queryFn: fetchOther, initialData: [] })
+    const stopHeld = held.subscribe(() => undefined)
+    const stopOther = other.subscribe(() => undefined)
+    try {
+      const release = holdTicketReadsForTrash(client, 'held')
+      await refreshTicketChanges(client, 'project', [{ ticketId: 'held', kind: 'ticket.unarchived' }])
+      expect(fetchHeld).not.toHaveBeenCalled()
+      expect(fetchOther).toHaveBeenCalledTimes(1)
+      release()
+      await refreshTicket(client, 'held', 'project')
+      expect(fetchHeld).toHaveBeenCalledTimes(1)
+    } finally {
+      stopHeld()
+      stopOther()
+    }
   })
 })

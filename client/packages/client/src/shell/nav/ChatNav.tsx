@@ -26,7 +26,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { FavoriteMenuItem } from '../../modules/personal/SavedButtons'
-import { floatingMenuPosition } from './floatingMenuPosition'
+import { floatingMenuPosition } from '../../design/floatingPosition'
 
 function historyDms(space: Space | undefined): Dm[] {
   return (space?.dms ?? []).filter((dm) => dm.lastMessageSeq == null || dm.lastMessageSeq > 0)

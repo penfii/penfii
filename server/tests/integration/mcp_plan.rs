@@ -555,3 +555,184 @@ async fn scopes_roles_and_policy_are_checked_for_planning_tools(pool: PgPool) {
     mcp_ok(&env, &writer, "plan_get", json!({"projectId": project_id})).await;
     let _ = structured;
 }
+
+/// The web Board leaves every description out (a card or row never shows one), while the Project's Ticket list and
+/// the MCP Board still return whole Tickets and the MCP Ticket list keeps its compact items. Measured on the same
+/// 48 Tickets with a 12,000-byte description each.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_web_board_leaves_descriptions_out_and_the_full_readers_keep_them(pool: PgPool) {
+    let env = setup(pool).await;
+    let token = token_for(&env, &env.owner_cookie, PLAN_SCOPES).await;
+    let project_id = project(&env, "Long bodies").await;
+    let mut expected = std::collections::HashMap::new();
+    for n in 0..48 {
+        // 12,000 bytes of text that differs per Ticket.
+        let text: String = format!("body-{n:02} ")
+            .repeat(1_500)
+            .chars()
+            .take(12_000)
+            .collect();
+        let created = rest(
+            &env,
+            "POST",
+            &format!("/v1/projects/{project_id}/tickets"),
+            &env.owner_cookie,
+            Some(&format!("k-long-{n}")),
+            Some(
+                json!({"title": format!("long {n}"), "description": crate::common::doc(&text),
+                        "hierarchyKind": "TASK", "fileIds": []}),
+            ),
+        )
+        .await;
+        assert_eq!(created.status, 201, "{}", created.body);
+        expected.insert(created.body["id"].as_str().unwrap().to_owned(), text);
+    }
+
+    let board = rest(
+        &env,
+        "GET",
+        &format!("/v1/projects/{project_id}/board"),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(board.status, 200, "{}", board.body);
+    let listed: Vec<&Value> = board.body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c["tickets"].as_array().unwrap())
+        .collect();
+    assert_eq!(listed.len(), 48);
+    for ticket in &listed {
+        assert!(ticket.get("description").is_none(), "{ticket}");
+        // What a card and a row need is still there.
+        for field in [
+            "id",
+            "key",
+            "title",
+            "statusId",
+            "labels",
+            "childSummary",
+            "dependencies",
+            "milestones",
+            "revisionNo",
+            "updatedAt",
+        ] {
+            assert!(ticket.get(field).is_some(), "{field} missing: {ticket}");
+        }
+    }
+    let board_text = String::from_utf8(board.bytes.clone()).unwrap();
+    assert!(!board_text.contains("body-07"), "a description leaked");
+
+    // The Project's Ticket list: whole Tickets, in the same order, each with its description.
+    let full = rest(
+        &env,
+        "GET",
+        &format!("/v1/projects/{project_id}/tickets"),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(full.status, 200, "{}", full.body);
+    let full_list = full.body.as_array().unwrap();
+    assert_eq!(
+        full_list.iter().map(|t| &t["id"]).collect::<Vec<_>>(),
+        listed.iter().map(|t| &t["id"]).collect::<Vec<_>>()
+    );
+    let mut description_bytes = 0;
+    for ticket in full_list {
+        let id = ticket["id"].as_str().unwrap();
+        assert_eq!(ticket["description"], crate::common::doc(&expected[id]));
+        // Every other field equals the Board's.
+        let mut without = ticket.clone();
+        let description = without
+            .as_object_mut()
+            .unwrap()
+            .remove("description")
+            .unwrap();
+        description_bytes += r#""description":,"#.len() + description.to_string().len();
+        let on_board = listed.iter().find(|t| t["id"] == ticket["id"]).unwrap();
+        assert_eq!(&&without, on_board);
+    }
+    // The Board as it was before: the same response with the descriptions in it.
+    let before = board.bytes.len() + description_bytes;
+    let reduction = 1.0 - board.bytes.len() as f64 / before as f64;
+    assert!(
+        reduction >= 0.85,
+        "board {} bytes, {before} with descriptions: {reduction:.3}",
+        board.bytes.len()
+    );
+
+    // The detail still has the whole description.
+    let one = listed[0]["id"].as_str().unwrap();
+    let detail = rest(
+        &env,
+        "GET",
+        &format!("/v1/tickets/{one}"),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        detail.body["description"],
+        crate::common::doc(&expected[one])
+    );
+
+    // MCP board_get: whole Tickets, as before.
+    let mcp_board = mcp_ok(
+        &env,
+        &token,
+        "board_get",
+        json!({"projectId": project_id, "perColumnLimit": 50}),
+    )
+    .await;
+    let mcp_tickets: Vec<&Value> = mcp_board["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c["tickets"].as_array().unwrap())
+        .collect();
+    assert_eq!(mcp_tickets.len(), 48);
+    for ticket in mcp_tickets {
+        let id = ticket["id"].as_str().unwrap();
+        assert_eq!(ticket["description"], crate::common::doc(&expected[id]));
+    }
+    // MCP ticket_list: the compact items, without a description, as before.
+    let reader = token_for(&env, &env.owner_cookie, "workspace:read ticket:read").await;
+    let items = mcp_ok(
+        &env,
+        &reader,
+        "ticket_list",
+        json!({"projectId": project_id, "limit": 50}),
+    )
+    .await;
+    assert_eq!(items["total"], 48);
+    for item in items["items"].as_array().unwrap() {
+        assert!(item.get("description").is_none(), "{item}");
+        assert!(item.get("title").is_some() && item.get("revisionNo").is_some());
+    }
+
+    // Someone who does not take part in the Project is refused all three.
+    let member_cookie = add_member(&env, "board-stranger@penfii.test", "MEMBER").await;
+    for path in ["board", "tickets"] {
+        let refused = rest(
+            &env,
+            "GET",
+            &format!("/v1/projects/{project_id}/{path}"),
+            &member_cookie,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(refused.status, 404, "{path}: {}", refused.body);
+    }
+    let member = token_for(&env, &member_cookie, PLAN_SCOPES).await;
+    assert_eq!(
+        mcp_err(&env, &member, "board_get", json!({"projectId": project_id})).await,
+        "not_found"
+    );
+}

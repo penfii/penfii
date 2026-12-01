@@ -1,6 +1,5 @@
 import { filterSuggestionItems } from '@blocknote/core'
 import { getDefaultReactSlashMenuItems, type DefaultReactSuggestionItem } from '@blocknote/react'
-import { api } from '../../api'
 import type { useI18n } from '../../i18n/I18nProvider'
 import type { DocReferenceKind, docSchema } from './schema'
 
@@ -40,19 +39,4 @@ export function slashMenuItems(
     ],
     query,
   )
-}
-
-/** The `@` menu: people of the Workspace from the directory search. */
-export async function mentionMenuItems(editor: DocBlockNoteEditor, workspaceId: string, query: string): Promise<DefaultReactSuggestionItem[]> {
-  const found = await api.searchDirectory(workspaceId, { q: query, types: 'person', limit: 8 })
-  return found.results.flatMap((hit) => {
-    const person = hit.type === 'person' ? hit.person : undefined
-    if (!person) return []
-    const item: DefaultReactSuggestionItem = {
-      title: person.displayName,
-      subtext: person.organizationName,
-      onItemClick: () => editor.insertInlineContent([{ type: 'mention', props: { userId: person.id } }, ' ']),
-    }
-    return [item]
-  })
 }

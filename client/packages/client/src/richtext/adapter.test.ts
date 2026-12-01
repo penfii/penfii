@@ -5,6 +5,7 @@ import { EMPTY_RICH_TEXT } from './empty'
 import { editorToRichText, richTextToEditor, sameRichText } from './adapter'
 import { editorExtensions } from './editorExtensions'
 import { parseRichText } from './parse'
+import { isBlankDoc, isEditableRichText, plainText } from './text'
 
 function throughEditor(doc: RichTextDoc): RichTextDoc {
   const editor = new Editor({
@@ -34,6 +35,19 @@ describe('rich text adapter', () => {
       }],
     }
     expect(roundTrip(doc, doc)).toBe(doc)
+  })
+
+  it('keeps a Ticket or Doc reference through the editor as kind and id, and it is content', () => {
+    const doc: RichTextDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'see ' }, { type: 'reference', attrs: { kind: 'DOC', id: 'd1' } }] }],
+    }
+    expect(throughEditor(doc)).toEqual(doc)
+    expect(isEditableRichText(doc)).toBe(true)
+    const only: RichTextDoc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'reference', attrs: { kind: 'TICKET', id: 't1' } }] }] }
+    expect(isBlankDoc(only)).toBe(false)
+    expect(plainText(only)).not.toContain('t1')
+    expect(plainText(only, undefined, () => 'https://app/x')).toBe('https://app/x')
   })
 
   it('drops a javascript link mark', () => {

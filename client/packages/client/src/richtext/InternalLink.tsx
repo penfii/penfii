@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
 import { useResolverVersion, useRichTextEnv, type RichTextEnv } from './env'
-import { isBareUrlText, parseInternalLink, type InternalTarget } from './internalLink'
+import { isBareUrlText, parseInternalLink, type InternalTarget } from './internalLinkParser'
 
 type Shown = { kind: 'title'; title: string } | { kind: 'loading' } | { kind: 'unavailable' }
 
@@ -28,7 +28,7 @@ function resolveTitle(target: InternalTarget, env: RichTextEnv, threadIn: (chann
   return { kind: 'title', title: target.kind === 'thread' ? (channel ? threadIn(`# ${name}`) : threadPlain) : name }
 }
 
-function onPlainClick(event: MouseEvent<HTMLAnchorElement>, to: string, navigate: (to: string) => void) {
+export function onPlainClick(event: MouseEvent<HTMLAnchorElement>, to: string, navigate: (to: string) => void) {
   // The browser keeps new-tab behaviour: modified or non-primary clicks are not ours.
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
@@ -59,12 +59,13 @@ export function LinkView({ href, text, children }: { href: string; text: string;
   return (
     <a
       href={href}
-      title={shown.kind === 'title' ? shown.title : href}
+      title={shown.kind === 'title' ? shown.title : undefined}
       className={['link-chip', `link-chip-${target.kind}`, shown.kind === 'unavailable' ? 'is-unavailable' : ''].filter(Boolean).join(' ')}
       data-link-kind={target.kind}
       onClick={(event) => onPlainClick(event, to, env.navigate)}
     >
-      <span aria-hidden="true" className="link-chip-mark">{MARK[target.kind]}</span> {label}
+      {/* Only a target the reader can open shows its kind: a neutral chip says nothing about what it was. */}
+      {shown.kind === 'title' ? <><span aria-hidden="true" className="link-chip-mark">{MARK[target.kind]}</span> </> : null}<span className="link-chip-label">{label}</span>
     </a>
   )
 }

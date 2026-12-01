@@ -141,6 +141,10 @@ export async function logIn(page: Page, email: string): Promise<void> {
   await page.getByLabel('Password').fill(PASSWORD)
   await page.getByRole('button', { name: 'Log in' }).click()
   await expect(page).not.toHaveURL(/\/login/)
+  // The URL changes before the landing route's lazy module is mounted. Let it settle before a caller replaces the document.
+  const landing = page.locator('.product-shell, .mobile-shell')
+    .or(page.getByRole('heading', { name: /No workspaces yet|Waiting for an invitation/ }))
+  await expect(landing).toBeVisible()
 }
 
 /** The same sign-in through the API, for tests that only need data. */

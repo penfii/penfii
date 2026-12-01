@@ -5,42 +5,56 @@ export type MentionName = (userId: string) => string | undefined
 
 const mentionText = (userId: string, nameOf: MentionName | undefined) => `@${nameOf?.(userId) ?? userId}`
 
-function inlineText(nodes: readonly RichTextInline[] | undefined, nameOf?: MentionName): string {
-  if (!nodes) return ''
-  return nodes
-    .map((node) => (node.type === 'mention' ? mentionText(node.attrs.userId, nameOf) : node.text))
-    .join('')
-}
+/**
+ * The text a Ticket or Doc reference stands for in plain text: what `referenceText` gives (the address of one the reader can
+ * open, a neutral word otherwise), else a mark that keeps a body holding only a reference from reading as blank. The id is
+ * never written out here.
+ */
+export type ReferenceText = (kind: 'TICKET' | 'DOC', id: string) => string
+const REFERENCE_PLACEHOLDER = '↗'
 
-function nodeText(node: RichTextBlock | RichTextInline, nameOf?: MentionName): string {
-  if (node.type === 'text') return node.text
+function inlineOne(node: RichTextInline, nameOf?: MentionName, referenceText?: ReferenceText): string {
   if (node.type === 'mention') return mentionText(node.attrs.userId, nameOf)
-  return blockText(node, nameOf)
+  if (node.type === 'reference') return referenceText?.(node.attrs.kind, node.attrs.id) ?? REFERENCE_PLACEHOLDER
+  return node.text
 }
 
-function blockText(block: RichTextBlock, nameOf?: MentionName): string {
+function inlineText(nodes: readonly RichTextInline[] | undefined, nameOf?: MentionName, referenceText?: ReferenceText): string {
+  if (!nodes) return ''
+  return nodes.map((node) => inlineOne(node, nameOf, referenceText)).join('')
+}
+
+function nodeText(node: RichTextBlock | RichTextInline, nameOf?: MentionName, referenceText?: ReferenceText): string {
+  if (node.type === 'text' || node.type === 'mention' || node.type === 'reference') return inlineOne(node, nameOf, referenceText)
+  return blockText(node, nameOf, referenceText)
+}
+
+function blockText(block: RichTextBlock, nameOf?: MentionName, referenceText?: ReferenceText): string {
   switch (block.type) {
     case 'paragraph':
     case 'heading':
-      return inlineText(block.content, nameOf)
+      return inlineText(block.content, nameOf, referenceText)
     case 'codeBlock':
       return (block.content ?? []).map((node) => node.text).join('')
     case 'blockquote':
-      return (block.content ?? []).map((child) => nodeText(child, nameOf)).join('\n')
+      return (block.content ?? []).map((child) => nodeText(child, nameOf, referenceText)).join('\n')
     case 'bulletList':
     case 'orderedList':
       return (block.content ?? [])
-        .map((item) => (item.content ?? []).map((child) => nodeText(child, nameOf)).join('\n'))
+        .map((item) => (item.content ?? []).map((child) => nodeText(child, nameOf, referenceText)).join('\n'))
         .join('\n')
     default:
       return ''
   }
 }
 
-/** The text of a document. With `nameOf`, a mention reads `@Name` instead of `@<id>`. */
-export function plainText(doc: RichTextDoc, nameOf?: MentionName): string {
+/**
+ * The text of a document. With `nameOf`, a mention reads `@Name` instead of `@<id>`; with `referenceText`, a Ticket or Doc
+ * reference reads what it gives.
+ */
+export function plainText(doc: RichTextDoc, nameOf?: MentionName, referenceText?: ReferenceText): string {
   if (doc.type !== 'doc' || !Array.isArray(doc.content)) return ''
-  return doc.content.map((block) => blockText(block, nameOf)).join('\n')
+  return doc.content.map((block) => blockText(block, nameOf, referenceText)).join('\n')
 }
 
 /** The ids of the people a document mentions. */
@@ -84,6 +98,10 @@ function inspectRichText(value: unknown): { shape: boolean; formatted: boolean }
       return true
     }
     if (item.type === 'mention') return true
+    if (item.type === 'reference') {
+      const attrs = (item as { attrs?: { kind?: unknown; id?: unknown } }).attrs
+      return (attrs?.kind === 'TICKET' || attrs?.kind === 'DOC') && typeof attrs.id === 'string'
+    }
     if (typeof item.type !== 'string' || !BLOCKS.has(item.type)) return false
     if (item.type !== 'paragraph' && item.type !== 'listItem') formatted = true
     if (item.content === undefined) return true

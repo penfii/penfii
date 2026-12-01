@@ -34,8 +34,12 @@ export const queryKeys = {
   adminTeamMembers: (workspaceId: string, teamId: string) => ['admin-team-members', workspaceId, teamId] as const,
   teamProjects: (workspaceId: string, teamId: string) => ['team-projects', workspaceId, teamId] as const,
   adminAudit: (workspaceId: string, action: string) => [...all.adminAudit(workspaceId), action] as const,
+  /** Every page of every search, filter and sort of the Project's trash (invalidate with this). */
   projectTrash: (projectId: string) => ['project-trash', projectId] as const,
+  projectTrashPages: (projectId: string, list: { q: string; archived: boolean | null; sort: string }) => ['project-trash', projectId, list] as const,
+  /** Every page of every search, filter and sort of the Project's archive (invalidate with this). */
   projectArchive: (projectId: string) => ['project-archive', projectId] as const,
+  projectArchivePages: (projectId: string, list: { q: string; kind: string; sort: string }) => ['project-archive', projectId, list] as const,
   sprintArchiveSchedule: (sprintId: string) => [...all.sprintArchiveSchedule, sprintId] as const,
   me: ['me'] as const,
   people: (workspaceId: string) => ['people', workspaceId] as const,

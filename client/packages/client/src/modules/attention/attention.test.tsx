@@ -161,7 +161,8 @@ describe('Inbox', () => {
   })
 
   it('builds links without leaking anything that was not given', () => {
-    expect(inboxHref('w', { type: 'message', messageId: 'm', conversationId: 'c', threadRootId: 'r' })).toBe('/w/w/c/c/t/r')
+    expect(inboxHref('w', { type: 'message', messageId: 'm', conversationId: 'c', threadRootId: 'r' })).toBe('/w/w/c/c/t/r?message=m')
+    expect(inboxHref('w', { type: 'message', messageId: 'm', conversationId: 'c', threadRootId: null })).toBe('/w/w/c/c?message=m')
     expect(inboxHref('w', { type: 'message', messageId: 'm', conversationId: null, threadRootId: null })).toBeNull()
     expect(inboxHref('w', { type: 'project', projectId: 'p' })).toBe('/w/w/projects/p')
   })
@@ -208,7 +209,7 @@ describe('Search', () => {
     expect(mark).toBeTruthy()
     expect(api.search).toHaveBeenCalledWith('w', expect.objectContaining({ q: 'login', kind: 'all' }))
     expect(screen.getByText('PEN-1 Fix login').closest('a')?.getAttribute('href')).toBe('/w/w/projects/p1/work?panel=ticket:t1')
-    expect(screen.getByText('Mina').closest('a')?.getAttribute('href')).toBe('/w/w/c/c1')
+    expect(screen.getByText('Mina').closest('a')?.getAttribute('href')).toBe('/w/w/c/c1?message=m1')
   })
 
   it('turns a chip into the same text a person could type', async () => {
@@ -252,6 +253,8 @@ describe('Search', () => {
     expect(resultHref('w', { ...base, kind: 'space', id: 'tm', fields: { spaceKind: 'TEAM' } })).toBe('/w/w/teams/tm')
     expect(resultHref('w', { ...base, kind: 'view', id: 'v', fields: { targetKind: 'WORKSPACE' } })).toBe('/w/w/my-work?v=v')
     expect(resultHref('w', { ...base, kind: 'file', id: 'f', fields: { conversationId: 'c', threadRootId: 'r' } })).toBe('/w/w/c/c/t/r')
+    expect(resultHref('w', { ...base, kind: 'message', id: 'm', fields: { conversationId: 'c', threadRootId: null } })).toBe('/w/w/c/c?message=m')
+    expect(resultHref('w', { ...base, kind: 'message', id: 'm', fields: { conversationId: 'c', threadRootId: 'r' } })).toBe('/w/w/c/c/t/r?message=m')
   })
 })
 
@@ -268,7 +271,7 @@ describe('Project permissions', () => {
   }
 
   it('lets an admin designate only a direct editor and shows the trail', async () => {
-    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true })
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
     api.getProjectPermissions.mockResolvedValue(permissions)
     api.setDesignation.mockResolvedValue({})
     mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
@@ -285,7 +288,7 @@ describe('Project permissions', () => {
   })
 
   it('shows the choice at once, locks that row while it saves, then reloads from the server', async () => {
-    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true })
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
     api.getProjectPermissions.mockResolvedValue(permissions)
     api.getProjectPins.mockResolvedValue({ pins: [], canManage: true })
     let finish: (value: unknown) => void = () => undefined
@@ -304,7 +307,7 @@ describe('Project permissions', () => {
   })
 
   it('manages direct roles, Team links and the role a Team gives, one separate action each', async () => {
-    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true })
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
     api.getProjectPermissions.mockResolvedValue(permissions)
     api.getSpace.mockResolvedValue({ teams: [{ id: 't', name: 'Builders' }, { id: 'q', name: 'Linked' }, { id: 'z', name: 'Free' }], projects: [], channels: [], dms: [] })
     api.searchDirectory.mockResolvedValue({ results: [{ type: 'person', person: { id: 'n', displayName: 'Nina', username: 'nina', email: 'n@x', organizationId: 'o', organizationName: 'O', affiliation: [] } }] })
@@ -332,7 +335,7 @@ describe('Project permissions', () => {
   })
 
   it('invites a whole team as team access, or picked members as direct roles', async () => {
-    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true })
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
     api.getProjectPermissions.mockResolvedValue(permissions)
     api.getSpace.mockResolvedValue({ teams: [{ id: 't', name: 'Builders' }, { id: 'q', name: 'Linked' }, { id: 'z', name: 'Free' }], projects: [], channels: [], dms: [] })
     api.searchDirectory.mockResolvedValue({ results: [] })
@@ -360,7 +363,7 @@ describe('Project permissions', () => {
   })
 
   it('says so when a designation fails', async () => {
-    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true })
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
     api.getProjectPermissions.mockResolvedValue(permissions)
     api.getProjectPins.mockResolvedValue({ pins: [], canManage: true })
     api.setDesignation.mockRejectedValue(new ApiError(500, 'internal', 'boom'))

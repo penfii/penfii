@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use penfii_contracts::{
-    Message, MessageAttachment, MessageHistory, MessageVersion, Reaction, ReactionState,
+    Message, MessageAttachment, MessageHistory, MessageLocation, MessageVersion, Reaction,
+    ReactionState,
 };
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -87,67 +88,162 @@ struct LockedConv {
 
 const MESSAGE_COLUMNS: &str = "id, conversation_id, stream_seq, author_id, thread_root_id, reply_to_id, version, body_schema_version, body, created_at, edited_at, deleted_at";
 
+/// One page of root messages, newest first. Without a cursor it is the newest page; `before_seq` pages
+/// toward older messages and `after_seq` toward newer ones (the page right after that seq). Only one
+/// cursor may be given.
 pub async fn list_messages(
     pool: &PgPool,
     user_id: Uuid,
     conversation_id: Uuid,
     before_seq: Option<i64>,
+    after_seq: Option<i64>,
     limit: Option<i64>,
 ) -> Result<Vec<Message>, CoreError> {
     let limit = crate::paging::require_limit(limit, 50, 100, "limit must be between 1 and 100")?;
-    if before_seq.is_some_and(|seq| seq < 0) {
-        return Err(CoreError::validation("beforeSeq is invalid"));
-    }
+    check_cursors(before_seq, after_seq)?;
     let mut tx = pool.begin().await?;
     access::require_read(&mut tx, user_id, conversation_id).await?;
-    let rows = sqlx::query_as::<_, MessageRow>(&format!(
-        "SELECT {MESSAGE_COLUMNS}
-         FROM penfii.messages
-         WHERE conversation_id = $1
-           AND thread_root_id IS NULL
-           AND ($2::bigint IS NULL OR stream_seq < $2)
-         ORDER BY stream_seq DESC
-         LIMIT $3"
-    ))
-    .bind(conversation_id)
-    .bind(before_seq)
-    .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
+    let mut rows = if after_seq.is_some() {
+        sqlx::query_as::<_, MessageRow>(&format!(
+            "SELECT {MESSAGE_COLUMNS}
+             FROM penfii.messages
+             WHERE conversation_id = $1
+               AND thread_root_id IS NULL
+               AND stream_seq > $2
+             ORDER BY stream_seq ASC
+             LIMIT $3"
+        ))
+        .bind(conversation_id)
+        .bind(after_seq)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as::<_, MessageRow>(&format!(
+            "SELECT {MESSAGE_COLUMNS}
+             FROM penfii.messages
+             WHERE conversation_id = $1
+               AND thread_root_id IS NULL
+               AND ($2::bigint IS NULL OR stream_seq < $2)
+             ORDER BY stream_seq DESC
+             LIMIT $3"
+        ))
+        .bind(conversation_id)
+        .bind(before_seq)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?
+    };
+    // The page is always returned newest first, whichever way it was read.
+    if after_seq.is_some() {
+        rows.reverse();
+    }
     let messages = map_messages(&mut tx, rows).await?;
     tx.commit().await?;
     Ok(messages)
 }
 
+/// One page of a thread (its root and replies), oldest first. Without a cursor it starts at the root;
+/// `after_seq` pages toward newer replies and `before_seq` toward older ones (the page right before
+/// that seq). Only one cursor may be given.
 pub async fn list_thread(
     pool: &PgPool,
     user_id: Uuid,
     root_id: Uuid,
+    before_seq: Option<i64>,
     after_seq: Option<i64>,
     limit: Option<i64>,
 ) -> Result<Vec<Message>, CoreError> {
     let limit = crate::paging::require_limit(limit, 50, 100, "limit must be between 1 and 100")?;
-    if after_seq.is_some_and(|seq| seq < 0) {
-        return Err(CoreError::validation("afterSeq is invalid"));
-    }
+    check_cursors(before_seq, after_seq)?;
     let mut tx = pool.begin().await?;
     super::require_thread_root(&mut tx, user_id, root_id).await?;
-    let rows = sqlx::query_as::<_, MessageRow>(&format!(
-        "SELECT {MESSAGE_COLUMNS}
-         FROM penfii.messages
-         WHERE (id = $1 OR thread_root_id = $1)
-           AND ($2::bigint IS NULL OR stream_seq > $2)
-         ORDER BY stream_seq ASC
-         LIMIT $3"
-    ))
-    .bind(root_id)
-    .bind(after_seq)
-    .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
+    let mut rows = if before_seq.is_some() {
+        sqlx::query_as::<_, MessageRow>(&format!(
+            "SELECT {MESSAGE_COLUMNS}
+             FROM penfii.messages
+             WHERE (id = $1 OR thread_root_id = $1)
+               AND stream_seq < $2
+             ORDER BY stream_seq DESC
+             LIMIT $3"
+        ))
+        .bind(root_id)
+        .bind(before_seq)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as::<_, MessageRow>(&format!(
+            "SELECT {MESSAGE_COLUMNS}
+             FROM penfii.messages
+             WHERE (id = $1 OR thread_root_id = $1)
+               AND ($2::bigint IS NULL OR stream_seq > $2)
+             ORDER BY stream_seq ASC
+             LIMIT $3"
+        ))
+        .bind(root_id)
+        .bind(after_seq)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?
+    };
+    // The page is always returned oldest first, whichever way it was read.
+    if before_seq.is_some() {
+        rows.reverse();
+    }
     let messages = map_messages(&mut tx, rows).await?;
     tx.commit().await?;
     Ok(messages)
+}
+
+fn check_cursors(before_seq: Option<i64>, after_seq: Option<i64>) -> Result<(), CoreError> {
+    if before_seq.is_some() && after_seq.is_some() {
+        return Err(CoreError::validation(
+            "beforeSeq and afterSeq cannot be used together",
+        ));
+    }
+    if before_seq.is_some_and(|seq| seq < 0) {
+        return Err(CoreError::validation("beforeSeq is invalid"));
+    }
+    if after_seq.is_some_and(|seq| seq < 0) {
+        return Err(CoreError::validation("afterSeq is invalid"));
+    }
+    Ok(())
+}
+
+/// Where one message sits, for opening it in place: its conversation, its thread root (for a reply)
+/// and its position. A message that does not exist, is deleted, belongs to another conversation or
+/// cannot be read by the caller is not found, the same way in every case.
+pub async fn locate_message(
+    pool: &PgPool,
+    user_id: Uuid,
+    conversation_id: Uuid,
+    message_id: Uuid,
+) -> Result<MessageLocation, CoreError> {
+    let mut tx = pool.begin().await?;
+    // The conversation is checked first, so nothing is said about a message in a conversation the caller cannot read.
+    access::require_read(&mut tx, user_id, conversation_id).await?;
+    let row = sqlx::query_as::<_, (Option<Uuid>, i64, Option<i64>)>(
+        "SELECT m.thread_root_id, m.stream_seq, r.stream_seq
+         FROM penfii.messages m
+         LEFT JOIN penfii.messages r ON r.id = m.thread_root_id
+         WHERE m.id = $1 AND m.conversation_id = $2 AND m.deleted_at IS NULL",
+    )
+    .bind(message_id)
+    .bind(conversation_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let Some((thread_root_id, stream_seq, root_seq)) = row else {
+        return Err(CoreError::NotFound);
+    };
+    Ok(MessageLocation {
+        conversation_id,
+        message_id,
+        thread_root_id,
+        stream_seq,
+        root_stream_seq: root_seq.unwrap_or(stream_seq),
+    })
 }
 
 pub async fn send_message(

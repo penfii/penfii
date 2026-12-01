@@ -35,6 +35,7 @@ A failed request answers with a JSON body of at least `{"code": "...", "message"
 | `401` | `unauthenticated` | No session, an expired session, or a wrong email or password at login |
 | `403` | `csrf` | A change was sent without `X-Penfii-Client: 1` |
 | `503` | `db_unavailable` | The database was briefly unavailable; the server does not retry for you, so try again |
+| `503` | `storage_unavailable` | A file you may read could not be fetched from the object storage right now (`retryAfterSeconds` says when to try again). An unknown or unreadable file is `404`. If the file is readable but its stored object is missing, the API returns `500`. A failure after the first bytes ends the download early |
 
 Other statuses and codes (`400 validation`, `404`, `409` conflicts and the like) are listed per operation.
 

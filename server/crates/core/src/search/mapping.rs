@@ -4,6 +4,18 @@ use serde_json::{Value, json};
 
 pub const MAPPING_VERSION: i32 = 2;
 
+/// The version an index of `kind` is built to: the mapping's, plus how often that kind alone changed
+/// which objects it holds. Raising a kind's step rebuilds that kind once on start-up and no other.
+/// Steps only ever go up.
+pub fn version_of(kind: &str) -> i32 {
+    let step = match kind {
+        // 1: files in a Doc page's body and on Doc comments.
+        "file" => 1,
+        _ => 0,
+    };
+    MAPPING_VERSION + step
+}
+
 pub const KINDS: &[&str] = &["message", "ticket", "space", "file", "view", "doc"];
 
 fn text() -> Value {

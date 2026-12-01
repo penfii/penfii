@@ -83,7 +83,7 @@ describe('sorting', () => {
   const one = ticket({ id: '1', title: 'b', priority: 'LOW', dueOn: '2026-12-01', createdAt: '2026-10-01' })
   const two = ticket({ id: '2', title: 'a', priority: 'URGENT', dueOn: null, createdAt: '2026-10-03' })
   const three = ticket({ id: '3', title: 'c', priority: null, dueOn: '2026-11-01', createdAt: '2026-10-02' })
-  const ids = (items: ReturnType<typeof ticket>[]) => items.map((item) => item.id)
+  const ids = (items: { id: string }[]) => items.map((item) => item.id)
 
   it('keeps the shared order for rank, and can reverse it', () => {
     expect(ids(sortTickets([one, two, three], { field: 'RANK', dir: 'ASC' }))).toEqual(['1', '2', '3'])

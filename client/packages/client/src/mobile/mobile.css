@@ -101,10 +101,16 @@
 .mobile-shell .view-controls .btn, .mobile-shell .view-tabs .view-tab { min-height: 40px; white-space: nowrap; }
 .mobile-shell .board-toolbar { padding-inline: var(--space-4); }
 
-/* Project screen: the name is in the top bar, so the header keeps only the actions and the section strip. */
-.mobile-shell .project-title-left h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.mobile-shell .project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.mobile-shell .project-title-right { gap: var(--space-2); }
+/* Project screen: the top bar keeps the name on one line; the header shows it whole (three lines, then "Show full name"),
+   with the actions on their own row at 40px. On a narrow phone "Create ticket" takes a row of its own. */
+.mobile-shell .project-title-left h1 { font-size: 1.25rem; line-height: 28px; }
+.mobile-shell .project-title-name .pop-label { -webkit-line-clamp: 3; line-clamp: 3; }
+.mobile-shell .project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); }
+.mobile-shell .project-title-right { gap: var(--space-2); flex: 1 1 100%; }
+.mobile-shell .project-title-right .member-stack { display: none; }
+.mobile-shell .project-title-right > .favorite-star, .mobile-shell .project-title-right .icon-outline { width: 40px; height: 40px; }
+.mobile-shell .project-title-right .watch-chip { height: 40px; border-radius: 20px; }
+.mobile-shell .project-title-right .create-ticket { flex: 1 0 auto; height: 40px; justify-content: center; }
 .mobile-shell .project-header { padding-top: var(--space-2); }
 
 /* Pins: a card that says who shares it and who edits it. */
@@ -124,7 +130,7 @@
 .mobile-shell .project-page .status-summary, .mobile-shell .project-page .doc-sheet { padding-inline: var(--space-4); }
 .mobile-shell .project-page .status-summary .metric-row { grid-template-columns: minmax(0, 1fr); padding-inline: 0; }
 .mobile-shell .project-page .doc-sheet { margin-top: var(--space-2); }
-.mobile-shell .project-title-left { display: flex; align-items: center; gap: var(--space-2); }
+.mobile-shell .project-title-left { display: flex; align-items: flex-start; gap: var(--space-1); }
 
 .mobile-search { width: 100%; min-height: 48px; padding: 0 var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-elevated); color: var(--text); font: inherit; font-size: 16px; }
 .mobile-choice { display: flex; width: 100%; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--space-4); border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
@@ -250,7 +256,13 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell .members-table, .mobile-shell .admin-table-wrap table { margin: 0; width: 100%; max-width: 100%; }
 .mobile-shell .members-table td.admin-col-actions { text-align: left; width: auto; }
 
-/* The Project name is in the top bar on a phone, and the page's own heading is hidden. When the person can switch Projects the
-   heading holds the switcher, so it must stay reachable: shown as a chip beside the star. */
-.mobile-shell .project-title-left h1:has(.project-switch-trigger) { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; font-size: 0.875rem; min-width: 0; }
-.mobile-shell .project-switch-trigger { min-height: 44px; max-width: 12rem; margin: 0; padding: 0 var(--space-3); border: 1px solid var(--border); border-radius: 999px; background: var(--bg-elevated); font-weight: 600; }
+/* The heading holds the switcher when the person can switch Projects: a touch-sized target. */
+.mobile-shell .project-title-name .project-switch-trigger { min-height: 44px; margin: 0; padding: var(--space-1) 0; }
+
+/* Work toolbar on a phone: the views on top, then the layouts with the Workflow button beside them (never scrolled away),
+   then the search and filters. */
+.mobile-shell .view-bar-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
+.mobile-shell .view-bar-line .view-tabs, .mobile-shell .view-bar-line .view-controls { grid-column: 1 / -1; }
+.mobile-shell .view-bar-line .view-layouts { grid-column: 1; grid-row: 2; justify-self: start; }
+.mobile-shell .view-bar-line .view-bar-fixed { grid-column: 2; grid-row: 2; height: auto; padding: 0; border: 0; }
+.mobile-shell .workflow-trigger { min-height: 40px; }

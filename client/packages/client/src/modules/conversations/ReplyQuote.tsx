@@ -2,6 +2,7 @@ import type { RichTextDoc } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
 import { plainText } from '../../richtext'
 import { useMentionNameOf } from '../../richtext/env'
+import { useReferenceText } from '../../richtext/useReferenceText'
 
 export function MessageReference({
   name,
@@ -14,9 +15,10 @@ export function MessageReference({
 }) {
   const { t } = useI18n()
   const nameOf = useMentionNameOf()
+  const referenceTitle = useReferenceText('title')
   const doc = message?.body
   const missing = !message || message.deleted || doc == null
-  const text = doc == null || message?.deleted ? t('message.deleted') : plainText(doc, nameOf).replace(/\s+/g, ' ').trim()
+  const text = doc == null || message?.deleted ? t('message.deleted') : plainText(doc, nameOf, referenceTitle).replace(/\s+/g, ' ').trim()
   const short = text.length > 80 ? `${text.slice(0, 80)}…` : text
   const body = (
     <>
