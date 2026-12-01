@@ -62,9 +62,18 @@ notices: ## Regenerate THIRD-PARTY-NOTICES.md from package-lock.json
 
 quick: typecheck lint knip test licenses types ## Fast checks with the local Node (needs `make install` once)
 
-check: ## Final gate before a commit: CI Node image, clean copy, npm ci, typecheck, lint, knip, test, build, bundle budget
+# SOURCE=worktree (default) checks the tracked and untracked files as they are now, for use before a commit.
+# SOURCE=head checks exactly the last commit (`git archive`), which is what CI will see: run it on the final commit, because
+# a file added after the last worktree check (a stray config, a script) is in the commit but was never checked.
+SOURCE ?= worktree
+
+check: ## Final gate before a commit: CI Node image, clean copy, npm ci, typecheck, lint, knip, test, build, bundle budget (SOURCE=head: the last commit)
 	WORK="$$(mktemp -d)"
 	trap 'rm -rf "$$WORK"' EXIT
-	git ls-files -co --exclude-standard -z | xargs -0 -I{} cp --parents {} "$$WORK" 2>/dev/null || true
+	case "$(SOURCE)" in
+	  worktree) git ls-files -co --exclude-standard -z | xargs -0 -I{} cp --parents {} "$$WORK" 2>/dev/null || true; echo "checking the working tree on $$(git rev-parse --short HEAD)" ;;
+	  head) git -C "$$(git rev-parse --show-toplevel)" archive HEAD:client | tar -x -C "$$WORK"; echo "checking the commit $$(git rev-parse --short HEAD)" ;;
+	  *) echo "SOURCE must be worktree or head" >&2; exit 2 ;;
+	esac
 	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$$WORK":/w -w /w $(NODE_IMAGE) sh -c 'npm ci --no-audit --no-fund >/dev/null && node scripts/check-licenses.mjs >/dev/null && npm run contract:types:check && npm run typecheck && npm run lint && npm run knip && npm test && npm run build && npm run budget && npm audit --omit=dev'
 	echo "client check: OK"

@@ -14,7 +14,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "lint": "eslint .",
-    "knip": "knip && knip --production",
+    "knip": "knip && knip --production --workspace \"!apps/e2e\"",
     "contract:sync": "node scripts/sync-openapi.mjs",
     "contract:check": "node scripts/sync-openapi.mjs --check",
     "budget": "node scripts/check-bundle-size.mjs",

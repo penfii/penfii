@@ -11,10 +11,11 @@
       "ignore": ["src/generated.ts"]
     },
     "apps/e2e": {
-      // Run by Playwright, not imported.
-      "entry": ["tests/**/*.spec.ts"],
-      // Test helpers: `knip --production` skips the specs that import them, so it would call them unused.
-      "ignore": ["support/**"]
+      // Run by Playwright, not imported; knip's Playwright plugin finds playwright.config.ts. This workspace is test code
+      // only, so `npm run knip` leaves it out of the --production run (production mode never counts a spec as an entry, which
+      // would make every helper in support/** look unused) and checks it fully in the normal run: an unused file here,
+      // such as a config for one environment, fails the check.
+      "entry": ["tests/**/*.spec.ts"]
     },
     "apps/web": {
       // Served as /sw.js and registered by the app at run time (modules/push/registerServiceWorker.ts), so no import reaches it.

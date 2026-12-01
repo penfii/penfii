@@ -133,11 +133,15 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Licences
         run: node scripts/check-licenses.mjs > /dev/null
+      # The generated API types equal what the contract produces (`make check` runs this too).
+      - run: npm run contract:types:check
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run knip
       - run: npm test -- --maxWorkers=2 --retry=1
       - run: npm run build
+      # Bundle size budget of the built client (`make check` runs this too).
+      - run: npm run budget
 
   # Known vulnerabilities in the packages that ship to the browser.
   client-audit:
