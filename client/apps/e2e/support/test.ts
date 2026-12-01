@@ -22,6 +22,10 @@ export const test = base.extend<Watch>({
         /^navigation cancellation:/,
         /^navigation WebSocket close:/,
         /scroll-linked positioning effect/,
+        // Firefox's tracking protection notes a site that was reached by scripted navigations only, with no click in the page
+        // (what a test does, on a real domain): its state would be cleared after an hour without activation. Penfii makes no
+        // redirect chain through another site; a person's own clicks count as activation.
+        /has been classified as a bounce tracker/,
         // The sign-in page asks the server whether a session exists (to take a signed-in person on); for a person who is
         // signed out the answer is 401, and the browser reports that as a failed request and a console error.
         /^sign-in page session check:/,
@@ -74,7 +78,7 @@ export const test = base.extend<Watch>({
           const recentNavigation = performance.now() - lastMainNavigationAt < 2_000
           const cutOff = recentNavigation && (
             /^(TypeError: Importing a module script failed\.|WebSocket connection to .* failed: WebSocket is closed before the connection is established\.)$/.test(message.text())
-            || /^\[JavaScript Error: "(The connection to ws:\/\/\S+ was interrupted while the page was loading\.|Firefox can.t establish a connection to the server at ws:\/\/\S+\.)"/.test(message.text())
+            || /^\[JavaScript Error: "(The connection to wss?:\/\/\S+ was interrupted while the page was loading\.|Firefox can.t establish a connection to the server at wss?:\/\/\S+\.)"/.test(message.text())
           )
           note(`${sessionCheck ? 'sign-in page session check: ' : cutOff ? 'navigation cancellation: ' : ''}console.${message.type()}: ${message.text()}`)
         })

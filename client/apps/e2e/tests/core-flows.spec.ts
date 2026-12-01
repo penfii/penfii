@@ -16,11 +16,12 @@ test.describe('core flows', () => {
     const title = page.getByRole('textbox', { name: /title/i }).first()
     await expect(title).toHaveValue('First ticket')
     await title.fill('Renamed by the browser')
+    // The new title shows at once, before the save is even sent. Wait for the save's own answer: a reload before it
+    // would cancel (or never send) the request, and the old title would come back (seen in WebKit as a missing PATCH).
+    const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' && /\/v1\/tickets\/[^/]+$/.test(new URL(response.url()).pathname))
     await title.press('Enter')
     await expect(page.getByText('Renamed by the browser').first()).toBeVisible()
-    // The new title shows at once; wait for the save to be answered before the reload (which would cancel it).
-    await expect(title).not.toHaveAttribute('aria-busy', 'true')
-    await expect(title).not.toHaveAttribute('readonly', /.*/)
+    expect((await saved).status()).toBe(200)
 
     await page.reload()
     await expect(page.getByText('Renamed by the browser').first()).toBeVisible()

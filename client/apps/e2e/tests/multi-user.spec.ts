@@ -644,8 +644,8 @@ test('private channel membership and Project participation change while the pers
   })
   member.allow(/^40[34] /)
   // MU-4 (low): the conversation socket, closed by the removal, may try once more before the page notices.
-  member.allow(/Firefox can.t establish a connection to the server at ws:\/\/.*\/v1\/ws\?conversationId=/)
-  member.allow(/The connection to ws:\/\/.*\/v1\/ws\?conversationId=.* was interrupted while the page was loading/)
+  member.allow(/Firefox can.t establish a connection to the server at wss?:\/\/.*\/v1\/ws\?conversationId=/)
+  member.allow(/The connection to wss?:\/\/.*\/v1\/ws\?conversationId=.* was interrupted while the page was loading/)
   // The member writes while the owner removes them: either the message got in before (and the owner sees it) or it
   // is refused (and nobody sees it). Never "sent" on one screen and missing on the other.
   const text = `racing the removal ${stamp}`
@@ -665,14 +665,19 @@ test('private channel membership and Project participation change while the pers
     }),
     () => member.act('press Send', async () => {
       const done = apiResponse(member.page, 'POST', /\/messages$/)
-      await member.page.getByRole('button', { name: 'Send' }).click()
+      // The removal can reach this page first and take the composer away: then nothing is sent, which is as good as a refusal.
+      const pressed = await member.page.getByRole('button', { name: 'Send' }).click({ timeout: 5_000 }).then(() => true, () => false)
+      if (!pressed) {
+        void done.catch(() => undefined)
+        return null
+      }
       return done
     }),
   )
-  journal.write('stage', 'removal race', `remove ${removed.status()}, send ${sent.status()}`)
+  journal.write('stage', 'removal race', `remove ${removed.status()}, send ${sent ? String(sent.status()) : 'composer gone before Send'}`)
   expect(removed.status()).toBeLessThan(300)
   const messages = JSON.stringify(await owner.json<unknown>('GET', `/v1/conversations/${secret.id}/messages`))
-  expect(messages.includes(text), 'the message exists exactly when the send succeeded').toBe(sent.status() < 300)
+  expect(messages.includes(text), 'the message exists exactly when the send succeeded').toBe(sent !== null && sent.status() < 300)
 
   const lost = await showsLive(member, 'losing the private channel', () => expect(notFound(member.page)).toBeVisible({ timeout: 8_000 }))
   if (!lost) {
@@ -686,9 +691,9 @@ test('private channel membership and Project participation change while the pers
   // Project participation: member2 is let out of the Project while looking at its channel, then let in again.
   member2.allow(/^40[34] /)
   // The sockets the removal closed are refused when they try again (a browser logs that) until the page has noticed.
-  member2.allow(/Firefox can.t establish a connection to the server at ws:\/\/.*\/v1\/ws/)
-  member2.allow(/The connection to ws:\/\/.*\/v1\/ws.* was interrupted while the page was loading/)
-  member2.allow(/WebSocket connection to 'ws:\/\/.*\/v1\/ws.*' failed/)
+  member2.allow(/Firefox can.t establish a connection to the server at wss?:\/\/.*\/v1\/ws/)
+  member2.allow(/The connection to wss?:\/\/.*\/v1\/ws.* was interrupted while the page was loading/)
+  member2.allow(/WebSocket connection to 'wss?:\/\/.*\/v1\/ws.*' failed/)
   await member2.act('open the Project-members channel', async () => {
     await member2.page.goto(projectUrl(`/chat/${room.id}`))
     await expect(member2.page.getByRole('heading', { name: `# ${room.name}`, level: 1 })).toBeVisible()

@@ -138,6 +138,8 @@ Cleanup requires the saved settings from that run. It does not prune the Docker 
 
 **External test stacks.** For an explicitly prepared disposable stack on loopback, run `E2E_BASE_URL=http://127.0.0.1:<port> make e2e-external`. Attach its local Mailpit API with `E2E_MAILPIT` and set account overrides only for that stack. To seed it, pass `E2E_EXTERNAL=1` and an explicit `COMPOSE` command for the test project. On an empty stack, `make e2e-seed` creates both owners and prints the Workspace ID. Pass that ID as `E2E_WORKSPACE_ID` to `apps/e2e/seed-security.sh` and `apps/e2e/seed-multi-user.sh`, or to `make e2e-seed` when seeding an existing Workspace. If a seed reports an existing account, check its membership, role and password before using it. These tests write data and can remove test members or change test passwords. Use the disposable launcher for normal development.
 
+**A shared test deployment.** The same specs can run against a deployment that is not on this machine when it has test accounts of its own (the Workspace owners A and B named "E2E Alpha" and "E2E Bravo" through `E2E_EMAIL_A`, `E2E_EMAIL_B`, `E2E_NAME_A`, `E2E_NAME_B`, a MEMBER in `E2E_EMAIL_MEMBER`, `E2E_PASSWORD`, and the security and multi-user accounts of the seed scripts). Set `E2E_BASE_URL=https://<host>` and repeat the origin in `E2E_REMOTE_ORIGIN=https://<host>`; without that the loopback rule applies. Never name a deployment that holds real work: the tests create Projects, channels and Docs that cannot be deleted through the API, and the security tests change passwords.
+
 ### Repository-level
 
 - The Compose file is validated with `docker compose --env-file docker/.env.example -f docker/compose.yaml config --quiet`, and CI also builds the three images.

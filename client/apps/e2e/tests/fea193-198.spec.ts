@@ -120,7 +120,7 @@ test.describe('FEA-195: the sign-in page for a person who is signed in', () => {
       await page.evaluate(({ stored, userId }) => sessionStorage.setItem('penfii.afterLogin', JSON.stringify({ path: stored, userId })), { stored: path, userId: path.startsWith('/w/') ? 'someone-else' : user.id })
       await page.goto('/login')
       await expect(page).toHaveURL(new RegExp(`/w/${workspaceId}$`))
-      expect(new URL(page.url()).hostname).toBe('127.0.0.1')
+      expect(new URL(page.url()).hostname).toBe(new URL(process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080').hostname)
     }
   })
 

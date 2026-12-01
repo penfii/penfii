@@ -1,6 +1,6 @@
 import { request as playwrightRequest, type Locator, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
-import { accountA } from '../support/accounts'
+import { accountA, accountB } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 
 const suggestion = (page: Page, name: string) => page.locator('.bn-suggestion-menu-item', { hasText: name }).first()
@@ -140,7 +140,7 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     await expect(privatePanel).toBeVisible()
     await privatePanel.getByRole('button', { name: 'Add people' }).click()
     const membersDialog = page.getByRole('dialog', { name: 'Add people to this channel' })
-    await expect(membersDialog.getByText('E2E Alpha')).toBeVisible()
+    await expect(membersDialog.getByText(accountA.name)).toBeVisible()
     await membersDialog.getByRole('button', { name: 'Close' }).click()
     await privatePanel.locator('.channel-settings-head').getByRole('button', { name: 'Close' }).click()
     await expect(page).toHaveURL(`/w/${workspaceId}/c/${privateChannel.conversationId}`)
@@ -257,7 +257,7 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     await expect(editor).toBeVisible()
     await editor.click()
     await page.keyboard.type('Ask ')
-    await page.keyboard.type('@E2E')
+    await page.keyboard.type(`@${accountB.name.split(' ')[0]}`)
     // The directory search leaves the signed-in person out: mention whoever else it offers first.
     const person = page.getByRole('group', { name: 'People' }).getByRole('option').first()
     await expect(person).toBeVisible()
