@@ -1,4 +1,4 @@
-import { createHighlighterCore, isPlainLang, type HighlighterCore } from 'shiki/core'
+import { createHighlighterCore, isPlainLang, type GrammarState, type HighlighterCore } from 'shiki/core'
 import { highlightGeneration, readHighlight, storeHighlight, type HighlightLines } from './highlightCache'
 
 export type { HighlightToken } from './highlightCache'
@@ -25,6 +25,14 @@ const THEME_NAMES = {
 
 const SAFE_COLOR = /^#[0-9A-Fa-f]{6}$/
 
+/**
+ * A block longer than this is tokenized a slice of whole lines at a time, and the browser handles input and paints
+ * between two slices. A slice takes about 5 ms on a fast machine; a 512 KiB block in one pass took 290 ms there and
+ * over a second on a slower one. The total time is the same either way. A single line is never cut, so a very long
+ * line is one slice.
+ */
+export const HIGHLIGHT_SLICE_CHARS = 8 * 1024
+
 let highlighterPromise: Promise<HighlighterCore> | null = null
 
 function highlighter(): Promise<HighlighterCore> {
@@ -47,6 +55,11 @@ function highlighter(): Promise<HighlighterCore> {
       import('@shikijs/langs/markdown'),
     ],
     engine: import('shiki/engine/javascript').then(({ createJavaScriptRegexEngine }) => createJavaScriptRegexEngine()),
+  }).catch((error: unknown) => {
+    // A grammar that did not load (the connection dropped) is fetched again for the next block, instead of leaving
+    // every block plain until the page is reloaded.
+    highlighterPromise = null
+    throw error
   })
   return highlighterPromise
 }
@@ -63,10 +76,69 @@ function plainLines(source: string): HighlightLines {
   return source.split('\n').map((line) => [{ text: line }])
 }
 
+type Tokenizer = Pick<HighlighterCore, 'codeToTokens'>
+
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/**
+ * The lines of `source`, tokenized `sliceChars` at a time (whole lines, the grammar state carried from one slice to the
+ * next, so a comment or string that spans two slices is colored as in one pass). Undefined when `signal` aborts
+ * between two slices.
+ */
+export async function tokenizeInSlices(
+  engine: Tokenizer,
+  source: string,
+  lang: string,
+  themeName: string,
+  signal?: AbortSignal,
+  sliceChars = HIGHLIGHT_SLICE_CHARS,
+): Promise<HighlightLines | undefined> {
+  const toLines = (code: string, grammarState?: GrammarState) => {
+    const result = engine.codeToTokens(code, { lang, theme: themeName, grammarState })
+    const lines = result.tokens.map((line) =>
+      line.map((token) => {
+        const color = token.color && SAFE_COLOR.test(token.color) ? token.color : undefined
+        return color ? { text: token.content, color } : { text: token.content }
+      }),
+    )
+    return { lines, state: result.grammarState }
+  }
+  if (source.length <= sliceChars) return toLines(source).lines
+  // The engine splits lines the same way, so the slices give the lines of one pass.
+  const sourceLines = source.split(/\r?\n/)
+  const lines: HighlightLines = []
+  let state: GrammarState | undefined
+  let next = 0
+  while (next < sourceLines.length) {
+    if (next > 0) {
+      await nextTask()
+      if (signal?.aborted) return undefined
+    }
+    let end = next + 1
+    let chars = sourceLines[next].length
+    while (end < sourceLines.length && chars + sourceLines[end].length + 1 <= sliceChars) {
+      chars += sourceLines[end].length + 1
+      end += 1
+    }
+    const slice = toLines(sourceLines.slice(next, end).join('\n'), state)
+    for (const line of slice.lines) lines.push(line)
+    state = slice.state
+    next = end
+  }
+  return lines
+}
+
+/**
+ * The colored lines of `source`. A long block is tokenized in slices with the browser running between them; when
+ * `signal` aborts (the block is no longer shown) the work stops and the plain lines come back, not kept.
+ */
 export async function highlightCode(
   source: string,
   language: string | null,
   theme: HighlightTheme,
+  signal?: AbortSignal,
 ): Promise<HighlightLines> {
   // Taken before the wait for the grammars: a session that ends meanwhile clears the cache, and this result is then
   // the earlier person's code, to be shown (if anything still shows it) but not kept.
@@ -78,13 +150,9 @@ export async function highlightCode(
     const key = `${themeName}\0${lang}\0${source}`
     const hit = readHighlight(key)
     if (hit) return hit
-    const { tokens } = engine.codeToTokens(source, { lang, theme: themeName })
-    const lines = tokens.map((line) =>
-      line.map((token) => {
-        const color = token.color && SAFE_COLOR.test(token.color) ? token.color : undefined
-        return color ? { text: token.content, color } : { text: token.content }
-      }),
-    )
+    if (signal?.aborted) return plainLines(source)
+    const lines = await tokenizeInSlices(engine, source, lang, themeName, signal)
+    if (!lines) return plainLines(source)
     storeHighlight(key, lines, startedIn)
     return lines
   } catch {

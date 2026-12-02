@@ -17,6 +17,9 @@ are easy to break while testing against a deployment.
   as `cancel_after_polls` in `server/tests/integration/api/collab.rs` does) instead of retrying or waiting longer.
 - Stage files by name. Review `git status` and `git diff --cached --stat` before every commit: temporary configs and
   scripts must not be committed. Knip and CI fail on an unused file; do not add ignores to hide one.
+- A test must not depend on the machine's speed: GitHub's runner can be several times slower than this machine. Size
+  its work to what it checks, and reach a race by controlling the order (see `poll_once` and `hub.stats` in the collab
+  tests), not by timing.
 - Do not weaken a check (no `continue-on-error`, no broad ignores, no retries or longer timeouts to hide a flaky test).
 
 ## Testing against a shared or real deployment

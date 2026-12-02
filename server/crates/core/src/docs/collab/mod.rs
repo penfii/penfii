@@ -135,11 +135,19 @@ struct Reservation {
 }
 
 impl Reservation {
-    fn open(mut self, handle: RoomHandle) {
-        if let Ok(mut rooms) = self.hub.rooms.lock() {
-            rooms.insert(self.page, Slot::Open(handle));
-            self.armed = false;
+    /// Starts the loaded room and puts it in the table, unless the hub no longer owns rooms (it is stopping, or lost
+    /// the lock while the room was loaded). Both clear that flag first and then take the open rooms from the table
+    /// under the same lock ([`CollabHub::close_all`]): checked here under it, either they reach this room or it is not
+    /// started.
+    fn open(mut self, start: impl FnOnce() -> RoomHandle) -> Option<RoomHandle> {
+        let mut rooms = self.hub.rooms.lock().ok()?;
+        if !self.hub.holds_lock() {
+            return None;
         }
+        let handle = start();
+        rooms.insert(self.page, Slot::Open(handle.clone()));
+        self.armed = false;
+        Some(handle)
     }
 }
 
@@ -182,8 +190,25 @@ pub struct CollabConnection {
     room_input: Arc<Budget>,
     sender: mpsc::UnboundedSender<RoomCmd>,
     page: Uuid,
+    /// Leaves the room when the connection is dropped.
+    _membership: Membership,
     /// Gives the per-user place back when the connection is dropped (declared last: it goes after Leave is sent).
     _place: ConnectionPlace,
+}
+
+/// A join's membership of a room, from the moment its Join command is sent. Dropping it sends Leave. A room handles
+/// its commands in the order they were sent, so the Leave comes after the Join whatever happened to the answer: the
+/// join cancelled before the room answered, the answer sent but never read (the caller dropped between the two), or a
+/// connection that ends normally. A Leave for a connection the room refused or has already let go of changes nothing.
+struct Membership {
+    conn: u64,
+    sender: mpsc::UnboundedSender<RoomCmd>,
+}
+
+impl Drop for Membership {
+    fn drop(&mut self) {
+        let _ = self.sender.send(RoomCmd::Leave { conn: self.conn });
+    }
 }
 
 /// One of a user's places on a page (`collab_max_connections_per_user_doc`). It is taken before the join starts and
@@ -236,12 +261,6 @@ impl CollabConnection {
         let frame = self.rx.recv().await?;
         self.outbound.give_back(frame.cost());
         Some(frame)
-    }
-}
-
-impl Drop for CollabConnection {
-    fn drop(&mut self) {
-        let _ = self.sender.send(RoomCmd::Leave { conn: self.id });
     }
 }
 
@@ -408,27 +427,29 @@ impl CollabHub {
         };
         let token = self.next_token.fetch_add(1, Ordering::SeqCst);
         let hub = self.clone();
-        let spawned = room::spawn(
-            self.pool.clone(),
-            self.config.clone(),
-            page,
-            loaded,
-            move || {
-                if let Ok(mut rooms) = hub.rooms.lock()
-                    && matches!(rooms.get(&page), Some(Slot::Open(h)) if h.token == token)
-                {
-                    rooms.remove(&page);
+        reservation
+            .open(|| {
+                let spawned = room::spawn(
+                    self.pool.clone(),
+                    self.config.clone(),
+                    page,
+                    loaded,
+                    move || {
+                        if let Ok(mut rooms) = hub.rooms.lock()
+                            && matches!(rooms.get(&page), Some(Slot::Open(h)) if h.token == token)
+                        {
+                            rooms.remove(&page);
+                        }
+                    },
+                );
+                RoomHandle {
+                    token,
+                    tx: spawned.tx,
+                    signals: spawned.signals,
+                    input: spawned.input,
                 }
-            },
-        );
-        let handle = RoomHandle {
-            token,
-            tx: spawned.tx,
-            signals: spawned.signals,
-            input: spawned.input,
-        };
-        reservation.open(handle.clone());
-        Ok(handle)
+            })
+            .ok_or(JoinError::Unavailable)
     }
 
     /// Adds a connection to the page's room. The caller has already answered the HTTP-level
@@ -466,6 +487,12 @@ impl CollabHub {
             let (tx, rx) = mpsc::unbounded_channel();
             let (reply, answer) = oneshot::channel();
             let outbound = Arc::new(Budget::new(self.config.collab_connection_queue_bytes));
+            // Owned before the Join goes out, so that no await point between here and the connection can leave a
+            // client in the room that nobody holds.
+            let membership = Membership {
+                conn,
+                sender: handle.tx.clone(),
+            };
             if handle
                 .tx
                 .send(RoomCmd::Join {
@@ -490,6 +517,7 @@ impl CollabHub {
                         room_input: handle.input.clone(),
                         sender: handle.tx,
                         page,
+                        _membership: membership,
                         _place: place,
                     });
                 }

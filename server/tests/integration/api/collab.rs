@@ -1860,3 +1860,267 @@ async fn t44b_a_cancelled_join_gives_back_the_user_place_and_leaves_no_client(po
     );
     server.stop().await;
 }
+
+/// Polls a future exactly once, without waking anyone: it runs to its first await point that is not ready.
+fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    std::pin::Pin::new(future).poll(&mut cx)
+}
+
+/// Every point where a join can be cancelled, reached by explicit synchronization instead of timing: the room handles
+/// its commands in order, so `hub.stats` (a command of its own) returns only after the room handled whatever was sent
+/// before it. After each cancellation the room holds exactly the clients someone holds, the user's place is back
+/// (and given back once only), and another person's connection is untouched.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t44c_cancelled_joins_at_each_step_leave_the_room_and_the_caps_exact(pool: PgPool) {
+    use penfii_core::docs::collab::{JoinError, UserInfo};
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p63-steps-{}", Uuid::new_v4())).await;
+    let (alice_id, alice) = member(world, ws, "alice").await;
+    let (bob_id, _bob) = member(world, ws, "bob").await;
+    let mut pages = Vec::new();
+    for title in ["단계", "로딩"] {
+        let page = make_doc(world, &alice, ws, title, json!({})).await;
+        pages.push(Uuid::parse_str(page["id"].as_str().unwrap()).unwrap());
+    }
+    let (page, cold) = (pages[0], pages[1]);
+    let cfg = KnowledgeConfig {
+        collab_max_connections_per_user_doc: 1,
+        ..collab_config()
+    };
+    let server = CollabServer::start(world, cfg, lock_key(), true).await;
+    let hub = server.hub.clone();
+    let user = |id: Uuid, name: &str| UserInfo {
+        id,
+        name: name.into(),
+    };
+    let alice_user = user(alice_id, "alice");
+    let clients = |page: Uuid| {
+        let hub = hub.clone();
+        async move {
+            hub.stats(page).await.expect("room is open")["clients"]
+                .as_u64()
+                .unwrap()
+        }
+    };
+
+    // Bob keeps the room open the whole time and must not notice anything.
+    let bob = hub
+        .join(page, user(bob_id, "bob"))
+        .await
+        .expect("bob joins");
+    assert_eq!(clients(page).await, 1);
+
+    let mut answered_unread = 0;
+    for round in 0..60 {
+        // 1. Cancelled after the Join went out, before the room handled it: the room answers nobody.
+        let mut join = Box::pin(hub.join(page, alice_user.clone()));
+        let first = poll_once(&mut join);
+        drop(join);
+        drop(first);
+        assert_eq!(
+            clients(page).await,
+            1,
+            "round {round}: a join dropped before the room handled it"
+        );
+
+        // 2. The room handled the Join and sent the answer; the caller is dropped before it reads it.
+        let mut join = Box::pin(hub.join(page, alice_user.clone()));
+        if poll_once(&mut join).is_pending() {
+            assert_eq!(
+                clients(page).await,
+                2,
+                "round {round}: the room admitted the join"
+            );
+            answered_unread += 1;
+        }
+        drop(join);
+        assert_eq!(
+            clients(page).await,
+            1,
+            "round {round}: an answer nobody read left a client"
+        );
+
+        // 3. A full join and leave, which must find the user's single place free.
+        let joined = hub
+            .join(page, alice_user.clone())
+            .await
+            .expect("the place is free");
+        assert_eq!(clients(page).await, 2);
+        // The place is taken once: a second connection of the same person is still refused.
+        assert!(matches!(
+            hub.join(page, alice_user.clone()).await,
+            Err(JoinError::TooManyConnections)
+        ));
+        drop(joined);
+        assert_eq!(
+            clients(page).await,
+            1,
+            "round {round}: a connection that ended stayed"
+        );
+    }
+    assert!(
+        answered_unread > 0,
+        "step 2 never caught a join between the answer and reading it"
+    );
+
+    // 4. Cancelled while its room loads: the room's place in the room cap is given back at once.
+    let mut join = Box::pin(hub.join(cold, alice_user.clone()));
+    assert!(poll_once(&mut join).is_pending());
+    assert_eq!(hub.room_count(), 2, "the cold page is being loaded");
+    drop(join);
+    assert_eq!(
+        hub.room_count(),
+        1,
+        "a cancelled load kept its place in the room cap"
+    );
+    drop(
+        hub.join(cold, alice_user.clone())
+            .await
+            .expect("the place on the cold page is free"),
+    );
+
+    // Bob is still in his room, and once he leaves the rooms close by themselves.
+    assert_eq!(clients(page).await, 1);
+    drop(bob);
+    assert!(
+        wait_for(8000, || async { hub.room_count() == 0 }).await,
+        "rooms close once nobody is in them"
+    );
+    server.stop().await;
+}
+
+/// Many joins at once on two pages, by two people, each cancelled at a different await point or held for a moment and
+/// dropped, with the per-user cap reached now and then. Afterwards the rooms hold no client and every place is back
+/// exactly once: each person can again open exactly the cap, no more.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t44e_concurrent_joins_cancels_and_reconnects_leave_exact_counts(pool: PgPool) {
+    use penfii_core::docs::collab::{JoinError, UserInfo};
+    const CAP: usize = 2;
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p63-churn-{}", Uuid::new_v4())).await;
+    let (alice_id, alice) = member(world, ws, "alice").await;
+    let (bob_id, _bob) = member(world, ws, "bob").await;
+    let mut pages = Vec::new();
+    for title in ["동시 하나", "동시 둘"] {
+        let page = make_doc(world, &alice, ws, title, json!({})).await;
+        pages.push(Uuid::parse_str(page["id"].as_str().unwrap()).unwrap());
+    }
+    let cfg = KnowledgeConfig {
+        collab_max_connections_per_user_doc: CAP as u64,
+        ..collab_config()
+    };
+    let server = CollabServer::start(world, cfg, lock_key(), true).await;
+    let hub = server.hub.clone();
+    let people = [(alice_id, "alice"), (bob_id, "bob")];
+
+    let mut tasks = Vec::new();
+    for task in 0..8usize {
+        let hub = hub.clone();
+        let (id, name) = people[task % 2];
+        let page = pages[(task / 2) % 2];
+        tasks.push(tokio::spawn(async move {
+            let user = UserInfo {
+                id,
+                name: name.into(),
+            };
+            for round in 0..40usize {
+                let polls = (task * 7 + round) % 14;
+                let result = if polls == 0 {
+                    Some(hub.join(page, user.clone()).await)
+                } else if round % 5 == 4 {
+                    // Answered and never read: the room answers this Stats after the Join it got first.
+                    let mut join = Box::pin(hub.join(page, user.clone()));
+                    match poll_once(&mut join) {
+                        std::task::Poll::Ready(result) => Some(result),
+                        std::task::Poll::Pending => {
+                            let _ = hub.stats(page).await;
+                            None
+                        }
+                    }
+                } else {
+                    cancel_after_polls(hub.join(page, user.clone()), polls).await
+                };
+                match result {
+                    None | Some(Err(JoinError::TooManyConnections)) => {}
+                    Some(Ok(connection)) => {
+                        for _ in 0..(round % 3) {
+                            tokio::task::yield_now().await;
+                        }
+                        drop(connection);
+                    }
+                    Some(Err(other)) => panic!("task {task} round {round}: {other:?}"),
+                }
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.expect("a churn task panicked");
+    }
+
+    for page in &pages {
+        // Every Leave went out before this question, and the room answers in order.
+        let clients = match hub.stats(*page).await {
+            Some(stats) => stats["clients"].as_u64().unwrap(),
+            None => 0,
+        };
+        assert_eq!(clients, 0, "a client nobody holds stayed in {page}");
+        for (id, name) in people {
+            let user = UserInfo {
+                id,
+                name: name.into(),
+            };
+            let mut held = Vec::new();
+            for _ in 0..CAP {
+                held.push(
+                    hub.join(*page, user.clone())
+                        .await
+                        .expect("a place was not given back"),
+                );
+            }
+            assert!(
+                matches!(
+                    hub.join(*page, user.clone()).await,
+                    Err(JoinError::TooManyConnections)
+                ),
+                "a place was given back twice"
+            );
+        }
+    }
+    assert!(
+        wait_for(8000, || async { hub.room_count() == 0 }).await,
+        "rooms close once nobody is in them"
+    );
+    server.stop().await;
+}
+
+/// A stop closes the rooms that are open when it looks at the table. A room still being loaded then opens afterwards:
+/// it must not take the client that loaded it and stay open with nobody to close it (the same holds for a lost lock,
+/// which closes the rooms the same way).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t44d_a_room_that_finishes_loading_after_the_stop_takes_nobody(pool: PgPool) {
+    use penfii_core::docs::collab::{JoinError, UserInfo};
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p63-late-{}", Uuid::new_v4())).await;
+    let (alice_id, alice) = member(world, ws, "alice").await;
+    let page = make_doc(world, &alice, ws, "늦은 로딩", json!({})).await;
+    let page = Uuid::parse_str(page["id"].as_str().unwrap()).unwrap();
+    let server = CollabServer::start(world, collab_config(), lock_key(), true).await;
+    let hub = server.hub.clone();
+
+    let mut join = Box::pin(hub.join(
+        page,
+        UserInfo {
+            id: alice_id,
+            name: "alice".into(),
+        },
+    ));
+    assert!(poll_once(&mut join).is_pending());
+    assert_eq!(hub.room_count(), 1, "the page is being loaded");
+    server.stop().await;
+    assert!(
+        matches!(join.await, Err(JoinError::Unavailable)),
+        "a room loaded after the stop took a client"
+    );
+    assert_eq!(hub.room_count(), 0, "a room loaded after the stop stayed");
+}

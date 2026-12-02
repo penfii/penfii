@@ -296,14 +296,9 @@ impl Room {
                 outbound,
                 reply,
             } => {
+                // A caller that is gone by now has also sent Leave (its Membership), which comes next.
                 let result = self.join(conn, user, tx, outbound).await;
-                let joined = result.is_ok();
-                if reply.send(result).is_err() && joined {
-                    // The opener gave up while the room was admitting it (a cancelled join), so no
-                    // CollabConnection exists to send Leave: without this the room would keep a client
-                    // nobody holds and never go idle.
-                    self.leave(conn).await;
-                }
+                let _ = reply.send(result);
             }
             RoomCmd::Leave { conn } => self.leave(conn).await,
             RoomCmd::Frame { conn, data, charge } => {
@@ -402,9 +397,12 @@ impl Room {
     }
 
     async fn leave(&mut self, conn: u64) {
-        self.drop_client(conn, None);
+        // A Leave for a connection the room refused, or already let go of (revoked, too slow), changes nothing: in
+        // particular it must not restart the idle period of an empty room.
+        if !self.drop_client(conn, None) {
+            return;
+        }
         if self.clients.is_empty() {
-            self.empty_since = Some(Instant::now());
             // The last editor left: what they wrote reaches PostgreSQL now, not after the quiet period.
             if self.dirty && !self.invalid {
                 self.materialize().await;
@@ -413,9 +411,9 @@ impl Room {
     }
 
     /// Removes a connection and tells the others its cursors are gone.
-    fn drop_client(&mut self, conn: u64, close: Option<(u16, &'static str)>) {
+    fn drop_client(&mut self, conn: u64, close: Option<(u16, &'static str)>) -> bool {
         let Some(client) = self.clients.remove(&conn) else {
-            return;
+            return false;
         };
         self.outbound_peak = self.outbound_peak.max(client.outbound.peak());
         if let Some((code, reason)) = close {
@@ -438,6 +436,11 @@ impl Room {
         if !removed.clients.is_empty() {
             self.broadcast(None, binary(Message::Awareness(removed).encode_v1()));
         }
+        // However the last client went (it left, or the room let it go), the idle period starts now.
+        if self.clients.is_empty() && self.empty_since.is_none() {
+            self.empty_since = Some(Instant::now());
+        }
+        true
     }
 
     fn revoke(&mut self, conn: u64) {

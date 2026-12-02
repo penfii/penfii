@@ -39,14 +39,13 @@ export function CodeBlockView({ language, text }: { language: string | null; tex
   const label = codeLanguageLabel(language)
 
   useEffect(() => {
-    let current = true
+    // A block that is gone (or now shows other text) stops its highlighting between two slices.
+    const work = new AbortController()
     setLines(null)
-    void highlightCode(text, language, theme).then((next) => {
-      if (current) setLines(next)
+    void highlightCode(text, language, theme, work.signal).then((next) => {
+      if (!work.signal.aborted) setLines(next)
     })
-    return () => {
-      current = false
-    }
+    return () => work.abort()
   }, [text, language, theme])
 
   useEffect(() => () => {
