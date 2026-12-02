@@ -20,7 +20,9 @@
     "budget": "node scripts/check-bundle-size.mjs",
     "contract:types": "node scripts/generate-types.mjs",
     "contract:types:check": "node scripts/generate-types.mjs --check",
-    "e2e": "apps/e2e/run.sh"
+    "e2e": "apps/e2e/run.sh",
+    "licenses": "node scripts/check-licenses.mjs",
+    "ci": "npm run licenses && npm run contract:types:check && npm run typecheck && npm run lint && npm run knip && npm test -- --maxWorkers=2 && npm run build && npm run budget"
   },
   "overrides": {
     "@tiptap/core": "3.31.3",

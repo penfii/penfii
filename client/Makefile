@@ -1,6 +1,7 @@
-# Quality gate for the client. `make check` is what to run before every commit: it runs what CI
-# runs (npm ci, licences, typecheck, lint, knip, test) plus the production build, the bundle size budget and `npm audit --omit=dev`, in the CI Node
-# image on a clean copy of the working tree. A test can pass on a newer local Node and fail in CI, so `check` never uses the
+# Quality gate for the client. `make check` is what to run before every commit: `npm ci`, then `npm run ci` (the same
+# script CI's client-check job runs: licences, generated types, typecheck, lint, knip, tests, build, bundle budget) and
+# `npm audit --omit=dev`, in the CI Node image on a clean copy of the working tree. `make ci` at the repository root runs
+# every CI job on a clean clone of the last commit. A test can pass on a newer local Node and fail in CI, so `check` never uses the
 # local Node. There is no formatter; ESLint holds only a few bug-class rules (eslint.config.js).
 
 SHELL := bash
@@ -75,5 +76,5 @@ check: ## Final gate before a commit: CI Node image, clean copy, npm ci, typeche
 	  head) git -C "$$(git rev-parse --show-toplevel)" archive HEAD:client | tar -x -C "$$WORK"; echo "checking the commit $$(git rev-parse --short HEAD)" ;;
 	  *) echo "SOURCE must be worktree or head" >&2; exit 2 ;;
 	esac
-	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$$WORK":/w -w /w $(NODE_IMAGE) sh -c 'npm ci --no-audit --no-fund >/dev/null && node scripts/check-licenses.mjs >/dev/null && npm run contract:types:check && npm run typecheck && npm run lint && npm run knip && npm test && npm run build && npm run budget && npm audit --omit=dev'
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$$WORK":/w -w /w $(NODE_IMAGE) sh -c 'npm ci --no-audit --no-fund >/dev/null && npm run ci && npm audit --omit=dev'
 	echo "client check: OK"

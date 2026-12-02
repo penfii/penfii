@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RichTextDoc } from '@penfii/contracts'
-import { messageBodyBytes, plainText, RichTextEditor, type MentionCandidate, type RichTextEditorHandle } from '../../richtext'
+import { focusEditorOnOpen, messageBodyBytes, plainText, RichTextEditor, type MentionCandidate, type RichTextEditorHandle } from '../../richtext'
 import { useI18n } from '../../i18n/I18nProvider'
 import { EmojiPicker } from '../emoji/EmojiPicker'
 import { AttachButton } from '../files/AttachButton'
@@ -44,12 +44,7 @@ export function Composer({
     if (focusToken == null) return
     // A dialog (the viewer, a menu) owns the keyboard until it closes.
     const blocked = () => document.activeElement instanceof HTMLElement && !!document.activeElement.closest('[role="dialog"], [role="menu"]')
-    if (blocked()) return
-    if (editorRef.current?.focus()) return
-    const frame = window.requestAnimationFrame(() => {
-      if (!blocked()) editorRef.current?.focus()
-    })
-    return () => window.cancelAnimationFrame(frame)
+    return focusEditorOnOpen(editorRef, () => !blocked())
   }, [focusToken])
   const bytes = messageBodyBytes(value)
   const blank = plainText(value).trim().length === 0

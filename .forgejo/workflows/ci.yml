@@ -4,7 +4,10 @@
 # Forgejo runs this on `dev` only: that is what uses the NAS's resources. `main` is merged from a `dev` that
 # already passed, and GitHub's own CI covers it after the mirror. When every check passes, the `deploy` job hands
 # the commit to Woodpecker (penfii/infra), which builds the images and deploys them to the NAS dev environment;
-# nothing is built or deployed here. `make check` in server/ and in client/ runs the same checks on a developer machine.
+# nothing is built or deployed here. The checks are the scripts in scripts/ci/ that .github/workflows/ci.yml and
+# `make ci` (a clean clone on a developer machine) run; the jobs here differ only in setup (rustup, action URLs), in
+# running both server shards in one job, and in building the images again in supply-chain (no artifact transfer).
+# This runner is not in service: GitHub Actions is the CI that runs.
 name: CI
 
 on:
@@ -40,8 +43,8 @@ jobs:
       - uses: https://github.com/Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server
-      - run: make tools
-      - run: make quick
+      - run: scripts/ci/server-quick.sh
+        working-directory: .
 
   # Advisories (RustSec), licences, banned and unknown sources, from server/deny.toml.
   server-deny:
@@ -57,8 +60,8 @@ jobs:
         run: command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
       - name: Toolchain from server/rust-toolchain.toml
         run: rustup toolchain install
-      - run: make tools
-      - run: make deny
+      - run: scripts/ci/server-deny.sh
+        working-directory: .
 
   # The whole server test suite, including the contract test against server/api/openapi.json, on
   # PostgreSQL 17 and OpenSearch with the nori plugin, in throwaway containers (the `integration`
@@ -80,13 +83,14 @@ jobs:
       - uses: https://github.com/Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server
-      # Fewer tests at once: on the shared NAS runner (nested Docker, OpenSearch with a 512 MB heap) ~200 parallel
-      # tests make the first index build of the search tests miss OpenSearch's request timeouts (search_unavailable).
-      # Timing-sensitive tests (the collab hub's lock wait, the search index build) can miss their limits on this shared
-      # runner whichever test it is: one retry; a real failure fails twice.
-      - run: make tools
-      - run: make integration || { echo "make integration failed; retrying once"; make integration; }
+      # Both shards of GitHub's server-test-shard job, one after the other, then the same completeness check.
+      - run: |
+          scripts/ci/server-test-shard.sh 1 "$RUNNER_TEMP/proofs/integration-proof-$COMMIT-1"
+          scripts/ci/server-test-shard.sh 2 "$RUNNER_TEMP/proofs/integration-proof-$COMMIT-2"
+          scripts/ci/server-test-proofs.sh "$RUNNER_TEMP/proofs"
+        working-directory: .
         env:
+          COMMIT: ${{ github.sha }}
           RUST_TEST_THREADS: "4"
 
   # The Node version is the one the web image uses; the tests are known to behave differently on
@@ -105,20 +109,9 @@ jobs:
           node-version: 22.23.3
           cache: npm
           cache-dependency-path: client/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - name: Licences
-        run: node scripts/check-licenses.mjs > /dev/null
-      # The generated API types equal what the contract produces (`make check` runs this too).
-      - run: npm run contract:types:check
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run knip
-      # vitest starts one jsdom worker per host core (16 on the NAS runner, which is capped at 8 CPUs) and the
-      # suite's 1 s findBy/waitFor timeouts then fail (timelineLive.test.tsx); a few workers pass.
-      - run: npm test -- --maxWorkers=4 --retry=1
-      - run: npm run build
-      # Bundle size budget of the built client (`make check` runs this too).
-      - run: npm run budget
+      # npm ci, then `npm run ci`: licences, generated API types, typecheck, lint, knip, tests, build, bundle budget.
+      - run: scripts/ci/client-check.sh
+        working-directory: .
 
   # Known vulnerabilities in the packages that ship to the browser.
   client-audit:
@@ -135,7 +128,8 @@ jobs:
           node-version: 22.23.3
           cache: npm
           cache-dependency-path: client/package-lock.json
-      - run: npm audit --omit=dev
+      - run: scripts/ci/client-audit.sh
+        working-directory: .
 
   # The client's copy of the API description (client/packages/contracts/openapi.json) equals
   # server/api/openapi.json. Fix: `npm run contract:sync` in client/.
@@ -148,7 +142,7 @@ jobs:
       - uses: https://github.com/actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.23.3
-      - run: node client/scripts/sync-openapi.mjs --check
+      - run: scripts/ci/contract.sh
 
   # docker/compose.yaml is valid with the settings of docker/.env.example, and all three images
   # (core-api, web, OpenSearch with nori) build from a clean checkout, the way a self-hoster builds them.
@@ -159,10 +153,11 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Compose file
-        run: docker compose --env-file docker/.env.example -f docker/compose.yaml config --quiet
-      - name: Images
-        run: docker compose --env-file docker/.env.example -f docker/compose.yaml build
+      - name: Compose, images and install package
+        env:
+          COMMIT: ${{ github.sha }}
+          SECURITY_REFRESH: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: scripts/ci/docker.sh "$RUNNER_TEMP/ci-images"
 
   # Secrets in the whole history of the branch.
   gitleaks:
@@ -173,7 +168,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: gitleaks
-        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --source /repo --redact --no-banner --verbose
+        run: scripts/ci/gitleaks.sh
 
   # Supply chain, for exactly this commit: a CycloneDX SBOM of the source (Cargo.lock, package-lock.json) and of the
   # core-api and web images the Compose file builds, each stamped with the commit, the tag (when the ref is a tag) and
@@ -189,19 +184,20 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Images
-        run: docker compose --env-file docker/.env.example -f docker/compose.yaml build core-api web
-      - name: SBOM
+      - name: Images and SBOM
         env:
           COMMIT: ${{ github.sha }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: docker/scripts/supply-chain.sh sbom supply-chain
+          SECURITY_REFRESH: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          scripts/ci/docker.sh "$RUNNER_TEMP/ci-images"
+          scripts/ci/supply-chain.sh sbom "$RUNNER_TEMP/ci-images" supply-chain
       - name: Vulnerability report (report only)
         continue-on-error: true
         env:
           COMMIT: ${{ github.sha }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: docker/scripts/supply-chain.sh scan supply-chain
+        run: scripts/ci/supply-chain.sh scan supply-chain
       - name: Keep the SBOMs and the report
         if: always()
         # Forgejo's own fork of upload-artifact (the GitHub one does not work against Forgejo). Not checked on this runner yet.

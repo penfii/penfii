@@ -297,7 +297,13 @@ impl Room {
                 reply,
             } => {
                 let result = self.join(conn, user, tx, outbound).await;
-                let _ = reply.send(result);
+                let joined = result.is_ok();
+                if reply.send(result).is_err() && joined {
+                    // The opener gave up while the room was admitting it (a cancelled join), so no
+                    // CollabConnection exists to send Leave: without this the room would keep a client
+                    // nobody holds and never go idle.
+                    self.leave(conn).await;
+                }
             }
             RoomCmd::Leave { conn } => self.leave(conn).await,
             RoomCmd::Frame { conn, data, charge } => {

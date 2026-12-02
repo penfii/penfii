@@ -1787,3 +1787,76 @@ async fn t46_a_slow_log_bounds_what_waits_for_the_room_and_requests_never_wait_f
     drop((a2, b));
     server.stop().await;
 }
+
+/// Polls `future` `polls` times (yielding between polls) and then drops it: a cancellation at a chosen
+/// await point instead of after a guessed time. Returns whether it finished first.
+async fn cancel_after_polls<T>(
+    future: impl std::future::Future<Output = T>,
+    polls: usize,
+) -> Option<T> {
+    let mut future = Box::pin(future);
+    for _ in 0..polls {
+        let ready =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx))).await;
+        if let std::task::Poll::Ready(value) = ready {
+            return Some(value);
+        }
+        tokio::task::yield_now().await;
+    }
+    None
+}
+
+/// A join that is cancelled at any await point gives back its place in the per-user cap and leaves no
+/// client in the room (a join whose answer nobody takes), so the room goes idle and closes.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn t44b_a_cancelled_join_gives_back_the_user_place_and_leaves_no_client(pool: PgPool) {
+    use penfii_core::docs::collab::{JoinError, UserInfo};
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("p63-cancel-{}", Uuid::new_v4())).await;
+    let (alice_id, alice) = member(world, ws, "alice").await;
+    let page = make_doc(world, &alice, ws, "취소", json!({})).await;
+    let page = Uuid::parse_str(page["id"].as_str().unwrap()).unwrap();
+    let cfg = KnowledgeConfig {
+        collab_max_connections_per_user_doc: 1,
+        ..collab_config()
+    };
+    let server = CollabServer::start(world, cfg, lock_key(), true).await;
+    let hub = server.hub.clone();
+    let user = UserInfo {
+        id: alice_id,
+        name: "alice".into(),
+    };
+
+    // The room is loading when the join is dropped, and at every later await point up to the answer.
+    for polls in 1..=12 {
+        let finished = cancel_after_polls(hub.join(page, user.clone()), polls).await;
+        drop(finished);
+        // The place of the user is free again at once, whatever the cancelled join had reached.
+        let again = hub.join(page, user.clone()).await;
+        assert!(
+            !matches!(again, Err(JoinError::TooManyConnections)),
+            "polls {polls}: the cancelled join kept its place"
+        );
+        drop(again);
+    }
+    assert!(
+        wait_for(8000, || async { hub.room_count() == 0 }).await,
+        "a cancelled join left a client in the room"
+    );
+
+    // Dropped while the room has the join and has not answered: the room answers nobody and must let the client go.
+    let held = hub.join(page, user.clone()).await.expect("first join");
+    let other = UserInfo {
+        id: alice_id,
+        name: "alice".into(),
+    };
+    drop(held);
+    for _ in 0..20 {
+        let _ = cancel_after_polls(hub.join(page, other.clone()), 1).await;
+    }
+    assert!(
+        wait_for(8000, || async { hub.room_count() == 0 }).await,
+        "the room kept a client nobody holds"
+    );
+    server.stop().await;
+}

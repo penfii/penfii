@@ -181,9 +181,24 @@ pub struct CollabConnection {
     inbound: Arc<Budget>,
     room_input: Arc<Budget>,
     sender: mpsc::UnboundedSender<RoomCmd>,
+    page: Uuid,
+    /// Gives the per-user place back when the connection is dropped (declared last: it goes after Leave is sent).
+    _place: ConnectionPlace,
+}
+
+/// One of a user's places on a page (`collab_max_connections_per_user_doc`). It is taken before the join starts and
+/// given back when it is dropped, so a join that fails, is cancelled (the caller's future is dropped at any await) or
+/// ends as a connection that is later dropped, cannot keep the place.
+struct ConnectionPlace {
     hub: Arc<CollabHub>,
     user: Uuid,
     page: Uuid,
+}
+
+impl Drop for ConnectionPlace {
+    fn drop(&mut self) {
+        self.hub.release(self.user, self.page);
+    }
 }
 
 impl CollabConnection {
@@ -227,7 +242,6 @@ impl CollabConnection {
 impl Drop for CollabConnection {
     fn drop(&mut self) {
         let _ = self.sender.send(RoomCmd::Leave { conn: self.id });
-        self.hub.release(self.user, self.page);
     }
 }
 
@@ -432,17 +446,19 @@ impl CollabHub {
             }
             *count += 1;
         }
-        let result = self.join_counted(page, user.clone()).await;
-        if result.is_err() {
-            self.release(user.id, page);
-        }
-        result
+        let place = ConnectionPlace {
+            hub: self.clone(),
+            user: user.id,
+            page,
+        };
+        self.join_counted(page, user, place).await
     }
 
     async fn join_counted(
         self: &Arc<Self>,
         page: Uuid,
         user: UserInfo,
+        place: ConnectionPlace,
     ) -> Result<CollabConnection, JoinError> {
         for _ in 0..2 {
             let handle = self.ensure_room(page).await?;
@@ -473,9 +489,8 @@ impl CollabHub {
                         inbound: Arc::new(Budget::new(self.config.collab_connection_queue_bytes)),
                         room_input: handle.input.clone(),
                         sender: handle.tx,
-                        hub: self.clone(),
-                        user: user.id,
                         page,
+                        _place: place,
                     });
                 }
                 Ok(Err(JoinDenied::NoAccess)) => return Err(JoinError::NoAccess),

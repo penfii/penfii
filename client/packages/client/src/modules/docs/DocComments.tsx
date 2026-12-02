@@ -7,7 +7,7 @@ import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
-import { EMPTY_RICH_TEXT, RichTextEditor, RichTextView, isBlankDoc, plainText, type MentionCandidate, type RichTextEditorHandle } from '../../richtext'
+import { EMPTY_RICH_TEXT, focusEditorOnOpen, RichTextEditor, RichTextView, isBlankDoc, plainText, type MentionCandidate, type RichTextEditorHandle } from '../../richtext'
 import { CommentEditBox, focusEditButton } from '../comments/CommentEditBox'
 import { editableBody, withoutBlankEdges } from '../comments/commentBody'
 import { AttachButton } from '../files/AttachButton'
@@ -69,11 +69,8 @@ export function DocComments({
   const listRef = useRef<HTMLOListElement>(null)
   useEffect(() => {
     if (!autoFocus) return
-    // The title can take focus as soon as editing starts. A delayed Tiptap focus would steal it back.
-    if (editorRef.current?.focus({ immediate: true })) return
-    // The editor draws a moment after this effect on the first draw.
-    const frame = window.requestAnimationFrame(() => editorRef.current?.focus({ immediate: true }))
-    return () => window.cancelAnimationFrame(frame)
+    // The title can take focus as soon as editing starts; the comment box never takes it back.
+    return focusEditorOnOpen(editorRef)
   }, [autoFocus, docId])
   // `@` lists the people of the Workspace by name; what is picked is stored as the person's id, and the server decides who is told.
   const searchMentions = useCallback(

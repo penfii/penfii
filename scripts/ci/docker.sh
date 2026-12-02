@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# usage: docker.sh BUNDLE_DIR
+# docker/compose.yaml is valid with docker/.env.example; the core-api, web and OpenSearch images build from this checkout
+# (pulling fresh bases); the release ZIP's compose.yaml is valid and matches, and the ZIP builds to the same bytes twice.
+# The built core-api and web images are saved to BUNDLE_DIR for supply-chain.sh. SECURITY_REFRESH busts the cached
+# security-update layer (CI: the run id).
+source "$(dirname "$0")/common.sh"
+bundle="${1:?image bundle directory}"
+refresh="${SECURITY_REFRESH:-local-$(date -u +%Y%m%d)}"
+docker compose --env-file docker/.env.example -f docker/compose.yaml config --quiet
+docker compose --env-file docker/.env.example -f docker/compose.yaml -f docker/compose.ci.yaml \
+  build --pull --build-arg "PENFII_SECURITY_REFRESH=$refresh"
+docker compose --env-file docker/.env.example -f docker/install/compose.yaml config --quiet
+docker/release/check-install-compose.py
+zips="$(mktemp -d)"
+trap 'rm -rf "$zips"' EXIT
+docker/release/package.sh 0.0.0 "$zips/zip1"
+docker/release/package.sh 0.0.0 "$zips/zip2"
+cmp "$zips/zip1/penfii-v0.0.0-docker.zip" "$zips/zip2/penfii-v0.0.0-docker.zip"
+docker/scripts/ci-images.sh save "$bundle"

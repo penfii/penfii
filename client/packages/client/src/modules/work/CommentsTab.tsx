@@ -13,7 +13,7 @@ import { AttachButton } from '../files/AttachButton'
 import { AttachmentList, UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
-import { EMPTY_RICH_TEXT, isBlankDoc, RichTextEditor, RichTextView, type RichTextEditorHandle } from '../../richtext'
+import { EMPTY_RICH_TEXT, focusEditorOnOpen, isBlankDoc, RichTextEditor, RichTextView, type RichTextEditorHandle } from '../../richtext'
 import { CommentEditBox, focusEditButton } from '../comments/CommentEditBox'
 import { useDirectoryMentionSearch } from '../conversations/useMentionSearch'
 import { editableBody, showsRich, withoutBlankEdges } from '../comments/commentBody'
@@ -185,12 +185,8 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
   const [failed, setFailed] = useState(false)
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
   const editorRef = useRef<RichTextEditorHandle>(null)
-  useEffect(() => {
-    if (editorRef.current?.focus()) return
-    // The editor draws a moment after this effect on the first draw.
-    const frame = window.requestAnimationFrame(() => editorRef.current?.focus())
-    return () => window.cancelAnimationFrame(frame)
-  }, [ticketId])
+  // Opening a ticket puts the caret in the comment box, unless the person has already focused the title or a field.
+  useEffect(() => focusEditorOnOpen(editorRef), [ticketId])
   const blank = isBlankDoc(draft)
 
   async function submit() {
