@@ -1,12 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
-### Upgrading
+Follow-up release: `@` references to Tickets and Docs, Tickets that link back to the chat message they came from, archive and trash paging past 500, files of Doc pages in search, an app-connection consent page in permission groups, and fixes for downloads, old messages, tablets, Doc page saves and co-editing. One database migration (a new table only), two optional settings, and the file search index is rebuilt once.
 
-- **Migration `0006_after_v0_5_1.sql`** adds one table (`ticket_origins`, where a Ticket made from chat came from). It changes no existing row; Tickets made before it have no origin.
-- **New optional settings** `PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES` (8 MiB) and `PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES` (4 MiB) bound what co-editing holds in memory; see [Configuration](docs/configuration.md). Defaults need no action.
-- **The file search index is rebuilt once on start-up** (and no other kind): files already placed in Doc pages and on Doc comments become searchable when it is promoted. The old index keeps answering until then. See [Operations](docs/operations.md#search).
+### Upgrading from 0.5.1 (or older)
+
+- Nothing has to be changed. Back up PostgreSQL and the file store first, then check out `v0.5.2` and run `docker compose up -d --build` with the same `docker/.env`, or unpack the v0.5.2 release ZIP and follow its *Upgrade* steps. See [Self-hosting](docs/self-hosting.md#from-v051-to-v052). Coming from 0.5.0 or older, follow the 0.5.1 section below as well.
+- **Migration `0006_after_v0_5_1.sql`** is applied by `db-setup` on the first start, in one transaction. It adds one table (`ticket_origins`, where a Ticket made from chat came from). It changes no existing row; Tickets made before it have no origin.
+- **New optional settings** `PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES` (8 MiB) and `PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES` (4 MiB) bound what co-editing holds in memory; see [Configuration](docs/configuration.md). Defaults need no action. Both must be at least `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES` (1 MiB by default; the Compose files do not pass it): if you raised it above 4 MiB yourself, raise the queue sizes as well, or core-api does not start and names the setting.
+- **The file search index is rebuilt once on start-up** (and no other kind): files already placed in Doc pages and on Doc comments become searchable when it is promoted. The old index keeps answering until then, and OpenSearch needs room for the new file index next to it. See [Operations](docs/operations.md#search).
+- **Going back to 0.5.1 means restoring the backup.** There is no down migration. v0.5.1's `db-setup` refuses a database that holds migration 0006, so its core-api does not start on it. Restoring the pre-upgrade backup (PostgreSQL and the file store) loses everything written after the upgrade; afterwards run `admin-cli search-reindex` so search matches the restored data.
+- **HTTP API and MCP (0.x changes):** `GET /v1/projects/{id}/board` no longer sends Ticket descriptions; the archive and the trash are paged and MCP `archive_list`/`trash_list` refuse an old numeric cursor; chat-style rich text can hold a new `reference` node; a file the storage cannot serve answers `503 storage_unavailable` instead of `500`. Details are below.
 
 ### Changed
 
@@ -39,6 +44,15 @@
 - **Search results open in a new tab or window again** (FEA-223): Ctrl/Cmd+click, Shift+click, the middle button and the link's context menu are left to the browser, and the search page stays as it was. A plain click or Enter still opens the result in the app.
 - **A file result no longer names a Ticket the person cannot open** (FEA-219): the Ticket (or message, or page) it links to is one they can open.
 - **Showing search results reads PostgreSQL a fixed number of times per page** (FEA-219) instead of once or more per result: 18 statements for 5 or 20 Tickets (was 22 and 37), 27 for 5 or 20 files (was 43 and 88) in the test fixture. Order, paging and what is shown are unchanged.
+- **A comment or message box no longer takes the focus away** (FEA-243) from a field the person moved to while the box was still being drawn.
+- **Long code blocks no longer hold up the page while they are colored**: a block over 8 KiB is highlighted a slice of lines at a time, giving the browser a turn in between (for a 512 KiB block on a loaded machine the longest step of highlighting went from about 1 s to under 0.1 s; drawing the colored text is still one step), with the same result. A block that is closed or changed before it is done stops being colored, and a highlighter that failed to load is tried again for the next block instead of leaving every block plain until a reload.
+- **A Doc page's live socket closes with a closing handshake** when the page is deleted or can no longer be read, instead of dropping the connection (Firefox reported an abnormal close).
+- **Co-editing gives back a join cut short at any point** (FEA-241). A co-editing socket whose join was cancelled (for example while the server stopped) could leave a client in the page that nobody held and keep one of the person's sockets for that page counted, so the page never closed when idle. A page still loading when the server stops, or when another instance takes over co-editing, no longer opens afterwards. The web app does not use co-editing yet; this concerns the server socket.
+
+### Security
+
+- **react-router is 8.5.3** (was 8.4.0), for the advisories fixed in 8.5.1 (server-side route-manifest expansion and the turbo-stream deserializer). Penfii renders only in the browser and uses neither, so v0.5.1 was not exposed; the update keeps the dependency audit clean.
+- **Images:** the web image has Alpine's OpenSSL 3.5.10 (v0.5.1's had 3.5.9, with ten High findings in its vulnerability report). Its remaining High findings are three Go modules inside the official Caddy 2.11.9 binary, which need a new Caddy release. The core-api image's findings are Debian 13 packages that Debian has not fixed (marked won't fix or without a fixed version); the security updates Debian has are applied when the image is built. The full report is attached to the release.
 
 ## 0.5.1
 

@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.5.1, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.5.2, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -33,7 +33,7 @@ To **upgrade**, unpack the new ZIP into a new directory, copy your `.env` over, 
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.5.1      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.5.2      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -227,12 +227,21 @@ Back up first ([Backup](#backup)), then check out the release and rebuild:
 
 ```sh
 git fetch --tags
-git checkout v0.5.1
+git checkout v0.5.2
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.5.1 to v0.5.2
+
+v0.5.2 adds `@` references to Tickets and Docs, links a Ticket made from chat to its message, pages the archive and the trash, finds files of Doc pages in search and fixes downloads, old messages, tablets and co-editing (see the [changelog](../CHANGELOG.md#052)). Nothing new is required: back up ([Backup](#backup)), then check out `v0.5.2` and run `docker compose up -d --build` with the same `docker/.env`, or, for an installation from the release ZIP, unpack the v0.5.2 ZIP and follow its upgrade steps ([Install from the release zip](#install-from-the-release-zip)). Coming from v0.5.0 or older, read the sections below as well.
+
+- **Database:** one migration, `0006_after_v0_5_1.sql`, is applied by `db-setup` on the first start, in one transaction. It only adds the table `ticket_origins` (where a Ticket made from chat came from); no existing row is changed, and Tickets made before it have no origin.
+- **Search:** core-api rebuilds the file index once in the background, so that files already placed in Doc pages and on Doc comments are found. Search keeps answering from the old file index until the new one is ready; OpenSearch needs room for both meanwhile. The other kinds are not rebuilt. `admin-cli search-status` shows when `file` is `READY` again.
+- **Settings:** `PENFII_DOC_COLLAB_ROOM_QUEUE_BYTES` and `PENFII_DOC_COLLAB_CONNECTION_QUEUE_BYTES` are optional (8 MiB and 4 MiB; see [Configuration](configuration.md#docs-and-co-editing)). Both must be at least `PENFII_DOC_COLLAB_MAX_UPDATE_BYTES`; the Compose files pass none of the three, so only an installation that raised it above 4 MiB through its own override has to raise the queue sizes too, or core-api stops at start and names the setting.
+- **Going back:** there is no down migration. v0.5.1's `db-setup` stops on a database that holds migration 0006, so v0.5.1 does not start on it. The only way back is restoring the backup taken before the upgrade (PostgreSQL and the file store), which loses everything written since the upgrade; then run `docker compose run --rm admin-cli search-reindex` so that search matches the restored data.
 
 ### From v0.5.0 to v0.5.1
 
