@@ -34,8 +34,11 @@ describe('the shared copy pattern', () => {
     fireEvent.click(screen.getByRole('button', { name: 'copy' }))
     const field = await screen.findByRole('textbox', { name: 'Value to copy by hand' })
     expect((field as HTMLTextAreaElement).value).toBe('https://penfii.example.com/invite/abc')
-    expect(document.activeElement).toBe(field)
-    expect((field as HTMLTextAreaElement).selectionEnd - (field as HTMLTextAreaElement).selectionStart).toBe(field.textContent?.length ?? (field as HTMLTextAreaElement).value.length)
+    // The field is focused and selected by an effect that runs after it is shown, so wait for that state itself.
+    await waitFor(() => {
+      expect(document.activeElement).toBe(field)
+      expect((field as HTMLTextAreaElement).selectionEnd - (field as HTMLTextAreaElement).selectionStart).toBe((field as HTMLTextAreaElement).value.length)
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(screen.queryByRole('group')).toBeNull()
   })
