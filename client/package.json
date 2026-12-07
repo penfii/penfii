@@ -3,7 +3,7 @@
   "private": true,
   "license": "GPL-3.0-only",
   "type": "module",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "workspaces": [
     "apps/*",
     "packages/*"

@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.5.2, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.5.3, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -33,7 +33,7 @@ To **upgrade**, unpack the new ZIP into a new directory, copy your `.env` over, 
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.5.2      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.5.3      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -255,12 +255,23 @@ Back up first ([Backup](#backup)), then check out the release and rebuild:
 
 ```sh
 git fetch --tags
-git checkout v0.5.2
+git checkout v0.5.3
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.5.2 to v0.5.3
+
+v0.5.3 adds large-file transfer links, block edits and Markdown tables and pictures for Docs over MCP, retry-safe creation, a catalog fingerprint and request ids for diagnosing a failed MCP call, server-made invitation links, and fixes (see the [changelog](../CHANGELOG.md#053)). Nothing new is required: back up ([Backup](#backup)), then check out `v0.5.3` and run `docker compose up -d --build` with the same `docker/.env`, or unpack the release ZIP and follow its *Upgrade* steps.
+
+- **Database:** one migration, `0007_after_v0_5_2.sql`, is applied by `db-setup` on the first start, in one transaction. It only adds the table `file_transfers` (the short-lived credentials of MCP file transfers; only a hash of each secret is stored); no existing row is changed.
+- **HTTPS and invitations:** an invitation link is made by the server from `PENFII_PUBLIC_URL`. With a missing, loopback or plain-HTTP address the invitation has no link and no mail is sent, so set `PENFII_PUBLIC_URL` to the `https://` address people open before you invite anyone ([Supported ways to open Penfii](#supported-ways-to-open-penfii-secure-context)). The default `http://localhost:8080` install keeps working for the person at that machine. MCP clients keep the rule `https://` or loopback only.
+- **MCP clients:** the tool catalog grew (`file_upload_start`, `file_status`, `file_download_link`, `doc_blocks_edit`) and carries `_meta["penfii/catalogVersion"]`; a client that cached the list should refresh it. Existing connections keep their scopes; a new tool that needs a scope the connection lacks asks the person again. The transfer credential adds no scope.
+- **Settings:** `PENFII_MCP_SMALL_FILE_MAX_BYTES` (256 KiB) and `PENFII_DIAG_CLIENT_INFO` (off) are optional; see [Configuration](configuration.md).
+- **Search:** no index is rebuilt.
+- **Going back:** there is no down migration. v0.5.2's `db-setup` stops on a database that holds migration 0007, so the v0.5.2 Compose file does not start on it. The only supported way back is restoring the backup taken before the upgrade (PostgreSQL and the file store), which loses everything written since the upgrade.
 
 ### From v0.5.1 to v0.5.2
 

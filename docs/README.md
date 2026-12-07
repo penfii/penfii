@@ -1,6 +1,6 @@
 # Penfii documentation
 
-Penfii is at v0.5.2, an early release. These documents describe the repository as it is today; where something is not decided or not documented yet, the page says so.
+Penfii is at v0.5.3, an early release. These documents describe the repository as it is today; where something is not decided or not documented yet, the page says so.
 
 ## For people who use Penfii
 
