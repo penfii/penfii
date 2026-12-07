@@ -68,6 +68,25 @@ Both are served by core-api and are reachable through the web container.
 
 `/readyz` also says how far the event consumers are behind: `checks.workers` is `ok`, `degraded`, or `unknown` (no reading yet, in the first minute after the start), and `receipts` carries `oldestWaitingSeconds` (the oldest delivery that is due and not done, per consumer), `dead` (deliveries given up on) and `takenAt`. The instance is `degraded` when a due delivery has waited more than 5 minutes or a delivery is `DEAD`; the status code stays `200`, so a health check never restarts the container for it. The numbers are read once a minute by a background task and kept; a request does not read the receipts table (it is never emptied). Use `/readyz` as a readiness probe only, never as a liveness probe (Kubernetes: `/healthz` for liveness).
 
+## Diagnosing a failed MCP request
+
+Every answer of core-api carries `X-Request-Id`, an id the server makes for that request (an id the client sends is not read). The same id is a field of every log line of the request, the `requestId` in the `_meta` of an MCP tool result and in the `data` of an MCP protocol error, and the `request_id` of the call's row in the MCP call history. A person who sees an error gives the operator that id.
+
+A failed request of the MCP and OAuth routes (`/mcp`, `/oauth/*`, `/.well-known/*`, the consent and grant routes, the Workspace MCP policy) also gets one line from the `penfii::diag` target (`INFO`), with fixed words only: `request_id`, `method`, `route` (the route template, never the address with its query), `status`, `stage`, `tool` (a tool of the catalog, when the call reached one), `code` and `elapsed_ms`. `stage` says where the request stopped:
+
+| `stage` | Where | Typical `code` |
+|---|---|---|
+| `transport` | The connection: the Origin or Host is not allowed | `origin_or_host` |
+| `auth` | Who is asking: no token, an unknown or expired token, a refused OAuth step | `missing_token`, `invalid_token`, `invalid_grant`, `authorize_error` |
+| `protocol` | The message: not JSON, too large, not JSON-RPC, a version or method that is not served | `parse_error`, `body_too_large`, `rpc-32600`, `rpc-32601`, `rpc-32022` |
+| `input` | The call: no or unknown tool, arguments that are not valid | `unknown_tool`, `name_required`, `invalid_arguments` |
+| `policy` | Whether this person may: scope, Workspace policy, access, rate limit | `insufficient_scope`, `policy_denied`, `forbidden`, `not_found`, `rate_limited` |
+| `core` | The work itself or what it needs | `internal_error`, `db_unavailable`, `storage_unavailable`, `bearer_check_failed` |
+
+A request that never reached core-api (a connection that failed, a proxy that refused it) has no id and no line: look in the reverse proxy's log and in the client's. A failure before anybody has signed in (`transport`, `auth`) is logged up to 60 lines a minute; the rest are counted and the count is written when the minute ends. The failure of a signed-in person's call is always logged.
+
+What is never written to the log: tokens, the `Authorization` header and OAuth codes, invitation secrets and links, short-lived transfer credentials, the body of a request, the address with its query string, and the text of messages and documents. The client address and the User-Agent are not written either, unless you set `PENFII_DIAG_CLIENT_INFO=1`; they are personal data, so turn that on only to follow a problem, and note that the log's own retention then applies to them. The line is for operations; the audit log and the MCP call history keep their own contracts, and a log that cannot be written never fails a request. Logs of a reverse proxy or of the client are outside what Penfii controls.
+
 ## Background workers
 
 The workers (event consumers, reminders, Sprint archive, retention, sweepers, search upkeep, the co-editing owner) run inside core-api; `PENFII_WORKER=0` stops them in one process.

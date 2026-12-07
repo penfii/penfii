@@ -629,13 +629,15 @@ export interface paths {
         /** Invitations with their status; the link token is never listed. Workspace owner or admin only. */
         get: operations["listWorkspaceInvitations"];
         put?: never;
-        /** Invite by email. There is one open invitation per e-mail: inviting an address that has a valid (unexpired) one re-issues it (200, `reissued` true; the old link stops working, the expiry starts again, role and Team are those of the request). An expired invitation does not count: inviting the address again makes a new invitation (201) and the old one is listed as EXPIRED. The answer carries the link token whether or not the server sends e-mail; with e-mail set up the link is also mailed after the invitation is committed, and a failed mail is reported in `emailStatus` without failing the invitation. Workspace owner or admin only. */
+        /** Invite by email. There is one open invitation per e-mail: inviting an address that has a valid (unexpired) one is refused (409 `invitation_open`, with `invitationId`) and changes nothing, so a link already handed out keeps working; the re-issue endpoint is the explicit way to a new link. An expired invitation does not count: inviting the address again makes a new invitation (201) and the old one is listed as EXPIRED. The answer carries the link (`inviteLink`, built from the configured service address `PENFII_PUBLIC_URL`, not from the address of the request) whether or not the server sends e-mail; when that address cannot give a link, `linkProblem` says why, the invitation is still made and no mail is sent. With e-mail set up the link is also mailed after the invitation is committed, and a failed mail is reported in `emailStatus` without failing the invitation. With an `Idempotency-Key`, a retry returns the invitation again without a link (the secret is not kept). Workspace owner or admin only. */
         post: {
             parameters: {
                 query?: never;
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description With a key, a retry of the same request returns the invitation the first one made, without a link (201); the same key with a different request is refused (409 idempotency_conflict). Without one, every request is a new request. */
+                    "Idempotency-Key"?: string;
                 };
                 path: {
                     id: string;
@@ -648,15 +650,6 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description re-issued */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Invitation"];
-                    };
-                };
                 /** @description created */
                 201: {
                     headers: {
@@ -693,7 +686,7 @@ export interface paths {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
-                /** @description conflict */
+                /** @description invitation_open (the address has a valid open invitation; `invitationId` names it), already_member, or idempotency_conflict */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -4356,6 +4349,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/transfers/{secret}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The bytes of a file that an MCP tool issued a link for (`file_download_link`). The secret in the address is the credential; there is no session. It may be used any number of times until it expires (a ranged download is several requests), and the person's right to read the file is decided again on each one. */
+        get: operations["downloadByTransfer"];
+        /** Send the bytes of an upload that an MCP tool started (`file_upload_start`). The secret in the address is the credential, for this one file and this one upload: there is no session and no `X-Penfii-Client` header. `Content-Length` must equal the size the upload was started with. The upload is finished by this request; the credential then ends, and the same address used again answers 200 with the file that was made and stores nothing. The size limit, the type check, the quarantine and the audit are those of any upload. */
+        put: operations["uploadByTransfer"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{id}/content": {
         parameters: {
             query?: never;
@@ -7091,7 +7102,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send an open invitation again (also one that has expired): a new link and a new expiry, and the previous link stops working. The link is mailed again when the server sends e-mail. The token is never stored, so the same link cannot be shown twice. An owner re-issues any; an admin only invitations for plain members. */
+        /** Send an open invitation again (also one that has expired): a new link and a new expiry, and the previous link stops working. The link is mailed again when the server sends e-mail. The answer carries the new `inviteLink` (see Invitation). The token is never stored, so the same link cannot be shown twice. An owner re-issues any; an admin only invitations for plain members. */
         post: operations["reissueWorkspaceInvitation"];
         delete?: never;
         options?: never;
@@ -7893,14 +7904,21 @@ export interface components {
             role: string;
             /** Format: date-time */
             expiresAt: string;
-            /** @description The secret of the invitation link (`/invite/<token>`). It is in the answer that creates or re-issues the invitation and nowhere else: only its hash is stored. */
-            inviteToken: string;
+            /** @description The secret of the invitation link (`/invite/<token>`). It is in the answer that creates or re-issues the invitation and nowhere else: only its hash is stored. A replay of a retried request (same `Idempotency-Key`) has none, because the secret is not kept. */
+            inviteToken?: string;
+            /** @description The link to hand to the invited person: the configured service address (`PENFII_PUBLIC_URL`) plus `/invite/<token>`, whatever address the inviting person is connected through. Present only in the answer that creates or re-issues the invitation, and only when the service address can give a link (see `linkProblem`). */
+            inviteLink?: string;
+            /**
+             * @description Why there is no `inviteLink`. The first four say the service address (`PENFII_PUBLIC_URL`) is missing, not an origin, only reachable from the server itself, or plain http on an address other than loopback: set it to the https address people open, then re-issue the invitation (no link is made and no mail is sent meanwhile). `link_not_recoverable` marks a replay of a retried request: the link is not kept, so use the link of the first answer or re-issue the invitation.
+             * @enum {string}
+             */
+            linkProblem?: "public_url_not_set" | "public_url_invalid" | "public_url_loopback" | "public_url_insecure_http" | "link_not_recoverable";
             /**
              * Format: uuid
              * @description The Team the new member is meant to join, if the invitation named one.
              */
             teamId?: string;
-            /** @description True when the e-mail already had an open invitation: it got a new link and expiry instead of a second invitation, and the previous link stopped working. */
+            /** @description True when this answer is for a re-issued invitation: a new link and expiry for an open one, and the previous link stopped working. Inviting an address that already has a valid open invitation is refused (409 `invitation_open`) instead. */
             reissued: boolean;
             /**
              * @description The e-mail delivery of the link, separate from the invitation itself. NOT_CONFIGURED: the server sends no e-mail (copy the link). FAILED never means the invitation failed; the link works.
@@ -13424,6 +13442,120 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    downloadByTransfer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description A single byte range, `bytes=start-end` */
+                Range?: string;
+            };
+            path: {
+                secret: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File bytes, as `GET /v1/files/{id}/content` sends them */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The requested byte range (`Content-Range`) */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such credential, or the file is not readable now */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description transfer_expired: the credential expired, was revoked, or its person or grant went away. Ask the tool for a new one */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    uploadByTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                secret: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description The file, as `POST /v1/workspaces/{id}/files` answers it (state QUARANTINED or AVAILABLE while the checks run, REJECTED when its type is refused) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description The size does not match what the upload was started with, or is outside the limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such credential */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description stale_upload: the upload was finished or replaced by another request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description transfer_expired: the credential expired, was revoked, or its person, grant or file went away. Ask the tool for a new one */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     downloadFileContent: {
         parameters: {
             query?: never;
@@ -15762,6 +15894,8 @@ export interface operations {
             header: {
                 /** @description Required on every mutation. Missing yields 403 csrf. */
                 "X-Penfii-Client": components["parameters"]["Client"];
+                /** @description With a key, a retry of the same request returns the invitation without a link and does not give it another link (200), so it cannot void the link the first answer handed out; the same key with a different request is refused (409 idempotency_conflict). */
+                "Idempotency-Key"?: string;
             };
             path: {
                 id: string;
@@ -15807,7 +15941,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description invitation_not_open (accepted or revoked) or already_member */
+            /** @description invitation_not_open (accepted or revoked), already_member, or idempotency_conflict */
             409: {
                 headers: {
                     [name: string]: unknown;

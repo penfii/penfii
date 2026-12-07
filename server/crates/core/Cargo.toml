@@ -38,3 +38,6 @@ url = { workspace = true }
 uuid = { workspace = true }
 web-push-native = { workspace = true }
 yrs = { workspace = true }
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true }

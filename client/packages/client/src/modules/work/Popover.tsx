@@ -74,6 +74,30 @@ export function Popover({
       document.removeEventListener('scroll', reposition, true)
     }
   }, [floating, align])
+  // Whatever way it hangs (below its button, or against the window), the panel never goes below the window: where it would,
+  // its height is limited to the room left and it scrolls inside itself. The limit is measured against the panel's own
+  // natural limit each time, and the scroll it had is kept.
+  useLayoutEffect(() => {
+    const box = panelRef.current
+    if (!open || mobile || !box) return
+    const fit = () => {
+      const { scrollTop } = box
+      box.style.maxHeight = ''
+      const top = box.getBoundingClientRect().top
+      const room = window.innerHeight - top - 8
+      if (box.offsetHeight > room) box.style.maxHeight = `${String(Math.max(96, room))}px`
+      box.scrollTop = scrollTop
+    }
+    fit()
+    // Content that arrives or grows after the panel opened (a list that loads) is fitted too.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit)
+    observer?.observe(box)
+    window.addEventListener('resize', fit)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', fit)
+    }
+  }, [open, mobile, floating, place])
   const floatStyle: CSSProperties | undefined = floating ? { position: 'fixed', top: place?.top ?? 0, left: place?.left ?? 0, right: 'auto', visibility: place ? undefined : 'hidden' } : undefined
   useDismiss(open && !mobile, close, ref)
 

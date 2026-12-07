@@ -1181,10 +1181,10 @@ async fn a_comment_tells_the_projects_open_screens_to_look_again(pool: PgPool) {
     };
 
     let (comment, created) =
-        penfii_core::work::create_comment(&env.pool, editor.id, ticket, doc("one"), &[])
+        penfii_core::work::create_comment(&env.pool, editor.id, ticket, doc("one"), &[], None)
             .await
             .unwrap();
-    let (kind, first) = kind_and_seq(created);
+    let (kind, first) = kind_and_seq(created.expect("a new comment sends its notice"));
     assert_eq!(kind, "ticket.commented");
     let (_, edited) = penfii_core::work::edit_comment(
         &env.pool,

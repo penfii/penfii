@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod invite_link;
 pub mod lifecycle;
 mod limits;
 pub mod mail;
@@ -53,6 +54,7 @@ pub mod search;
 pub mod ticket_files;
 pub mod ticket_key;
 pub mod ticket_lifecycle;
+pub mod transfers;
 pub mod visibility;
 pub mod watch;
 pub mod webhooks;
@@ -60,7 +62,7 @@ pub mod work;
 pub mod work_history;
 
 pub use error::CoreError;
-pub use limits::{Bucket, Limits, LongSession, ThrottleLimits};
+pub use limits::{Bucket, Limits, LongSession, MCP_SMALL_FILE_DEFAULT_BYTES, ThrottleLimits};
 pub use migrate::{
     MigrationRun, apply_migrations, connect, migration_url_from_env, protect_history,
     require_current_schema, run_migrator,

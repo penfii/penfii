@@ -37,22 +37,45 @@ fn schema_webhooks() -> Value {
         &["channelId"],
     )
 }
-fn schema_project_paged() -> Value {
+/// A page of the archive or the trash, newest first: `limit` (1 to 50, default 20) and the opaque `cursor`.
+fn lifecycle_page(args: &Value) -> Result<ticket_lifecycle::TicketListQuery, Failure> {
+    let archived = match args.get("archived") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(flag)) => Some(*flag),
+        Some(_) => return Err(Failure::invalid("archived must be true or false")),
+    };
+    Ok(ticket_lifecycle::TicketListQuery {
+        limit: Some(limit_arg(args, 20)?),
+        cursor: string_arg(args, "cursor").map(str::to_owned),
+        text: string_arg(args, "text").map(str::to_owned),
+        kind: string_arg(args, "kind").map(str::to_owned),
+        archived,
+        sort: string_arg(args, "sort").map(str::to_owned),
+    })
+}
+
+fn schema_archive_list() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id from workspace_overview."),
+               "text": {"type": "string", "description": "Only Tickets whose key or title contains this text (case ignored)."},
+               "kind": {"type": "string", "enum": ["EPIC", "TASK", "SUBTASK"], "description": "Only this kind of Ticket."},
+               "sort": {"type": "string", "enum": ["recent", "oldest", "key"], "description": "Default recent. A cursor belongs to the sort it came with."},
                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 20."},
                "cursor": {"type": "string", "description": "nextCursor of the previous page, as given."}}),
         &["projectId"],
     )
 }
 
-/// A page of the archive or the trash, newest first: `limit` (1 to 50, default 20) and the opaque `cursor`.
-fn lifecycle_page(args: &Value) -> Result<ticket_lifecycle::TicketListQuery, Failure> {
-    Ok(ticket_lifecycle::TicketListQuery {
-        limit: Some(limit_arg(args, 20)?),
-        cursor: string_arg(args, "cursor").map(str::to_owned),
-        ..Default::default()
-    })
+fn schema_trash_list() -> Value {
+    object_schema(
+        json!({"projectId": uuid_property("Project id from workspace_overview."),
+               "text": {"type": "string", "description": "Only Tickets whose key or title contains this text (case ignored)."},
+               "archived": {"type": "boolean", "description": "true: only Tickets that were also archived; false: only the others."},
+               "sort": {"type": "string", "enum": ["recent", "purge", "key"], "description": "Default recent (latest trashed first); purge: soonest to be purged first. A cursor belongs to the sort it came with."},
+               "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 20."},
+               "cursor": {"type": "string", "description": "nextCursor of the previous page, as given."}}),
+        &["projectId"],
+    )
 }
 fn schema_ws() -> Value {
     object_schema(
@@ -89,22 +112,22 @@ pub static OPS: &[Operation] = &[
         "trash.list",
         "trash_list",
         "Tickets in a Project's trash",
-        "Trashed Tickets of a Project (key, title, deleted time and who deleted them) for a Project admin, most recently trashed first, paged (limit up to 50, opaque cursor; total counts the whole trash). Read-only. Restore a Ticket with the ticket tools; permanent deletion is web-only.",
+        "Trashed Tickets of a Project (key, title, deleted time and who deleted them) for a Project admin, most recently trashed first by default, filtered by `text`, `archived` and `sort`, paged (limit up to 50, opaque cursor; total counts the whole trash). Read-only. Restore a Ticket with the ticket tools; permanent deletion is web-only.",
         ADMIN_R,
         RiskClass::Read,
         WorkspaceResolver::Project,
-        schema_project_paged,
+        schema_trash_list,
     ),
     Operation::new(
         Toolset::Admin,
         "archive.list",
         "archive_list",
         "Archived Tickets of a Project",
-        "Archived Tickets of a Project the person can read, newest first, paged (limit up to 50, opaque cursor; total counts every archived Ticket the person can see). Read-only.",
+        "Archived Tickets of a Project the person can read, newest first by default, filtered by `text`, `kind` and `sort`, paged (limit up to 50, opaque cursor; total counts every archived Ticket the person can see). Read-only.",
         ADMIN_R,
         RiskClass::Read,
         WorkspaceResolver::Project,
-        schema_project_paged,
+        schema_archive_list,
     ),
     Operation::new(
         Toolset::Admin,

@@ -558,14 +558,18 @@ async fn docs_take_the_three_formats_and_keep_the_legacy_inputs(pool: PgPool) {
             "codeBlock",
             "divider",
             "paragraph",
-            "paragraph"
+            // A table in the Markdown of a Doc is a table block (PFI-010); it was text before.
+            "table"
         ]
     );
     assert_eq!(
         got["content"]["blocks"][2]["children"][0]["content"][0]["text"],
         "중첩"
     );
-    assert!(texts(&got["content"]).contains("| a | b |"));
+    assert_eq!(
+        got["content"]["blocks"][6]["content"]["rows"][1]["cells"][1][0]["text"],
+        "2"
+    );
     no_wrapper(&got["content"]);
     let web = rest(
         &env,

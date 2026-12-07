@@ -64,13 +64,21 @@ pub(crate) async fn comment_change(
     })
 }
 
+/// The command kind a Ticket comment is recorded under for its idempotency key.
+const TICKET_COMMENT: &str = "ticket.comment";
+
+/// Adds a comment. With an `idempotency_key`, the same request again (same Ticket, body and files) makes no second
+/// comment: it answers the comment that was made, read again with the person's current rights, and no change notice
+/// (the first run sent it). The same key with another request is `idempotency_conflict`. The receipt holds the id of
+/// the comment only, never its text.
 pub async fn create_comment(
     pool: &PgPool,
     actor_id: Uuid,
     ticket_id: Uuid,
     body: Value,
     file_ids: &[Uuid],
-) -> Result<(TicketComment, ChangeNotice), CoreError> {
+    idempotency_key: Option<&str>,
+) -> Result<(TicketComment, Option<ChangeNotice>), CoreError> {
     if body.is_null() {
         return Err(CoreError::validation("comment body is required"));
     }
@@ -86,6 +94,37 @@ pub async fn create_comment(
     let _ = require_project_role(&mut tx, project, actor_id, false).await?;
     if !channel_allowed(&mut tx, channel, actor_id).await? {
         return Err(CoreError::NotFound);
+    }
+    let request = json!({"ticketId": ticket_id, "body": body, "fileIds": file_ids});
+    if let Some(key) = idempotency_key
+        && let Some(made) = crate::platform::replay::<Value>(
+            &mut tx,
+            workspace,
+            actor_id,
+            key,
+            TICKET_COMMENT,
+            &request,
+        )
+        .await?
+    {
+        let made_id = made
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| CoreError::Internal("ticket.comment receipt without an id".into()))?;
+        let row = sqlx::query("SELECT id,ticket_id,author_id,(SELECT display_name FROM penfii.users WHERE id=author_id) AS author_name,body,created_at,edited_at FROM penfii.ticket_comments WHERE id=$1 AND ticket_id=$2")
+            .bind(made_id)
+            .bind(ticket_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+        let mut comment = comment_value(&row, Vec::new(), actor_id, true, false)?;
+        comment.attachments = crate::ticket_files::for_comments(&mut tx, ticket_id, &[made_id])
+            .await?
+            .remove(&made_id)
+            .unwrap_or_default();
+        tx.commit().await?;
+        return Ok((comment, None));
     }
     let id = Uuid::new_v4();
     let value=sqlx::query("INSERT INTO penfii.ticket_comments(id,ticket_id,author_id,body) VALUES($1,$2,$3,$4) RETURNING id,ticket_id,author_id,(SELECT display_name FROM penfii.users WHERE id=$3) AS author_name,body,created_at,edited_at").bind(id).bind(ticket_id).bind(actor_id).bind(body).fetch_one(&mut *tx).await?;
@@ -109,8 +148,11 @@ pub async fn create_comment(
         security_context: json!({"projectId": project.to_string(), "channelId": channel.map(|c| c.to_string())}),
     }).await?;
     let notice = comment_change(&mut tx, project, ticket_id, "ticket.commented").await?;
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(&mut tx, workspace, actor_id, key, 201, &json!({"id": id})).await?;
+    }
     tx.commit().await?;
-    Ok((comment, notice))
+    Ok((comment, Some(notice)))
 }
 
 /// Loads a live Ticket's comment for a change: the actor must be able to open the Ticket, and

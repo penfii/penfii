@@ -173,7 +173,7 @@ export function editorExtensions(placeholder: () => string, mention?: Partial<Me
       heading: { levels: [1, 2, 3, 4, 5, 6] },
       link: {
         openOnClick: false,
-        autolink: false,
+        autolink: true,
         linkOnPaste: true,
         markdownLinks: true,
         protocols: ['http', 'https'],

@@ -7,7 +7,7 @@
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Form, FromRequestParts, Path, State};
+use axum::extract::{Extension, Form, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -19,6 +19,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::diag::{Failed, RequestId, Stage, failed};
 use crate::error::ApiError;
 use crate::extract::{Actor, Body, Q, RawJson, RecentActor, Session};
 use crate::origin::{self, RequestOrigin};
@@ -107,7 +108,12 @@ async fn authorization_server_metadata(Mcp(ctx): Mcp) -> Response {
 
 fn oauth_error(error: oauth::OAuthError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_REQUEST);
-    no_store((status, Json(error.body())).into_response())
+    let code = error.error;
+    failed(
+        no_store((status, Json(error.body())).into_response()),
+        Stage::Auth,
+        code,
+    )
 }
 
 fn error_page(message: &str) -> Response {
@@ -132,7 +138,7 @@ fn error_page(message: &str) -> Response {
             "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
         ),
     );
-    no_store(response)
+    failed(no_store(response), Stage::Auth, "authorize_error")
 }
 
 fn redirect(location: &str) -> Response {
@@ -454,12 +460,19 @@ fn unauthorized(ctx: &McpContext, error: Option<&str>) -> Response {
 async fn mcp_post(
     State(state): State<AppState>,
     Mcp(ctx): Mcp,
+    request_id: Option<Extension<RequestId>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let ctx = &*ctx;
+    // The id the server made for this request; the layer that makes it is outside every route.
+    let request_id = request_id.map_or_else(Uuid::new_v4, |Extension(id)| id.0);
     if !origin_allowed(ctx, &headers) || !host_allowed(ctx, &headers) {
-        return StatusCode::FORBIDDEN.into_response();
+        return failed(
+            StatusCode::FORBIDDEN.into_response(),
+            Stage::Transport,
+            "origin_or_host",
+        );
     }
     // The token is read from the header only; one in the query string is never looked at.
     let bearer = headers
@@ -471,30 +484,49 @@ async fn mcp_post(
         })
         .map(|(_, token)| token.trim().to_string());
     let Some(token) = bearer else {
-        return unauthorized(ctx, None);
+        return failed(unauthorized(ctx, None), Stage::Auth, "missing_token");
     };
     let principal = match oauth::server::authenticate_bearer(&state.pool, &ctx.oauth, &token).await
     {
         Ok(Some(principal)) => principal,
-        Ok(None) => return unauthorized(ctx, Some("invalid_token")),
+        Ok(None) => {
+            return failed(
+                unauthorized(ctx, Some("invalid_token")),
+                Stage::Auth,
+                "invalid_token",
+            );
+        }
         Err(error) => {
             tracing::error!(?error, "mcp bearer check failed");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return failed(
+                StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                Stage::Core,
+                "bearer_check_failed",
+            );
         }
     };
     if body.len() > MAX_MCP_BODY_BYTES {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        return failed(
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Stage::Protocol,
+            "body_too_large",
+        );
     }
     let value: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(_) => {
-            return no_store(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"jsonrpc": "2.0", "id": null,
-                                "error": {"code": -32700, "message": "Parse error"}})),
-                )
-                    .into_response(),
+            return failed(
+                no_store(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"jsonrpc": "2.0", "id": null,
+                                    "error": {"code": -32700, "message": "Parse error",
+                                              "data": {"requestId": request_id}}})),
+                    )
+                        .into_response(),
+                ),
+                Stage::Protocol,
+                "parse_error",
             );
         }
     };
@@ -503,9 +535,29 @@ async fn mcp_post(
         method: header_text(&headers, "mcp-method"),
         name: header_text(&headers, "mcp-name"),
     };
-    let reply = penfii_mcp::handle(ctx, &principal, &mirrored, value).await;
+    let trace = penfii_mcp::Trace {
+        request_id: request_id.to_string(),
+    };
+    let reply = penfii_mcp::handle(ctx, &principal, &mirrored, &trace, value).await;
     let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK);
-    let mut response = match reply.body {
+    let mut body = reply.body;
+    // A protocol error carries the id in its `data`, as a tool result carries it in `_meta`.
+    if let Some(error) = body
+        .as_mut()
+        .and_then(|body| body.get_mut("error"))
+        .and_then(Value::as_object_mut)
+    {
+        match error.get_mut("data") {
+            None => {
+                error.insert("data".into(), json!({"requestId": request_id}));
+            }
+            Some(Value::Object(data)) => {
+                data.insert("requestId".into(), json!(request_id));
+            }
+            Some(_) => {}
+        }
+    }
+    let mut response = match body {
         Some(body) => (status, Json(body)).into_response(),
         None => status.into_response(),
     };
@@ -515,6 +567,13 @@ async fn mcp_post(
         response
             .headers_mut()
             .insert(header::WWW_AUTHENTICATE, value);
+    }
+    if let Some(diag) = reply.diag {
+        response.extensions_mut().insert(Failed {
+            stage: diag.stage,
+            tool: diag.tool,
+            code: diag.code,
+        });
     }
     no_store(response)
 }

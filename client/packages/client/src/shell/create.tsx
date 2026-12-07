@@ -216,6 +216,7 @@ function CreateDialogs({
               return true
             } catch (caught) {
               if (isApiError(caught) && caught.code === 'already_member') setNotice(t('admin.invite.alreadyMember'))
+              else if (isApiError(caught) && caught.code === 'invitation_open') setNotice(t('admin.invite.open'))
               else if (isApiError(caught) && caught.code === 'team_archived') setNotice(t('invite.teamArchived'))
               else if (isApiError(caught) && caught.status === 403) setNotice(t('admin.invite.roleNotAllowed'))
               else if (isApiError(caught) && caught.status === 409) setNotice(t('account.exists'))

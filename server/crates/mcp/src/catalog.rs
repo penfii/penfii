@@ -337,6 +337,7 @@ fn schema_ticket_create() -> Value {
                "schedule": schedule_property(),
                "fileIds": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 20,
                            "description": "Files already uploaded in the web app (see file_* tools); attached to the description."},
+               "originMessageId": {"type": "string", "format": "uuid", "description": "A chat message the Ticket comes from (a message the connected person can read, in this Workspace); the Ticket then links back to it. Any other id is refused with the same answer."},
                "idempotencyKey": idempotency_key_property()
            },
            "required": ["projectId", "title"], "additionalProperties": false})
@@ -377,7 +378,9 @@ fn schema_ticket_comment() -> Value {
     json!({"type": "object",
            "properties": {
                "ticketId": {"type": "string", "format": "uuid"},
-               "body": text_or_doc("Comment text.")
+               "body": text_or_doc("Comment text."),
+               "fileIds": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 20, "description": "Files already uploaded (file_* tools, file_upload_start) by the connected person and not yet attached elsewhere; attached to the comment. A file that is not yours, is gone or is already attached is refused."},
+               "idempotencyKey": idempotency_key_property()
            },
            "required": ["ticketId", "body"], "additionalProperties": false})
 }
@@ -387,7 +390,8 @@ fn schema_project_create() -> Value {
            "properties": {
                "workspaceId": workspace_id_property(),
                "name": {"type": "string", "minLength": 1},
-               "ticketPrefix": {"type": "string", "description": "Ticket key prefix such as PFI."}
+               "ticketPrefix": {"type": "string", "description": "Ticket key prefix such as PFI."},
+               "teamIds": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 20, "description": "Teams of the Workspace whose members take part in the new Project (team_* tools); a Team that is not in the Workspace is refused."}
            },
            "required": ["workspaceId", "name"], "additionalProperties": false})
 }
@@ -541,12 +545,13 @@ pub static OPERATIONS: &[Operation] = &[
         "ticket.comment",
         "ticket_comment",
         "Comment on a Ticket",
-        "Add a comment to a Ticket the person can read. Viewers may comment. Write the body as {\"format\":\"markdown\",\"value\":\"...\"} when it has formatting. There is no retry protection: calling twice writes two comments.",
+        "Add a comment to a Ticket the person can read. Viewers may comment. Write the body as {\"format\":\"markdown\",\"value\":\"...\"} when it has formatting. Pass idempotencyKey to retry safely: the same key and the same request again writes no second comment and returns the comment that was made; the same key with another request is idempotency_conflict. Without a key, calling twice writes two comments.",
         &["ticket:write"],
         RiskClass::Write,
         WorkspaceResolver::Ticket,
         schema_ticket_comment,
     )
+    .dedupe(Dedupe::CoreKey)
     .since("S3"),
     Operation::new(
         Toolset::Project,

@@ -64,13 +64,25 @@ pub struct Invitation {
     pub role: String,
     pub expires_at: DateTime<Utc>,
     /// The secret of the invitation link (`/invite/<token>`). It is in the answer that creates or
-    /// re-issues the invitation and nowhere else: only its hash is stored.
-    pub invite_token: String,
+    /// re-issues the invitation and nowhere else: only its hash is stored. A replay of a retried
+    /// request (same `Idempotency-Key`) has none: the secret is not kept, so it cannot be given again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite_token: Option<String>,
+    /// The link to hand to the invited person: the configured service address (`PENFII_PUBLIC_URL`)
+    /// plus `/invite/<token>`, whatever address the inviting person is connected through. Absent when
+    /// the address cannot give one (`link_problem`) or when this answer replays an earlier request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite_link: Option<String>,
+    /// Why there is no `invite_link`: `public_url_not_set`, `public_url_invalid`, `public_url_loopback`,
+    /// `public_url_insecure_http`, or `link_not_recoverable` (a replay: re-issue the invitation for a new link).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_problem: Option<String>,
     /// The Team the new member is meant to join, if any (resolved when the invitation is accepted).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team_id: Option<Uuid>,
-    /// True when the e-mail already had an open invitation: it was given a new link and expiry
-    /// instead of a second invitation being made.
+    /// True when this answer is for a re-issued invitation (a new link and expiry for an open one).
+    /// Inviting an address that already has a valid open invitation is refused (`invitation_open`),
+    /// so that an earlier link is never replaced by accident.
     pub reissued: bool,
     /// The e-mail delivery of the link, separate from the invitation itself: `NOT_CONFIGURED` (the
     /// server sends no e-mail; copy the link), `SENT` or `FAILED`.

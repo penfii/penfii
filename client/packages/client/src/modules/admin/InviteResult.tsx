@@ -1,41 +1,65 @@
 import { useState } from 'react'
-import type { InvitationCreated } from '@penfii/contracts'
+import type { InvitationCreated, InvitationLinkProblem } from '@penfii/contracts'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
+import { useClipboardCopy } from '../../ui/clipboard'
+import type { MessageKey } from '../../i18n/messages'
+
+/** The text for each reason the server gives for no link; one that arrives without a reason gets the neutral one (use "New link"). */
+const NO_LINK_TEXT: Record<InvitationLinkProblem, MessageKey> = {
+  public_url_not_set: 'admin.invite.noLink.public_url_not_set',
+  public_url_invalid: 'admin.invite.noLink.public_url_invalid',
+  public_url_loopback: 'admin.invite.noLink.public_url_loopback',
+  public_url_insecure_http: 'admin.invite.noLink.public_url_insecure_http',
+  link_not_recoverable: 'admin.invite.noLink.link_not_recoverable',
+}
 
 /**
- * What came of creating or re-issuing an invitation: the link to copy, and what happened to the e-mail.
- * The link is the invitation; the e-mail is only one way of delivering it, so a failed or missing
- * e-mail never hides the link.
+ * What came of creating or re-issuing an invitation: who was invited, the link to copy, and what
+ * happened to the e-mail. The link is the invitation; the e-mail is only one way of delivering it, so a
+ * failed or missing e-mail never hides the link. The link comes from the server, made from the service
+ * address the operator set up: it does not depend on the address this page was opened at. When the server
+ * cannot make one, the page says what the operator has to set up.
  */
 export function InviteResult({ invitation }: { invitation: InvitationCreated }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null)
-  const link = `${window.location.origin}/invite/${invitation.inviteToken}`
+  const clipboard = useClipboardCopy()
+  const link = invitation.inviteLink
+  const expires = invitation.expiresAt ? new Date(invitation.expiresAt) : null
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(link)
-      setCopied('ok')
-    } catch {
-      setCopied('failed')
-    }
+    if (!link) return
+    setCopied((await clipboard.copy(link)) ? 'ok' : 'failed')
   }
 
   return (
     <div className="invite-result" role="status">
       <p>{t(invitation.reissued ? 'admin.invite.reissued' : 'admin.invite.created')}</p>
+      <p className="hint">
+        {t('admin.invite.target', { email: invitation.email, role: t(`admin.role.${invitation.role as 'OWNER' | 'ADMIN' | 'MEMBER'}`) })}
+        {expires && !Number.isNaN(expires.getTime())
+          ? ` ${t('admin.invite.expires', { date: expires.toLocaleString(locale) })}`
+          : ''}
+      </p>
       <p className={invitation.emailStatus === 'FAILED' ? 'form-error' : 'hint'}>
         {invitation.emailStatus === 'SENT' ? t('admin.invite.mail.SENT', { email: invitation.email }) : null}
         {invitation.emailStatus === 'FAILED' ? t('admin.invite.mail.FAILED', { reason: invitation.emailError ?? '' }) : null}
-        {invitation.emailStatus === 'NOT_CONFIGURED' ? t('admin.invite.mail.NOT_CONFIGURED') : null}
+        {invitation.emailStatus === 'NOT_CONFIGURED' && link ? t('admin.invite.mail.NOT_CONFIGURED') : null}
       </p>
-      <div className="invite-link">
-        <input readOnly aria-label={t('admin.invite.link')} value={link} onFocus={(event) => event.currentTarget.select()} />
-        <Button type="button" variant="secondary" onClick={() => void copy()}>{t('admin.invite.copy')}</Button>
-      </div>
+      {link ? (
+        <div className="invite-link">
+          <input readOnly aria-label={t('admin.invite.link')} value={link} onFocus={(event) => event.currentTarget.select()} />
+          <Button type="button" variant="secondary" onClick={() => void copy()}>{t('admin.invite.copy')}</Button>
+        </div>
+      ) : (
+        <p className="form-error" role="alert">
+          {t(NO_LINK_TEXT[invitation.linkProblem ?? 'link_not_recoverable'])}
+        </p>
+      )}
       {copied === 'ok' ? <p className="hint">{t('admin.invite.copied')}</p> : null}
       {copied === 'failed' ? <p className="form-error">{t('admin.invite.copyFailed')}</p> : null}
+      {clipboard.fallback}
     </div>
   )
 }

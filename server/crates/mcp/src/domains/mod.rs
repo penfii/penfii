@@ -16,6 +16,7 @@ mod admin;
 mod conversation;
 mod doc;
 mod file;
+pub(super) use file::describe_file_limit;
 mod org;
 mod personal;
 mod plan;

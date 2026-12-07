@@ -269,10 +269,14 @@ pub(crate) async fn modern_call(
             ("mcp-method", "tools/call"),
             ("mcp-name", tool),
         ],
-        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-               "params": {"name": tool, "arguments": arguments, "_meta": modern_meta()}}),
+        modern_call_body(tool, arguments),
     )
     .await
+}
+
+pub(crate) fn modern_call_body(tool: &str, arguments: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": tool, "arguments": arguments, "_meta": modern_meta()}})
 }
 
 pub(crate) async fn modern_list(app: &axum::Router, token: &str) -> Reply {
@@ -400,6 +404,29 @@ async fn metadata_and_challenge_follow_the_adr(pool: PgPool) {
     // GET has no stream here.
     let got = get_plain(&env.app, "/mcp").await;
     assert_eq!(got.status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_expired_access_token_is_challenged_on_discovery_and_call(pool: PgPool) {
+    let env = setup_with(pool, |config| {
+        // Expire at issuance in this fixture so the result does not depend on a timer.
+        config.oauth.as_mut().unwrap().access_ttl = chrono::Duration::zero();
+    })
+    .await;
+    let token = token_for(&env, &env.owner_cookie, "workspace:read").await;
+    for reply in [
+        modern_list(&env.app, &token).await,
+        modern_call(&env.app, &token, "workspace_list", json!({})).await,
+    ] {
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.body, json!({"error": "unauthorized"}));
+        let challenge = reply.header("www-authenticate").unwrap();
+        assert!(
+            challenge.contains(r#"error="invalid_token""#)
+                && challenge.contains("/.well-known/oauth-protected-resource"),
+            "{challenge}"
+        );
+    }
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

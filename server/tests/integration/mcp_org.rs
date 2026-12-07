@@ -2,7 +2,7 @@
 //! changes: teams, departments, members and MEMBER invitations through MCP; no link ever returned;
 //! the web-only actions are not tools.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -387,8 +387,15 @@ async fn roles_scopes_and_policy_limit_organisation_tools(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn invitations_through_mcp_are_member_only_and_never_carry_the_link(pool: PgPool) {
-    let env = setup(pool).await;
+async fn invitations_through_mcp_are_member_only_and_carry_the_link_only_in_their_own_answer(
+    pool: PgPool,
+) {
+    let env = crate::mcp_oauth::setup_with(pool, |config| {
+        config.invite_links = penfii_core::invite_link::InviteLinks::from_public_url(Some(
+            "https://penfii.example.com",
+        ));
+    })
+    .await;
     let ws = env.workspace_id;
     let token = token_for(&env, &env.owner_cookie, ORG_SCOPES).await;
 
@@ -396,22 +403,58 @@ async fn invitations_through_mcp_are_member_only_and_never_carry_the_link(pool: 
         &env,
         &token,
         "invitation_create",
-        json!({"workspaceId": ws, "email": "new@penfii.test"}),
+        json!({"workspaceId": ws, "email": "new@penfii.test", "idempotencyKey": "mcp-invite-1"}),
     )
     .await;
     assert_eq!(created["role"], "MEMBER");
     assert_eq!(created["emailStatus"], "NOT_CONFIGURED", "{created}");
+    assert_eq!(created["linkProblem"], Value::Null, "{created}");
+    // The link starts with the configured service address, whichever address MCP was reached on,
+    // and is the only form of the secret the answer has.
+    let link = created["inviteLink"].as_str().unwrap().to_string();
+    let invite_secret = link
+        .strip_prefix("https://penfii.example.com/invite/")
+        .unwrap()
+        .to_string();
+    assert!(created.get("inviteToken").is_none() && created.get("invite_token").is_none());
     let invitation_id = created["id"].as_str().unwrap().to_string();
-    // A retry re-issues the same invitation instead of making a second one.
+
+    // A second invitation for the address is refused and replaces nothing; the retry with the
+    // same key returns the invitation again, without a link.
+    assert_eq!(
+        mcp_err(
+            &env,
+            &token,
+            "invitation_create",
+            json!({"workspaceId": ws, "email": "new@penfii.test"})
+        )
+        .await,
+        "invitation_open"
+    );
     let again = mcp_ok(
         &env,
         &token,
         "invitation_create",
-        json!({"workspaceId": ws, "email": "new@penfii.test"}),
+        json!({"workspaceId": ws, "email": "new@penfii.test", "idempotencyKey": "mcp-invite-1"}),
     )
     .await;
     assert_eq!(again["id"], created["id"]);
-    assert_eq!(again["reissued"], true);
+    assert_eq!(again["inviteLink"], Value::Null);
+    assert_eq!(again["linkProblem"], "link_not_recoverable");
+    let preview = rest(
+        &env,
+        "POST",
+        "/v1/invitations/preview",
+        "",
+        None,
+        Some(json!({"token": invite_secret})),
+    )
+    .await;
+    assert_eq!(
+        preview.status, 200,
+        "the first link still works: {}",
+        preview.body
+    );
 
     // OWNER/ADMIN invitations are not something MCP does, whichever way it is asked.
     assert_eq!(
@@ -460,14 +503,16 @@ async fn invitations_through_mcp_are_member_only_and_never_carry_the_link(pool: 
     )
     .await;
     assert_eq!(reissued["id"], created["id"]);
+    let new_link = reissued["inviteLink"].as_str().unwrap().to_string();
+    assert_ne!(new_link, link, "the re-issue gives a new link");
+    let new_secret = new_link
+        .strip_prefix("https://penfii.example.com/invite/")
+        .unwrap()
+        .to_string();
 
-    // No secret anywhere: replies, the call log, the audit log.
-    let mut haystack = vec![
-        created.to_string(),
-        again.to_string(),
-        listed.to_string(),
-        reissued.to_string(),
-    ];
+    // The links are in the answers that make them and nowhere else: not in the list, the call
+    // log, the audit log or the receipts.
+    let mut haystack = vec![listed.to_string(), again.to_string()];
     let log: Vec<String> =
         sqlx::query_scalar("SELECT row_to_json(l)::text FROM penfii.mcp_call_log l")
             .fetch_all(&env.pool)
@@ -480,6 +525,12 @@ async fn invitations_through_mcp_are_member_only_and_never_carry_the_link(pool: 
             .await
             .unwrap();
     haystack.extend(audit);
+    let receipts: Vec<String> =
+        sqlx::query_scalar("SELECT row_to_json(c)::text FROM penfii.commands c")
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
+    haystack.extend(receipts);
     for text in &haystack {
         let lower = text.to_lowercase();
         assert!(
@@ -487,7 +538,10 @@ async fn invitations_through_mcp_are_member_only_and_never_carry_the_link(pool: 
             "{text}"
         );
         assert!(
-            !text.contains("/invite/") && !text.contains(&secret),
+            !text.contains("/invite/")
+                && !text.contains(&secret)
+                && !text.contains(&invite_secret)
+                && !text.contains(&new_secret),
             "{text}"
         );
     }
@@ -617,4 +671,62 @@ async fn web_only_actions_are_not_tools(pool: PgPool) {
         text.contains("OWNER or ADMIN") && text.contains("webhook"),
         "{text}"
     );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_admin_losing_an_invite_insert_race_cannot_see_the_privileged_invite(pool: PgPool) {
+    let env = setup(pool).await;
+    let admin = add_member(&env, "admin@penfii.test", "ADMIN").await;
+    let email = "privileged@penfii.test";
+    let route = format!("/v1/workspaces/{}/invitations", env.workspace_id);
+
+    // Hold the owner's invitation uncommitted until the admin reaches the unique-index wait.
+    // At that point a preliminary SELECT could not have seen the row.
+    let mut owner = env.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *owner)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO penfii.workspace_invitations
+         (id, workspace_id, email_key, role, token_hash, expires_at, created_by)
+         VALUES ($1, $2, $3, 'ADMIN', $4, now() + interval '1 hour', $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(env.workspace_id)
+    .bind(email)
+    .bind(vec![0u8; 32])
+    .bind(env.owner_id)
+    .execute(&mut *owner)
+    .await
+    .unwrap();
+
+    let request = rest(
+        &env,
+        "POST",
+        &route,
+        &admin,
+        None,
+        Some(json!({"email": email, "role": "MEMBER"})),
+    );
+    tokio::pin!(request);
+    let wait_for_index = async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))"
+            ).bind(pid).fetch_one(&env.pool).await.unwrap();
+            if blocked {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = wait_for_index => {}
+        reply = &mut request => panic!("invite returned before waiting for the owner: {:?}", reply.body),
+    }
+    owner.commit().await.unwrap();
+
+    let reply = request.await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert!(reply.body.get("invitationId").is_none());
 }

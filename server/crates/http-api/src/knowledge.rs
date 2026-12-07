@@ -132,6 +132,7 @@ async fn create_doc(
             content: body.content,
         },
         key.as_deref(),
+        &[],
     )
     .await?;
     Ok((StatusCode::CREATED, Json(page)).into_response())
@@ -389,9 +390,19 @@ async fn create_doc_comment(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Actor(user): Actor,
+    headers: HeaderMap,
     Body(body): Body<CreateCommentBody>,
 ) -> Result<Response, ApiError> {
-    let comment = docs::create_comment(&state.pool, user, id, body.body, &body.file_ids).await?;
+    let key = optional_idempotency_key(&headers)?;
+    let comment = docs::create_comment(
+        &state.pool,
+        user,
+        id,
+        body.body,
+        &body.file_ids,
+        key.as_deref(),
+    )
+    .await?;
     if let Some(hub) = &state.collab {
         hub.comments_changed(id);
     }

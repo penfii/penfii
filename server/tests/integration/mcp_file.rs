@@ -1,5 +1,6 @@
 //! MCP file operations against the router. Helpers: `crate::mcp_oauth`.
 
+use axum::{body::Body, http::Request};
 use base64::Engine;
 use penfii_core::files::ObjectStore;
 use serde_json::{Value, json};
@@ -7,8 +8,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::mcp_oauth::{
-    Env, add_member, error_code, modern_call, modern_list, rest, setup, setup_with, structured,
-    token_for, tool_names,
+    Env, add_member, error_code, modern_call, modern_call_body, modern_list, rest, setup,
+    setup_with, structured, token_for, tool_names,
 };
 use crate::mcp_support::set_policy;
 
@@ -222,6 +223,172 @@ async fn size_encoding_and_storage_limits_are_enforced(pool: PgPool) {
     // A pending upload is not readable content.
     let pending = modern_call(&env.app, &token, "file_download", json!({"fileId": big_id})).await;
     assert_eq!(error_code(&pending), "not_found");
+}
+
+async fn check_inline_boundaries(pool: PgPool, custom: Option<usize>, limit: usize) {
+    let env = setup_with(pool, |config| {
+        config.objects = Some(ObjectStore::in_memory());
+        config.limits.mcp_small_file_max_bytes = custom;
+    })
+    .await;
+    let token = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let (_project, ticket) = project_and_ticket(&env, &token).await;
+    let catalog = modern_list(&env.app, &token).await;
+    let advertised = catalog.body["result"]["tools"].as_array().unwrap();
+    let limit_text = limit.to_string();
+    for name in ["file_create_small", "file_download", "attachment_download"] {
+        let tool = advertised.iter().find(|tool| tool["name"] == name).unwrap();
+        assert!(tool["description"].as_str().unwrap().contains(&limit_text));
+        assert!(tool["inputSchema"].to_string().contains(&limit_text));
+        if name == "file_create_small" {
+            assert_eq!(
+                tool["inputSchema"]["properties"]["contentBase64"]["maxLength"],
+                limit.div_ceil(3) * 4 + 4
+            );
+        }
+    }
+
+    let filename = format!("{}.txt", "😀".repeat(49));
+    let exact = vec![b'a'; limit];
+    let too_big = vec![b'b'; limit + 1];
+    let upload_args = |bytes: &[u8]| json!({"workspaceId": env.workspace_id, "filename": filename, "contentBase64": b64(bytes)});
+    let tool = "file_create_small";
+    let request_bytes = modern_call_body(tool, upload_args(&exact))
+        .to_string()
+        .len();
+    assert!(request_bytes < 1024 * 1024, "{request_bytes}");
+    let created = modern_call(&env.app, &token, tool, upload_args(&exact)).await;
+    let small_id = ok(&created)["id"].as_str().unwrap();
+    let refused = modern_call(&env.app, &token, tool, upload_args(&too_big)).await;
+    assert_eq!(error_code(&refused), "file_too_large");
+    let guidance = structured(&refused)["error"]["message"].as_str().unwrap();
+    for part in [
+        &limit_text,
+        "file_upload_start",
+        "PUT",
+        "file_status",
+        "AVAILABLE",
+        "attach",
+        "web app",
+    ] {
+        assert!(guidance.contains(part), "{guidance}");
+    }
+
+    // The web upload accepts limit+1. It supplies a completed file to both inline download tools.
+    let pending = rest(
+        &env,
+        "POST",
+        &format!("/v1/workspaces/{}/files", env.workspace_id),
+        &env.owner_cookie,
+        None,
+        Some(json!({"filename": filename, "byteSize": too_big.len()})),
+    )
+    .await;
+    let big_id = pending.body["id"].as_str().unwrap();
+    let upload = Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/files/{big_id}/content"))
+        .header("cookie", &env.owner_cookie)
+        .header("x-penfii-client", "1")
+        .header("content-length", too_big.len())
+        .body(Body::from(too_big))
+        .unwrap();
+    let completed = crate::common::send(&env.app, upload).await;
+    assert_eq!(completed.body["state"], "AVAILABLE", "{}", completed.body);
+
+    let exact_base64 = b64(&exact);
+    for (file_id, oversized) in [(small_id, false), (big_id, true)] {
+        let read = modern_call(
+            &env.app,
+            &token,
+            "file_download",
+            json!({"fileId": file_id}),
+        )
+        .await;
+        let attachment = modern_call(
+            &env.app,
+            &token,
+            "ticket_attachment_add",
+            json!({"ticketId": ticket, "fileId": file_id}),
+        )
+        .await;
+        let attached_read = modern_call(
+            &env.app,
+            &token,
+            "attachment_download",
+            json!({"attachmentId": ok(&attachment)["id"]}),
+        )
+        .await;
+        for reply in [&read, &attached_read] {
+            if oversized {
+                assert_eq!(error_code(reply), "file_too_large");
+                let guidance = structured(reply)["error"]["message"].as_str().unwrap();
+                for part in [&limit_text, "file_download_link", "GET", "web app"] {
+                    assert!(guidance.contains(part), "{guidance}");
+                }
+            } else {
+                assert_eq!(ok(reply)["byteSize"], limit);
+                assert!(ok(reply)["contentBase64"].as_str() == Some(exact_base64.as_str()));
+                assert!(reply.bytes.len() < 1024 * 1024);
+            }
+        }
+        if !oversized {
+            eprintln!(
+                "inline limit={limit} request={request_bytes} upload_response={} file_response={} attachment_response={}",
+                created.bytes.len(),
+                read.bytes.len(),
+                attached_read.bytes.len()
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn default_inline_file_boundaries(pool: PgPool) {
+    check_inline_boundaries(pool, None, 262_144).await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn maximum_inline_file_boundaries(pool: PgPool) {
+    check_inline_boundaries(pool, Some(524_288), 524_288).await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_unset_inline_limit_keeps_the_smaller_core_file_limit(pool: PgPool) {
+    let env = setup_with(pool, |config| {
+        config.objects = Some(ObjectStore::in_memory());
+        config.limits.file_max_bytes = Some(2048);
+    })
+    .await;
+    let token = token_for(&env, &env.owner_cookie, SCOPES).await;
+    let upload = |size| {
+        modern_call(
+            &env.app,
+            &token,
+            "file_create_small",
+            json!({"workspaceId": env.workspace_id, "filename": "core.txt", "contentBase64": b64(&vec![b'a'; size])}),
+        )
+    };
+    assert_eq!(ok(&upload(2048).await)["byteSize"], 2048);
+    let refused = upload(2049).await;
+    assert_eq!(error_code(&refused), "invalid_arguments");
+    assert!(
+        structured(&refused)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("2048 bytes")
+    );
+    let listed = modern_list(&env.app, &token).await;
+    assert!(
+        listed.body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| {
+                tool["name"] == "attachment_download"
+                    && tool["description"].as_str().unwrap().contains("2048 bytes")
+            })
+    );
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

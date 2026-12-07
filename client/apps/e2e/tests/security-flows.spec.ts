@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { expect, type Browser, type Page } from '@playwright/test'
-import { PASSWORD } from '../support/accounts'
+import { passwordFor } from '../support/accounts'
 import { apiAs } from '../support/api'
 import { accountA } from '../support/accounts'
 import { test } from '../support/test'
@@ -34,14 +34,14 @@ async function stranger(browser: Browser, watch: (page: Page) => void) {
 async function passwordLogin(page: Page, email: string) {
   await page.goto('/login')
   await page.getByLabel('Email').fill(email)
-  await page.getByLabel('Password').fill(PASSWORD)
+  await page.getByLabel('Password').fill(passwordFor(email))
   await page.getByRole('button', { name: 'Log in' }).click()
 }
 
 async function confirmPasswordIfAsked(page: Page) {
   const dialog = page.getByRole('dialog', { name: 'Confirm it is you' })
   if (await dialog.isVisible({ timeout: 1500 }).catch(() => false)) {
-    await dialog.getByLabel('Password').fill(PASSWORD)
+    await dialog.getByLabel('Password').fill(passwordFor(MFA_EMAIL))
     await dialog.getByRole('button', { name: 'Confirm' }).click()
   }
 }
@@ -92,7 +92,7 @@ test.describe('two-step verification (FEA-150)', () => {
     const second = await stranger(browser, watchPage)
     await second.page.goto('/login')
     await second.page.getByLabel('Email').fill(MFA_EMAIL)
-    await second.page.getByLabel('Password').fill(PASSWORD)
+    await second.page.getByLabel('Password').fill(passwordFor(MFA_EMAIL))
     await second.page.getByRole('button', { name: 'Log in' }).click()
     await expect(second.page.getByText('Two-step verification is on for this account', { exact: false })).toBeVisible()
     await expect(second.page).toHaveURL(/\/login/)
@@ -114,7 +114,7 @@ test.describe('two-step verification (FEA-150)', () => {
     const third = await stranger(browser, watchPage)
     await third.page.goto('/login')
     await third.page.getByLabel('Email').fill(MFA_EMAIL)
-    await third.page.getByLabel('Password').fill(PASSWORD)
+    await third.page.getByLabel('Password').fill(passwordFor(MFA_EMAIL))
     await third.page.getByRole('button', { name: 'Log in' }).click()
     await third.page.getByLabel('Authenticator or recovery code').fill(codes[0]!)
     await third.page.getByRole('button', { name: 'Log in' }).click()
@@ -124,7 +124,7 @@ test.describe('two-step verification (FEA-150)', () => {
     const fourth = await stranger(browser, watchPage)
     await fourth.page.goto('/login')
     await fourth.page.getByLabel('Email').fill(MFA_EMAIL)
-    await fourth.page.getByLabel('Password').fill(PASSWORD)
+    await fourth.page.getByLabel('Password').fill(passwordFor(MFA_EMAIL))
     await fourth.page.getByRole('button', { name: 'Log in' }).click()
     await fourth.page.getByLabel('Authenticator or recovery code').fill(codes[0]!)
     await fourth.page.getByRole('button', { name: 'Log in' }).click()
@@ -160,14 +160,21 @@ test.describe('e-mail change (FEA-140)', () => {
   // run therefore has its own account; a repeat run within the hour needs a wait or a cleared `auth_throttle` of a throwaway DB.
   test.skip(!mailpit, 'set E2E_MAILPIT to the Mailpit the stack sends to')
 
-  async function mailedLink(address: string, since: number): Promise<string> {
+  /** The ids of the mails to `address` that are there now: what a mail sent after this is told apart by (no clock is compared). */
+  async function mailIds(address: string): Promise<Set<string>> {
+    const search = await fetch(`${mailpit}/api/v1/search?query=${encodeURIComponent(`to:"${address}"`)}`)
+    return new Set(((await search.json()) as { messages: Array<{ ID: string }> }).messages.map((message) => message.ID))
+  }
+
+  /** The confirmation link of a mail to `address` that was not there in `before`, once it has arrived. */
+  async function mailedLink(address: string, before: Set<string>): Promise<string> {
     let link = ''
     await expect
       .poll(async () => {
         const search = await fetch(`${mailpit}/api/v1/search?query=${encodeURIComponent(`to:"${address}"`)}`)
-        const found = (await search.json()) as { messages: Array<{ ID: string; Created: string }> }
+        const found = (await search.json()) as { messages: Array<{ ID: string }> }
         for (const message of found.messages) {
-          if (new Date(message.Created).getTime() < since) continue
+          if (before.has(message.ID)) continue
           const full = (await (await fetch(`${mailpit}/api/v1/message/${message.ID}`)).json()) as { Text: string }
           const match = full.Text.match(/https?:\/\/\S+\/confirm-email#\S+/)
           if (match) {
@@ -194,7 +201,7 @@ test.describe('e-mail change (FEA-140)', () => {
     await expect(page).not.toHaveURL(/\/login/)
     await page.goto('/account')
 
-    const since = Date.now() - 2000
+    const before = await mailIds(newEmail)
     await page.getByLabel('New e-mail address').fill(newEmail)
     await page.getByRole('button', { name: 'Send confirmation link' }).click()
     await confirmPasswordIfAsked(page)
@@ -210,7 +217,7 @@ test.describe('e-mail change (FEA-140)', () => {
     await probe.context.close()
 
     // Another person opens the link in a browser that is signed in as nobody: the link is the proof.
-    const link = await mailedLink(newEmail, since)
+    const link = await mailedLink(newEmail, before)
     const opener = await stranger(browser, watchPage)
     await opener.page.goto(link)
     await expect(opener.page.getByText(/confirmed|changed|now/i).first()).toBeVisible()
@@ -241,7 +248,7 @@ test.describe('e-mail change (FEA-140)', () => {
       .toBeGreaterThan(0)
 
     // Put the account back, so the test can run again.
-    const backSince = Date.now() - 2000
+    const backBefore = await mailIds(changeEmail)
     await fresh.page.goto('/account')
     await fresh.page.getByLabel('New e-mail address').fill(changeEmail)
     await fresh.page.getByRole('button', { name: 'Send confirmation link' }).click()
@@ -249,7 +256,7 @@ test.describe('e-mail change (FEA-140)', () => {
     if (await fresh.page.getByRole('button', { name: 'Send confirmation link' }).isEnabled().catch(() => false)) {
       await fresh.page.getByRole('button', { name: 'Send confirmation link' }).click()
     }
-    const backLink = await mailedLink(changeEmail, backSince)
+    const backLink = await mailedLink(changeEmail, backBefore)
     const closer = await stranger(browser, watchPage)
     await closer.page.goto(backLink)
     await expect(closer.page.getByText(/confirmed|changed|now/i).first()).toBeVisible()
@@ -299,31 +306,18 @@ test.describe('removed member and rejoin', () => {
     const space = await memberSide.context.request.get(`/v1/workspaces/${workspaceId}/space`)
     expect([403, 404], 'removed member can not open the Workspace').toContain(space.status())
 
-    // Invite again by e-mail; the person, signed in, accepts from the mailed link.
-    const since = Date.now() - 2000
+    // Invite again. This stack's service address is a loopback one, so the invitation has no link and no mail (the
+    // links of a real deployment are covered by the server tests); the person, signed in, opens it by its secret.
     await ownerSide.page.goto(`/w/${workspaceId}/settings/admin/invitations`)
     await ownerSide.page.getByRole('button', { name: 'Invite member' }).click()
     const dialog = ownerSide.page.getByRole('dialog', { name: 'Invite member' })
     await dialog.getByRole('textbox', { name: 'Email' }).fill(member)
+    const created = ownerSide.page.waitForResponse((r) => r.request().method() === 'POST' && /\/v1\/workspaces\/[^/]+\/invitations$/.test(r.url()))
     await dialog.getByRole('button', { name: 'Invite member' }).click()
+    const token = ((await (await created).json()) as { inviteToken: string }).inviteToken
     await expect(dialog.getByRole('status')).toContainText(/invitation/i)
-    let link = ''
-    await expect
-      .poll(async () => {
-        const found = (await (await fetch(`${mailpit}/api/v1/search?query=${encodeURIComponent(`to:"${member}"`)}`)).json()) as { messages: Array<{ ID: string; Created: string }> }
-        for (const message of found.messages) {
-          if (new Date(message.Created).getTime() < since) continue
-          const full = (await (await fetch(`${mailpit}/api/v1/message/${message.ID}`)).json()) as { Text: string }
-          const match = full.Text.match(/https?:\/\/\S+\/invite\/\S+/)
-          if (match) {
-            link = match[0]
-            return true
-          }
-        }
-        return false
-      }, { timeout: 20_000 })
-      .toBe(true)
-    await memberSide.page.goto(new URL(link).pathname)
+    const link = `/invite/${token}`
+    await memberSide.page.goto(link)
     await memberSide.page.getByRole('button', { name: /Join|Accept/ }).click()
     await expect(memberSide.page.getByText(/You joined/)).toBeVisible()
 
@@ -355,7 +349,7 @@ test.describe('password change and signed-in devices', () => {
     expect((await other.context.request.get('/v1/me')).status()).toBe(200)
 
     await here.page.goto('/account')
-    await here.page.getByLabel('Current password', { exact: false }).first().fill(PASSWORD)
+    await here.page.getByLabel('Current password', { exact: false }).first().fill(passwordFor(email))
     await here.page.getByLabel('New password', { exact: false }).first().fill(changed)
     await here.page.getByRole('button', { name: 'Save' }).click()
     await expect(here.page.getByText('Password changed.', { exact: false })).toBeVisible()
@@ -387,7 +381,7 @@ test.describe('password change and signed-in devices', () => {
     // Put the password back.
     await here.page.goto('/account')
     await here.page.getByLabel('Current password', { exact: false }).first().fill(changed)
-    await here.page.getByLabel('New password', { exact: false }).first().fill(PASSWORD)
+    await here.page.getByLabel('New password', { exact: false }).first().fill(passwordFor(email))
     await here.page.getByRole('button', { name: 'Save' }).click()
     await expect(here.page.getByText('Password changed.', { exact: false })).toBeVisible()
     for (const side of [here, other, fresh]) await side.context.close()

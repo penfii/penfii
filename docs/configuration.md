@@ -21,7 +21,7 @@ Copy `docker/.env.example` to `docker/.env` and replace every `CHANGE_ME`. Never
 
 | Variable | Default in `.env.example` | Meaning |
 |---|---|---|
-| `PENFII_PUBLIC_URL` | `http://localhost:8080` | Required. The origin people type in the browser, with no path. Sign-in redirects, the co-editing socket and the MCP gateway use it. `https://` also marks the session cookie `Secure`. Compose also passes it to the server as `PENFII_ALLOWED_ORIGINS` |
+| `PENFII_PUBLIC_URL` | `http://localhost:8080` | Required. The origin people type in the browser, with no path. Sign-in redirects, the co-editing socket and the MCP gateway use it. `https://` also marks the session cookie `Secure`. People must open Penfii over HTTPS or as `localhost`/`127.0.0.1`/`[::1]`: any other plain `http://` address shows a notice instead of the app (see [Supported ways to open Penfii](self-hosting.md#supported-ways-to-open-penfii-secure-context)). Compose also passes it to the server as `PENFII_ALLOWED_ORIGINS` |
 | `PENFII_HTTP_BIND`, `PENFII_HTTP_PORT` | `127.0.0.1`, `8080` | Address and port on the host where the web container is published |
 | `POSTGRES_PASSWORD` | `CHANGE_ME` | Required. PostgreSQL password; letters and digits only |
 | `PENFII_S3_ACCESS_KEY`, `PENFII_S3_SECRET_KEY` | `CHANGE_ME` | Required. The MinIO root key pair (8 or more characters). It runs MinIO and the one-shot `minio-setup`; the server uses it as well only while no app key pair is set |
@@ -83,7 +83,7 @@ The sign-in page (ID and password, and every external provider) has a **Keep me 
 
 ### E-mail
 
-E-mail is optional. Without `PENFII_SMTP_HOST` the server sends nothing, and every feature still works: an invitation is a link that the person who invites copies and passes on (the web app shows it right after the invitation is made or made again; it is shown only then, the server keeps only a hash of it).
+E-mail is optional. Without `PENFII_SMTP_HOST` the server sends nothing, and every feature still works, and that is an ordinary way to run Penfii, not a warning: an invitation is a link that the person who invites copies and passes on (the web app and the MCP tools `invitation_create` / `invitation_reissue` give it right after the invitation is made or made again; it is shown only then, the server keeps only a hash of it).
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -97,9 +97,15 @@ E-mail is optional. Without `PENFII_SMTP_HOST` the server sends nothing, and eve
 
 The server's certificate is checked against the system's certificate authorities and the name in `PENFII_SMTP_HOST`; there is no setting that turns the check off. For a server with a private authority, add that authority to the container's system store (or use a relay that has a normal certificate). A value that cannot be right (an unknown mode, a port that is not a number, a user without a password, credentials with `none`, a sender that is not an address) stops start-up.
 
-**Invitations.** There is one valid open invitation per e-mail address in a Workspace. Inviting an address that already has one (or choosing "New link" in the invitation list) gives that invitation a new link and a new expiry (`PENFII_INVITE_TTL_SECONDS`, 7 days in the example) and the previous link stops working at once. An invitation that has expired is not an open one: inviting the address again makes a new invitation, and the old one stays in the list as expired. "New link" on an expired invitation that nothing has replaced sends that same invitation again. When e-mail is on, the link is mailed right after the invitation is saved, in the language of the invited person's account, or the instance's default language when they have none. A mail that cannot be sent (the server is down, refuses it, or does not answer in time) never fails the invitation: the list shows the delivery as failed, the link still works and can be copied, and "New link" tries again with a fresh link. The delivery state is only about the e-mail; it does not change whether the invitation is pending, expired, accepted or revoked. The mail is sent once, while the request is answered, without a queue and without automatic reminders.
+**Invitations.** There is one valid open invitation per e-mail address in a Workspace. Inviting an address that already has one is refused (`invitation_open`) and changes nothing, so a link that was already handed out keeps working. Choosing "New link" in the invitation list (or `invitation_reissue`) is the explicit way to a new link: it gives that invitation a new link and a new expiry (`PENFII_INVITE_TTL_SECONDS`, 7 days in the example) and the previous link stops working at once. A retry with the same `Idempotency-Key` (MCP: `idempotencyKey`) returns the invitation again without a link, because the link is not kept, and never voids the link of the first answer.
 
-The invitation link, the SMTP password and the reply of the SMTP server are never written to the log, the audit log or the delivery state; a failed delivery is recorded as one fixed phrase such as `the SMTP server refused the message`.
+**Where the link points.** The link, whether copied from the web app, mailed or returned by MCP, starts with `PENFII_PUBLIC_URL`, never with the address the inviting person is connected through (an SSH tunnel or a local address). It must be an `https://` address that other people can open. When it is not set, is not an origin, names this machine (`localhost`, `127.0.0.1`, `[::1]`) or is plain `http://` on another address, no link is made and no mail is sent; the invitation is still created and the web app and MCP say that an operator has to set `PENFII_PUBLIC_URL` and then make a new link. A development or test setup whose `PENFII_PUBLIC_URL` is `http://localhost:8080` therefore gets invitations without links; take the secret from the API answer (`inviteToken`) when a test has to open `/invite/<token>`. An invitation that has expired is not an open one: inviting the address again makes a new invitation, and the old one stays in the list as expired. "New link" on an expired invitation that nothing has replaced sends that same invitation again. When e-mail is on, the link is mailed right after the invitation is saved, in the language of the invited person's account, or the instance's default language when they have none. A mail that cannot be sent (the server is down, refuses it, or does not answer in time) never fails the invitation: the list shows the delivery as failed, the link still works and can be copied, and "New link" tries again with a fresh link. The delivery state is only about the e-mail; it does not change whether the invitation is pending, expired, accepted or revoked. The mail is sent once, while the request is answered, without a queue and without automatic reminders.
+
+The invitation link, the SMTP password and the reply of the SMTP server are never written to the log, the audit log, the MCP call log, a command receipt or the delivery state, and the invitation list never shows a link; a failed delivery is recorded as one fixed phrase such as `the SMTP server refused the message`.
+
+The server log of a failed mail holds that phrase and the numeric reply code (for example `530`), nothing else of the server's answer.
+
+**What has been verified.** Against an isolated SMTP server that relays to a local mail catcher (a private authority added to the container's system store with `SSL_CERT_FILE`): `starttls` with a login and `tls` (SMTPS) with a login deliver the mail and the invitation link is the one that is shown; a wrong password, a certificate from an unknown authority, a certificate for another name, and `none` against a server that insists on STARTTLS each give `emailStatus=FAILED` with the invitation and its link intact, and no mail arrives. Not verified: a real external mail server (delivery, spam filtering, the sender's reachability); an operator with a hosted relay should send one test invitation to a test address before relying on it.
 
 **Password reset.** While e-mail is on, the login page offers "Forgot your password?". The person gives their address and is answered the same way whatever the address is: the page only says that a link is on its way if there is an account, and the server answers `202` at the same speed for an account, an address with none, a disabled account and an account that has no password (one that only signs in through a provider). Only an enabled account with a password is mailed, in the background, after the answer. The link (`/reset-password#<token>`) works once and for 30 minutes, and a newer request replaces it. The token travels in the part of the address after `#`, which a browser never sends to the server, so it is in no access log and in no Referer header; the web container also sends `Referrer-Policy: no-referrer` for that page. Choosing a new password follows the usual rule (15 to 128 characters, not a known weak one), signs the account out of every session and does not sign anyone in. The token and the passwords are never logged or written to the audit log (`user.password_reset_requested` and `user.password_reset` name only the account). Without e-mail there is no reset page, and an operator sets the password with `admin-cli user-set-password`.
 
@@ -185,10 +191,29 @@ Set `PENFII_MCP_ENABLED=1` together with a valid `PENFII_PUBLIC_URL` (`https://`
 | `PENFII_MCP_DEFAULT_POLICY` | `standard` | What a workspace without a stored policy gets: `standard` (on; writes allowed; destructive and administrative actions off), `read_only`, `closed`. Read once at start-up; an owner or admin can change a workspace's policy afterwards |
 | `PENFII_MCP_ACCESS_TTL_SECONDS` | `3600` | Access token lifetime |
 | `PENFII_MCP_REFRESH_IDLE_SECONDS`, `PENFII_MCP_REFRESH_ABSOLUTE_SECONDS` | 30 and 90 days | Refresh token idle and absolute lifetime |
+| `PENFII_MCP_SMALL_FILE_MAX_BYTES` | `262144` | Decoded byte limit for inline MCP uploads and downloads. Set 1–524288 and no higher than `PENFII_FILE_MAX_BYTES` when set. Invalid explicit values stop startup. With no override, a smaller Core file limit applies |
 | `PENFII_MCP_DCR_ENABLED` | off | Public-client Dynamic Client Registration (compatibility only) |
 | `PENFII_MCP_ALLOWED_ORIGINS` | none | Extra browser origins `/mcp` accepts besides `PENFII_PUBLIC_URL`. Origins are compared case-insensitively without a trailing slash, as for `PENFII_ALLOWED_ORIGINS`; a request with no `Origin` is allowed (the bearer token still decides), one with an unreadable `Origin` is refused |
 | `PENFII_MCP_CIMD_PRIVATE_HOSTS` | none | Hosts that may serve client metadata from a private address (otherwise such addresses are refused) |
+| `PENFII_DIAG_CLIENT_INFO` | off | Adds the client address and User-Agent to the diagnostic line of a failed MCP or OAuth request (see [Operations](operations.md#diagnosing-a-failed-mcp-request)). Off by default because both are personal data |
 | `PENFII_MCP_LOG_RETENTION_DAYS`, `PENFII_MCP_AUDIT_LOG_RETENTION_DAYS`, `PENFII_MCP_GRANT_RETENTION_DAYS` | 30, 365, 365 | Retention of MCP call logs (reads, changes) and revoked grants |
+
+The maximum inline size is 512 KiB. Standard base64 expands that to
+699,052 bytes (four characters per group of up to three bytes), leaving
+349,524 bytes under the 1 MiB JSON-RPC body limit before envelope overhead.
+A measured call with a 200-byte UTF-8 filename used 699,613 request bytes
+and 699,671 response bytes for the corresponding inline download. Large
+inline download results use the existing text notice with complete
+structured content, so the base64 is sent once in the response.
+Before parsing, an inline upload can already hold up to 1 MiB of request
+body. At the maximum, decoding holds up to 512 KiB more, alongside the
+parsed base64 string. Downloads hold the file bytes and intermediate
+base64/JSON buffers. These costs are per concurrent call. The 512 KiB ceiling
+limits the increase to twice the default decoded size. Client model and tool
+budgets can be smaller. Prefer [out-of-band file transfers](mcp-tools.md#files)
+or the web app for large files. Core's configured file limit and intake
+checks still apply, and the normal HTTP upload paths retain their upload
+memory budget.
 
 Clients are public: they authenticate at the token endpoint with `none` and PKCE, never with a secret. A client identified by a Client ID Metadata Document (an `https://` `client_id`) is accepted when its `token_endpoint_auth_methods_supported`, or the singular `token_endpoint_auth_method` when the list is absent, includes `none`; other methods may be listed beside it (ChatGPT lists `private_key_jwt`). A document without either is taken as `none`. A token request that authenticates the client anyway is answered `401 invalid_client`. When a client is refused, the person sees "This application could not be identified" and core-api logs the reason (`WARN oauth client refused`).
 

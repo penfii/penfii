@@ -89,7 +89,7 @@ Before opening the instance to others, follow the [network and TLS guide](docs/s
 
 ## Project status and upgrades
 
-**v0.5.2 is an early release.** The API, database schema, and settings may change between 0.x releases. Back up before upgrading and check the [upgrade instructions](docs/self-hosting.md#updating) and [changelog](CHANGELOG.md) for your starting version. The web editor saves documents explicitly and has no live co-editing. Run a single API instance for live updates. See [known limitations](docs/known-limitations.md) before hosting Penfii for a team.
+**v0.5.2 is an early release.** The API, database schema, and settings may change between 0.x releases. Back up before upgrading and check the [upgrade instructions](docs/self-hosting.md#updating) and [changelog](CHANGELOG.md) for your starting version. An open Doc page refreshes after a `doc.changed` notification; edits remain a local draft until saved, and a stale save shows a conflict notice without replacing that draft. This is notification-driven refresh, not collaborative editing. Run one API instance for live updates. See [known limitations](docs/known-limitations.md) before hosting Penfii for a team.
 
 ## Architecture and documentation
 

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPenfiiClient, getAuthEpoch, isApiError } from '@penfii/api-client'
 import { dropReturn, peekReturn, rememberReturn, takeReturn } from './returnTo'
-import { adoptUser, endUserSession, lastUserId, purgeUserStorage } from './userBoundary'
+import { adoptUser, completeUserSessionClear, endUserSession, holdUserReads, lastUserId, purgeUserStorage } from './userBoundary'
+import { openLiveSocket } from '../realtime/liveSocket'
 import { highlightGeneration, readHighlight, storeHighlight } from '../richtext/highlightCache'
 
 describe('the boundary between two people on one browser', () => {
@@ -36,6 +37,140 @@ describe('the boundary between two people on one browser', () => {
     endUserSession(queryClient, { forget: false })
     expect(signal?.aborted).toBe(true)
     expect(queryClient.getQueryCache().getAll()).toHaveLength(0)
+  })
+
+  it('sends no read once a sign-out was asked for, even for a query that is started or asked again meanwhile', async () => {
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const queryClient = new QueryClient()
+    const api = createPenfiiClient()
+    const options = { queryKey: ['me'], queryFn: () => api.me(), retry: false }
+    const first = queryClient.fetchQuery(options).catch((caught: unknown) => caught)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    holdUserReads(queryClient)
+    await first
+    // A screen that asks again while the sign-out is on its way is held back, not answered with a 401 of its own session.
+    const observer = new (await import('@tanstack/react-query')).QueryObserver(queryClient, { ...options, enabled: true })
+    const unsubscribe = observer.subscribe(() => undefined)
+    await queryClient.invalidateQueries({ queryKey: ['me'] })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    // The sign-out answered: the same as before, the cache goes and reads are allowed again.
+    endUserSession(queryClient, { forget: true, deferClear: true })
+    completeUserSessionClear(queryClient)
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0)
+  })
+
+  it('keeps holding reads when the browser says it is online, until the sign-out has answered', async () => {
+    const fetchMock = vi.fn(() => new Promise<Response>(() => undefined))
+    vi.stubGlobal('fetch', fetchMock)
+    const queryClient = new QueryClient()
+    const options = { queryKey: ['me'], queryFn: () => createPenfiiClient().me(), retry: false }
+    const observer = new QueryObserver(queryClient, options)
+    const unsubscribeOnline = onlineManager.subscribe(() => undefined)
+    holdUserReads(queryClient)
+    window.dispatchEvent(new Event('online'))
+    expect(onlineManager.isOnline()).toBe(false)
+    const unsubscribe = observer.subscribe(() => undefined)
+    await queryClient.invalidateQueries({ queryKey: ['me'] })
+    expect(fetchMock).not.toHaveBeenCalled()
+    // The sign-out answered and the person was taken away: reads are allowed again, and a later offline/online works as usual.
+    endUserSession(queryClient, { forget: true, deferClear: true })
+    window.dispatchEvent(new Event('online'))
+    expect(onlineManager.isOnline()).toBe(false)
+    completeUserSessionClear(queryClient)
+    expect(onlineManager.isOnline()).toBe(true)
+    window.dispatchEvent(new Event('offline'))
+    expect(onlineManager.isOnline()).toBe(false)
+    window.dispatchEvent(new Event('online'))
+    expect(onlineManager.isOnline()).toBe(true)
+    unsubscribe()
+    unsubscribeOnline()
+  })
+
+  it('stops every live socket when a sign-out is asked for, so none reconnects or checks the session meanwhile', () => {
+    const closed: number[] = []
+    class FakeSocket {
+      static count = 0
+      readonly id = FakeSocket.count++
+      onopen: unknown = null
+      onmessage: unknown = null
+      onclose: (() => void) | null = null
+      send() {}
+      close() { closed.push(this.id) }
+    }
+    vi.stubGlobal('WebSocket', FakeSocket)
+    vi.useFakeTimers()
+    try {
+      const probe = vi.fn()
+      openLiveSocket({ path: () => '/v1/ws/user', onFrame: () => undefined, probe })
+      vi.advanceTimersByTime(1)
+      expect(FakeSocket.count).toBe(1)
+      holdUserReads(new QueryClient())
+      expect(closed).toEqual([0])
+      vi.advanceTimersByTime(60_000)
+      expect(FakeSocket.count).toBe(1)
+      expect(probe).not.toHaveBeenCalled()
+      completeUserSessionClear(new QueryClient())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('can leave the cache standing until the person has been taken away, and then empties it', () => {
+    vi.useFakeTimers()
+    try {
+      const queryClient = new QueryClient()
+      queryClient.setQueryData(['space', 'w'], { channels: ['A private channel'] })
+      const before = getAuthEpoch()
+      endUserSession(queryClient, { forget: true, deferClear: true })
+      // The session is over at once (requests are aborted, answers refused); only the cache waits.
+      expect(getAuthEpoch()).toBe(before + 1)
+      expect(queryClient.getQueryCache().getAll()).toHaveLength(1)
+      completeUserSessionClear(queryClient)
+      expect(queryClient.getQueryCache().getAll()).toHaveLength(0)
+      // Nothing is pending any more: a later call changes nothing.
+      queryClient.setQueryData(['space', 'x'], 1)
+      completeUserSessionClear(queryClient)
+      expect(queryClient.getQueryCache().getAll()).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('empties a deferred cache by itself when the sign-in page is never shown', () => {
+    vi.useFakeTimers()
+    try {
+      const queryClient = new QueryClient()
+      queryClient.setQueryData(['space', 'w'], 1)
+      endUserSession(queryClient, { forget: false, deferClear: true })
+      vi.advanceTimersByTime(3000)
+      expect(queryClient.getQueryCache().getAll()).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not let the timer of a finished sign-out empty the cache of the next one early', () => {
+    vi.useFakeTimers()
+    try {
+      const first = new QueryClient()
+      endUserSession(first, { forget: false, deferClear: true })
+      vi.advanceTimersByTime(2000)
+      completeUserSessionClear(first)
+      const second = new QueryClient()
+      second.setQueryData(['space', 'w'], 1)
+      endUserSession(second, { forget: false, deferClear: true })
+      // The first timer would fire here (3000 ms after the first call); the second one is due at 5000 ms.
+      vi.advanceTimersByTime(1500)
+      expect(second.getQueryCache().getAll()).toHaveLength(1)
+      vi.advanceTimersByTime(1500)
+      expect(second.getQueryCache().getAll()).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the person\'s saved state when only the session expired, and drops it on sign out', () => {

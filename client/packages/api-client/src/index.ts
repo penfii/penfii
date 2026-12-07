@@ -105,6 +105,7 @@ import type {
   EditMessageRequest,
   FileObject,
   InvitationCreated,
+  InvitationLinkProblem,
   ManualUnreadRequest,
   Me,
   Message,
@@ -217,6 +218,9 @@ export function isVersionConflict(error: unknown): boolean {
 export function isDbUnavailable(error: unknown): boolean {
   return isApiError(error) && error.status === 503 && error.code === 'db_unavailable'
 }
+
+/** The longest the page waits for a sign-out to answer. */
+export const LOGOUT_WAIT_MS = 10_000
 
 type UnauthorizedHandler = () => void
 
@@ -781,20 +785,38 @@ function normalizeChanges(payload: unknown): ConversationChange[] {
   })
 }
 
+/** Every reason the server gives for an invitation answer without a link (the `linkProblem` enum); a missing entry is a type error. */
+const LINK_PROBLEMS: Record<InvitationLinkProblem, true> = {
+  public_url_not_set: true,
+  public_url_invalid: true,
+  public_url_loopback: true,
+  public_url_insecure_http: true,
+  link_not_recoverable: true,
+}
+
+function isLinkProblem(value: unknown): value is InvitationLinkProblem {
+  return typeof value === 'string' && Object.hasOwn(LINK_PROBLEMS, value)
+}
+
 function normalizeInvitation(payload: unknown): InvitationCreated {
   if (
     !isRecord(payload) ||
     typeof payload.id !== 'string' ||
     typeof payload.email !== 'string' ||
-    typeof payload.inviteToken !== 'string'
+    typeof payload.role !== 'string' ||
+    typeof payload.expiresAt !== 'string'
   ) {
     throw new ApiError(500, 'invalid_response', 'Expected an invitation')
   }
   const status = payload.emailStatus
+  const problem = payload.linkProblem
   return {
     id: payload.id,
     email: payload.email,
-    inviteToken: payload.inviteToken,
+    role: payload.role,
+    expiresAt: payload.expiresAt,
+    ...(typeof payload.inviteLink === 'string' ? { inviteLink: payload.inviteLink } : {}),
+    ...(isLinkProblem(problem) ? { linkProblem: problem } : {}),
     reissued: payload.reissued === true,
     emailStatus: status === 'SENT' || status === 'FAILED' ? status : 'NOT_CONFIGURED',
     ...(typeof payload.emailError === 'string' ? { emailError: payload.emailError } : {}),
@@ -925,8 +947,16 @@ export function createPenfiiClient() {
     confirmPasswordReset(token: string, password: string): Promise<void> {
       return request('/v1/auth/password-reset/confirm', { method: 'POST', body: { token, password } }).then(() => undefined)
     },
+    /**
+     * Waits at most `LOGOUT_WAIT_MS` for the server: a sign-out that never answers is abandoned (it rejects with an abort
+     * error, like a network failure) so the page does not stay waiting on it. Not repeated; the server's contract is the same.
+     */
     logout(): Promise<void> {
-      return request('/v1/session/logout', { method: 'POST', body: {} }).then(() => undefined)
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), LOGOUT_WAIT_MS)
+      return request('/v1/session/logout', { method: 'POST', body: {}, signal: controller.signal })
+        .then(() => undefined)
+        .finally(() => clearTimeout(timer))
     },
     me(): Promise<Me> {
       return request('/v1/me').then(normalizeMe)

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
+import { useClipboardCopy } from '../ui/clipboard'
 import { codeLanguageLabel } from './codeLabel'
 import { highlightCode, type HighlightTheme, type HighlightToken } from './highlight'
 
@@ -21,20 +22,12 @@ function useHighlightTheme(): HighlightTheme {
   return theme
 }
 
-async function writeCodeSource(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    return false
-  }
-}
-
 export function CodeBlockView({ language, text }: { language: string | null; text: string }) {
   const { t } = useI18n()
   const theme = useHighlightTheme()
   const [lines, setLines] = useState<HighlightToken[][] | null>(null)
   const [copyState, setCopyState] = useState<CopyState>('idle')
+  const clipboard = useClipboardCopy()
   const resetTimer = useRef<number | null>(null)
   const label = codeLanguageLabel(language)
 
@@ -61,7 +54,7 @@ export function CodeBlockView({ language, text }: { language: string | null; tex
   }
 
   async function copy() {
-    const copied = await writeCodeSource(text)
+    const copied = await clipboard.copy(text)
     setCopyState(copied ? 'copied' : 'failed')
     scheduleReset()
   }
@@ -108,6 +101,7 @@ export function CodeBlockView({ language, text }: { language: string | null; tex
           </code>
         </pre>
       </div>
+      {clipboard.fallback}
     </div>
   )
 }

@@ -14,12 +14,13 @@ import { OfflineWrites } from './offlineWrites'
 import { NoticeHost } from '../design/notices'
 import { RequireAuth } from './RequireAuth'
 import { rememberReturn } from './returnTo'
-import { adoptUser, endUserSession } from './userBoundary'
+import { adoptUser, completeUserSessionClear, endUserSession } from './userBoundary'
 import { confirmProviderLogin } from '../modules/identity/confirmLogin'
 import { queries } from '../queries'
 import { MediaViewerHost } from '../modules/files/mediaViewer'
 import { applyTheme, readTheme } from '../design/theme'
 import { ResponsiveShell } from '../shell/ResponsiveShell'
+import { InsecureContextNotice, isSecureBrowserContext } from './InsecureContextNotice'
 
 /** A page loaded on first visit, so the first screen does not wait for every other page. */
 function page<M>(load: () => Promise<M>, name: keyof M) {
@@ -68,6 +69,10 @@ function AuthBridge() {
   // Read only: whoever the session probe says is signed in. A different person than before drops the earlier person's saved state.
   const me = useQuery({ ...queries.me(), enabled: false })
   const userId = me.data?.id
+  // The signed-in screens are gone once the sign-in page is shown: what a person who has left read can go now.
+  useEffect(() => {
+    if (location.pathname === '/login') completeUserSessionClear(queryClient)
+  }, [location.pathname, queryClient])
   // Input on this page tells the API client when its requests are a person's and when they are the page's own (see `watchUserInput`).
   useEffect(() => watchUserInput(window), [])
   useEffect(() => {
@@ -81,7 +86,7 @@ function AuthBridge() {
       if (path === '/login' || path.startsWith('/invite/') || path === '/forgot-password' || path === '/reset-password' || path === '/confirm-email') return
       // The session is over: nothing it fetched may reach whoever signs in next. What the person saved stays for their own return.
       rememberReturn(path + searchRef.current)
-      endUserSession(queryClient, { forget: false })
+      endUserSession(queryClient, { forget: false, deferClear: true })
       void navigate('/login', { replace: true })
     })
     return () => setUnauthorizedHandler(null)
@@ -170,7 +175,8 @@ function AppRoutes() {
 // buttons, back and forward) leaves it. All routing stays in `AppRoutes`.
 const router = createBrowserRouter([{ path: '*', element: <AppRoutes />, errorElement: <RenderFailure /> }])
 
-export function App() {
+/** The app proper. It is mounted only where the browser offers a secure context (see `App`). */
+function SecureApp() {
   useEffect(() => registerServiceWorker(), [])
   return (
     <I18nProvider>
@@ -183,4 +189,19 @@ export function App() {
       </QueryClientProvider>
     </I18nProvider>
   )
+}
+
+/**
+ * Penfii needs a secure context (HTTPS, or localhost/loopback). Anywhere else nothing of the app starts:
+ * no session probe, no service worker, no request, only the notice that says how to connect.
+ */
+export function App() {
+  if (!isSecureBrowserContext()) {
+    return (
+      <I18nProvider>
+        <InsecureContextNotice />
+      </I18nProvider>
+    )
+  }
+  return <SecureApp />
 }

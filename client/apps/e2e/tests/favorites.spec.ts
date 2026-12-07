@@ -223,9 +223,13 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     expect((await call(b.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'DOC', targetId: closed.id }, false)).status).toBe(404)
     await call(a.request, 'PUT', `/v1/docs/${shared.id}/participants`, { participants: [{ userId: a.id, role: 'MANAGER' }] })
     expect((await favorites(b.request, ws)).some((item) => item.targetId === shared.id)).toBe(false)
-    // A deleted page goes from the list, with no title left behind.
-    await call(a.request, 'DELETE', `/v1/docs/${open.id}`)
+    // A deleted page goes from the list, with no title left behind. The browser leaves the page before it is deleted: an
+    // open page that reads itself again after its deletion is a 404 of the page, not of what is under test (and which of
+    // the two happens first is a race).
     await page.goto(`/w/${ws}/saved`)
+    await expect(page.locator('.favorites .saved-open').first()).toBeVisible()
+    await call(a.request, 'DELETE', `/v1/docs/${open.id}`)
+    await page.reload()
     await expect(page.locator('.favorites .saved-open')).toHaveCount(1)
     await expect(page.getByText(`Fav open renamed ${tag}`)).toHaveCount(0)
     // The hidden ones are kept by the server and not listed: remove them by name, then the test's pages.

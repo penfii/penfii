@@ -1,8 +1,9 @@
-import type { QueryClient } from '@tanstack/react-query'
+import { onlineManager, type QueryClient } from '@tanstack/react-query'
 import { endSession } from '@penfii/api-client'
 import { LOCALE_STORAGE_KEY } from '../i18n/messages'
 import { THEME_KEY } from '../design/theme'
 import { closeAllProjectLive } from '../modules/work/live'
+import { allowLiveSockets, closeAllLiveSockets } from '../realtime/liveSocket'
 import { NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY } from '../shell/paneWidth'
 import { LOGIN_EMAIL_KEY, LOGIN_KEEP_KEY, LOGIN_METHOD_KEY, LOGIN_PENDING_KEY } from '../modules/identity/loginMemory'
 import { clearHighlightCache } from '../richtext/highlightCache'
@@ -51,16 +52,75 @@ export function purgeUserStorage(): void {
   }
 }
 
+let clearPending = false
+let clearTimer: number | undefined
+
+// The browser's `online` event would lift the hold (the query client's online state is what holds the reads): while a
+// person is being signed out it is ignored, and `completeUserSessionClear` sets the state from the browser when the hold ends.
+onlineManager.setEventListener((setOnline) => {
+  const online = () => {
+    if (!clearPending) setOnline(true)
+  }
+  const offline = () => setOnline(false)
+  window.addEventListener('online', online)
+  window.addEventListener('offline', offline)
+  return () => {
+    window.removeEventListener('online', online)
+    window.removeEventListener('offline', offline)
+  }
+})
+/** The longest the cache of a person who has gone stays: the router normally takes them away within a frame or two. */
+const CLEAR_AFTER_MS = 3000
+
+/** Empties the cache that a deferred `endUserSession` left standing; harmless when nothing is pending. */
+export function completeUserSessionClear(queryClient: QueryClient): void {
+  if (!clearPending) return
+  clearPending = false
+  window.clearTimeout(clearTimer)
+  queryClient.clear()
+  allowLiveSockets()
+  onlineManager.setOnline(typeof navigator === 'undefined' ? true : navigator.onLine)
+}
+
+/**
+ * A person has asked to sign out: from now until the sign-out has answered, nothing reads for them. The server ends the
+ * session while the answer is still on its way; a read that is on the wire or that the screens start in that time (a
+ * list asked again, a socket's check) would be answered 401 for a session this tab itself is ending. So what is in
+ * flight is stopped and no query reads, as in `endUserSession` with `deferClear`, which the caller then runs when the
+ * sign-out has answered (with the answer or the failure alike, as before).
+ */
+export function holdUserReads(queryClient: QueryClient): void {
+  endSession()
+  closeAllProjectLive()
+  closeAllLiveSockets()
+  void queryClient.cancelQueries()
+  clearPending = true
+  onlineManager.setOnline(false)
+}
+
 /**
  * The session is over (signed out, expired). Requests of it are aborted and their answers refused, the caches go
  * (queries and highlighted code blocks), and with `forget` the person's saved state too. Cheap to call twice. A person whose session merely expired keeps
  * their saved state, so signing in again picks up where they were; it is purged if someone else signs in.
  */
-export function endUserSession(queryClient: QueryClient, options: { forget: boolean }): void {
+export function endUserSession(queryClient: QueryClient, options: { forget: boolean; deferClear?: boolean }): void {
   endSession()
   closeAllProjectLive()
+  closeAllLiveSockets()
   void queryClient.cancelQueries()
-  queryClient.clear()
+  if (options.deferClear) {
+    // The signed-in screens are still mounted until the router has taken the person away. A query that was cut off just
+    // now, or that is read from an emptied cache, would start over from them, and the session is already gone: each of
+    // those reads would be answered 401. So no query reads until the caller has left (the cache is treated as offline,
+    // which holds a query back without a request), and `completeUserSessionClear` then empties the cache and lets reads go.
+    clearPending = true
+    onlineManager.setOnline(false)
+    window.clearTimeout(clearTimer)
+    clearTimer = window.setTimeout(() => completeUserSessionClear(queryClient), CLEAR_AFTER_MS)
+  } else {
+    queryClient.clear()
+    allowLiveSockets()
+  }
   clearHighlightCache()
   if (options.forget) {
     purgeUserStorage()

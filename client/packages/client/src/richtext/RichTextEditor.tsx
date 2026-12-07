@@ -31,14 +31,6 @@ function openFence(editor: NonNullable<ReturnType<typeof useEditor>>): boolean {
   }).run()
 }
 
-function newOccurrenceId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = Math.floor(Math.random() * 16)
-    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
-  })
-}
-
 function markdownLike(text: string): boolean {
   return /(\*\*|~~|(^|[^*])\*[^*\n]+\*|`|^#{1,6} |^> |^[-*] |^\d+\. |\[[^\]]+\]\(https?:\/\/)/m.test(text)
 }
@@ -98,6 +90,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
   const searchRef = useRef(mentions?.search)
   const mentionUiRef = useRef<MentionUi | null>(null)
   const mentionMenuRef = useRef<HTMLDivElement>(null)
+  const requeryRef = useRef<(() => void) | null>(null)
   const [mentionUi, setMentionUiState] = useState<MentionUi | null>(null)
   const nameOf = useMentionNameOf()
   const nameOfRef = useRef(nameOf)
@@ -132,9 +125,16 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
             // `@` after a letter is part of a word (an address), not a mention.
             allowedPrefixes: [' ', '\n', '(', '"'],
             items: async ({ query }) => {
-              if (!searchRef.current) return []
               try {
-                return await searchRef.current(query)
+                // An answer of a scope that was replaced meanwhile (another conversation, the scope that was still unknown)
+                // is never shown: the word is asked again with the current search (`requeryRef` does the same for a list
+                // whose word did not change).
+                for (;;) {
+                  const search = searchRef.current
+                  if (!search) return []
+                  const found = await search(query)
+                  if (search === searchRef.current) return found
+                }
               } catch {
                 return []
               }
@@ -144,7 +144,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
                 .chain()
                 .focus()
                 .insertContentAt(range, [
-                  { type: 'mention', attrs: { occurrenceId: newOccurrenceId(), kind: 'USER', userId: props.id, label: props.name } },
+                  { type: 'mention', attrs: { occurrenceId: crypto.randomUUID(), kind: 'USER', userId: props.id, label: props.name } },
                   { type: 'text', text: ' ' },
                 ])
                 .run()
@@ -155,6 +155,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
               let range: Range | null = null
               let rect: DOMRect | null = null
               let pick: ((item: MentionCandidate) => void) | null = null
+              let last: Parameters<typeof take>[0] | null = null
+              let asked = 0
               let refs: ReferenceState | null = null
               // Each search of Tickets and Docs has its own number; an answer to an earlier one (the query changed, the list
               // closed, Try again was pressed) is dropped, so an older list never replaces the current one.
@@ -242,6 +244,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
                   .run()
               }
               const take = (props: { items: MentionCandidate[]; query: string; range: Range; clientRect?: (() => DOMRect | null) | null; command: (item: MentionCandidate) => void }) => {
+                last = props
                 people = props.items
                 range = props.range
                 rect = props.clientRect?.() ?? null
@@ -250,14 +253,40 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
                 if (!objects()) refs = null
                 draw()
               }
+              // The people search was replaced while the list is open (the scope of the conversation arrived, or it changed):
+              // what the old one found is dropped at once and the word being typed is searched again, so typing is not lost.
+              requeryRef.current = () => {
+                if (!last) return
+                const props = last
+                asked += 1
+                const mine = asked
+                people = []
+                draw()
+                const search = searchRef.current
+                if (!search) return
+                search(props.query).then(
+                  (found) => {
+                    if (mine !== asked || last !== props || search !== searchRef.current) return
+                    take({ ...props, items: found })
+                  },
+                  () => undefined,
+                )
+              }
               return {
                 onStart: (props) => {
                   selected = 0
                   refs = null
+                  asked += 1
                   take(props)
                 },
-                onUpdate: (props) => take(props),
+                onUpdate: (props) => {
+                  asked += 1
+                  take(props)
+                },
                 onExit: () => {
+                  asked += 1
+                  // `requeryRef` stays: this renderer serves every later suggestion of the editor, and `last` says whether one is open.
+                  last = null
                   stopSearch()
                   refs = null
                   setMentionUi(null)
@@ -418,9 +447,21 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, {
 
   const listOpen = Boolean(mentionUi && mentionUi.rows.length > 0)
   const activeOption = mentionUi && listOpen ? mentionOptionId(mentionUi.selected) : undefined
+  // The list belongs to one workspace and person (the resolver is made per workspace visit and person): another one closes
+  // it. The `space` of the same workspace arriving or being fetched again does not, it would end what is being typed.
+  const resolver = env?.resolver
+  const resolverShown = useRef(resolver)
   useEffect(() => {
+    if (resolverShown.current === resolver) return
+    resolverShown.current = resolver
     if (editor && !editor.isDestroyed) exitSuggestion(editor.view, mentionSuggestionKey)
-  }, [editor, env?.resolver, env?.space])
+  }, [editor, resolver])
+  const searchShown = useRef(mentions?.search)
+  useEffect(() => {
+    if (searchShown.current === mentions?.search) return
+    searchShown.current = mentions?.search
+    requeryRef.current?.()
+  }, [mentions?.search])
   useEffect(() => {
     if (!editor) return
     editor.setOptions({

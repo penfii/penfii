@@ -140,6 +140,7 @@ pub fn limits() -> Limits {
         message_body_max_bytes: Some(65536),
         invite_ttl_seconds: Some(604_800),
         file_max_bytes: Some(10 * 1024 * 1024),
+        mcp_small_file_max_bytes: None,
         message_file_max_count: Some(10),
         message_file_max_bytes: Some(50 * 1024 * 1024),
         login_throttle: Default::default(),
@@ -332,6 +333,16 @@ impl Env {
         Env::build_with(pool, None, Some(std::sync::Arc::new(mailer))).await
     }
 
+    /// A router whose invitation links start with `public_url` (`None`: no service address is set).
+    pub async fn with_service_address(
+        pool: PgPool,
+        public_url: Option<&str>,
+        mailer: Option<penfii_core::mail::Mailer>,
+    ) -> Env {
+        let links = penfii_core::invite_link::InviteLinks::from_public_url(public_url);
+        Env::build_full(pool, None, mailer.map(std::sync::Arc::new), links).await
+    }
+
     async fn build(pool: PgPool, objects: Option<ObjectStore>) -> Env {
         Env::build_with(pool, objects, None).await
     }
@@ -341,10 +352,23 @@ impl Env {
         objects: Option<ObjectStore>,
         mailer: Option<std::sync::Arc<penfii_core::mail::Mailer>>,
     ) -> Env {
+        let links = penfii_core::invite_link::InviteLinks::from_public_url(Some(
+            "https://penfii.example.com",
+        ));
+        Env::build_full(pool, objects, mailer, links).await
+    }
+
+    async fn build_full(
+        pool: PgPool,
+        objects: Option<ObjectStore>,
+        mailer: Option<std::sync::Arc<penfii_core::mail::Mailer>>,
+        invite_links: penfii_core::invite_link::InviteLinks,
+    ) -> Env {
         let boot = setup(&pool).await;
         let app = penfii_http_api::router_from(penfii_http_api::RouterConfig {
             objects,
             mailer,
+            invite_links,
             webhook_kek: Some(webhook_kek()),
             ..penfii_http_api::RouterConfig::new(pool.clone(), limits(), false)
         });
@@ -589,6 +613,8 @@ pub async fn silent_store() -> ObjectStore {
 
 thread_local! {
     static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The log lines of the test that is capturing them on this thread (see [`capture_logs`]).
+    static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Counts, on the thread that runs it, the SQL statements sqlx logs under `sqlx::query`.
@@ -602,21 +628,83 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCounter {
     }
 }
 
-/// Runs `request` and returns its answer with the number of PostgreSQL statements it ran. `sqlx::test` runs a test
-/// and everything it awaits on one thread, so a per-thread count is that test's own.
+/// Writes each event of a thread that is capturing as one line: `<level> <target> name=value ...`.
+struct LogCapture;
+
+struct Line(String);
+
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogCapture {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        CAPTURED.with(|captured| {
+            if let Some(lines) = captured.borrow_mut().as_mut() {
+                let meta = event.metadata();
+                let mut line = Line(format!("{} {}", meta.level(), meta.target()));
+                event.record(&mut line);
+                lines.push(line.0);
+            }
+        });
+    }
+}
+
+/// Installs, once for the whole process, the subscriber that the statement counter and the log capture
+/// use.
 ///
-/// The counting subscriber is installed once for the whole process instead of per call: a subscriber set and dropped
-/// per call makes tracing recompute, for every callsite, whether anyone listens, and a callsite that other test
-/// threads had just seen without a listener could answer "no one" for a moment, so a request counted 0 statements.
-/// With one subscriber that never goes away the answer cannot change under a test.
-pub async fn count_statements<T>(request: impl std::future::Future<Output = T>) -> (T, usize) {
+/// It is installed once instead of per call: a subscriber set and dropped per call makes tracing
+/// recompute, for every callsite, whether anyone listens, and a callsite that other test threads had just
+/// seen without a listener could answer "no one" for a moment, so a request counted 0 statements or a
+/// captured log was empty. With one subscriber that never goes away the answer cannot change under a test.
+fn install_tracing() {
     use tracing_subscriber::layer::SubscriberExt;
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
-        let subscriber = tracing_subscriber::registry().with(StatementCounter);
+        let subscriber = tracing_subscriber::registry()
+            .with(StatementCounter)
+            .with(LogCapture);
         tracing::subscriber::set_global_default(subscriber)
             .expect("no other tracing subscriber is installed in the integration tests");
     });
+}
+
+/// What the log of this test says, read while the test runs; stops capturing when dropped.
+pub struct LogCaptureGuard;
+
+impl LogCaptureGuard {
+    /// The lines captured so far on this thread (`sqlx::test` runs a test and everything it awaits on
+    /// one thread, so they are this test's own).
+    pub fn lines(&self) -> Vec<String> {
+        CAPTURED.with(|captured| captured.borrow().clone().unwrap_or_default())
+    }
+
+    pub fn text(&self) -> String {
+        self.lines().join("\n")
+    }
+}
+
+impl Drop for LogCaptureGuard {
+    fn drop(&mut self) {
+        CAPTURED.with(|captured| *captured.borrow_mut() = None);
+    }
+}
+
+/// Starts capturing the log lines of the current thread.
+pub fn capture_logs() -> LogCaptureGuard {
+    install_tracing();
+    CAPTURED.with(|captured| *captured.borrow_mut() = Some(Vec::new()));
+    LogCaptureGuard
+}
+
+/// Runs `request` and returns its answer with the number of PostgreSQL statements it ran. `sqlx::test` runs a test
+/// and everything it awaits on one thread, so a per-thread count is that test's own. The subscriber is the one of
+/// [`install_tracing`].
+pub async fn count_statements<T>(request: impl std::future::Future<Output = T>) -> (T, usize) {
+    install_tracing();
     let before = STATEMENTS.with(std::cell::Cell::get);
     let answer = request.await;
     let after = STATEMENTS.with(std::cell::Cell::get);

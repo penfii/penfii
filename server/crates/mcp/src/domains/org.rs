@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 use super::{Handled, cap_arrays, items_of, page};
 use crate::McpContext;
 use crate::catalog::{
-    Operation, Toolset, WorkspaceResolver, object_schema, uuid_property, workspace_id_property,
+    Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, object_schema,
+    uuid_property, workspace_id_property,
 };
-use crate::tools::{Done, Failure, announce, done, nullable, string_arg, to_value, uuid_arg};
+use crate::tools::{
+    Done, Failure, announce, done, idempotency, nullable, string_arg, to_value, uuid_arg,
+};
 
 const WS_R: &[&str] = &["workspace:read"];
 const WS_W: &[&str] = &["workspace:write"];
@@ -136,7 +139,8 @@ fn schema_invitation_create() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(),
                "email": {"type": "string", "format": "email"},
-               "teamId": uuid_property("Optional Team the new member joins on accepting (as MEMBER).")}),
+               "teamId": uuid_property("Optional Team the new member joins on accepting (as MEMBER)."),
+               "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "email"],
     )
 }
@@ -144,6 +148,14 @@ fn schema_invitation() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(),
                "invitationId": uuid_property("Invitation id from invitation_list.")}),
+        &["workspaceId", "invitationId"],
+    )
+}
+fn schema_invitation_reissue() -> Value {
+    object_schema(
+        json!({"workspaceId": workspace_id_property(),
+               "invitationId": uuid_property("Invitation id from invitation_list."),
+               "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "invitationId"],
     )
 }
@@ -363,23 +375,25 @@ pub static OPS: &[Operation] = &[
         "invitation.create",
         "invitation_create",
         "Invite someone as a member",
-        "Invite an e-mail address to join as MEMBER (optionally into a Team). An open invitation for the address is re-issued instead of duplicated, so a retry is safe. The link is mailed when the server sends e-mail (`emailStatus` SENT / FAILED / NOT_CONFIGURED); this tool never returns the link — when mail is not sent, an owner/admin copies it in the web app. Inviting as OWNER or ADMIN is web-only.",
+        "Invite an e-mail address to join as MEMBER (optionally into a Team). The answer carries `inviteLink`, the link to give to the invited person: it starts with the Workspace's configured service address (PENFII_PUBLIC_URL), not with the address this client is connected through. It is shown only in this answer (invitation_list never shows it); if it is lost or may have leaked, re-issue the invitation (the old link stops working). The server also mails the link when e-mail is set up (`emailStatus` SENT / FAILED / NOT_CONFIGURED); a failed mail leaves a valid invitation. An address that already has a valid open invitation is refused with `invitation_open` and the invitation's id, so a link already handed out is never replaced: use invitation_reissue for a new link. If `inviteLink` is absent, `linkProblem` says what the operator must set up (a reachable https PENFII_PUBLIC_URL). Pass idempotencyKey to retry safely: a retry returns the invitation again without a link (the link is not kept), so keep the first answer. The answer may stay in this client's conversation history and logs, which Penfii cannot control. Inviting as OWNER or ADMIN is web-only.",
         MEMBER_W,
         RiskClass::Write,
         ARG,
         schema_invitation_create,
-    ),
+    )
+    .dedupe(Dedupe::CoreKey),
     Operation::new(
         Toolset::Org,
         "invitation.reissue",
         "invitation_reissue",
         "Send an invitation again",
-        "Give an open MEMBER invitation a new link and expiry (the old link stops working) and mail it when possible. Returns no link. OWNER/ADMIN invitations are re-issued in the web app.",
+        "Give an open MEMBER invitation a new link and expiry. The link it had stops working at once, also when it was already handed out. The answer carries the new `inviteLink` (see invitation_create; shown only here) and the invitation is mailed again when e-mail is set up. Pass idempotencyKey to retry safely: a retry returns the invitation without a link and does not void the new link again. OWNER/ADMIN invitations are re-issued in the web app.",
         MEMBER_W,
         RiskClass::Write,
         ARG,
-        schema_invitation,
-    ),
+        schema_invitation_reissue,
+    )
+    .dedupe(Dedupe::CoreKey),
     Operation::new(
         Toolset::Org,
         "invitation.revoke",
@@ -393,8 +407,21 @@ pub static OPS: &[Operation] = &[
     ),
 ];
 
-/// The invitation without its secret.
+/// The invitation as MCP shows it. The link is in the answer of creating or re-issuing it and
+/// nowhere else; the bare secret is never shown.
 fn invitation_value(invitation: &penfii_contracts::Invitation) -> Value {
+    let note = match (&invitation.invite_link, invitation.link_problem.as_deref()) {
+        (Some(_), _) => {
+            "Give inviteLink to the invited person; it works until expiresAt. It is shown only in this answer, not in invitation_list. If it is lost or may have leaked, re-issue the invitation (the old link stops working)."
+        }
+        (None, Some("link_not_recoverable")) => {
+            "This answer repeats an earlier request and has no link: the link is not kept. Use the link from the first answer, or re-issue the invitation for a new one (the old link stops working)."
+        }
+        (None, Some(_)) => {
+            "The invitation exists but no link can be made: the service address (PENFII_PUBLIC_URL) is missing or not one other people can open (it must be an https address, not localhost). An operator sets it up; then re-issue the invitation to get the link."
+        }
+        (None, None) => "No link was made.",
+    };
     json!({
         "id": invitation.id,
         "workspaceId": invitation.workspace_id,
@@ -405,8 +432,18 @@ fn invitation_value(invitation: &penfii_contracts::Invitation) -> Value {
         "reissued": invitation.reissued,
         "emailStatus": invitation.email_status,
         "emailError": invitation.email_error,
-        "linkNote": "The invitation link is not returned by MCP. If emailStatus is not SENT, an owner or admin copies the link in the web app (Workspace settings > Members > Invitations).",
+        "inviteLink": invitation.invite_link,
+        "linkProblem": invitation.link_problem,
+        "linkNote": note,
     })
+}
+
+/// The caller's own retry key, or `None` when there is none (then nothing is deduplicated).
+fn optional_key(args: &Value) -> Result<Option<String>, Failure> {
+    match args.get("idempotencyKey") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => idempotency(args).map(Some),
+    }
 }
 
 fn web_only(what: &str) -> Failure {
@@ -630,11 +667,13 @@ async fn run_org(
                 pool,
                 &ctx.services.limits,
                 ctx.services.mailer.as_deref(),
+                &ctx.services.invite_links,
                 user,
                 ws()?,
                 string_arg(args, "email").unwrap_or(""),
                 "MEMBER",
                 args.get("teamId").and_then(crate::tools::parse_uuid),
+                optional_key(args)?.as_deref(),
             )
             .await?;
             Ok(Done::about_own(invitation_value(&invitation), "invitation"))
@@ -662,9 +701,11 @@ async fn run_org(
                 pool,
                 &ctx.services.limits,
                 ctx.services.mailer.as_deref(),
+                &ctx.services.invite_links,
                 user,
                 workspace,
                 id,
+                optional_key(args)?.as_deref(),
             )
             .await?;
             Ok(Done::about_own(invitation_value(&invitation), "invitation"))

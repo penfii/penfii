@@ -308,11 +308,21 @@ async fn create_ticket_comment(
     State(state): State<AppState>,
     Path(ticket_id): Path<Uuid>,
     Actor(user_id): Actor,
+    headers: HeaderMap,
     Body(body): Body<CreateCommentBody>,
 ) -> Result<Response, ApiError> {
-    let (comment, change) =
-        work::create_comment(&state.pool, user_id, ticket_id, body.body, &body.file_ids).await?;
-    state.publish([change]);
+    let key = extract::optional_idempotency_key(&headers)?;
+    let (comment, change) = work::create_comment(
+        &state.pool,
+        user_id,
+        ticket_id,
+        body.body,
+        &body.file_ids,
+        key.as_deref(),
+    )
+    .await?;
+    // A retry that found its comment already made has no notice: the first request sent it.
+    state.publish(change);
     Ok((StatusCode::CREATED, Json(comment)).into_response())
 }
 

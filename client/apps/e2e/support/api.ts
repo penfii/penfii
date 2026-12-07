@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
-import { PASSWORD } from './accounts'
+import { passwordFor } from './accounts'
 
 const HEADERS = { 'x-penfii-client': '1' }
 
@@ -33,7 +33,7 @@ export class Api {
   }
 
   async login(email: string): Promise<void> {
-    await this.call('POST', '/v1/session/login', { email, password: PASSWORD })
+    await this.call('POST', '/v1/session/login', { email, password: passwordFor(email) })
   }
 
   async workspaceId(): Promise<string> {
@@ -138,7 +138,7 @@ export async function signedInContext(browser: Browser, email: string, watch: (p
 export async function logIn(page: Page, email: string): Promise<void> {
   await page.goto('/login')
   await page.getByLabel('Email').fill(email)
-  await page.getByLabel('Password').fill(PASSWORD)
+  await page.getByLabel('Password').fill(passwordFor(email))
   await page.getByRole('button', { name: 'Log in' }).click()
   await expect(page).not.toHaveURL(/\/login/)
   // The URL changes before the landing route's lazy module is mounted. Let it settle before a caller replaces the document.

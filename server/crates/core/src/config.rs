@@ -181,6 +181,7 @@ pub fn startup_checks(lookup: Lookup<'_>) -> Result<(), String> {
     for name in [
         "PENFII_MCP_ENABLED",
         "PENFII_MCP_DCR_ENABLED",
+        "PENFII_DIAG_CLIENT_INFO",
         "PENFII_COOKIE_SECURE",
         "PENFII_WORKER",
         "PENFII_DEV_SEED",

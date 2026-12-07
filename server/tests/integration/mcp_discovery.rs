@@ -60,7 +60,7 @@ async fn five_scopes_discover_every_tool_the_standard_policy_allows(pool: PgPool
     let all = token_for(&env, &env.owner_cookie, &everything).await;
     let full = tools(&modern_list(&env.app, &all).await);
 
-    assert_eq!(narrow.len(), 190, "the standard policy's tools");
+    assert_eq!(narrow.len(), 194, "the standard policy's tools");
     assert_eq!(
         narrow, full,
         "same tools, order and descriptors for any grant"
@@ -92,10 +92,10 @@ async fn five_scopes_discover_every_tool_the_standard_policy_allows(pool: PgPool
     // them, and with the standard policy back each one is refused for a connection with every scope.
     set_policy(&env, true, true, true).await;
     let visible = tool_names(&modern_list(&env.app, &all).await);
-    assert_eq!(visible.len(), 203);
+    assert_eq!(visible.len(), 207);
     set_policy(&env, true, false, false).await;
     let standard = tool_names(&modern_list(&env.app, &all).await);
-    assert_eq!(standard.len(), 190);
+    assert_eq!(standard.len(), 194);
     let hidden: Vec<&String> = visible.iter().filter(|n| !standard.contains(n)).collect();
     assert_eq!(hidden.len(), 13, "{hidden:?}");
 
@@ -249,7 +249,7 @@ async fn discovery_does_not_widen_what_a_call_may_do(pool: PgPool) {
     // Another Workspace's person sees their own policy's list and nothing of this Workspace.
     assert_eq!(
         tool_names(&modern_list(&env.app, &outsider).await).len(),
-        190
+        194
     );
     for (tool, args) in [
         ("workspace_overview", json!({"workspaceId": ws})),
@@ -308,6 +308,8 @@ async fn discovery_does_not_widen_what_a_call_may_do(pool: PgPool) {
 
     // The policy turns writes off: the write tools leave the list and a call is refused. (The owner
     // has this Workspace only; a person with another one that allows writes keeps seeing them.)
+    let before = tool_names(&modern_list(&env.app, &owner).await);
+    assert!(before.contains(&"ticket_create".to_string()));
     set_policy(&env, false, false, false).await;
     let names = tool_names(&modern_list(&env.app, &owner).await);
     assert!(!names.contains(&"ticket_create".to_string()));

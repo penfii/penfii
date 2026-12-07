@@ -155,7 +155,7 @@ pub(crate) fn plain_to_doc(text: &str) -> Result<Value, Failure> {
 
 pub(crate) fn markdown_to_doc(text: &str) -> Result<Value, Failure> {
     check_doc_source(text)?;
-    let blocks = parse(text, Target::Doc)?;
+    let blocks = parse(text, Target::Doc, false)?.blocks;
     let mut out = Vec::new();
     for block in &blocks {
         doc_blocks(block, &mut out);
@@ -178,8 +178,59 @@ pub(crate) fn markdown_to_doc(text: &str) -> Result<Value, Failure> {
     Ok(doc_root(out, text))
 }
 
+/// Markdown read as a Doc written in native blocks: a GFM table is a table block, and a picture of a file of
+/// this server (`![alt](/v1/files/<id>/content)`, alone in its paragraph) is an image block. The files named
+/// are returned for the caller to check against the person and the page; what the converter did that the writer
+/// should hear of (an external image kept as text, a picture among words) is in `warnings`.
+pub(crate) struct Converted {
+    pub doc: Value,
+    pub files: Vec<String>,
+    pub warnings: Vec<Value>,
+}
+
+pub(crate) fn markdown_to_doc_native(text: &str) -> Result<Converted, Failure> {
+    check_doc_source(text)?;
+    let parsed = parse(text, Target::Doc, true)?;
+    let mut out = Vec::new();
+    for block in &parsed.blocks {
+        doc_blocks(block, &mut out);
+    }
+    let doc = if out.is_empty() {
+        markdown_to_doc(text)?
+    } else {
+        doc_root(out, text)
+    };
+    Ok(Converted {
+        doc,
+        files: parsed.files,
+        warnings: parsed.warnings,
+    })
+}
+
+/// Markdown as the blocks of a Doc, for an edit that puts them in a page. The ids are made new by the caller.
+/// Raw HTML has no block form and is refused rather than turned into text without saying so.
+pub(crate) fn markdown_to_doc_blocks_strict(text: &str) -> Result<Converted, Failure> {
+    fn literal_kind(blocks: &[Block]) -> bool {
+        blocks.iter().any(|block| match block {
+            Block::Literal(_) => true,
+            Block::Quote(inner) => literal_kind(inner),
+            Block::List { items, .. } => items.iter().any(|item| literal_kind(&item.blocks)),
+            _ => false,
+        })
+    }
+    check_doc_source(text)?;
+    let parsed = parse(text, Target::Doc, true)?;
+    if literal_kind(&parsed.blocks) {
+        return Err(Failure::new(
+            "unsupported_markdown",
+            "this Markdown has HTML, which has no block form here; remove it, or send the blocks as {\"format\":\"richtext\",...} (a block, a list of blocks or a document)",
+        ));
+    }
+    markdown_to_doc_native(text)
+}
+
 pub(crate) fn markdown_to_rich_text(text: &str) -> Result<Value, Failure> {
-    let blocks = parse(text, Target::RichText)?;
+    let blocks = parse(text, Target::RichText, false)?.blocks;
     let mut out = Vec::new();
     rich_blocks(&blocks, &mut out);
     if out.is_empty() {
@@ -274,7 +325,14 @@ enum Block {
         text: String,
     },
     Rule,
-    /// Source the target cannot express (a table, raw HTML), kept as written.
+    /// A GFM table (a Doc only): rows of cells, each cell its inline text. The first row is the header.
+    Table(Vec<Vec<Vec<Run>>>),
+    /// A picture of a file of this server (a Doc only): the file id and the alt text.
+    Image {
+        file_id: String,
+        alt: String,
+    },
+    /// Source the target cannot express (raw HTML, a table in rich text), kept as written.
     Literal(String),
 }
 
@@ -296,14 +354,34 @@ struct Frame {
     items: Vec<Item>,
 }
 
+#[derive(Default)]
+struct TableState {
+    rows: Vec<Vec<Vec<Run>>>,
+    row: Vec<Vec<Run>>,
+}
+
 struct Builder {
     target: Target,
+    /// A Doc written as native blocks: tables and pictures of this server become blocks. Off, they stay
+    /// text, as in the descriptions of Tickets.
+    native: bool,
+    /// Pictures of this server met in the text, in order: `(file id, alt text)`; a marker run stands for each
+    /// until the paragraph around it is known.
+    pictures: Vec<(String, String)>,
+    /// Where the open picture's alt text starts in `runs`, and its file id.
+    open_picture: Option<(usize, String)>,
     stack: Vec<Frame>,
     runs: Vec<Run>,
     heading: Option<u8>,
     code: Option<(String, String)>,
     html: Option<String>,
     in_table: bool,
+    /// A table being read for a Doc: finished rows, the row and the cell in progress.
+    table: Option<TableState>,
+    /// Pictures of this server found so far (for the caller to check), and what the converter did that the
+    /// writer should hear of.
+    files: Vec<String>,
+    warnings: Vec<Value>,
     bold: u32,
     italic: u32,
     strike: u32,
@@ -316,14 +394,37 @@ struct Builder {
     count: usize,
 }
 
+/// The id in `/v1/files/<id>/content`, the address the server gives a file; any other address is not a file of
+/// this server.
+fn internal_file_id(url: &str) -> Option<String> {
+    let id = url.strip_prefix("/v1/files/")?.strip_suffix("/content")?;
+    Uuid::parse_str(id).ok().map(|id| id.to_string())
+}
+
+fn is_external(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
+}
+
+fn picture_marker(run: &Run) -> Option<usize> {
+    run.text
+        .strip_prefix('\u{E000}')?
+        .strip_suffix('\u{E001}')?
+        .parse()
+        .ok()
+}
+
 fn too_big() -> Failure {
     Failure::invalid("the Markdown has too many blocks")
 }
 
 impl Builder {
-    fn new(target: Target) -> Self {
+    fn new(target: Target, native: bool) -> Self {
         Self {
             target,
+            native,
+            pictures: Vec::new(),
+            open_picture: None,
             stack: vec![Frame {
                 kind: Kind::Root,
                 blocks: Vec::new(),
@@ -334,6 +435,9 @@ impl Builder {
             code: None,
             html: None,
             in_table: false,
+            table: None,
+            files: Vec::new(),
+            warnings: Vec::new(),
             bold: 0,
             italic: 0,
             strike: 0,
@@ -342,6 +446,58 @@ impl Builder {
             refused: Vec::new(),
             count: 0,
         }
+    }
+
+    /// A note for the writer, once per code (with how many times it happened).
+    fn warn(&mut self, code: &str, note: &str) {
+        if let Some(found) = self.warnings.iter_mut().find(|w| w["code"] == code) {
+            let count = found["count"].as_u64().unwrap_or(1) + 1;
+            found["count"] = json!(count);
+        } else {
+            self.warnings
+                .push(json!({"code": code, "note": note, "count": 1}));
+        }
+    }
+
+    /// The runs of a paragraph, with the pictures in them: a paragraph of nothing but pictures is one picture
+    /// block each; a picture among text stays as the Markdown that was written, with a note.
+    fn with_pictures(&mut self, runs: Vec<Run>) -> Vec<Block> {
+        if !runs.iter().any(|run| picture_marker(run).is_some()) {
+            return vec![Block::Paragraph(runs)];
+        }
+        let only_pictures = runs
+            .iter()
+            .all(|run| picture_marker(run).is_some() || run.text.trim().is_empty());
+        if only_pictures {
+            return runs
+                .iter()
+                .filter_map(picture_marker)
+                .filter_map(|index| self.pictures.get(index))
+                .map(|(file_id, alt)| Block::Image {
+                    file_id: file_id.clone(),
+                    alt: alt.clone(),
+                })
+                .collect();
+        }
+        self.warn(
+            "image_in_text",
+            "a picture between words is kept as the Markdown that was written; put it in a paragraph of its own to make it an image block",
+        );
+        vec![Block::Paragraph(self.picture_text(runs))]
+    }
+
+    /// The pictures of these runs back as the Markdown they were written as.
+    fn picture_text(&self, runs: Vec<Run>) -> Vec<Run> {
+        runs.into_iter()
+            .map(
+                |run| match picture_marker(&run).and_then(|i| self.pictures.get(i)) {
+                    Some((file_id, alt)) => {
+                        Run::plain(&format!("![{alt}](/v1/files/{file_id}/content)"))
+                    }
+                    None => run,
+                },
+            )
+            .collect()
     }
 
     fn marks(&self) -> Marks {
@@ -388,7 +544,9 @@ impl Builder {
     fn flush(&mut self) -> Result<(), Failure> {
         if self.runs.iter().any(|run| !run.text.is_empty()) {
             let runs = std::mem::take(&mut self.runs);
-            self.push_block(Block::Paragraph(runs))?;
+            for block in self.with_pictures(runs) {
+                self.push_block(block)?;
+            }
         } else {
             self.runs.clear();
         }
@@ -412,17 +570,49 @@ impl Builder {
     }
 }
 
-fn parse(source: &str, target: Target) -> Result<Vec<Block>, Failure> {
+fn parse(source: &str, target: Target, native: bool) -> Result<Parsed, Failure> {
     let source = source.replace("\r\n", "\n");
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut b = Builder::new(target);
+    let mut b = Builder::new(target, native);
     for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
         if b.in_table {
             if matches!(event, Event::End(TagEnd::Table)) {
                 b.in_table = false;
             }
             continue;
+        }
+        // A table of a Doc is read, cell by cell, through the ordinary inline events.
+        if b.table.is_some() {
+            match &event {
+                Event::Start(Tag::TableCell) => {
+                    b.runs.clear();
+                    continue;
+                }
+                Event::End(TagEnd::TableCell) => {
+                    let cell = std::mem::take(&mut b.runs);
+                    let cell = b.picture_text(cell);
+                    if let Some(table) = &mut b.table {
+                        table.row.push(cell);
+                    }
+                    continue;
+                }
+                Event::Start(Tag::TableHead | Tag::TableRow) => continue,
+                Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                    if let Some(table) = &mut b.table {
+                        let row = std::mem::take(&mut table.row);
+                        table.rows.push(row);
+                    }
+                    continue;
+                }
+                Event::End(TagEnd::Table) => {
+                    if let Some(table) = b.table.take() {
+                        b.push_block(Block::Table(table.rows))?;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
         }
         match event {
             Event::Start(tag) => start(&mut b, tag, &source[range])?,
@@ -485,7 +675,18 @@ fn parse(source: &str, target: Target) -> Result<Vec<Block>, Failure> {
             b.push_block(block)?;
         }
     }
-    Ok(b.close().blocks)
+    let blocks = b.close().blocks;
+    Ok(Parsed {
+        blocks,
+        files: b.files,
+        warnings: b.warnings,
+    })
+}
+
+struct Parsed {
+    blocks: Vec<Block>,
+    files: Vec<String>,
+    warnings: Vec<Value>,
 }
 
 fn start(b: &mut Builder, tag: Tag<'_>, source: &str) -> Result<(), Failure> {
@@ -521,9 +722,14 @@ fn start(b: &mut Builder, tag: Tag<'_>, source: &str) -> Result<(), Failure> {
         }
         Tag::Table(_) => {
             b.flush()?;
-            b.in_table = true;
-            let literal = source.trim_end().to_string();
-            b.push_block(Block::Literal(literal))?;
+            if b.native && b.target == Target::Doc {
+                b.table = Some(TableState::default());
+            } else {
+                // Rich text (a Ticket, a message) has no native table: the source stays as written.
+                b.in_table = true;
+                let literal = source.trim_end().to_string();
+                b.push_block(Block::Literal(literal))?;
+            }
         }
         Tag::HtmlBlock => {
             b.flush()?;
@@ -549,6 +755,21 @@ fn start(b: &mut Builder, tag: Tag<'_>, source: &str) -> Result<(), Failure> {
         Tag::Image {
             dest_url, title, ..
         } => {
+            if b.native
+                && b.target == Target::Doc
+                && let Some(file_id) = internal_file_id(&dest_url)
+            {
+                // A picture of a file of this server: its alt text is read up to the end tag, and a
+                // marker stands for it until the paragraph around it is known.
+                b.open_picture = Some((b.runs.len(), file_id));
+                return Ok(());
+            }
+            if b.native && b.target == Target::Doc && is_external(&dest_url) {
+                b.warn(
+                    "external_image",
+                    "an image from another address is kept as text and is not fetched or shown",
+                );
+            }
             let mut closing = format!("]({dest_url}");
             if !title.is_empty() {
                 closing.push_str(&format!(" \"{title}\""));
@@ -569,6 +790,7 @@ fn end(b: &mut Builder, tag: TagEnd) -> Result<(), Failure> {
         TagEnd::Heading(_) => {
             let level = b.heading.take().unwrap_or(1);
             let runs = std::mem::take(&mut b.runs);
+            let runs = b.picture_text(runs);
             b.push_block(Block::Heading(level, runs))?;
         }
         TagEnd::BlockQuote(_) => {
@@ -630,7 +852,13 @@ fn end(b: &mut Builder, tag: TagEnd) -> Result<(), Failure> {
             }
         }
         TagEnd::Image => {
-            if let Some(closing) = b.images.pop() {
+            if let Some((from, file_id)) = b.open_picture.take() {
+                let alt: String = b.runs.drain(from..).map(|run| run.text).collect();
+                let index = b.pictures.len();
+                b.files.push(file_id.clone());
+                b.pictures.push((file_id, alt));
+                b.push_literal_run(format!("\u{E000}{index}\u{E001}"));
+            } else if let Some(closing) = b.images.pop() {
                 b.push_literal_run(closing);
             }
         }
@@ -684,6 +912,8 @@ fn rich_blocks(blocks: &[Block], out: &mut Vec<Value>) {
             // No divider in rich text: the source stays as text.
             Block::Rule => out.push(rich_paragraph(vec![Run::plain("---")])),
             Block::Literal(text) => out.push(rich_paragraph(vec![Run::plain(text)])),
+            // Native blocks exist only for a Doc; rich text never parses them.
+            Block::Table(_) | Block::Image { .. } => {}
         }
     }
 }
@@ -855,6 +1085,18 @@ fn doc_blocks(block: &Block, out: &mut Vec<Value>) {
             ));
         }
         Block::Rule => out.push(doc_block("divider", json!({}), Vec::new())),
+        Block::Table(rows) => {
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|row| json!({"cells": row.iter().map(|cell| Value::Array(doc_inline(cell))).collect::<Vec<_>>()}))
+                .collect();
+            out.push(json!({"id": Uuid::new_v4().to_string(), "type": "table", "props": {},
+                            "content": {"type": "tableContent", "rows": rows}, "children": []}));
+        }
+        Block::Image { file_id, alt } => out.push(json!({
+            "id": Uuid::new_v4().to_string(), "type": "image",
+            "props": {"url": format!("/v1/files/{file_id}/content"), "name": "", "caption": alt, "showPreview": true},
+            "children": []})),
         Block::Literal(text) => out.push(doc_block(
             "paragraph",
             json!({}),
@@ -1210,5 +1452,100 @@ mod tests {
         assert!(plain_to_doc(&"a".repeat(DOC_TEXT_MAX_CHARS)).is_ok());
         assert!(plain_to_doc(&"a".repeat(DOC_TEXT_MAX_CHARS + 1)).is_err());
         assert!(markdown_to_doc(&"가".repeat(DOC_TEXT_MAX_CHARS)).is_ok());
+    }
+
+    const FILE: &str = "0b1c2d3e-0000-4000-8000-000000000001";
+
+    #[test]
+    fn a_gfm_table_is_a_table_block_in_a_native_doc_and_stays_text_elsewhere() {
+        let source = "before\n\n| Name | Role |\n|:-----|-----:|\n| **Kim** | dev |\n| Lee \\| Park | [site](https://example.com) |\n\nafter\n";
+        let converted = markdown_to_doc_native(source).unwrap();
+        let blocks = converted.doc["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 3);
+        let table = &blocks[1];
+        assert_eq!(table["type"], "table");
+        let rows = table["content"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "the header row and two rows");
+        assert_eq!(rows[0]["cells"][0][0]["text"], "Name");
+        assert_eq!(rows[1]["cells"][0][0]["styles"]["bold"], true);
+        let cell_text = |cell: &Value| -> String {
+            cell.as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|run| run["text"].as_str())
+                .collect()
+        };
+        assert_eq!(cell_text(&rows[2]["cells"][0]), "Lee | Park");
+        assert_eq!(rows[2]["cells"][1][0]["type"], "link");
+        // Without the native flag (a Ticket description) and in rich text the source stays as it was.
+        let legacy = markdown_to_doc(source).unwrap();
+        assert!(
+            legacy["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|b| b["type"] != "table")
+        );
+        let rich = markdown_to_rich_text(source).unwrap();
+        assert!(rich.to_string().contains("| Name | Role |"));
+    }
+
+    #[test]
+    fn a_picture_of_a_file_of_this_server_is_an_image_block_alone_and_text_among_words() {
+        let alone = format!("![the screen](/v1/files/{FILE}/content)\n");
+        let converted = markdown_to_doc_native(&alone).unwrap();
+        let image = &converted.doc["blocks"][0];
+        assert_eq!(image["type"], "image");
+        assert_eq!(image["props"]["url"], format!("/v1/files/{FILE}/content"));
+        assert_eq!(image["props"]["caption"], "the screen");
+        assert_eq!(converted.files, [FILE]);
+
+        let among = format!("see ![x](/v1/files/{FILE}/content) here\n");
+        let converted = markdown_to_doc_native(&among).unwrap();
+        assert_eq!(converted.doc["blocks"][0]["type"], "paragraph");
+        assert!(
+            converted
+                .warnings
+                .iter()
+                .any(|w| w["code"] == "image_in_text")
+        );
+        assert!(
+            converted
+                .doc
+                .to_string()
+                .contains(&format!("![x](/v1/files/{FILE}/content)"))
+        );
+
+        // An image from another address stays text, is not fetched, and the writer is told.
+        let external = markdown_to_doc_native("![logo](https://example.com/a.png)\n").unwrap();
+        assert_eq!(external.doc["blocks"][0]["type"], "paragraph");
+        let external_text: String = external.doc["blocks"][0]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|run| run["text"].as_str())
+            .collect();
+        assert_eq!(external_text, "![logo](https://example.com/a.png)");
+        assert!(external.files.is_empty());
+        assert!(
+            external
+                .warnings
+                .iter()
+                .any(|w| w["code"] == "external_image")
+        );
+
+        // The legacy conversion (Ticket descriptions) never makes an image block.
+        let legacy = markdown_to_doc(&alone).unwrap();
+        assert_eq!(legacy["blocks"][0]["type"], "paragraph");
+        // A path that merely looks like a file of this server is not one.
+        for url in [
+            "/v1/files/not-a-uuid/content",
+            &format!("/v1/files/{FILE}/other"),
+            &format!("https://evil.example/v1/files/{FILE}/content"),
+        ] {
+            let converted = markdown_to_doc_native(&format!("![a]({url})\n")).unwrap();
+            assert!(converted.files.is_empty(), "{url}");
+            assert_eq!(converted.doc["blocks"][0]["type"], "paragraph", "{url}");
+        }
     }
 }

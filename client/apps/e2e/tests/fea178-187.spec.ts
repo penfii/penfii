@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '../support/test'
-import { accountA, PASSWORD } from '../support/accounts'
+import { accountA, passwordFor } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 
 // FEA-178 to FEA-187 in the real app: the login conveniences (FEA-180 to FEA-182) and the layout work (FEA-178, FEA-185 to FEA-187).
@@ -19,7 +19,7 @@ test.describe('FEA-180/181/182: signing in', () => {
     await expect(keep).not.toBeChecked()
     await expect(remember).not.toBeChecked()
     await email.fill(accountA.email)
-    await password.fill(PASSWORD)
+    await password.fill(passwordFor(accountA.email))
     await keep.check()
     await remember.check()
     await page.getByRole('button', { name: /^Log in/ }).click()
@@ -32,7 +32,7 @@ test.describe('FEA-180/181/182: signing in', () => {
     // Nothing secret is kept by the page.
     const stored = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))
     expect(stored).not.toContain(cookie.value)
-    expect(stored).not.toContain(PASSWORD)
+    expect(stored).not.toContain(passwordFor(accountA.email))
     expect(await page.evaluate(() => localStorage.getItem('penfii.login.email'))).toBe(accountA.email)
     expect(await page.evaluate(() => localStorage.getItem('penfii.login.method'))).toBe('password')
     // After signing out the sign-in page restores the address, both choices and the last method; unticking forgets the address.

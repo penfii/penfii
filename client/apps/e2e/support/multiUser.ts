@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { PASSWORD } from './accounts'
+import { passwordFor } from './accounts'
 import { isSignInSessionCheck } from './browserProblems'
 import { chromium, expect, firefox, webkit, type APIResponse, type Browser, type BrowserContext, type BrowserType, type Page } from '@playwright/test'
 
@@ -168,7 +168,7 @@ export class Actor {
     await this.act('log in through the login screen', async () => {
       await this.page.goto(`${this.baseURL}/login`)
       await this.page.getByLabel('Email').fill(this.person.email)
-      await this.page.getByLabel('Password').fill(PASSWORD)
+      await this.page.getByLabel('Password').fill(passwordFor(this.person.email))
       await this.page.getByRole('button', { name: 'Log in' }).click()
       await expect(this.page).not.toHaveURL(/\/login/)
       await expect(this.page.getByRole('button', { name: this.person.name, exact: true })).toBeVisible()
@@ -186,14 +186,14 @@ export class Stage {
   async enter(person: Person, engine: EngineName): Promise<Actor> {
     let launch = this.browsers.get(engine)
     if (!launch) {
-      launch = engines[engine].launch().then((browser) => {
+      launch = engines[engine].launch(process.env.E2E_TLS_SPKI ? { args: engine === 'chromium' ? [`--ignore-certificate-errors-spki-list=${process.env.E2E_TLS_SPKI}`] : [] } : undefined).then((browser) => {
         this.journal.write('stage', 'browser', `${engine} ${browser.version()}`)
         return browser
       })
       this.browsers.set(engine, launch)
     }
     const browser = await launch
-    const context = await browser.newContext({ locale: 'en-US', serviceWorkers: 'block', viewport: { width: 1360, height: 900 } })
+    const context = await browser.newContext({ locale: 'en-US', serviceWorkers: 'block', viewport: { width: 1360, height: 900 }, ignoreHTTPSErrors: Boolean(process.env.E2E_TLS_IGNORE_ERRORS) })
     const page = await context.newPage()
     const actor = new Actor(person, engine, context, page, this.journal, this.baseURL)
     this.actors.push(actor)

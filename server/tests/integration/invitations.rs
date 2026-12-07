@@ -87,28 +87,37 @@ async fn without_smtp_an_invitation_is_a_link_that_works(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn inviting_the_same_address_again_reissues_the_open_invitation(pool: PgPool) {
+async fn inviting_an_address_with_an_open_invitation_is_refused_and_keeps_its_link(pool: PgPool) {
     let env = common::Env::new(pool).await;
     let first = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
     assert_eq!(first.status, StatusCode::CREATED);
-    // The second request changes the role and writes the address in another case.
+    // A second request for the same address (written in another case, even with another role) is
+    // refused and names the invitation that exists; nothing about the first one changes.
     let second = env.invite(&env.owner, "Guest@Penfii.test", "ADMIN").await;
-    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
-    assert_eq!(second.body["reissued"], true);
-    assert_eq!(second.body["id"], first.body["id"]);
-    assert_eq!(second.body["role"], "ADMIN");
-    assert_ne!(second.body["inviteToken"], first.body["inviteToken"]);
+    assert_eq!(second.status, StatusCode::CONFLICT, "{}", second.body);
+    assert_eq!(second.body["code"], "invitation_open");
+    assert_eq!(second.body["invitationId"], first.body["id"]);
+    assert_eq!(
+        preview(&env, &first.body["inviteToken"]).await,
+        StatusCode::OK
+    );
+    assert_eq!(listed(&env).await.len(), 1);
+    assert_eq!(listed(&env).await[0]["role"], "MEMBER");
 
-    // The first link is dead at once, the second one works.
+    // The explicit re-issue is the way to a new link: the old one dies, the new one works.
+    let again = reissue(&env, &first.body["id"]).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.body["reissued"], true);
+    assert_eq!(again.body["id"], first.body["id"]);
+    assert_ne!(again.body["inviteToken"], first.body["inviteToken"]);
     assert_eq!(
         preview(&env, &first.body["inviteToken"]).await,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        preview(&env, &second.body["inviteToken"]).await,
+        preview(&env, &again.body["inviteToken"]).await,
         StatusCode::OK
     );
-    assert_eq!(listed(&env).await.len(), 1);
 
     // An expired invitation is not an open one: inviting again makes a new invitation, and the old
     // one stays behind as expired.
@@ -120,6 +129,10 @@ async fn inviting_the_same_address_again_reissues_the_open_invitation(pool: PgPo
     let third = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
     assert_eq!(third.status, StatusCode::CREATED, "{}", third.body);
     assert_ne!(third.body["id"], first.body["id"]);
+    assert_ne!(
+        third.body["inviteToken"], again.body["inviteToken"],
+        "the new invitation has a link of its own, not the re-issued one"
+    );
     let statuses: Vec<String> = listed(&env)
         .await
         .iter()
@@ -183,25 +196,19 @@ async fn simultaneous_invitations_of_one_address_end_as_one_row(pool: PgPool) {
     let env = common::Env::new(pool).await;
     let calls = (0..8).map(|_| env.invite(&env.owner, "race@penfii.test", "MEMBER"));
     let replies = futures_util::future::join_all(calls).await;
-    let mut tokens = Vec::new();
+    let mut created = Vec::new();
     for reply in &replies {
-        assert!(
-            matches!(reply.status, StatusCode::CREATED | StatusCode::OK),
-            "{} {}",
-            reply.status,
-            reply.body
-        );
-        tokens.push(reply.body["inviteToken"].clone());
-    }
-    assert_eq!(listed(&env).await.len(), 1);
-    // Exactly one of the links is the current one.
-    let mut working = 0;
-    for token in &tokens {
-        if preview(&env, token).await == StatusCode::OK {
-            working += 1;
+        match reply.status {
+            StatusCode::CREATED => created.push(reply.body["inviteToken"].clone()),
+            // The others find the invitation of the winner and replace nothing.
+            StatusCode::CONFLICT => assert_eq!(reply.body["code"], "invitation_open"),
+            other => panic!("{other} {}", reply.body),
         }
     }
-    assert_eq!(working, 1);
+    assert_eq!(created.len(), 1, "exactly one request makes the invitation");
+    assert_eq!(listed(&env).await.len(), 1);
+    // And its link is the one that works.
+    assert_eq!(preview(&env, &created[0]).await, StatusCode::OK);
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -369,13 +376,16 @@ async fn a_server_that_does_not_answer_fails_the_mail_in_time_and_not_the_invita
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn a_late_result_does_not_overwrite_the_state_of_a_newer_link(pool: PgPool) {
     let smtp = FakeSmtp::start(Mode::Accept).await;
-    // The first connection hangs until the mailer gives up (2 s); the next one is quick.
-    smtp.next(Mode::Hang);
     let env = common::Env::with_mailer(pool, smtp.mailer(Duration::from_secs(2))).await;
-    let slow = env.invite(&env.owner, "guest@penfii.test", "MEMBER");
+    // The invitation exists; its "send again" hangs until the mailer gives up (2 s) the first time
+    // and is quick the next.
+    let made = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    smtp.next(Mode::Hang);
+    let slow = reissue(&env, &made.body["id"]);
     let quick = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        env.invite(&env.owner, "guest@penfii.test", "MEMBER").await
+        reissue(&env, &made.body["id"]).await
     };
     let (slow, quick) = tokio::join!(slow, quick);
     assert_eq!(quick.body["emailStatus"], "SENT", "{}", quick.body);
@@ -467,19 +477,24 @@ async fn an_expired_invitation_does_not_stand_in_the_way_of_a_new_one(pool: PgPo
         [Uuid::parse_str(fresh.body["id"].as_str().unwrap()).unwrap()]
     );
 
-    // The active invitation is re-issued as before, with the same permission rule.
+    // The active invitation is not replaced by inviting the address again, and an admin still has
+    // nothing to do with an invitation for an owner or admin.
     let again = env.invite(&admin, "later@penfii.test", "MEMBER").await;
     assert_eq!(
-        (again.status, &again.body["id"], &again.body["reissued"]),
-        (StatusCode::OK, &fresh.body["id"], &json!(true))
+        (
+            again.status,
+            &again.body["code"],
+            &again.body["invitationId"]
+        ),
+        (
+            StatusCode::CONFLICT,
+            &json!("invitation_open"),
+            &fresh.body["id"]
+        )
     );
-    let owner_admin = env.invite(&env.owner, "later@penfii.test", "ADMIN").await;
-    assert_eq!(owner_admin.status, StatusCode::OK);
     assert_eq!(
-        env.invite(&admin, "later@penfii.test", "MEMBER")
-            .await
-            .status,
-        StatusCode::FORBIDDEN
+        preview(&env, &fresh.body["inviteToken"]).await,
+        StatusCode::OK
     );
 
     // "New link" on an expired invitation is still the way to send that very invitation again.
@@ -503,7 +518,7 @@ async fn simultaneous_invitations_over_an_expired_one_end_as_one_open_row(pool: 
     let calls = (0..8).map(|_| env.invite(&env.owner, "race@penfii.test", "MEMBER"));
     for reply in futures_util::future::join_all(calls).await {
         assert!(
-            matches!(reply.status, StatusCode::CREATED | StatusCode::OK),
+            matches!(reply.status, StatusCode::CREATED | StatusCode::CONFLICT),
             "{}",
             reply.body
         );
@@ -515,4 +530,158 @@ async fn simultaneous_invitations_over_an_expired_one_end_as_one_open_row(pool: 
     .await
     .unwrap();
     assert_eq!(open, 1);
+}
+
+async fn invite_keyed(env: &common::Env, email: &str, key: &str) -> common::Reply {
+    common::send(
+        &env.app,
+        common::request(
+            "POST",
+            &invitations_url(env),
+            Some(&env.owner.cookie),
+            Some(key),
+            Some(json!({"email": email, "role": "MEMBER"})),
+        ),
+    )
+    .await
+}
+
+async fn reissue_keyed(env: &common::Env, id: &Value, key: &str) -> common::Reply {
+    common::send(
+        &env.app,
+        common::request(
+            "POST",
+            &format!("{}/{}/reissue", invitations_url(env), id.as_str().unwrap()),
+            Some(&env.owner.cookie),
+            Some(key),
+            None,
+        ),
+    )
+    .await
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_link_starts_with_the_service_address_and_is_shown_only_when_it_is_made(pool: PgPool) {
+    let env = common::Env::new(pool).await;
+    let sent = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
+    let token = sent.body["inviteToken"].as_str().unwrap();
+    assert_eq!(
+        sent.body["inviteLink"],
+        json!(format!("https://penfii.example.com/invite/{token}"))
+    );
+    assert!(sent.body.get("linkProblem").is_none());
+    let again = reissue(&env, &sent.body["id"]).await;
+    let new_token = again.body["inviteToken"].as_str().unwrap();
+    assert_eq!(
+        again.body["inviteLink"],
+        json!(format!("https://penfii.example.com/invite/{new_token}"))
+    );
+    // The list never shows a token or a link, whatever the address the administrator used.
+    let list = call(
+        &env.app,
+        "GET",
+        &invitations_url(&env),
+        Some(&env.owner.cookie),
+        None,
+    )
+    .await;
+    let text = list.body.to_string();
+    assert!(!text.contains(token) && !text.contains(new_token) && !text.contains("/invite/"));
+}
+
+async fn no_link_without_a_usable_address(pool: PgPool, address: Option<&str>, problem: &str) {
+    let smtp = FakeSmtp::start(Mode::Accept).await;
+    let env =
+        common::Env::with_service_address(pool, address, Some(smtp.mailer(Duration::from_secs(5))))
+            .await;
+    let sent = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
+    assert_eq!(
+        sent.status,
+        StatusCode::CREATED,
+        "{address:?} {}",
+        sent.body
+    );
+    assert!(sent.body.get("inviteLink").is_none(), "{address:?}");
+    assert_eq!(sent.body["linkProblem"], problem, "{address:?}");
+    // No mail goes out with a link nobody can open, and the failure is told, not hidden.
+    assert!(smtp.received().is_empty(), "{address:?}");
+    assert_eq!(sent.body["emailStatus"], "FAILED");
+    // The invitation itself stands.
+    assert_eq!(listed(&env).await[0]["status"], "PENDING");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_unset_service_address_gives_an_invitation_without_a_link(pool: PgPool) {
+    no_link_without_a_usable_address(pool, None, "public_url_not_set").await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_loopback_service_address_gives_an_invitation_without_a_link(pool: PgPool) {
+    no_link_without_a_usable_address(pool, Some("http://127.0.0.1:8080"), "public_url_loopback")
+        .await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_plain_http_service_address_gives_an_invitation_without_a_link(pool: PgPool) {
+    no_link_without_a_usable_address(
+        pool,
+        Some("http://192.168.1.10:8080"),
+        "public_url_insecure_http",
+    )
+    .await;
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn without_e_mail_and_without_a_usable_address_the_invitation_is_not_an_error(pool: PgPool) {
+    let env = common::Env::with_service_address(pool, Some("http://localhost:8080"), None).await;
+    let sent = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    assert_eq!(sent.body["emailStatus"], "NOT_CONFIGURED");
+    assert_eq!(sent.body["linkProblem"], "public_url_loopback");
+    assert!(sent.body.get("inviteLink").is_none());
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_retried_request_returns_the_invitation_without_a_link_and_voids_nothing(pool: PgPool) {
+    let env = common::Env::new(pool).await;
+    let first = invite_keyed(&env, "guest@penfii.test", "retry-create-1").await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    let token = first.body["inviteToken"].as_str().unwrap().to_string();
+    let retry = invite_keyed(&env, "guest@penfii.test", "retry-create-1").await;
+    assert_eq!(retry.status, StatusCode::CREATED, "{}", retry.body);
+    assert_eq!(retry.body["id"], first.body["id"]);
+    assert!(retry.body.get("inviteToken").is_none() && retry.body.get("inviteLink").is_none());
+    assert_eq!(retry.body["linkProblem"], "link_not_recoverable");
+    // The link of the first answer still works, and there is still one invitation.
+    assert_eq!(preview(&env, &json!(token)).await, StatusCode::OK);
+    assert_eq!(listed(&env).await.len(), 1);
+
+    // The same key for another request is a conflict, not a replay.
+    let other = invite_keyed(&env, "other@penfii.test", "retry-create-1").await;
+    assert_eq!(other.status, StatusCode::CONFLICT);
+    assert_eq!(other.body["code"], "idempotency_conflict");
+
+    // A retried re-issue does not void the link the first re-issue handed out.
+    let reissued = reissue_keyed(&env, &first.body["id"], "retry-reissue-1").await;
+    assert_eq!(reissued.status, StatusCode::OK, "{}", reissued.body);
+    let new_token = reissued.body["inviteToken"].as_str().unwrap().to_string();
+    let retried = reissue_keyed(&env, &first.body["id"], "retry-reissue-1").await;
+    assert_eq!(retried.status, StatusCode::OK, "{}", retried.body);
+    assert!(retried.body.get("inviteLink").is_none());
+    assert_eq!(retried.body["linkProblem"], "link_not_recoverable");
+    assert_eq!(preview(&env, &json!(new_token)).await, StatusCode::OK);
+
+    // No receipt, audit entry or other stored text holds a secret or a link.
+    for table in ["penfii.commands", "penfii.audit_entries"] {
+        let stored: String = sqlx::query_scalar(&format!(
+            "SELECT COALESCE(string_agg(t::text, ' '), '') FROM {table} t"
+        ))
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        for secret in [&token, &new_token] {
+            assert!(!stored.contains(secret.as_str()), "{table} holds a secret");
+        }
+        assert!(!stored.contains("/invite/"), "{table} holds a link");
+    }
 }

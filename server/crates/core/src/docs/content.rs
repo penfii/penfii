@@ -182,12 +182,16 @@ fn blocks_of(
     blocks.iter().map(|b| block_of(b, depth, state)).collect()
 }
 
-fn unique_id(raw: &str, state: &mut State) -> String {
-    let base: String = raw
-        .chars()
+/// The allowed characters and length of an id before uniqueness is applied.
+pub fn block_id_base(raw: &str) -> String {
+    raw.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .take(64)
-        .collect();
+        .collect()
+}
+
+fn unique_id(raw: &str, state: &mut State) -> String {
+    let base = block_id_base(raw);
     let base = if base.is_empty() {
         Uuid::new_v4().to_string()
     } else {

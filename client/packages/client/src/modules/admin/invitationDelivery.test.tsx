@@ -18,7 +18,8 @@ function row(over: object) {
   }
 }
 
-const created = (over: Partial<InvitationCreated> = {}): InvitationCreated => ({ id: 'i1', email: 'a@example.com', inviteToken: 'tok-123', reissued: true, emailStatus: 'NOT_CONFIGURED', ...over })
+const SERVICE_LINK = 'https://penfii.example.com/invite/tok-123'
+const created = (over: Partial<InvitationCreated> = {}): InvitationCreated => ({ id: 'i1', email: 'a@example.com', role: 'MEMBER', expiresAt: '2026-12-10T00:00:00Z', inviteLink: SERVICE_LINK, reissued: true, emailStatus: 'NOT_CONFIGURED', ...over })
 
 beforeEach(() => localStorage.setItem('penfii.locale', 'en-US'))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
@@ -65,7 +66,9 @@ describe('the e-mail delivery of invitations', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New link' }))
     await waitFor(() => expect(api.reissueInvitation).toHaveBeenCalledWith('w1', 'i1'))
     const link = (await screen.findByLabelText('Invitation link')) as HTMLInputElement
-    expect(link.value).toBe(`${window.location.origin}/invite/tok-123`)
+    // The link is the server's, built from the service address; the address of this page plays no part.
+    expect(link.value).toBe(SERVICE_LINK)
+    expect(link.value.startsWith(window.location.origin)).toBe(false)
     expect(screen.getByText(/could not be sent \(TLS to the SMTP server failed\)/)).toBeTruthy()
     expect(screen.getByText(/The previous link no longer works/)).toBeTruthy()
   })
@@ -77,13 +80,37 @@ describe('the invitation link after creating one', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     renderWithProviders(<InviteResult invitation={created({ reissued: false })} />)
     expect(screen.getByText('Invitation created.')).toBeTruthy()
-    expect(screen.getByText(/does not send e-mail/)).toBeTruthy()
+    // No e-mail is not a warning: the person is told what to do with the link.
+    expect(screen.getByText('Copy the link below and pass it to the invited person.')).toBeTruthy()
+    expect(screen.getByText(/Invited: a@example.com \(Member\)/)).toBeTruthy()
+    expect(screen.getByText(/Valid until/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/invite/tok-123`))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(SERVICE_LINK))
     expect(await screen.findByText(/Link copied/)).toBeTruthy()
     cleanup()
     renderWithProviders(<InviteResult invitation={created({ reissued: false, emailStatus: 'SENT' })} />)
     expect(screen.getByText(/e-mail was sent to a@example.com/)).toBeTruthy()
     expect(screen.getByLabelText('Invitation link')).toBeTruthy()
+  })
+
+  it('offers the link to copy by hand when the browser refuses the clipboard', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) }, configurable: true })
+    renderWithProviders(<InviteResult invitation={created({ reissued: false })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    const hand = (await screen.findByRole('textbox', { name: 'Value to copy by hand' })) as HTMLTextAreaElement
+    expect(hand.value).toBe(SERVICE_LINK)
+    expect(await screen.findByText(/Could not copy/)).toBeTruthy()
+  })
+
+  it('says what the operator has to set up when the server cannot make a link, and shows no link', () => {
+    for (const problem of ['public_url_not_set', 'public_url_loopback', 'public_url_insecure_http', 'public_url_invalid', 'link_not_recoverable'] as const) {
+      const { container } = renderWithProviders(<InviteResult invitation={created({ reissued: false, inviteLink: undefined, linkProblem: problem, emailStatus: 'FAILED', emailError: 'no usable service address for the link' })} />)
+      expect(screen.queryByLabelText('Invitation link')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull()
+      const alert = screen.getByRole('alert')
+      expect(alert.textContent).toMatch(problem === 'link_not_recoverable' ? /not kept/ : /PENFII_PUBLIC_URL/)
+      expect(container.textContent).not.toContain('/invite/')
+      cleanup()
+    }
   })
 })

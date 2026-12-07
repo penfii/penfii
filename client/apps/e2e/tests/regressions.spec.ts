@@ -1,6 +1,6 @@
 import { request as playwrightRequest, type Page, type WebSocketRoute } from '@playwright/test'
 import { expect, test } from '../support/test'
-import { accountA, accountB, PASSWORD } from '../support/accounts'
+import { accountA, accountB, passwordFor } from '../support/accounts'
 import { apiAs, logIn, signedInContext } from '../support/api'
 
 // The risks the frontend-quality audit found, each as the person would meet it. They are interaction and
@@ -26,7 +26,7 @@ test.describe('FEA-088: a person never sees another person\'s data', () => {
     await expect(page).toHaveURL(/\/login/)
 
     await page.getByLabel('Email').fill(accountB.email)
-    await page.getByLabel('Password').fill(PASSWORD)
+    await page.getByLabel('Password').fill(passwordFor(accountB.email))
     await page.getByRole('button', { name: 'Log in' }).click()
     await expect(page).not.toHaveURL(/\/login/)
     await expect(page.getByRole('button', { name: accountB.name })).toBeVisible()

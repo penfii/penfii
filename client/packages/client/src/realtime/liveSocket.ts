@@ -44,8 +44,28 @@ export function backoffMs(failures: number, random: () => number): number {
   return Math.floor(random() * Math.min(CAP_MS, BASE_MS * 2 ** Math.max(0, failures - 1)))
 }
 
+/** Every socket that is open or waiting to reconnect, so a sign-out can stop them all at once. */
+const openSockets = new Set<LiveSocket>()
+
+/** True from `closeAllLiveSockets` until `allowLiveSockets`: a screen that still shows opens no socket for a session that is over. */
+let sessionOver = false
+
+/**
+ * Stops every live socket now (a sign-out was asked for, the session ended). A socket never reconnects after this, and
+ * the screens that still hold one close it again harmlessly when they unmount. No new one opens until `allowLiveSockets`.
+ */
+export function closeAllLiveSockets(): void {
+  sessionOver = true
+  for (const socket of [...openSockets]) socket.close()
+}
+
+/** The signed-in screens are gone (the sign-in page is shown): sockets open again for whoever signs in next. */
+export function allowLiveSockets(): void {
+  sessionOver = false
+}
+
 export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
-  if (typeof WebSocket !== 'function') return { close: () => undefined }
+  if (typeof WebSocket !== 'function' || sessionOver) return { close: () => undefined }
   const random = options.random ?? Math.random
   let socket: WebSocket | null = null
   let stopped = false
@@ -155,8 +175,9 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
     connect()
   }, 0)
 
-  return {
+  const handle: LiveSocket = {
     close() {
+      openSockets.delete(handle)
       stopped = true
       clearTimers()
       window.removeEventListener('online', retryNow)
@@ -171,4 +192,6 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
       }
     },
   }
+  openSockets.add(handle)
+  return handle
 }

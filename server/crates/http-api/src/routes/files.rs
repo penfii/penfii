@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use penfii_contracts::{CreateFileRequest, FileObject};
 use penfii_core::CoreError;
 use penfii_core::files::{self, StoredFile};
+use penfii_core::transfers;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -22,6 +23,10 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/workspaces/{id}/files", post(create_file))
         .route("/v1/files/{id}/content", put(upload_file).get(file_content))
+        .route(
+            "/v1/transfers/{secret}",
+            put(transfer_upload).get(transfer_download),
+        )
         .route("/v1/files/{id}", delete(delete_file))
         .route("/v1/attachments/{id}/content", get(attachment_content))
 }
@@ -74,6 +79,22 @@ async fn upload_file(
         )
         .into());
     };
+    let (body, _held) = read_upload_body(&state, user_id, id, &headers, request, None).await?;
+    let file = files::finish_upload(&state.pool, store, &state.limits, user_id, id, &body).await?;
+    Ok(Json(file_object(file)).into_response())
+}
+
+/// Reads the body of an upload of `id` by `actor`: its declared size is within the limit (and is `expected` when the
+/// caller knows it), the upload is pending, the bytes are reserved in the memory budget (the permit is returned and
+/// kept until the store has them), and a body that stalls or runs over what was declared is refused.
+async fn read_upload_body(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    headers: &HeaderMap,
+    request: axum::extract::Request<Body>,
+    expected: Option<i64>,
+) -> Result<(files::UploadBody, tokio::sync::OwnedSemaphorePermit), ApiError> {
     let max = usize::try_from(state.limits.file_max_bytes.unwrap_or(0)).unwrap_or(0);
     let declared = headers
         .get(header::CONTENT_LENGTH)
@@ -83,18 +104,21 @@ async fn upload_file(
     if max == 0 || declared == 0 || declared > max {
         return Err(CoreError::validation("file size is outside the configured limit").into());
     }
+    if expected.is_some_and(|size| usize::try_from(size).ok() != Some(declared)) {
+        return Err(CoreError::validation("file size does not match").into());
+    }
     // Refused before any of the body is read when nothing could be done with it: no such pending upload
     // of this person, or one of another size. (The upload is checked again once the body is in.)
     files::check_upload_ready(
         &state.pool,
-        user_id,
+        actor,
         id,
         i64::try_from(declared).unwrap_or(i64::MAX),
     )
     .await?;
     // The bytes this upload will hold are reserved first; the permit is kept until the store has them.
     let wanted = u32::try_from(declared.div_ceil(1024)).unwrap_or(u32::MAX);
-    let _held = match tokio::time::timeout(
+    let held = match tokio::time::timeout(
         state.upload_wait,
         state.upload_budget.clone().acquire_many_owned(wanted),
     )
@@ -138,9 +162,85 @@ async fn upload_file(
     if received != declared {
         return Err(CoreError::validation("file size does not match").into());
     }
-    let body = files::UploadBody::from_chunks(chunks);
-    let file = files::finish_upload(&state.pool, store, &state.limits, user_id, id, &body).await?;
+    Ok((files::UploadBody::from_chunks(chunks), held))
+}
+
+/// What a closed transfer credential answers. An unknown secret is a plain not found; one that was good and is no
+/// longer says so (the holder has the secret, so nothing is learned by it).
+fn closed(why: transfers::Closed) -> ApiError {
+    match why {
+        transfers::Closed::Unknown => CoreError::NotFound.into(),
+        transfers::Closed::Failed(error) => error.into(),
+        transfers::Closed::Gone => ApiError::coded(
+            StatusCode::GONE,
+            "transfer_expired",
+            "this transfer link has expired or can no longer be used; ask for a new one",
+        ),
+    }
+}
+
+/// `PUT /v1/transfers/{secret}`: the bytes of an upload that an MCP tool started. No session and no `X-Penfii-Client`
+/// header: the secret in the address is the credential, for this one file and this one upload.
+async fn transfer_upload(
+    State(state): State<AppState>,
+    Path(secret): Path<String>,
+    headers: HeaderMap,
+    request: axum::extract::Request<Body>,
+) -> Result<Response, ApiError> {
+    let Some(store) = state.objects.as_ref() else {
+        return Err(CoreError::conflict(
+            "storage_unconfigured",
+            "object storage is not configured",
+        )
+        .into());
+    };
+    let defaults = state.mcp.as_ref().map(|ctx| ctx.oauth.policy_defaults);
+    let ticket = match transfers::open_upload(&state.pool, &secret, defaults).await {
+        Ok(transfers::Upload::Pending(ticket)) => ticket,
+        // The upload this credential was for is finished: a retry after a lost answer gets the file it made.
+        Ok(transfers::Upload::Done(file)) => {
+            return Ok(Json(file_object(file)).into_response());
+        }
+        Err(other) => return Err(closed(other)),
+    };
+    let (body, _held) = read_upload_body(
+        &state,
+        ticket.actor,
+        ticket.file_id,
+        &headers,
+        request,
+        Some(ticket.byte_size),
+    )
+    .await?;
+    let file = files::finish_upload(
+        &state.pool,
+        store,
+        &state.limits,
+        ticket.actor,
+        ticket.file_id,
+        &body,
+    )
+    .await?;
+    transfers::upload_finished(&state.pool, ticket.transfer_id).await?;
     Ok(Json(file_object(file)).into_response())
+}
+
+/// `GET /v1/transfers/{secret}`: the bytes of a file that an MCP tool issued a link for, ranged like any other
+/// download. The person's right to read the file is decided again on each request.
+async fn transfer_download(
+    State(state): State<AppState>,
+    Path(secret): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(store) = state.objects.as_ref() else {
+        return Err(CoreError::NotFound.into());
+    };
+    let defaults = state.mcp.as_ref().map(|ctx| ctx.oauth.policy_defaults);
+    let ticket = transfers::open_download(&state.pool, &secret, defaults)
+        .await
+        .map_err(closed)?;
+    let source = files::locate_owned(&state.pool, ticket.actor, ticket.file_id).await?;
+    object_response(store, source, &headers).await
 }
 
 async fn delete_file(

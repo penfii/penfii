@@ -2,7 +2,7 @@
 import { ApiError } from '@penfii/api-client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket, installFakeWebSocket } from '../test/fakeWebSocket'
-import { backoffMs, openLiveSocket, type LiveSocketOptions } from './liveSocket'
+import { allowLiveSockets, backoffMs, closeAllLiveSockets, openLiveSocket, type LiveSocketOptions } from './liveSocket'
 
 let sockets: FakeWebSocket[]
 const frames: string[] = []
@@ -201,6 +201,27 @@ describe('offline and visibility', () => {
     vi.advanceTimersByTime(500)
     expect(sockets).toHaveLength(1)
     document.dispatchEvent(new Event('visibilitychange'))
+    expect(sockets).toHaveLength(2)
+  })
+})
+
+describe('the end of a session', () => {
+  afterEach(() => allowLiveSockets())
+
+  it('stops every socket, and a screen that still shows opens none until the sign-in page has been reached', () => {
+    start()
+    vi.advanceTimersByTime(0)
+    expect(sockets).toHaveLength(1)
+    closeAllLiveSockets()
+    failOnce()
+    vi.advanceTimersByTime(60_000)
+    expect(sockets).toHaveLength(1)
+    start()
+    vi.advanceTimersByTime(0)
+    expect(sockets).toHaveLength(1)
+    allowLiveSockets()
+    start()
+    vi.advanceTimersByTime(0)
     expect(sockets).toHaveLength(2)
   })
 })

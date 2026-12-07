@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { request as playwrightRequest, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
-import { accountA, PASSWORD } from '../support/accounts'
+import { accountA, passwordFor } from '../support/accounts'
 import { apiAs, logIn, type Api } from '../support/api'
 import { projectSocketReady } from '../support/multiUser'
 
@@ -14,6 +14,11 @@ import { projectSocketReady } from '../support/multiUser'
 
 const mailpit = process.env.E2E_MAILPIT
 const HEADERS = { 'x-penfii-client': '1' }
+/** Whether the stack's service address is one an invitation link can be built from (https, not loopback). */
+const linkExpected = () => {
+  const url = new URL(process.env.E2E_BASE_URL ?? 'http://127.0.0.1')
+  return url.protocol === 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+}
 const stamp = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`
 
 async function send(request: APIRequestContext, method: string, path: string, body?: unknown) {
@@ -74,20 +79,32 @@ test.describe('invitation, password reset and recovery (e-mail)', () => {
     await page.getByRole('button', { name: 'Invite member' }).click()
     const dialog = page.getByRole('dialog', { name: 'Invite member' })
     await dialog.getByRole('textbox', { name: 'Email' }).fill(invitee.email)
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && /\/v1\/workspaces\/[^/]+\/invitations$/.test(r.url()))
     await dialog.getByRole('button', { name: 'Invite member' }).click()
-    await expect(dialog.getByRole('status')).toContainText(`An invitation e-mail was sent to ${invitee.email}.`)
-    const shown = await dialog.getByRole('textbox', { name: 'Invitation link' }).inputValue()
+    const token = ((await (await created).json()) as { inviteToken: string }).inviteToken
+    let mailed = `/invite/${token}`
+    if (linkExpected()) {
+      // A service address other people can open: the dialog shows the link and the mail carries the same one.
+      await expect(dialog.getByRole('status')).toContainText(`An invitation e-mail was sent to ${invitee.email}.`)
+      const shown = await dialog.getByRole('textbox', { name: 'Invitation link' }).inputValue()
+      expect(shown).toBe(`${process.env.E2E_BASE_URL}/invite/${token}`)
+      const fromMail = await linkMailedTo(invitee.email, /\/invite\//)
+      expect(fromMail, 'the mail carries the same link the inviter saw').toBe(shown)
+      mailed = new URL(shown).pathname
+    } else {
+      // A loopback service address: the invitation is made, but no link is built or mailed, and the dialog says what
+      // the operator must set up.
+      await expect(dialog.getByRole('alert')).toContainText('no link can be made')
+      await expect(dialog.getByRole('textbox', { name: 'Invitation link' })).toHaveCount(0)
+    }
     await dialog.getByRole('button', { name: 'Close' }).click()
     await expect(page.getByText(invitee.email)).toBeVisible()
-
-    const mailed = await linkMailedTo(invitee.email, /\/invite\//)
-    expect(mailed, 'the mail carries the same link the inviter saw').toBe(shown)
 
     // Somebody signed in to nothing yet: the app's look at the session is refused.
     allowProblem(/401 GET .*\/v1\/me/)
     allowProblem(/Failed to load resource: the server responded with a status of 401/)
     const { context, page: guest } = await stranger(browser, watchPage)
-    await guest.goto(new URL(mailed).pathname)
+    await guest.goto(mailed)
     await expect(guest.getByText(`Invitation to`)).toContainText(invitee.email)
     await guest.getByLabel('Display name').fill(invitee.name)
     await guest.getByLabel('Password').fill(invitee.password)
@@ -102,11 +119,12 @@ test.describe('invitation, password reset and recovery (e-mail)', () => {
     await expect(guest).toHaveURL(new RegExp(`/w/${workspaceId}`))
     await expect(guest.getByRole('button', { name: invitee.name, exact: true })).toBeVisible()
 
-    // The link works once. A used link says only "Not found" (as in v0.1.0; known issue, no reason is given).
+    // The link works once. A used link says it cannot be used and what to do (no reason is given, so it does not tell
+    // an expired link from a used one).
     allowProblem(/404 POST .*\/v1\/invitations\/preview/)
     allowProblem(/Failed to load resource: the server responded with a status of 404/)
-    await guest.goto(new URL(mailed).pathname)
-    await expect(guest.locator('[data-state="not-found"]')).toBeVisible()
+    await guest.goto(mailed)
+    await expect(guest.getByRole('heading', { name: 'This invitation link cannot be used' })).toBeVisible()
     await context.close()
   })
 
@@ -297,7 +315,7 @@ test.describe('incoming webhooks of a channel', () => {
       : route.fallback(), { times: 1 })
     await hooks.getByRole('button', { name: 'Create webhook' }).click()
     const again = page.getByRole('dialog', { name: 'Confirm it is you' })
-    await again.getByLabel('Password').fill(PASSWORD)
+    await again.getByLabel('Password').fill(passwordFor(accountA.email))
     await again.getByRole('button', { name: 'Confirm' }).click()
     await expect(again).toHaveCount(0)
     await expect(hooks.getByText('This secret is shown only now. It is not in the list.')).toBeVisible()

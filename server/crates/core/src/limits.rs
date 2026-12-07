@@ -1,3 +1,8 @@
+/// The default inline MCP file size, in decoded bytes.
+pub const MCP_SMALL_FILE_DEFAULT_BYTES: usize = 256 * 1024;
+/// The largest configurable inline size. See docs/configuration.md for the wire and memory budget.
+pub const MCP_SMALL_FILE_MAX_BYTES: usize = 512 * 1024;
+
 /// Operator limits. Missing, empty or `0` session and message limits stay unset.
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -5,6 +10,7 @@ pub struct Limits {
     pub message_body_max_bytes: Option<i64>,
     pub invite_ttl_seconds: Option<i64>,
     pub file_max_bytes: Option<i64>,
+    pub mcp_small_file_max_bytes: Option<usize>,
     pub message_file_max_count: Option<i64>,
     pub message_file_max_bytes: Option<i64>,
     pub login_throttle: ThrottleLimits,
@@ -79,16 +85,45 @@ impl Limits {
         let positive = |name: &str| -> Result<Option<i64>, String> {
             Ok(integer(lookup, name, 0)?.filter(|value| *value > 0))
         };
+        let file_max_bytes = positive("PENFII_FILE_MAX_BYTES")?;
+        const MCP_LIMIT: &str = "PENFII_MCP_SMALL_FILE_MAX_BYTES";
+        let mcp_small_file_max_bytes = integer(lookup, MCP_LIMIT, 1)?;
+        if let Some(value) = mcp_small_file_max_bytes {
+            if value > MCP_SMALL_FILE_MAX_BYTES as i64 {
+                return Err(format!(
+                    "{MCP_LIMIT} must be at most {MCP_SMALL_FILE_MAX_BYTES} bytes, got {value}"
+                ));
+            }
+            if let Some(core) = file_max_bytes
+                && value > core
+            {
+                return Err(format!(
+                    "{MCP_LIMIT} ({value}) exceeds PENFII_FILE_MAX_BYTES ({core})"
+                ));
+            }
+        }
         Ok(Self {
             session_ttl_seconds: positive("PENFII_SESSION_TTL_SECONDS")?,
             message_body_max_bytes: positive("PENFII_MESSAGE_BODY_MAX_BYTES")?,
             invite_ttl_seconds: integer(lookup, "PENFII_INVITE_TTL_SECONDS", 0)?,
-            file_max_bytes: positive("PENFII_FILE_MAX_BYTES")?,
+            file_max_bytes,
+            mcp_small_file_max_bytes: mcp_small_file_max_bytes.map(|value| value as usize),
             message_file_max_count: positive("PENFII_MESSAGE_FILE_MAX_COUNT")?,
             message_file_max_bytes: positive("PENFII_MESSAGE_FILE_MAX_BYTES")?,
             login_throttle: ThrottleLimits::default(),
             long_session: LongSession::from_lookup(lookup)?,
         })
+    }
+
+    /// A smaller operator file limit also bounds the default inline limit. An unset file limit
+    /// does not enable uploads (Core still requires it) or disable downloads of existing files.
+    pub fn effective_mcp_small_file_max_bytes(&self) -> usize {
+        let inline = self
+            .mcp_small_file_max_bytes
+            .unwrap_or(MCP_SMALL_FILE_DEFAULT_BYTES);
+        self.file_max_bytes
+            .and_then(|core| usize::try_from(core).ok())
+            .map_or(inline, |core| core.min(inline))
     }
 }
 
@@ -251,5 +286,54 @@ mod tests {
                 "{error}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod inline_file_config_tests {
+    use super::*;
+
+    const INLINE: &str = "PENFII_MCP_SMALL_FILE_MAX_BYTES";
+
+    fn parse(inline: Option<&str>, core: Option<&str>) -> Result<Limits, String> {
+        Limits::from_lookup(&|name| match name {
+            INLINE => inline.map(str::to_owned),
+            "PENFII_FILE_MAX_BYTES" => core.map(str::to_owned),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn inline_configuration_accepts_defaults_and_the_safe_range() {
+        assert_eq!(
+            parse(None, None)
+                .unwrap()
+                .effective_mcp_small_file_max_bytes(),
+            262_144
+        );
+        assert_eq!(
+            parse(Some(" "), Some("40"))
+                .unwrap()
+                .effective_mcp_small_file_max_bytes(),
+            40
+        );
+        for (raw, expected) in [("1", 1), ("524288", 524_288)] {
+            assert_eq!(
+                parse(Some(raw), Some("524288"))
+                    .unwrap()
+                    .effective_mcp_small_file_max_bytes(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn inline_configuration_rejects_invalid_values_at_startup() {
+        for invalid in ["0", "-1", "abc", "9223372036854775808", "524289"] {
+            let error = parse(Some(invalid), None).unwrap_err();
+            assert!(error.contains(INLINE) && error.contains(invalid), "{error}");
+        }
+        let core_error = parse(Some("100"), Some("99")).unwrap_err();
+        assert!(core_error.contains(INLINE) && core_error.contains("PENFII_FILE_MAX_BYTES"));
     }
 }

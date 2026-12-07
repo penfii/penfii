@@ -244,10 +244,17 @@ impl Mailer {
             Err(_) => Err("the SMTP server did not answer in time"),
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) => {
-                // The detail goes to the server log (it holds no secret: lettre does not echo the
-                // credentials or the message), the caller gets a phrase.
-                tracing::warn!(%error, "SMTP send failed");
-                Err(describe(&error))
+                // The log gets the fixed phrase and the numeric reply code only: the text of the
+                // server's reply can carry the recipient's address or a hint of the account, and
+                // docs/configuration.md promises that it is never written down.
+                let reason = describe(&error);
+                let code = error.status().map(|code| code.to_string());
+                tracing::warn!(
+                    reason,
+                    smtp_code = code.as_deref().unwrap_or("none"),
+                    "SMTP send failed"
+                );
+                Err(reason)
             }
         }
     }
@@ -512,5 +519,78 @@ mod tests {
         assert!(subject.contains("초대"));
         let (subject, body) = password_reset_message("fr", "https://p/reset/t", 30);
         assert!(subject.contains("재설정") && body.contains("30분"));
+    }
+
+    /// A writer that keeps what the log would have printed.
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+        type Writer = Captured;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_is_logged_as_a_phrase_and_a_code_never_with_the_servers_text() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut lines = BufReader::new(read).lines();
+            write.write_all(b"220 fake ready\r\n").await.unwrap();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let reply: &[u8] = if line.starts_with("EHLO") {
+                    b"250 fake\r\n"
+                } else if line.starts_with("MAIL") {
+                    b"550 reply-text-marker for person@leak.test\r\n"
+                } else {
+                    b"250 ok\r\n"
+                };
+                write.write_all(reply).await.unwrap();
+            }
+        });
+        let config = SmtpConfig {
+            host: "127.0.0.1".into(),
+            port,
+            security: Security::None,
+            credentials: None,
+            from: "Penfii <penfii@example.com>".into(),
+            public_url: "https://penfii.example.com".into(),
+            timeout: Duration::from_secs(5),
+        };
+        let mailer = Mailer::new(&config).unwrap();
+        let captured = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(captured.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let result = mailer
+            .send("someone@example.org", "subject", "body".into())
+            .await;
+        assert_eq!(result, Err("the SMTP server refused the message"));
+        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("SMTP send failed") && log.contains("550"),
+            "the log names the failure and the code: {log}"
+        );
+        assert!(
+            !log.contains("reply-text-marker") && !log.contains("person@leak.test"),
+            "the server's text is not logged: {log}"
+        );
     }
 }

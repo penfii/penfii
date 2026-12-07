@@ -2,7 +2,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use penfii_contracts::{
     AcceptInvitationRequest, CreateInvitationRequest, CreateWorkspaceRequest, ServerInfo,
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::admin;
 use crate::error::ApiError;
-use crate::extract::{Actor, Body, Session};
+use crate::extract::{Actor, Body, Session, optional_idempotency_key};
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -99,30 +99,31 @@ async fn create_workspace(
     Ok((StatusCode::CREATED, Json(workspace)).into_response())
 }
 
+/// An address with a valid open invitation is refused with 409 `invitation_open` (the link already
+/// handed out keeps working; the re-issue is the explicit way to a new one). An `Idempotency-Key`
+/// makes a retry return the invitation again, without the link: the secret is not kept.
 async fn create_invitation(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Actor(user_id): Actor,
+    headers: HeaderMap,
     Body(body): Body<CreateInvitationRequest>,
 ) -> Result<Response, ApiError> {
+    let key = optional_idempotency_key(&headers)?;
     let invitation = organization::create_invitation(
         &state.pool,
         &state.limits,
         state.mailer.as_deref(),
+        &state.invite_links,
         user_id,
         id,
         &body.email,
         &body.role,
         body.team_id,
+        key.as_deref(),
     )
     .await?;
-    // 201 for a new invitation, 200 when the e-mail's open invitation was re-issued.
-    let status = if invitation.reissued {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(invitation)).into_response())
+    Ok((StatusCode::CREATED, Json(invitation)).into_response())
 }
 
 /// The "send again" of the invitation list: a new link and expiry for an open invitation (the old
@@ -131,14 +132,18 @@ async fn reissue_invitation(
     State(state): State<AppState>,
     Path((id, invitation_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let key = optional_idempotency_key(&headers)?;
     let invitation = organization::reissue_invitation(
         &state.pool,
         &state.limits,
         state.mailer.as_deref(),
+        &state.invite_links,
         user_id,
         id,
         invitation_id,
+        key.as_deref(),
     )
     .await?;
     Ok(Json(invitation).into_response())

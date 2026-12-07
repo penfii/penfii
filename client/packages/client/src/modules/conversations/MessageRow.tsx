@@ -28,6 +28,7 @@ import { Sheet } from '../../design/Sheet'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useLongPress } from '../../design/useLongPress'
 import { queryKeys } from '../../queryKeys'
+import { useClipboardCopy } from '../../ui/clipboard'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -162,6 +163,7 @@ export function MessageRow({
   }
   const [busyEmoji, setBusyEmoji] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const clipboard = useClipboardCopy()
   const mine = message.authorId === currentUserId
 
   async function saveEdit() {
@@ -228,12 +230,8 @@ export function MessageRow({
 
   async function copyText() {
     const text = message.body ? plainText(message.body, nameOf, referenceUrl) : ''
-    try {
-      await navigator.clipboard.writeText(text)
-      closeMenu()
-    } catch {
-      setError(t('message.copyFailed'))
-    }
+    closeMenu()
+    if (!(await clipboard.copy(text))) setError(t('message.copyFailed'))
   }
 
   async function showHistory() {
@@ -493,6 +491,7 @@ export function MessageRow({
         </div>
       ) : null}
       {error ? <p className="form-error">{error}</p> : null}
+      {clipboard.fallback}
       </div>
       {confirmDialog}
     </article>

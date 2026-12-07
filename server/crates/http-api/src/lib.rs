@@ -4,6 +4,7 @@
 
 mod admin;
 mod collab_ws;
+mod diag;
 mod error;
 mod extract;
 mod knowledge;
@@ -14,6 +15,8 @@ mod ticket_files;
 mod ws;
 
 use std::time::Duration;
+
+pub use diag::Diag;
 
 use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
@@ -54,6 +57,8 @@ pub struct AppState {
     pub push: Option<std::sync::Arc<penfii_core::push::PushService>>,
     /// Outgoing e-mail; `None` while no SMTP server is configured (everything then works without it).
     pub mailer: Option<std::sync::Arc<penfii_core::mail::Mailer>>,
+    /// Where invitation links point: the configured service address, not the address of whoever invites.
+    pub invite_links: penfii_core::invite_link::InviteLinks,
     /// How far the event consumers are behind (`/readyz` reports it); `None` leaves it out.
     pub health: Option<std::sync::Arc<penfii_core::health::ReceiptHealth>>,
     /// `PENFII_WEBHOOK_KEK`, read once when the process started: encrypts Signature-webhook secrets. `None`:
@@ -109,6 +114,10 @@ pub struct RouterConfig {
     pub push: Option<std::sync::Arc<penfii_core::push::PushService>>,
     /// SMTP (`PENFII_SMTP_*` configured): invitations are also e-mailed. Without it they are not.
     pub mailer: Option<std::sync::Arc<penfii_core::mail::Mailer>>,
+    /// The base of invitation links (`PENFII_PUBLIC_URL`). Unset, no link can be made.
+    pub invite_links: penfii_core::invite_link::InviteLinks,
+    /// What the diagnostic line of a failed MCP or OAuth request may hold (`PENFII_DIAG_CLIENT_INFO`).
+    pub diag: diag::Diag,
     /// The reading of the receipt backlog that `/readyz` shows. Without it `/readyz` says nothing about workers.
     pub health: Option<std::sync::Arc<penfii_core::health::ReceiptHealth>>,
     /// The key that encrypts Signature-webhook secrets (`PENFII_WEBHOOK_KEK`); the process reads it once at start.
@@ -141,6 +150,8 @@ impl RouterConfig {
             oauth: None,
             push: None,
             mailer: None,
+            invite_links: penfii_core::invite_link::InviteLinks::from_public_url(None),
+            diag: diag::Diag::default(),
             health: None,
             webhook_kek: None,
             ws_session_recheck: std::time::Duration::from_secs(15),
@@ -189,6 +200,8 @@ pub fn router_from(config: RouterConfig) -> Router {
         oauth,
         push,
         mailer,
+        invite_links,
+        diag,
         health,
         webhook_kek,
         ws_session_recheck,
@@ -210,6 +223,7 @@ pub fn router_from(config: RouterConfig) -> Router {
                 objects: objects.clone(),
                 limits: limits.clone(),
                 mailer: mailer.clone(),
+                invite_links: invite_links.clone(),
             },
         ))
     });
@@ -228,6 +242,7 @@ pub fn router_from(config: RouterConfig) -> Router {
         mcp,
         push,
         mailer,
+        invite_links,
         health,
         webhook_kek,
         ws_session_recheck,
@@ -235,14 +250,19 @@ pub fn router_from(config: RouterConfig) -> Router {
         upload_wait,
         upload_idle,
     };
-    assemble(api_routes(), state, &allowed_origins)
+    assemble(api_routes(), state, &allowed_origins, diag)
 }
 
 /// The route table with what every request goes through, and the state. Layers added later are outer: a
 /// handler that panics is answered `500 internal` right at the handler, so the answer still carries the
 /// CORS headers, is logged by the request line like any 5xx, and the process goes on (the connection is
 /// not cut). WebSocket sessions run after the upgrade and are not covered.
-fn assemble(routes: Router<AppState>, state: AppState, allowed_origins: &[String]) -> Router {
+fn assemble(
+    routes: Router<AppState>,
+    state: AppState,
+    allowed_origins: &[String],
+    diag: diag::Diag,
+) -> Router {
     routes
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(middleware::from_fn(csrf))
@@ -271,11 +291,19 @@ fn assemble(routes: Router<AppState>, state: AppState, allowed_origins: &[String
                         .extensions()
                         .get::<MatchedPath>()
                         .map(MatchedPath::as_str);
-                    tracing::info_span!("request", method = %request.method(), route)
+                    // The id is made by the layer outside this one, so every line of the request has it.
+                    let request_id = request
+                        .extensions()
+                        .get::<diag::RequestId>()
+                        .map(|id| id.0.to_string());
+                    tracing::info_span!("request", method = %request.method(), route, request_id)
                 })
                 .on_request(())
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
+        // The outermost layer: the server's own id for the request, the `X-Request-Id` answer header
+        // and the diagnostic line of a failed MCP or OAuth request (see `diag`).
+        .layer(middleware::from_fn_with_state(diag, diag::trace))
         .with_state(state)
 }
 
@@ -337,6 +365,8 @@ fn csrf_exempt(path: &str) -> bool {
         path,
         "/oauth/token" | "/oauth/revoke" | "/oauth/register" | "/mcp"
     ) || path.starts_with("/v1/hooks/")
+        // A transfer credential in the address is the authority; no cookie is read here.
+        || path.starts_with("/v1/transfers/")
 }
 
 async fn csrf(request: Request, next: Next) -> Response {
@@ -388,6 +418,7 @@ mod tests {
             mcp: None,
             push: None,
             mailer: None,
+            invite_links: penfii_core::invite_link::InviteLinks::from_public_url(None),
             health: None,
             webhook_kek: None,
             ws_session_recheck: std::time::Duration::from_secs(15),
@@ -417,7 +448,12 @@ mod tests {
     #[tokio::test]
     async fn a_handler_that_panics_is_answered_500_with_the_cors_headers_and_the_server_goes_on() {
         let routes: Router<AppState> = Router::new().fallback(dispatch);
-        let app = assemble(routes, state(), &["https://app.example".to_owned()]);
+        let app = assemble(
+            routes,
+            state(),
+            &["https://app.example".to_owned()],
+            diag::Diag::default(),
+        );
         let boom = || {
             Request::builder()
                 .uri("/boom")

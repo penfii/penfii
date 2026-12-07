@@ -375,6 +375,8 @@ describe('Doc page', () => {
     mount(<DocPageView workspaceId="w" docId="p1" />)
     fireEvent.click(await screen.findByRole('button', { name: '편집' }))
     await screen.findByRole('button', { name: '저장' })
+    // The shortcut's listener is added by an effect that runs after the editing screen is drawn; flush it instead of racing it.
+    await act(async () => {})
     const clean = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true })
     document.dispatchEvent(clean)
     expect(clean.defaultPrevented).toBe(true)

@@ -421,9 +421,21 @@ pub async fn run(
             reject_markdown_argument(args, "body")?;
             let body = rich_text(args.get("body"), "body")?
                 .ok_or_else(|| Failure::invalid("body is required"))?;
-            let (comment, change) =
-                work::create_comment(&ctx.pool, user, ticket_id, body, &[]).await?;
-            announce(ctx, Some(change));
+            let key = match args.get("idempotencyKey") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(idempotency(args)?),
+            };
+            let (comment, change) = work::create_comment(
+                &ctx.pool,
+                user,
+                ticket_id,
+                body,
+                &uuid_list(args, "fileIds")?.unwrap_or_default(),
+                key.as_deref(),
+            )
+            .await?;
+            // A retry that found its comment already made has no change: the first call announced it.
+            announce(ctx, change);
             Ok(Done {
                 value: to_value(&comment)?,
                 resource_type: Some("ticket_comment"),
@@ -439,7 +451,7 @@ pub async fn run(
                 user,
                 workspace_id,
                 name,
-                &[],
+                &uuid_list(args, "teamIds")?.unwrap_or_default(),
                 string_arg(args, "ticketPrefix"),
             )
             .await?;
@@ -688,7 +700,7 @@ async fn ticket_create(
         estimate: nullable(args, "estimate", parse_estimate)?.flatten(),
         schedule: nullable(args, "schedule", parse_schedule)?.flatten(),
         file_ids: uuid_list(args, "fileIds")?.unwrap_or_default(),
-        origin_message_id: None,
+        origin_message_id: nullable(args, "originMessageId", parse_uuid)?.flatten(),
     };
     let (ticket, change) = work::create_ticket(
         &ctx.pool,

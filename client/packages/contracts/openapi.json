@@ -1055,7 +1055,16 @@
           },
           "inviteToken": {
             "type": "string",
-            "description": "The secret of the invitation link (`/invite/<token>`). It is in the answer that creates or re-issues the invitation and nowhere else: only its hash is stored."
+            "description": "The secret of the invitation link (`/invite/<token>`). It is in the answer that creates or re-issues the invitation and nowhere else: only its hash is stored. A replay of a retried request (same `Idempotency-Key`) has none, because the secret is not kept."
+          },
+          "inviteLink": {
+            "type": "string",
+            "description": "The link to hand to the invited person: the configured service address (`PENFII_PUBLIC_URL`) plus `/invite/<token>`, whatever address the inviting person is connected through. Present only in the answer that creates or re-issues the invitation, and only when the service address can give a link (see `linkProblem`)."
+          },
+          "linkProblem": {
+            "type": "string",
+            "enum": ["public_url_not_set", "public_url_invalid", "public_url_loopback", "public_url_insecure_http", "link_not_recoverable"],
+            "description": "Why there is no `inviteLink`. The first four say the service address (`PENFII_PUBLIC_URL`) is missing, not an origin, only reachable from the server itself, or plain http on an address other than loopback: set it to the https address people open, then re-issue the invitation (no link is made and no mail is sent meanwhile). `link_not_recoverable` marks a replay of a retried request: the link is not kept, so use the link of the first answer or re-issue the invitation."
           },
           "teamId": {
             "type": "string",
@@ -1064,7 +1073,7 @@
           },
           "reissued": {
             "type": "boolean",
-            "description": "True when the e-mail already had an open invitation: it got a new link and expiry instead of a second invitation, and the previous link stopped working."
+            "description": "True when this answer is for a re-issued invitation: a new link and expiry for an open one, and the previous link stopped working. Inviting an address that already has a valid open invitation is refused (409 `invitation_open`) instead."
           },
           "emailStatus": {
             "type": "string",
@@ -1082,7 +1091,6 @@
           "email",
           "role",
           "expiresAt",
-          "inviteToken",
           "reissued",
           "emailStatus"
         ]
@@ -4650,19 +4658,9 @@
     },
     "/v1/workspaces/{id}/invitations": {
       "post": {
-        "summary": "Invite by email. There is one open invitation per e-mail: inviting an address that has a valid (unexpired) one re-issues it (200, `reissued` true; the old link stops working, the expiry starts again, role and Team are those of the request). An expired invitation does not count: inviting the address again makes a new invitation (201) and the old one is listed as EXPIRED. The answer carries the link token whether or not the server sends e-mail; with e-mail set up the link is also mailed after the invitation is committed, and a failed mail is reported in `emailStatus` without failing the invitation. Workspace owner or admin only.",
+        "summary": "Invite by email. There is one open invitation per e-mail: inviting an address that has a valid (unexpired) one is refused (409 `invitation_open`, with `invitationId`) and changes nothing, so a link already handed out keeps working; the re-issue endpoint is the explicit way to a new link. An expired invitation does not count: inviting the address again makes a new invitation (201) and the old one is listed as EXPIRED. The answer carries the link (`inviteLink`, built from the configured service address `PENFII_PUBLIC_URL`, not from the address of the request) whether or not the server sends e-mail; when that address cannot give a link, `linkProblem` says why, the invitation is still made and no mail is sent. With e-mail set up the link is also mailed after the invitation is committed, and a failed mail is reported in `emailStatus` without failing the invitation. With an `Idempotency-Key`, a retry returns the invitation again without a link (the secret is not kept). Workspace owner or admin only.",
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
-          "200": {
-            "description": "re-issued",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invitation"
-                }
-              }
-            }
-          },
           "201": {
             "description": "created",
             "content": {
@@ -4704,7 +4702,7 @@
             }
           },
           "409": {
-            "description": "conflict",
+            "description": "invitation_open (the address has a valid open invitation; `invitationId` names it), already_member, or idempotency_conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -4725,6 +4723,16 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "With a key, a retry of the same request returns the invitation the first one made, without a link (201); the same key with a different request is refused (409 idempotency_conflict). Without one, every request is a new request.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
             }
           }
         ],
@@ -12917,6 +12925,81 @@
         }
       }
     },
+    "/v1/transfers/{secret}": {
+      "put": {
+        "operationId": "uploadByTransfer",
+        "summary": "Send the bytes of an upload that an MCP tool started (`file_upload_start`). The secret in the address is the credential, for this one file and this one upload: there is no session and no `X-Penfii-Client` header. `Content-Length` must equal the size the upload was started with. The upload is finished by this request; the credential then ends, and the same address used again answers 200 with the file that was made and stores nothing. The size limit, the type check, the quarantine and the audit are those of any upload.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "secret",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "The file, as `POST /v1/workspaces/{id}/files` answers it (state QUARANTINED or AVAILABLE while the checks run, REJECTED when its type is refused)",
+            "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } }
+          },
+          "400": {
+            "description": "The size does not match what the upload was started with, or is outside the limit",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "No such credential",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "stale_upload: the upload was finished or replaced by another request",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "410": {
+            "description": "transfer_expired: the credential expired, was revoked, or its person, grant or file went away. Ask the tool for a new one",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "503": { "$ref": "#/components/responses/DbUnavailable" }
+        }
+      },
+      "get": {
+        "operationId": "downloadByTransfer",
+        "summary": "The bytes of a file that an MCP tool issued a link for (`file_download_link`). The secret in the address is the credential; there is no session. It may be used any number of times until it expires (a ranged download is several requests), and the person's right to read the file is decided again on each one.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "secret",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "description": "A single byte range, `bytes=start-end`",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "File bytes, as `GET /v1/files/{id}/content` sends them" },
+          "206": { "description": "The requested byte range (`Content-Range`)" },
+          "404": {
+            "description": "No such credential, or the file is not readable now",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "410": {
+            "description": "transfer_expired: the credential expired, was revoked, or its person or grant went away. Ask the tool for a new one",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "503": { "$ref": "#/components/responses/DbUnavailable" }
+        }
+      }
+    },
     "/v1/files/{id}/content": {
       "get": {
         "operationId": "downloadFileContent",
@@ -18097,7 +18180,7 @@
     "/v1/workspaces/{id}/invitations/{invitation_id}/reissue": {
       "post": {
         "operationId": "reissueWorkspaceInvitation",
-        "summary": "Send an open invitation again (also one that has expired): a new link and a new expiry, and the previous link stops working. The link is mailed again when the server sends e-mail. The token is never stored, so the same link cannot be shown twice. An owner re-issues any; an admin only invitations for plain members.",
+        "summary": "Send an open invitation again (also one that has expired): a new link and a new expiry, and the previous link stops working. The link is mailed again when the server sends e-mail. The answer carries the new `inviteLink` (see Invitation). The token is never stored, so the same link cannot be shown twice. An owner re-issues any; an admin only invitations for plain members.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Client"
@@ -18118,6 +18201,16 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "With a key, a retry of the same request returns the invitation without a link and does not give it another link (200), so it cannot void the link the first answer handed out; the same key with a different request is refused (409 idempotency_conflict).",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
             }
           }
         ],
@@ -18164,7 +18257,7 @@
             }
           },
           "409": {
-            "description": "invitation_not_open (accepted or revoked) or already_member",
+            "description": "invitation_not_open (accepted or revoked), already_member, or idempotency_conflict",
             "content": {
               "application/json": {
                 "schema": {

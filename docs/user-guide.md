@@ -34,7 +34,7 @@ On later visits, sign in with **Log in**. When the server sends e-mail, **Forgot
 
 1. Open **Settings**, then **Workspace** > **Invitations**, and choose **Invite member**.
 2. Enter the **Email**, choose a **Role** (**Member**, **Admin** or **Owner**) and, if you want, a Team to join. Only a workspace owner can invite an admin or an owner.
-3. Pass on the **Invitation link**. It is shown only now. The server also mails it, but only when it has e-mail set up; the list shows **E-mail** as **Sent**, **Failed** or **Link only**. In the same list, **New link** replaces a lost link and **Revoke** cancels an invitation; for an invitation to an admin or owner, only a workspace owner can do either.
+3. Pass on the **Invitation link**. It is shown only now, and it is the same link whichever address you opened Penfii at. The server also mails it, but only when it has e-mail set up; the list shows **E-mail** as **Sent**, **Failed** or **Link only**. An address that already has a valid invitation is not invited again (its link keeps working); use **New link** if it needs a new one. If no link appears and the page names `PENFII_PUBLIC_URL`, the person who runs the server has to set it to the https address people open. In the same list, **New link** replaces a lost link and **Revoke** cancels an invitation; for an invitation to an admin or owner, only a workspace owner can do either.
 
 Joining a workspace does not open every project. A project opens only for people who take part in it; see [Who can do what](#who-can-do-what).
 

@@ -1,7 +1,7 @@
 //! S3-compatible object storage. Binary stays out of PostgreSQL.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{BoxStream, StreamExt as _};
@@ -12,6 +12,7 @@ use object_store::signer::Signer as _;
 use object_store::{
     ClientOptions, GetOptions, GetRange, ObjectStoreExt as _, PutPayload, RetryConfig,
 };
+use tokio::sync::{Notify, Semaphore};
 
 /// Why a read from the object store failed. The text is for the server log only: it can carry the
 /// endpoint, the bucket and the key, so no client ever sees it.
@@ -103,6 +104,39 @@ pub struct ObjectStore {
     /// Test hook: while set, reads fail as they do when the store cannot be reached. Shared by
     /// clones. Production never sets it.
     outage: Arc<AtomicBool>,
+    /// Test hook: the next this many `put` calls fail before they write anything. Shared by clones.
+    put_failures: Arc<AtomicU32>,
+    /// Test hook: every `put` waits here until the test lets it go (see [`WriteGate`]). Production never has one.
+    gate: Option<Arc<GateState>>,
+}
+
+/// Lets a test hold every write of an in-memory store until it releases them, one at a time and in the order
+/// they arrived, so two requests can be inside the write at once without depending on timing.
+#[derive(Clone)]
+pub struct WriteGate(Arc<GateState>);
+
+struct GateState {
+    arrived: AtomicUsize,
+    changed: Notify,
+    permits: Semaphore,
+}
+
+impl WriteGate {
+    /// Returns once `count` writes have reached the gate (and are held there).
+    pub async fn wait_for_arrivals(&self, count: usize) {
+        loop {
+            let notified = self.0.changed.notified();
+            if self.0.arrived.load(Ordering::SeqCst) >= count {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Lets the next `count` held writes go, oldest first.
+    pub fn release(&self, count: usize) {
+        self.0.permits.add_permits(count);
+    }
 }
 
 impl ObjectStore {
@@ -161,6 +195,8 @@ impl ObjectStore {
             s3: Some(s3),
             delete_failures: Arc::new(AtomicU32::new(0)),
             outage: Arc::new(AtomicBool::new(false)),
+            put_failures: Arc::new(AtomicU32::new(0)),
+            gate: None,
         }))
     }
 
@@ -172,6 +208,8 @@ impl ObjectStore {
             s3: None,
             delete_failures: Arc::new(AtomicU32::new(0)),
             outage: Arc::new(AtomicBool::new(false)),
+            put_failures: Arc::new(AtomicU32::new(0)),
+            gate: None,
         }
     }
 
@@ -190,7 +228,26 @@ impl ObjectStore {
             s3: None,
             delete_failures: Arc::new(AtomicU32::new(0)),
             outage: Arc::new(AtomicBool::new(false)),
+            put_failures: Arc::new(AtomicU32::new(0)),
+            gate: None,
         }
+    }
+
+    /// The in-memory store whose writes wait at a gate the test opens (see [`WriteGate`]). The product never builds one.
+    pub fn in_memory_gated() -> (Self, WriteGate) {
+        let gate = Arc::new(GateState {
+            arrived: AtomicUsize::new(0),
+            changed: Notify::new(),
+            permits: Semaphore::new(0),
+        });
+        let mut store = Self::in_memory();
+        store.gate = Some(gate.clone());
+        (store, WriteGate(gate))
+    }
+
+    /// The next `count` calls to [`put`] fail without writing. Tests use it. Clones share the counter.
+    pub fn fail_next_puts(&self, count: u32) {
+        self.put_failures.store(count, Ordering::SeqCst);
     }
 
     /// The next `count` calls to [`delete`] fail without touching the store. Tests use it. Clones
@@ -244,11 +301,31 @@ impl ObjectStore {
     /// Writes an object. The payload is the caller's own buffers (`Bytes`, or a list of chunks), written as
     /// they are: no copy of the content is made here.
     pub async fn put(&self, key: &str, payload: impl Into<PutPayload>) -> Result<(), String> {
+        if self.put_failures.load(Ordering::SeqCst) > 0 {
+            self.put_failures.fetch_sub(1, Ordering::SeqCst);
+            return Err("object write failed: injected".into());
+        }
+        if let Some(gate) = &self.gate {
+            gate.arrived.fetch_add(1, Ordering::SeqCst);
+            gate.changed.notify_waiters();
+            if let Ok(permit) = gate.permits.acquire().await {
+                permit.forget();
+            }
+        }
         self.inner
             .put(&Path::from(key), payload.into())
             .await
             .map(|_| ())
             .map_err(|error| format!("object write failed: {error}"))
+    }
+
+    /// Copies an object inside the store (an S3 server-side copy: the bytes do not travel through Penfii). Replaces
+    /// what is at `to`.
+    pub async fn copy(&self, from: &str, to: &str) -> Result<(), String> {
+        self.inner
+            .copy(&Path::from(from), &Path::from(to))
+            .await
+            .map_err(|error| format!("object copy failed: {error}"))
     }
 
     pub async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {

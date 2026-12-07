@@ -19,6 +19,7 @@ use crate::admin;
 use crate::conversation;
 use crate::error::CoreError;
 use crate::identity::{self, require_label};
+use crate::invite_link::InviteLinks;
 use crate::limits::Limits;
 use crate::mail::Mailer;
 use crate::ticket_key;
@@ -373,27 +374,31 @@ pub async fn create_workspace(
     })
 }
 
-/// Invites an e-mail address to a Workspace, or re-issues the open invitation it already has.
+/// Invites an e-mail address to a Workspace.
 ///
 /// There is at most one open invitation (not accepted, not revoked) per Workspace and e-mail, which
 /// the database guarantees, and only an unexpired one counts: an expired one is closed when the
-/// address is invited again. Inviting an address that has a valid open invitation replaces the token
-/// of that row, so the old link stops working at once, and starts the expiry again; the role and
-/// Team of the request are applied.
+/// address is invited again. Inviting an address that has a valid open invitation is refused with
+/// `invitation_open` (and the id of that invitation): the link that was already handed out keeps
+/// working, and giving the address a new link is the explicit re-issue.
 ///
-/// The answer always carries the link token (the only time it exists in the clear: only its hash is
-/// stored). When e-mail is set up the link is also sent, after the invitation is committed; a
-/// failure to send is reported in `email_status` and never fails the invitation.
+/// The answer carries the link (the configured service address plus the secret, which exists in the
+/// clear only here: only its hash is stored). When e-mail is set up the link is also sent, after the
+/// invitation is committed; a failure to send is reported in `email_status` and never fails the
+/// invitation. With an `idempotency_key`, a retry of the same request returns the invitation again
+/// without the link: the receipt keeps the id of the invitation and never the secret.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_invitation(
     pool: &PgPool,
     limits: &Limits,
     mailer: Option<&Mailer>,
+    links: &InviteLinks,
     actor_id: Uuid,
     workspace_id: Uuid,
     email: &str,
     role: &str,
     team_id: Option<Uuid>,
+    idempotency_key: Option<&str>,
 ) -> Result<Invitation, CoreError> {
     let ttl = invite_ttl(limits)?;
     crate::membership::validate_role(role)?;
@@ -408,6 +413,22 @@ pub async fn create_invitation(
         return Err(CoreError::forbidden(
             "only a workspace owner invites an owner or admin",
         ));
+    }
+    let request = json!({"email": email_key, "role": role, "teamId": team_id});
+    if let Some(key) = idempotency_key
+        && let Some(receipt) = crate::platform::replay::<InvitationReceipt>(
+            &mut tx,
+            workspace_id,
+            actor_id,
+            key,
+            "invitation.create",
+            &request,
+        )
+        .await?
+    {
+        let replayed = replayed_invitation(&mut tx, workspace_id, &receipt).await?;
+        tx.commit().await?;
+        return Ok(replayed);
     }
     if admin::is_active_member_email(&mut tx, workspace_id, &email_key).await? {
         return Err(CoreError::conflict(
@@ -440,71 +461,93 @@ pub async fn create_invitation(
     .bind(&email_key)
     .execute(&mut *tx)
     .await?;
-    // An admin does not take over a valid open invitation for an owner or admin.
-    let existing_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM penfii.workspace_invitations
-         WHERE workspace_id = $1 AND email_key = $2
-           AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()
-         FOR UPDATE",
-    )
-    .bind(workspace_id)
-    .bind(&email_key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if actor_role != "OWNER" && existing_role.as_deref().is_some_and(|r| r != "MEMBER") {
-        return Err(CoreError::forbidden(
-            "only a workspace owner re-issues an invitation for an owner or admin",
-        ));
-    }
     let (token, token_hash) = identity::new_secret();
     // The expiry is stored and later compared with the database's `now()`, so it is made there.
     let expires_at: DateTime<Utc> = sqlx::query_scalar("SELECT now() + make_interval(secs => $1)")
         .bind(ttl as f64)
         .fetch_one(&mut *tx)
         .await?;
-    // One statement, so two requests at the same moment end as one row: the second becomes a
-    // re-issue of what the first wrote.
-    let (id, inserted): (Uuid, bool) = sqlx::query_as(
-        "INSERT INTO penfii.workspace_invitations
-            (id, workspace_id, email_key, role, token_hash, expires_at, created_by, team_id, team_name, email_status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         ON CONFLICT (workspace_id, email_key) WHERE accepted_at IS NULL AND revoked_at IS NULL
-         DO UPDATE SET token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at,
-                       role = EXCLUDED.role, team_id = EXCLUDED.team_id,
-                       team_name = EXCLUDED.team_name, email_status = EXCLUDED.email_status,
-                       email_attempted_at = NULL, email_error = NULL
-         RETURNING id, (xmax = 0) AS inserted",
-    )
-    .bind(Uuid::new_v4())
-    .bind(workspace_id)
-    .bind(&email_key)
-    .bind(role)
-    .bind(&token_hash)
-    .bind(expires_at)
-    .bind(actor_id)
-    .bind(team_id)
-    .bind(&team_name)
-    .bind(initial_email_status(mailer))
-    .fetch_one(&mut *tx)
-    .await?;
+    let candidate_id = Uuid::new_v4();
+    let id = loop {
+        let inserted: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO penfii.workspace_invitations
+                (id, workspace_id, email_key, role, token_hash, expires_at, created_by, team_id, team_name, email_status)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             ON CONFLICT (workspace_id, email_key) WHERE accepted_at IS NULL AND revoked_at IS NULL
+             DO NOTHING
+             RETURNING id",
+        )
+        .bind(candidate_id)
+        .bind(workspace_id)
+        .bind(&email_key)
+        .bind(role)
+        .bind(&token_hash)
+        .bind(expires_at)
+        .bind(actor_id)
+        .bind(team_id)
+        .bind(&team_name)
+        .bind(initial_email_status(mailer))
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(id) = inserted {
+            break id;
+        }
+        let existing: Option<(Uuid, DateTime<Utc>, String)> = sqlx::query_as(
+            "SELECT id, expires_at, role FROM penfii.workspace_invitations
+             WHERE workspace_id = $1 AND email_key = $2
+               AND accepted_at IS NULL AND revoked_at IS NULL
+             FOR UPDATE",
+        )
+        .bind(workspace_id)
+        .bind(&email_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((invitation_id, expires_at, existing_role)) = existing {
+            if actor_role != "OWNER" && existing_role != "MEMBER" {
+                return Err(CoreError::forbidden(
+                    "only a workspace owner re-issues an invitation for an owner or admin",
+                ));
+            }
+            return Err(invitation_open(invitation_id, expires_at));
+        }
+        // The conflicting row was closed before we could lock it. A concurrent acceptance
+        // may now have made the address an active member.
+        if admin::is_active_member_email(&mut tx, workspace_id, &email_key).await? {
+            return Err(CoreError::conflict(
+                "already_member",
+                "this e-mail already belongs to a member of the workspace",
+            ));
+        }
+    };
     admin::audit(
         &mut tx,
         workspace_id,
         Some(actor_id),
-        if inserted {
-            "invitation.created"
-        } else {
-            "invitation.reissued"
-        },
+        "invitation.created",
         "INVITATION",
         id,
-        json!({"email": email_key, "role": role, "teamId": team_id}),
+        request.clone(),
     )
     .await?;
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(
+            &mut tx,
+            workspace_id,
+            actor_id,
+            key,
+            201,
+            &InvitationReceipt {
+                id,
+                reissued: false,
+            },
+        )
+        .await?;
+    }
     tx.commit().await?;
     deliver(
         pool,
         mailer,
+        links,
         Issued {
             id,
             workspace_id,
@@ -514,7 +557,7 @@ pub async fn create_invitation(
             token,
             token_hash,
             team_id,
-            reissued: !inserted,
+            reissued: false,
             actor_id,
             ttl_seconds: ttl,
         },
@@ -526,17 +569,40 @@ pub async fn create_invitation(
 /// again when e-mail is set up. The link it had stops working. This is the "send again" of the
 /// invitation list: the token is not stored, so the same link cannot be shown or sent twice.
 /// An owner re-issues any; an admin only invitations for plain members.
+///
+/// With an `idempotency_key`, a retry of the same request returns the invitation again without a link
+/// and without making another one (the receipt keeps the id, never the secret), so a retry cannot
+/// void the link that the first answer handed out.
+#[allow(clippy::too_many_arguments)]
 pub async fn reissue_invitation(
     pool: &PgPool,
     limits: &Limits,
     mailer: Option<&Mailer>,
+    links: &InviteLinks,
     actor_id: Uuid,
     workspace_id: Uuid,
     invitation_id: Uuid,
+    idempotency_key: Option<&str>,
 ) -> Result<Invitation, CoreError> {
     let ttl = invite_ttl(limits)?;
     let mut tx = pool.begin().await?;
     let actor_role = admin::require_manager(&mut tx, workspace_id, actor_id).await?;
+    let request = json!({"invitationId": invitation_id});
+    if let Some(key) = idempotency_key
+        && let Some(receipt) = crate::platform::replay::<InvitationReceipt>(
+            &mut tx,
+            workspace_id,
+            actor_id,
+            key,
+            "invitation.reissue",
+            &request,
+        )
+        .await?
+    {
+        let replayed = replayed_invitation(&mut tx, workspace_id, &receipt).await?;
+        tx.commit().await?;
+        return Ok(replayed);
+    }
     let invitation = sqlx::query_as::<_, ReissueRow>(
         "SELECT email_key, role, team_id, accepted_at, revoked_at
          FROM penfii.workspace_invitations
@@ -598,10 +664,25 @@ pub async fn reissue_invitation(
         json!({"email": email_key, "role": role, "teamId": team_id}),
     )
     .await?;
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(
+            &mut tx,
+            workspace_id,
+            actor_id,
+            key,
+            200,
+            &InvitationReceipt {
+                id: invitation_id,
+                reissued: true,
+            },
+        )
+        .await?;
+    }
     tx.commit().await?;
     deliver(
         pool,
         mailer,
+        links,
         Issued {
             id: invitation_id,
             workspace_id,
@@ -618,6 +699,66 @@ pub async fn reissue_invitation(
     )
     .await
 }
+
+/// What a retried invitation request finds: which invitation the first one made. Never the secret.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InvitationReceipt {
+    id: Uuid,
+    reissued: bool,
+}
+
+/// A valid open invitation already exists for the address.
+fn invitation_open(invitation_id: Uuid, expires_at: DateTime<Utc>) -> CoreError {
+    let mut extra = serde_json::Map::new();
+    extra.insert("invitationId".into(), json!(invitation_id));
+    extra.insert("expiresAt".into(), json!(expires_at));
+    CoreError::conflict_extra(
+        "invitation_open",
+        "this e-mail already has a valid open invitation; re-issue it to give it a new link",
+        extra,
+    )
+}
+
+/// The answer to a retry: the invitation as it is now, without a link (the secret was never kept).
+async fn replayed_invitation(
+    tx: &mut sqlx::PgConnection,
+    workspace_id: Uuid,
+    receipt: &InvitationReceipt,
+) -> Result<Invitation, CoreError> {
+    let (email, role, team_id, expires_at, email_status, email_error): (
+        String,
+        String,
+        Option<Uuid>,
+        DateTime<Utc>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT email_key, role, team_id, expires_at, email_status, email_error
+         FROM penfii.workspace_invitations WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(receipt.id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    Ok(Invitation {
+        id: receipt.id,
+        workspace_id,
+        email,
+        role,
+        expires_at,
+        invite_token: None,
+        invite_link: None,
+        link_problem: Some(LINK_NOT_RECOVERABLE.to_string()),
+        team_id,
+        reissued: receipt.reissued,
+        email_status: email_status.unwrap_or_else(|| "NOT_CONFIGURED".to_string()),
+        email_error,
+    })
+}
+
+/// A replay has no link because the secret is not kept; re-issuing the invitation gives a new one.
+const LINK_NOT_RECOVERABLE: &str = "link_not_recoverable";
 
 /// The delivery state a link starts with: already known without e-mail, decided by the send with it.
 fn initial_email_status(mailer: Option<&Mailer>) -> Option<&'static str> {
@@ -663,12 +804,19 @@ struct Issued {
 async fn deliver(
     pool: &PgPool,
     mailer: Option<&Mailer>,
+    links: &InviteLinks,
     issued: Issued,
 ) -> Result<Invitation, CoreError> {
+    // The link is made from the service address the operator set up, for the mail and for the answer.
+    let link = links.link(&issued.token);
     let (email_status, email_error) = match mailer {
         None => ("NOT_CONFIGURED", None),
         Some(mailer) => {
-            let outcome = send_invitation(pool, mailer, &issued).await;
+            let outcome = match &link {
+                Ok(link) => send_invitation(pool, mailer, &issued, link).await,
+                // No mail with a link nobody can open: the invitation stays and says what to set up.
+                Err(_) => Err("no usable service address for the link"),
+            };
             let (status, error) = match outcome {
                 Ok(()) => ("SENT", None),
                 Err(reason) => ("FAILED", Some(reason)),
@@ -690,13 +838,19 @@ async fn deliver(
             (status, error)
         }
     };
+    let (invite_link, link_problem) = match link {
+        Ok(link) => (Some(link), None),
+        Err(problem) => (None, Some(problem.code().to_string())),
+    };
     Ok(Invitation {
         id: issued.id,
         workspace_id: issued.workspace_id,
         email: issued.email,
         role: issued.role,
         expires_at: issued.expires_at,
-        invite_token: issued.token,
+        invite_token: Some(issued.token),
+        invite_link,
+        link_problem,
         team_id: issued.team_id,
         reissued: issued.reissued,
         email_status: email_status.to_string(),
@@ -708,6 +862,7 @@ async fn send_invitation(
     pool: &PgPool,
     mailer: &Mailer,
     issued: &Issued,
+    link: &str,
 ) -> Result<(), &'static str> {
     // What the message names, and its language: the invited person's own when they have an account,
     // else the server's default.
@@ -724,13 +879,12 @@ async fn send_invitation(
     .fetch_one(pool)
     .await
     .map_err(|_| "the message could not be prepared")?;
-    let link = mailer.link(&format!("/invite/{}", issued.token));
     let days = ((issued.ttl_seconds + 86_399) / 86_400).max(1);
     let (subject, body) = crate::mail::invitation_message(
         locale.as_deref().unwrap_or("ko-KR"),
         &workspace,
         &inviter,
-        &link,
+        link,
         days,
     );
     mailer.send(&issued.email, &subject, body).await

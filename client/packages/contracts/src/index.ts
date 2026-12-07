@@ -136,12 +136,26 @@ export type Workspace = {
 /** The last e-mail delivery of an invitation link. It is separate from the invitation: FAILED never means the link does not work. */
 export type InvitationEmailStatus = 'NOT_CONFIGURED' | 'SENT' | 'FAILED'
 
-/** What creating or re-issuing an invitation answers. The link token is only ever in this answer. */
+/** Why an invitation answer has no link. The first four say the service address (`PENFII_PUBLIC_URL`) cannot give one. */
+export type InvitationLinkProblem =
+  | 'public_url_not_set'
+  | 'public_url_invalid'
+  | 'public_url_loopback'
+  | 'public_url_insecure_http'
+  | 'link_not_recoverable'
+
+/** What creating or re-issuing an invitation answers. The link is only ever in this answer. */
 export type InvitationCreated = {
   id: string
   email: string
-  inviteToken: string
-  /** The e-mail already had an open invitation: it got a new link and the previous link stopped working. */
+  role: string
+  /** When the link stops working. */
+  expiresAt: string
+  /** The link to hand over, built by the server from the service address, never from the address the viewer is on. */
+  inviteLink?: string
+  /** Why there is no `inviteLink`. */
+  linkProblem?: InvitationLinkProblem
+  /** This answer is for a re-issued invitation: its previous link stopped working. */
   reissued: boolean
   emailStatus: InvitationEmailStatus
   /** A fixed short phrase, with FAILED. */

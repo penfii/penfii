@@ -1,0 +1,6 @@
+{"candidate":"doc_create","catalog_added_bytes":572,"response_added_bytes":0,"catalog_added_tokens_at_4_bytes_per_token":143}
+{"candidate":"doc_save","catalog_added_bytes":572,"response_added_bytes":0,"catalog_added_tokens_at_4_bytes_per_token":143}
+{"candidate":"doc_blocks_edit","catalog_added_bytes":858,"response_added_bytes":0,"catalog_added_tokens_at_4_bytes_per_token":215}
+{"candidate":"ticket_list.page","catalog_added_bytes":208,"response_added_bytes":0,"catalog_added_tokens_at_4_bytes_per_token":52}
+{"candidate":"ticket_list.page-and-items","catalog_added_bytes":919,"response_added_bytes":0,"catalog_added_tokens_at_4_bytes_per_token":230}
+{"candidate":"ticket_list.page-or-error","catalog_added_bytes":414,"response_added_bytes":0,"catalog_added_tokens_at_4_bytes_per_token":104}

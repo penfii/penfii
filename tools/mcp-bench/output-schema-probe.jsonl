@@ -1,0 +1,9 @@
+{"client":"Codex CLI 0.173.0","case":"absent","text_marker":"TEXT_ABSENT_9F2","structured_marker":"STRUCTURED_ABSENT_7D4","reported_by_model":["text","structured"]}
+{"client":"Codex CLI 0.173.0","case":"valid","text_marker":"TEXT_VALID_9F2","structured_marker":"STRUCTURED_VALID_7D4","reported_by_model":["text","structured"]}
+{"client":"Codex CLI 0.173.0","case":"mismatch","text_marker":"TEXT_MISMATCH_9F2","structured_marker":"STRUCTURED_MISMATCH_7D4","reported_by_model":["text","structured"]}
+{"client":"Claude Code 2.1.336 / Haiku","case":"absent","text_marker":null,"structured_marker":"STRUCTURED_ABSENT_7D4","reported_by_model":["structured"]}
+{"client":"Claude Code 2.1.336 / Haiku","case":"valid","text_marker":null,"structured_marker":"STRUCTURED_VALID_7D4","reported_by_model":["structured"]}
+{"client":"Claude Code 2.1.336 / Haiku","case":"mismatch","text_marker":null,"structured_marker":"STRUCTURED_MISMATCH_7D4","reported_by_model":["structured"]}
+{"client":"OpenCode 2.4.3 / ollama/qwen3.8:27b","case":"absent","text_marker":"TEXT_ABSENT_9F2","structured_marker":null,"reported_by_model":["text"]}
+{"client":"OpenCode 2.4.3 / ollama/qwen3.8:27b","case":"valid","text_marker":"TEXT_VALID_9F2","structured_marker":null,"reported_by_model":["text"]}
+{"client":"OpenCode 2.4.3 / ollama/qwen3.8:27b","case":"mismatch","text_marker":"TEXT_MISMATCH_9F2","structured_marker":null,"reported_by_model":["text"]}

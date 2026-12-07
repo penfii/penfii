@@ -38,6 +38,16 @@ afterEach(() => {
 })
 
 describe('invitation link', () => {
+  it('an expired, cancelled or replaced link says what to do instead of a bare "not found"', async () => {
+    api.previewInvitation.mockRejectedValue(new ApiError(404, 'not_found', 'not found'))
+    api.me.mockRejectedValue(Object.assign(new Error('x'), { status: 401 }))
+    mount()
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toMatch(/cannot be used/)
+    expect(alert.textContent).toMatch(/Ask the administrator who invited you for a new link/)
+    expect(screen.queryByRole('button', { name: 'Join' })).toBeNull()
+  })
+
   it('an existing account signed out is sent to sign in and the invitation is kept', async () => {
     api.previewInvitation.mockResolvedValue(preview)
     api.me.mockRejectedValue(Object.assign(new Error('x'), { status: 401 }))

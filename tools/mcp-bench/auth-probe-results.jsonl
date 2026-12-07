@@ -1,0 +1,6 @@
+{"client":"Claude Code 2.1.336 / Haiku","fixture_http":401,"calls":1,"observed":"Dynamic Client Registration rejected (HTTP 404):","note":"The fixture does not implement registration."}
+{"client":"Codex CLI 0.173.0","fixture_http":401,"calls":1,"observed":"Authentication required","note":"The MCP tool event also retained the mcp/www_authenticate challenge."}
+{"client":"OpenCode 2.4.3 / ollama/qwen3.8:27b","fixture_http":401,"calls":1,"observed":"Error POSTing to endpoint: {\"error\":\"unauthorized\"} (HTTP 401)","note":"OAuth disabled on the fixture connection."}
+{"client":"Claude Code 2.1.336 / Haiku","fixture_http":429,"calls":1,"observed":"Error POSTing to endpoint: {\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Too many requests\",\"data\":{\"requestId\":\"probe\"}}}"}
+{"client":"Codex CLI 0.173.0","fixture_http":429,"calls":1,"observed":"Mcp error: -32000: Too many requests({\"requestId\":\"probe\"})"}
+{"client":"OpenCode 2.4.3 / ollama/qwen3.8:27b","fixture_http":429,"calls":1,"observed":"Error POSTing to endpoint: {\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Too many requests\",\"data\":{\"requestId\":\"probe\"}}} (HTTP 429)"}

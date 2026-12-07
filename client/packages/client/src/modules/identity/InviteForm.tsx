@@ -7,7 +7,6 @@ import { api } from '../../api'
 import { rememberReturn, takeReturn } from '../../app/returnTo'
 import { useI18n } from '../../i18n/I18nProvider'
 import { errorText } from '../../ui/errorText'
-import { NotFoundState } from '../../ui/NotFoundState'
 import { useSession } from './useSession'
 import { useReauth } from './reauth'
 import { JoinedCard } from './InviteJoined'
@@ -15,6 +14,21 @@ import { ProviderButtons, useAuthRedirectError } from './ProviderButtons'
 import { queries } from '../../queries'
 import { Button } from '../../design/ui'
 import { purgeUserStorage } from '../../app/userBoundary'
+
+/**
+ * A link that opens no invitation: it ran out, was cancelled, was replaced by a newer link, or is not
+ * an invitation link at all. The server answers all of these alike (so the page cannot be used to probe
+ * for invitations), and so does this page: it says what to do, which is to ask for a new link.
+ */
+function InviteUnusable() {
+  const { t } = useI18n()
+  return (
+    <div className="center-note" role="alert">
+      <h1>{t('invite.unusable.title')}</h1>
+      <p>{t('invite.unusable.body')}</p>
+    </div>
+  )
+}
 
 export function InviteForm({ token }: { token: string }) {
   const { t } = useI18n()
@@ -38,7 +52,7 @@ export function InviteForm({ token }: { token: string }) {
 
   if (preview.isPending || session.isPending) return <p className="center-note">{t('loading')}</p>
   if (preview.isError) {
-    return isApiError(preview.error) && preview.error.status === 404 ? <NotFoundState /> : <p className="center-note">{t('error.generic')}</p>
+    return isApiError(preview.error) && preview.error.status === 404 ? <InviteUnusable /> : <p className="center-note">{t('error.generic')}</p>
   }
   const invitation = preview.data
   const forAccount = signedIn?.email.toLowerCase() === invitation.email.toLowerCase()
@@ -75,7 +89,7 @@ export function InviteForm({ token }: { token: string }) {
   function switchAccount() {
     rememberReturn(`/invite/${token}`)
     purgeUserStorage()
-    void api.logout().finally(() => window.location.assign(`/invite/${token}`))
+    void api.logout().catch(() => undefined).finally(() => window.location.assign(`/invite/${token}`))
   }
 
   if (joined !== undefined) {

@@ -68,7 +68,8 @@ The command asks for the password without showing it (and again to confirm). In 
 
 An invitation is a link, and sending it by e-mail is optional:
 
-- Owners and admins invite people in the web app (Administration, Invitations). The app shows the invitation link right away; copy it and pass it on. This works without any e-mail setup. The link is not stored and cannot be shown again: "New link" in the list makes a new one, and the previous one stops working.
+- Owners and admins invite people in the web app (Administration, Invitations) or through MCP (`invitation_create`). The invitation link is given right away; copy it and pass it on. This works without any e-mail setup and is not a warning. The link is not stored and cannot be shown again: "New link" in the list (or `invitation_reissue`) makes a new one, and the previous one stops working. Inviting an address that already has a valid invitation does not replace its link.
+- The link starts with `PENFII_PUBLIC_URL`: set it to the `https://` address people open, not to `localhost` (a loopback or plain-HTTP address gives invitations without a link, and no mail). The link has the invitation secret in its path (`/invite/<secret>`): the bundled web container (Caddy) writes no access log, but a reverse proxy in front of it may; keep it from logging paths under `/invite/`, or treat that log like a list of links.
 - To have Penfii mail the link as well, set the `PENFII_SMTP_*` variables in `docker/.env` (see [E-mail](configuration.md#e-mail)) and set `PENFII_PUBLIC_URL` to the address people really open: the links in the mail start with it. A mail that fails to send does not fail the invitation.
 - With e-mail on, people who forget their password reset it themselves from the login page; without e-mail an operator sets it with `admin-cli user-set-password`.
 - `admin-cli create-user` creates a new account and adds it to an existing workspace (`--workspace <id>`, from `admin-cli workspace-list`; `--role` defaults to `MEMBER`). For an account that already exists, use `admin-cli workspace-add-member`. See [Operations](operations.md#adding-people-to-a-workspace).
@@ -215,9 +216,36 @@ For anything beyond your own machine, put a TLS reverse proxy in front of the we
 
 To use a different port, change `PENFII_HTTP_PORT` and the port in `PENFII_PUBLIC_URL` together.
 
+### Supported ways to open Penfii (secure context)
+
+The web app needs the browser to treat the page as a **secure context**, because it uses browser APIs that only a secure context has (`crypto.randomUUID`, the clipboard, Service Worker and Web Push). Where the browser does not, Penfii shows a notice before sign-in and does not start; there is no half-working mode and no switch to bypass it.
+
+| How people open Penfii | Supported |
+|---|---|
+| An `https://` address | Yes |
+| `http://localhost`, `http://127.0.0.1`, `http://[::1]` | Yes (the default install, `PENFII_PUBLIC_URL=http://localhost:8080`) |
+| A reverse proxy that serves HTTPS, with plain HTTP between the proxy and Penfii | Yes: the browser sees HTTPS |
+| Plain `http://` on any other IP address or host name (`http://192.168.1.10:8080`) | No |
+
+This is the browser's verdict about which APIs the page may use. It is **not** a transport guarantee: the server still answers plain HTTP if someone reaches it that way, and the notice does not stop that. Transport security is the job of the proxy and the server settings above: TLS termination, `PENFII_PUBLIC_URL`, the `Secure` session cookie and the Origin checks. The MCP gateway keeps its own rule (`https://` or loopback only).
+
+**Moving an HTTP installation to HTTPS**
+
+1. Put a TLS reverse proxy in front of the web container as described above, with a certificate the browsers of your people trust.
+2. Set `PENFII_PUBLIC_URL` to the new `https://` origin (and `PENFII_ALLOWED_ORIGINS` if you list origins yourself) and run `docker compose up -d`.
+3. Tell people to use the new address. Sign-in sessions made over HTTP end when the cookie becomes `Secure`; invitation links made earlier still carry the old address, so re-issue pending invitations.
+4. On a company network with no public name, a certificate from your own certificate authority (installed on your people's computers) or a name under a domain you own that resolves to the internal address works as well as a public one. A certificate for a bare IP address is possible but most tools do not issue one; prefer a name.
+
 ## The MCP gateway (optional)
 
 The MCP gateway lets AI clients work in Penfii as a signed-in person, after that person approves the client in the browser. It is off by default. To turn it on, set `PENFII_MCP_ENABLED=1` in `.env` and run `docker compose up -d` again. MCP clients then connect to `PENFII_PUBLIC_URL/mcp`. `PENFII_PUBLIC_URL` must be `https://` (or `http://localhost` / `http://127.0.0.1`), otherwise core-api refuses to start. Set `PENFII_MCP_DCR_ENABLED=1` as well for clients that register themselves. The other MCP settings are in [Configuration](configuration.md#mcp-gateway).
+
+Set `PENFII_MCP_SMALL_FILE_MAX_BYTES` in `.env` to change the inline file limit, then
+apply the Compose configuration. The default is 262144 bytes (256 KiB); explicit values
+must be between 1 and 524288 bytes and no greater than `PENFII_FILE_MAX_BYTES`. Invalid
+explicit values stop core-api at startup. If unset, a smaller Core file limit lowers the
+effective default. Use [MCP transfer links or the web app](mcp-tools.md#files) for larger
+files.
 
 What the tools do, the scopes and what stays in the web app are in [MCP tools](mcp-tools.md). A connection that was approved before a new scope existed keeps working with what it had; a client that needs a new scope asks the person again. A Workspace owner or admin decides in the web app which risk classes (write, destructive, administrative) are allowed; the standard policy allows reading and writing only.
 

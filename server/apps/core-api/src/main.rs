@@ -198,6 +198,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         oauth,
         push: push.clone(),
         mailer,
+        invite_links: penfii_core::invite_link::InviteLinks::from_env(),
+        diag: penfii_http_api::Diag::from_env(),
         health: Some(health),
         webhook_kek,
         ..penfii_http_api::RouterConfig::new(pool.clone(), limits, cookie_secure)

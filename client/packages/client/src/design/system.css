@@ -391,3 +391,9 @@ button.secondary.danger-outline { height: 36px; color: #b4452f; font-size: 0.8re
 /* Search with no result: the conditions that narrowed it and the ways out. */
 .search-conditions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: var(--space-3) 0; }
 .search-empty-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+.copy-fallback { display: grid; gap: 6px; margin-top: 8px; }
+.copy-fallback textarea { width: 100%; font: inherit; resize: vertical; }
+.insecure-context { max-width: 640px; margin: 10vh auto; padding: 0 20px; line-height: 1.6; }
+.insecure-context h1 { font-size: 1.5rem; }
+.insecure-context h2 { font-size: 1.1rem; margin-top: 1.5rem; }

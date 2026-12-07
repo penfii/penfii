@@ -101,6 +101,8 @@ What Markdown becomes depends on where the text is stored. A **ticket descriptio
 | `[text](https://...)` | link mark; only http(s) without credentials | link; http, https, mailto or a `/path` |
 | Other links (`javascript:` ...), images, raw HTML, tables | kept as the Markdown source text; nothing is executed, downloaded, attached or mentioned | the same (tables stay as text) |
 
+A **Doc** (`doc_create`, `doc_save`, `doc_blocks_edit`) read from Markdown goes further than the table above: see [Markdown in a Doc](#markdown-in-a-doc). Ticket descriptions and chat keep the rules above.
+
 Content in code is never interpreted, and an `@name` is never turned into a mention: use `richtext`
 with the mention node for that. The same Markdown always converts to the same blocks (block ids follow from the text), so a retry with the same `idempotencyKey` is the same request. The size limits are the old ones: 20,000 bytes for text fields and
 200,000 characters for a Doc, and the converted result is checked by the same rules as before.
@@ -134,9 +136,256 @@ web app.
 - Creating, rotating or revoking a Channel webhook.
 - Changing the Workspace MCP policy.
 
-Invitation tools never return the invitation link or token. They return the invitation id, e-mail,
-role, expiry and a mail status (`SENT`, `FAILED`, `NOT_CONFIGURED`); when the mail was not sent a
-person with the right permission copies the link from the web app.
+`invitation_create` and `invitation_reissue` return the invitation id, e-mail, role, expiry, a mail
+status (`SENT`, `FAILED`, `NOT_CONFIGURED`) and `inviteLink`, the link to hand to the invited person. The link
+starts with the Workspace's configured service address (`PENFII_PUBLIC_URL`), not with the address the MCP
+client is connected through, and it is in those answers only: `invitation_list` never shows it, so a lost
+or leaked link is replaced with `invitation_reissue` (the old link stops working). Without a usable
+service address (not set, localhost, plain HTTP) the invitation is still created, `inviteLink` is absent,
+`linkProblem` says why and no mail is sent: an operator sets `PENFII_PUBLIC_URL`, then the invitation is
+re-issued. Inviting an address that already has a valid invitation fails with `invitation_open` and does
+not replace its link. Pass `idempotencyKey` to retry safely: a retry returns the invitation again without
+a link (`linkProblem` is `link_not_recoverable`) and never voids the first link, so keep the first answer.
+Penfii cannot control what an MCP client keeps of an answer (its conversation history or logs); the answer
+is a secret for the invited person, and re-issuing is the remedy when it may have leaked. Inviting as
+OWNER or ADMIN, and re-issuing such an invitation, stay web-only.
+
+## Markdown in a Doc
+
+A Doc written from Markdown (`doc_create`, `doc_save` and `doc_blocks_edit`, the same conversion in all
+three) has native blocks, not text, for what the editor shows as blocks:
+
+| Markdown | In the Doc |
+|---|---|
+| A GFM table | A table block (the first row is the header; cell text keeps bold, italic, strike, code and links; column alignment is not kept) |
+| `![alt](/v1/files/<fileId>/content)` alone in its paragraph | An image block of that file (`alt` is its caption). The file must be one the person can read and, for `doc_save` and `doc_blocks_edit`, one attached to the page (`doc_file_attach`) |
+| A picture of a file among words | Kept as the Markdown that was written, with the warning `image_in_text` |
+| `![alt](https://other.example/a.png)` (an image from another address) | Kept as text, never fetched or shown; the warning `external_image` says so |
+| Raw HTML, a table or image Markdown cannot express | Kept as text, as before (`doc_blocks_edit` refuses HTML with `unsupported_markdown` rather than turn it into text) |
+
+A picture the write cannot use (the file does not exist, the person cannot read it, or for a save it is not
+attached to the page) is **an error and the whole write is cancelled**: `doc_file_unusable`, the same answer
+whichever of the three it is, so it does not tell whether a file exists. Nothing is saved without the picture.
+The warnings come back in `warnings` of the answer, in both the summary and the full shape. A table or
+picture sent as richtext JSON (`doc_save` with `format: richtext`) keeps the earlier rule: a file the page
+does not hold is left out and `files_removed` says so. Ticket descriptions, comments and chat do not get
+native table or image blocks (their Markdown is converted as the table above says).
+
+## Reading and saving a Doc with less text
+
+`doc_get` returns the whole page as rich-text JSON, as before, unless a `representation` is asked for:
+
+| `representation` | What comes back | Use it for |
+|---|---|---|
+| `richtext` (default) | The exact structure, the only form to edit from | Editing; `doc_save` |
+| `markdown` | A readable Markdown form in `markdown`, `lossy`, and `losses` (one entry per block and kind of loss) | Reading and summarising |
+| `metadata` | Everything but the content: title, `revisionNo`, visibility, permissions, parent, Project | Checking a revision or access |
+| `block` | With `blockIds`: those blocks (each with its children), their `parentId` and `path`, and the ids that are not in this revision (`missing`). Without: an `outline` of every block with `id`, `type`, `parentId`, `path` and a short `preview` | Finding a block to change |
+
+Pass up to 200 block IDs per request. Each distinct ID appears once in the result, in request order.
+Selected subtrees must fit within the configured Doc content limit in total. When a parent and its children
+are all selected, reduce the selection if their combined content exceeds that limit.
+
+The Markdown form is **a reading view and not the page**: images and files become links, references and
+mentions are an id (`[TICKET:<id>]`, `@user:<id>`), text colours and other styles are dropped, and merged table
+cells are flattened. Children outside lists are displayed at the same level as their parent. Each loss is
+named in `losses` with the `blockId`. Never save it back as the page: edit from `richtext` (or `block`),
+because a save replaces the whole content.
+
+`doc_create` and `doc_save` take `response: "summary"` to leave the content out of the answer:
+`{id, title, revisionNo, changed, warnings}` (`createdRevisionNo` when a key was used). For a save,
+`changed` says whether the page moved to a new revision (saving the same content again does not). For a
+create it is always true (also for a retry with its key: read `createdRevisionNo`). `warnings` keeps what the
+server did to the content from being hidden: `content_normalized` (the saved page is not byte-for-byte what
+was sent, for example block ids made unique) and `files_removed` (files that are not attached to the page).
+`version_conflict` and the other errors are the same in both shapes; the default is the full page.
+
+Measured on one page of about 240 blocks (60 sections), answer sizes in bytes: `doc_create` full 54,771;
+`doc_get` richtext 54,771, markdown 9,814, metadata 619, block outline 32,856, three blocks 1,580;
+`doc_save` summary 130. These are bytes of the answer, not tokens, and not the work the server does: reading
+a page costs the server about the same whatever the shape (11 to 24 ms here, one machine, one run). Run
+`cargo test --test integration -- measure_doc_answers --ignored --nocapture` to measure another page.
+The integration measurement needs `DATABASE_URL` set to a throwaway PostgreSQL server on a random port
+that permits `CREATE DATABASE`; see `tools/mcp-bench/response-sizes.sh` for the isolated setup pattern.
+
+**Editing some blocks.** `doc_blocks_edit` changes a page without sending it whole. Read the blocks first
+(`doc_get` with `representation: block`: their ids and the `revisionNo`), then send `operations`, applied in
+order, each seeing the result of the ones before it (at most 50):
+
+- `{"op": "insert", "afterId" | "beforeId" | "at": "start" | "end" (with `parentId` for the inside of a block), "content": ...}`
+- `{"op": "replace", "blockId": ..., "content": ..., "keepChildren": true}` (the children of the old block go under the first new one; `false` drops them)
+- `{"op": "remove", "blockId": ...}` (a block takes its children with it)
+
+`content` is `{"format": "markdown" | "plain" | "richtext", "value": ...}`. Markdown and plain give general
+blocks (paragraphs, headings, lists, quotes, code, dividers). Markdown also turns GFM tables and a picture
+of a readable file already attached to the page into native blocks when the picture is alone in its
+paragraph. External images and inline HTML stay as text. Raw HTML blocks are refused
+(`unsupported_markdown`). Richtext accepts one block, a list of blocks or a document with blocks.
+`results` lists new block IDs present in the saved page. A supplied richtext ID is normalized by the
+same rules as a Doc save and retained when it is available. There is no `move`: insert the
+block at its new place and remove the old one. The tool reads the page, applies the operations in memory
+and saves the result through the same Core save as `doc_save` against `expectedRevision`, so the lock, the
+permission (`doc:write` and the person's own right to edit), the normalisation, the file rules and the live
+editors are those of a save. If the page has moved on it fails with `version_conflict` and `currentRevision`
+and changes nothing (nothing is merged: read again); if any operation cannot be applied (`block_not_found`,
+invalid content) nothing is saved. The answer is a summary (`{id, title, revisionNo, changed, warnings,
+results}`); `response: "full"` adds the page.
+
+**What holds of block ids** (what a block edit can rely on). The ids are the ones the writer sent, kept in the
+order sent: a save does not renumber the blocks it does not change, and a block that moves keeps its id. A
+Version keeps its ids and restoring one brings them back. If a page is saved with the same id twice, the
+first keeps it and the others get a new one, so an id always names one block. Markdown becomes the same
+blocks, with the same ids, every time (that is what makes a retry with a key the same request); the ids come
+from the text and place of each block, so a Markdown change that moves or edits a block can give it, and the
+blocks after it, other ids: read the ids again after any save, and do not carry an id across a Markdown
+rewrite. Ids are stable between revisions only as far as the writer keeps them; the web editor keeps the
+ids of the blocks it does not touch (checked in a real browser with the cumulative scenario, PFI-019).
+
+## Same work as the web app (field parity)
+
+MCP and the web API are two ways to the same work. These fields were missing from MCP and are now arguments of
+the tools, with the rights, limits and errors of the web routes (nothing is checked twice or skipped):
+
+| Tool | Argument | Behavior |
+|---|---|---|
+| `doc_update` | `fullWidth` | Changes the layout only: the revision, the versions and the last edited time stay as they were. |
+| `doc_comment_create`, `ticket_comment` | `fileIds` | Attaches files the connected person uploaded and that are not attached elsewhere; another person's file or an attached one is refused and nothing is written. |
+| `ticket_create` | `originMessageId` | Links the Ticket to a chat message the creator can read; any other id gets the same refusal. |
+| `project_create` | `teamIds` | Teams of the Workspace that take part in the new Project. |
+| `archive_list` | `text`, `kind`, `sort` | Filters and order of the web archive list. |
+| `trash_list` | `text`, `archived`, `sort` | Filters and order of the web trash list (Project admins only, as before). |
+| `message_list` | `afterSeq` | Reads toward newer messages (not together with `beforeSeq`); the page stays newest first and continues with `nextAfterSeq`. |
+| `thread_messages_list` | `beforeSeq` | Reads toward older replies (not together with `afterSeq`); the page stays oldest first and continues with `nextBeforeSeq`. |
+
+Differences that are meant: `conversation_changes_list` has no `beforeSeq` (a change feed is read forward from the
+last seen `changeSeq`), and the web-only actions in [What MCP never does](#what-mcp-never-does) stay web-only.
+Large files can also move through MCP transfer links (see [Files](#files)). A test
+(`mcp_parity`) fails when one of the listed web fields disappears from a tool, and lists each meant difference with
+its reason.
+
+## Which server and which catalog
+
+A client (or a person debugging one) can tell what it is talking to without comparing tool descriptions.
+`serverInfo.version` is the Penfii version. `_meta["penfii/catalogVersion"]`, in the answers to
+`initialize`, `server/discover` and `tools/list`, is a 16-character fingerprint of the tool catalog this
+server serves (the name, description, input schema, hints and scopes of every tool, whatever the person's
+policies hide). It is the same for everyone on one server and changes exactly when a tool is added,
+removed or changed, so a client that cached an older list sees a different value and should list the
+tools again. A tool a client still shows after the value changed comes from the client's own cache, not
+from the server: reconnect it, or re-list the tools in the client. Every answer also carries the
+`X-Request-Id` of [Diagnosing a failed MCP request](operations.md#diagnosing-a-failed-mcp-request).
+
+### Catalog size
+
+The full catalog under the standard Workspace policy is 194 tools and 208,323 bytes as a compact JSON
+array (roughly 52,081 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer).
+Descriptions are 37,163 bytes, input schemas 94,572, and the rest is annotations, security schemes and
+`_meta`.
+From the repository root, `tools/mcp-bench/response-sizes.sh` starts a throwaway PostgreSQL server on a
+random loopback port and prints the measurement. The direct command,
+`cargo test --test integration -- measure_catalog --ignored --nocapture` in `server/`, also needs
+`DATABASE_URL` set to a throwaway PostgreSQL server that permits `CREATE DATABASE` (never the development
+database on port 5432).
+
+The server does not offer a client-selectable MCP Toolset filter. `_meta["penfii/toolset"]` labels each
+tool's group; `tools/list` filters by Workspace policy, not that label or the connection's scopes. Tool
+descriptors have no `outputSchema` (the catalog measurement reports zero). A successful call includes
+both `structuredContent` and a JSON text copy; when the serialized result exceeds 200,000 bytes, the text
+copy becomes a 44-byte notice and the complete structured value remains. The response-size baseline below
+documents the measured wire and content sizes.
+
+A shorter form of the catalog (each description cut to its first sentence, about 15% fewer bytes) was built and
+measured with two real clients, and **removed again** because it did not save anything those clients count: see
+below.
+
+### Measured with a real client
+
+Two real clients ran five representative tasks (read a workspace name, create a Ticket, create a Doc with a table, comment on a Ticket, invite a person), three times each, once with the full catalog and once with the shortened one (a proxy added a key to `tools/list`). Claude Code 2.1.x (model `haiku`, the whole series made twice): every task was done (60 of 60), the first tool was the expected one in 59 of 60 runs, and the input tokens it reported were about 90,700 with the full catalog and 89,800 and 92,600 with the short one. Codex CLI 0.173 (default model, 15 runs per condition): every task was done in both, the first tool was the expected one in 14 of 15 (full) and 15 of 15 (short), tool calls per task 1.33 and 1.27, and the tokens it reported were about 18,150 and 17,820 (-2%, with a spread between tasks of more than a factor of two, so not a result). No client showed a saving that is more than noise, and the extra 15% of bytes did not hurt any of them either way. The shortened form was therefore **removed** (it would only have been code to keep). One or two clients, one model each and fifteen runs per condition is not enough to say more about other clients (OpenCode reaches the tools through its own search-and-execute wrapper, so the catalog never reaches its model whole; ChatGPT was not measured). The runner, a pass-through proxy and the way to reproduce this are in `tools/mcp-bench/`.
+
+## Clients and how far each was checked
+
+| Client | OAuth sign-in and scope reauth | Discovery and calls | Catalog change | Expiry and refresh | Grant revocation and next connection | MCP 429 shown to model |
+|---|---|---|---|---|---|---|
+| Claude Code 2.1.335–336 | Real client, CIMD and PKCE consent. Scope reauth previously verified. | Real client, workspace, Doc Markdown and 3 MB transfer with byte verification. | Real client on loopback. An existing session called the tool with no new `tools/list` in that turn. A new session requested the list and received the changed fingerprint. | Real client 2.1.336 on loopback. `workspace_list` succeeded before expiry and after automatic refresh in the same session. | Real client on shared QA. Revoke returned 204. The next session showed “Authentication required” and `needs-auth`. The model reported that the tool was unavailable. | Mock call, “Too many requests”. Live 미검증. |
+| Codex CLI 0.173.0 | Real client, earlier CIMD and PKCE consent and scope reauth. Native DCR and browser consent succeeded on loopback. Public HTTPS 미검증. | Real client, loopback `workspace_list` and earlier workspace, ticket list, project and ticket creation. | Real client on loopback via the CLI’s App Server. The existing thread called the tool without a new `tools/list`. A new thread requested the list and received the changed fingerprint. | Real client on loopback. `workspace_list` succeeded before expiry. The next `codex exec` automatically refreshed after expiry and called the tool. | Real client on loopback. Revoke returned 204. The next `codex exec` got `401 invalid_token`, then `400 invalid_grant` on refresh. CLI stderr reported `AuthRequired`. The model found no Penfii tool to call. | Mock call, code −32000 and “Too many requests”. Live 미검증. |
+| OpenCode 2.4.3 | Real client. The earlier read-only grant yielded `insufficient_scope` for `doc_tree`. Manual `mcp auth` with `workspace:read doc:read` obtained consent. A loopback run with both scopes successfully called `doc_tree`. | Real client, authenticated workspace calls, a loopback Doc tree call and an earlier Markdown Doc call using a consent-issued token. | Real client on loopback. On the same OpenCode server process, both the resumed conversation and a new conversation called `doc_tree` after the restart without a new `tools/list`. A standalone process on another loopback stack at 524,288 bytes requested the list and received the current fingerprint. | Real client on loopback. `doc_tree` succeeded before expiry and after automatic refresh 146.7 seconds after issuance of the previous access token, whose life was 140 seconds. Separate calls also triggered proactive refresh. | Real client on loopback. Revoke returned 204. The next session received `401 invalid_token`, then `400 invalid_grant` on refresh. No `doc_tree` request followed. Exact CLI and final model wording 미검증 because the runs ended during discovery without a final response. | Mock call, HTTP 429 and “Too many requests”. Live 미검증. |
+| ChatGPT | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 | 미검증 |
+
+“Real client” means a CLI against Penfii. The short-TTL tests used disposable
+loopback stacks with native OAuth and browser consent. The access, refresh idle
+and refresh absolute lifetimes were 100, 600 and 1,200 seconds, respectively.
+The OpenCode persistent-session probe used a 140-second access lifetime.
+An HTTP 200 for `grant_type=refresh_token` shows rotation because Penfii commits
+consumption of the previous refresh token, revocation of the old access tokens
+and issuance of a new pair in the same operation. The recorded observations
+carry only protocol metadata and selected client messages.
+[Loopback client evidence](../tools/mcp-bench/client-oauth-results.jsonl)
+[Server refresh implementation](../server/crates/core/src/oauth/server.rs#L775)
+
+For the catalog test, the same server build kept its database and origin and
+restarted with `PENFII_MCP_SMALL_FILE_MAX_BYTES` changed from 262,144 to
+524,288. The `file_create_small` schema’s Base64 `maxLength` changed from
+349,532 to 699,056 characters and the `catalogVersion` changed from
+`5fe4d72baaa667f0` to `fe7b447b9adcab33`. The server still advertised
+`listChanged: false`. A fresh list proves new-session discovery. An existing
+session’s successful tool call without a list request shows its behavior for
+that turn. The router integration suite separately checks how a policy change
+affects a fresh list and calls to a tool that has been disabled.
+
+An unauthenticated MCP initialization can return `401 missing_token` as part
+of normal OAuth discovery. During the OpenCode persistent-session probe, the
+web login endpoint also received a single HTTP 401. The probe’s subsequent
+MCP calls succeeded. In the earlier Claude shared-QA revocation check,
+the server logged `401 invalid_token` for the revoked access token, then
+`400 invalid_grant` on refresh. Claude’s tool picker had no authenticated
+Penfii tools in the new session.
+
+In the earlier OpenCode scope test, the model reported
+`Insufficient scope: required "doc:read workspace:read"`. The local scope
+expansion uses the requested `workspace:read doc:read` configuration and
+OpenCode’s native `mcp auth` flow.
+[OpenCode 2.4.3 connection source](https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/mcp/connection.ts)
+
+An earlier Codex attempt against shared QA stopped during OAuth discovery,
+where the CLI rejected metadata served by the trusted private-IP HTTPS
+endpoint. The loopback tests used matching Penfii public URL and issuer on
+`localhost`. Public-HTTPS OAuth and the ChatGPT client remain 미검증 and
+require external verification.
+[Codex private-address OAuth issue](https://github.com/openai/codex/issues/55163)
+
+Codex’s default local `mcp logout` reported a keyring deletion error after the server-side grants had been revoked. Running
+logout for the disposable MCP entries with the file credential store succeeded.
+
+The 401 and 429 “Mock call” observations use the actual CLIs against a loopback
+fixture with Penfii-shaped responses. Each result comes from one call. The 429
+case covers MCP tool throttling only and was exercised only on the mock. Claude
+Code's mock 401 result reflects the fixture stopping at registration. OpenCode's
+mock 401 showed HTTP 401 and `unauthorized` with OAuth disabled. Codex’s mock
+401 showed “Authentication required”.
+[Probe and reproduction](../tools/mcp-bench/README.md#client-error-probe-pfi-005)
+
+ChatGPT requires a reachable QA endpoint and an account permitted to connect it.
+That combination has not been exercised. OpenAI documents connection over public
+HTTPS or a Secure MCP Tunnel. [OpenAI connection guide](https://developers.openai.com/plugins/deploy/connect-chatgpt)
+
+## Large results and follow-up reads
+
+A successful MCP result has a structured value and normally a JSON text copy. Above
+200,000 serialized bytes, the text copy becomes a notice and the structured value
+still has the complete result. If the client only makes the notice available, reissue
+`message_list` or `thread_messages_list` with a smaller `limit` and use the returned
+sequence cursor for the next page. For Docs, choose `representation: "metadata"` for
+revision and title, `"markdown"` for reading, or `"block"` with `blockIds` for selected
+blocks. For inline file downloads, use `file_download_link` if the client can fetch
+the bytes over HTTP. Lists accept a cursor and limit and return a `nextCursor` or directional cursor; the
+allowed limits vary by tool. `board_get` accepts `perColumnLimit` from 1 to 50 (default 20), returns each
+column's `ticketsReturned`, and sets `ticketsTruncated: true` only when that column was cut; `ticketCount`
+remains the total. `work_list` sets `datasetTruncated` when the server's dataset cap cut its source data.
+Selected capped answers use a `truncated` object that maps each cut array path to its original length;
+this signal does not imply that every capped answer has a follow-up cursor. `doc_create` and `doc_save`
+also accept `response: "summary"` to omit the page content from the write answer while retaining its
+revision, `changed` and warnings. The [fixture measurements](../tools/mcp-bench/README.md#response-size-baseline-pfi-016)
+include the wire size and verify where the notice appears.
 
 ## What a risk class rests on
 
@@ -153,12 +402,48 @@ returns it as `{"items": [...]}`, since MCP structured results are objects.
 
 ## Files
 
-`file_create_small` uploads at most 256 KiB, sent as base64 in the call; `file_download` and
-`attachment_download` return at most 256 KiB. Bigger files, and clients that cannot pass file bytes
-through a tool call, use the web app. A short-lived upload URL for large files would need a new
-authenticated endpoint and is not built. Whether ChatGPT, Claude Code and Codex can pass or show file
-bytes has not been verified against the real clients.
+For ChatGPT attachment delivery and the proposed import flow, see the
+[ChatGPT file input investigation](mcp-chatgpt-file-input.md).
 
+`file_create_small` takes base64, and `file_download` and `attachment_download`
+return base64. The decoded byte limit is 256 KiB by default, configurable from
+1 through 512 KiB and capped by the Core file limit. An explicit value outside
+that range or above `PENFII_FILE_MAX_BYTES` stops startup. If unset, a smaller
+Core file limit lowers the effective default. Operators can change the limit with
+[`PENFII_MCP_SMALL_FILE_MAX_BYTES`](configuration.md#mcp-gateway). The tool
+descriptors show the effective limit. Base64 adds about one third to the bytes
+before JSON and can be costly in model tokens.
+
+A larger file, or a client that cannot pass bytes as text, moves **outside the conversation** by a short-lived
+link, so the bytes never pass through the model:
+
+- `file_upload_start` (Workspace, `filename`, `byteSize`) starts an upload and answers `uploadUrl`. The client sends
+  `PUT uploadUrl` with `Content-Length` equal to `byteSize` (no `Authorization` header, no cookie); that request
+  finishes the upload and its answer is the file. `file_status` then shows `state` (`AVAILABLE` means it is
+  usable), and the file is attached like any upload (`ticket_attachment_add`, `doc_file_attach`, a message's
+  `fileIds`).
+- `file_download_link` (`fileId`) answers `downloadUrl`; `GET downloadUrl` returns the bytes, ranged requests
+  included.
+
+The link is **a credential**, not a permission: it names one file and one direction, it adds no scope (the tools
+need `file:write` and `file:read` as before) and no extra consent, and each time it is used the person must still be
+an active member, the OAuth grant that asked for it must be live, and the current Workspace MCP policy must
+allow the transfer direction. The file must still exist and be readable by that person for a download.
+An upload link lives for 10 minutes. Once the upload is finished, a retry with a still-valid link answers
+`200` with the file that was made and stores nothing. A download link lives for 5 minutes and works any
+number of times in that time. The same size limit, memory budget, idle timeout,
+type check, quarantine and audit as the web upload apply. Only the hash of the secret is stored; the address is
+not written to a log, a receipt or an audit entry (issuing one is audited, without it). Treat the address like a
+password: anyone who has it can use it until it ends. The client must be able to reach the server's service address
+(`PENFII_PUBLIC_URL`); an expired or ended link answers `410 transfer_expired` and a new one is asked for. A call
+issues a new credential each time and is not retry-safe: an upload started and never finished is removed by the
+server later.
+
+Which clients can make the HTTP request (a shell tool, a code runner) or fetch an address is a property of the client
+and is recorded per client as it is verified. Use the web app if the client cannot
+transfer the file over HTTP and the file does not fit inline. A download link takes a
+readable `fileId`. Use the web app for an attachment whose file is accessible only
+through the attachment ID.
 ## Conversation changes
 
 There is no WebSocket in MCP. `conversation_changes_list` returns what changed after a cursor; poll it.
@@ -180,6 +465,34 @@ A write that takes `idempotencyKey` returns the first result when the same key c
 request, refuses the same key with a different request (`idempotency_conflict`), and without a key may
 write twice. Keys belong to the person. Channel names are not unique: `channel_create` with a name that
 is already used makes another channel, so a client retries it with the same key, not by its name.
+
+**Which tools take a key.** Every tool whose repeat would make a second thing a person can see, unless the
+thing is unique by itself. With a key: `ticket_create` and the other Ticket writes, `message_send` and the
+reactions, `channel_create`, `doc_create`, `doc_comment_create`, `ticket_comment`, `invitation_create`,
+`invitation_reissue`, the planning tools (`sprint_*`, `milestone_create`, `dependency_add`, `view_create*`).
+`doc_create` returns the page as it is now, read with the person's rights at the retry, together with
+`createdRevisionNo`, the revision it was created at: a `revisionNo` that is higher says someone saved it
+since, and nothing of theirs is overwritten. A comment retried with its key is returned as it is now; a
+Ticket, page or comment that is gone, or that the person can no longer read, is `not_found` at the retry,
+whatever the first call made. A receipt holds the id of what was made and never its text (a comment body,
+a page, a link or a secret): the retry reads the thing again.
+
+**What is kept out of receipts.** Invitation links and the secret in them are never kept (see
+[`invitation_create`](#tools)): a retried `invitation_create` or `invitation_reissue` returns the invitation
+without a link (`linkProblem: link_not_recoverable`), never makes a second invitation, and never voids the
+link of the first answer. A later tool that returns a short-lived transfer credential or a temporary
+download address follows the same rule.
+
+**Without a key by design.** `project_create` (the Ticket prefix is unique in a Workspace, so a repeat
+fails), `later_add` and `project_pin_add` (one active entry per item), and `favorite_add` repeat to the
+same result. For `team_create`, `department_create`, `label_create`, `workflow_state_create` and
+`doc_version_create` a repeat can make another one: read what exists (`workspace_overview`, `doc_version_list`, `label_list`, ...)
+before retrying a call whose answer was lost. File tools are covered with the file transfer.
+
+**A saved page whose answer was lost.** `doc_save` carries `expectedRevision`. If the answer was lost,
+read the page (`doc_get`): when its `revisionNo` moved and the content is what you saved, the save went
+through. Saving again with the old `expectedRevision` is `version_conflict` with `currentRevision`, and it
+is never turned into a success, so someone else's change is not overwritten.
 
 ## Tools
 
@@ -237,6 +550,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `doc_references` | `doc:read` | read | List the Docs that reference this Doc (only sources the person can read), with cursor paging |
 | `doc_resolve_references` | `doc:read ticket:read` | read | Resolve Ticket/Doc/person ids to titles and places for the ones the person may see (what a chip in a page shows) |
 | `doc_save` | `doc:write` | write | Replace the title and the whole content of a Doc with the given content if expectedRevision is current |
+| `doc_blocks_edit` | `doc:write` | write | Insert, replace or remove some blocks of a Doc in one save against `expectedRevision` (no whole-page send); a conflict or a failing operation saves nothing |
 | `doc_set_participants` | `doc:write` | write | Replace the participant list of a Doc (the whole list; read doc_participants first) |
 | `doc_set_visibility` | `doc:write` | write | Set a Doc's visibility to WORKSPACE, PROJECT (with scopeProjectId, optionally scopeTeamId) or RESTRICTED (only participants, see doc_set_participants) |
 | `doc_template_create` | `doc:write` | write | Save a Doc the person can read as a template with a name |
@@ -250,11 +564,14 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `doc_version_restore` | `doc:write` | write | Make an older Version the current page, the way the web app does: its title and content are saved as a new revision (needs the current revisionNo; a stale one is version_conflict) |
 ### file
 | Tool | Scope | Risk | What it does |
-| `attachment_download` | `file:read` | read | Read the bytes of a file attached to a message, a Ticket or a Doc comment (attachmentId, not fileId) as base64, when it is at most 262144 bytes; larger files are opened in the web app |
-| `file_create_small` | `file:write` | write | Upload a file of at most 262144 bytes, sent as base64 in this call, into a Workspace |
+| `attachment_download` | `file:read` | read | Read the bytes of a file attached to a message, a Ticket or a Doc comment (attachmentId, not fileId) as base64, within the effective inline limit; use `file_download_link` with its `fileId` for a larger file |
+| `file_create_small` | `file:write` | write | Upload a file as base64 into a Workspace, within the server’s inline size limit |
 | `file_delete` | `file:write` | destructive | Delete one of YOUR uploads that is not attached to anything yet (fileId from file_create_small) |
-| `file_download` | `file:read` | read | Read the bytes of a file the person may open (a file of a Doc they can read, or their own finished upload) as base64, when it is at most 262144 bytes; larger files are opened in the web app |
-| `ticket_attachment_add` | `file:write ticket:write` | write | Attach a file you uploaded (file_create_small) to the body of a Ticket |
+| `file_download` | `file:read` | read | Read the bytes of a file the person may open (a file of a Doc they can read, or their own finished upload) as base64, within the effective inline limit; use `file_download_link` for a larger file |
+| `file_download_link` | `file:read` | read | A short-lived link (about 5 minutes) to the bytes of a file the person may open, for a client that fetches them itself with `GET downloadUrl` (ranged requests work; no Authorization header is needed) |
+| `file_status` | `file:read` | read | The state of a file the person may ask about: their own upload (UPLOADING, QUARANTINED, AVAILABLE, REJECTED) or a file they can read |
+| `file_upload_start` | `file:write` | write | Start an upload for a file the client sends itself, outside this conversation: the answer has `uploadUrl`, which is a short-lived credential (about 10 minutes) for this one file |
+| `ticket_attachment_add` | `file:write ticket:write` | write | Attach a file you uploaded to the body of a Ticket |
 | `ticket_attachment_list` | `file:read ticket:read` | read | List the files attached to the body of a Ticket (id, fileId, filename, byteSize, mime, state, who attached) |
 | `ticket_attachment_remove` | `file:write ticket:write` | destructive | Remove an attachment from the body of a Ticket; the file is deleted with it and cannot be restored |
 ### member
@@ -267,9 +584,9 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `department_list` | `workspace:read` | read | The Workspace's department tree (id, name, parent, position) |
 | `department_place_team` | `team:write` | write | Place a Team in a department, or take it out (departmentId null) |
 | `department_update` | `team:write` | write | Rename or move a department |
-| `invitation_create` | `member:write` | write | Invite an e-mail address to join as MEMBER (optionally into a Team) |
+| `invitation_create` | `member:write` | write | Invite an e-mail address to join as MEMBER (optionally into a Team); returns the invitation link. Refused with `invitation_open` when the address has a valid invitation |
 | `invitation_list` | `member:read` | read | Invitations of a Workspace with status, role, expiry and mail status (SENT, FAILED, NOT_CONFIGURED) |
-| `invitation_reissue` | `member:write` | write | Give an open MEMBER invitation a new link and expiry (the old link stops working) and mail it when possible |
+| `invitation_reissue` | `member:write` | write | Give an open MEMBER invitation a new link and expiry (the old link stops working), mail it when possible and return the new link |
 | `invitation_revoke` | `member:write` | write | Cancel an open invitation; its link stops working |
 | `member_directory` | `member:read` | read | Active people of a Workspace as every member sees them (name, e-mail, role) |
 | `member_list` | `member:read` | read | The Workspace's member roster with roles and states (needs an owner/admin per Core) |

@@ -5,7 +5,12 @@ cd "$(dirname "$0")/../.."
 if [[ ${1:-} == --external ]]; then
   shift
   : "${E2E_BASE_URL:?set E2E_BASE_URL to the test stack to use}"
-  E2E_RUNNER=host exec npm test -w @penfii/e2e -- "$@"
+  artifacts="${E2E_ARTIFACTS_DIR:-$PWD/apps/e2e/runs/external-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+  mkdir -p "$artifacts"
+  chmod 700 "$artifacts"
+  printf 'E2E artifacts: %s\n' "$artifacts"
+  E2E_RUNNER=host npm test -w @penfii/e2e -- --output "$artifacts/playwright" "$@"
+  exit $?
 fi
 
 repo="$(cd .. && pwd -P)"
@@ -69,6 +74,8 @@ cleanup() {
     "${compose[@]}" ps -a > "$artifacts/compose-ps.txt" 2>&1 || true
     "${compose[@]}" logs --no-color > "$artifacts/compose.log" 2>&1 || true
   fi
+  # Reports and traces are evidence; their age-based cleanup is explicit and never removes retained stacks.
+  find "$PWD/apps/e2e/runs" -mindepth 1 -maxdepth 1 -type d -mtime +30 ! -name 'penfii-e2e-*' -exec rm -rf -- {} + 2>/dev/null || true
   if [[ "${E2E_KEEP_STACK:-0}" == 1 ]]; then
     echo "E2E stack retained: $project (settings and logs: $artifacts)"
     exit "$status"
@@ -106,10 +113,13 @@ if [[ "${E2E_RUNNER:-host}" == docker ]]; then
   mail_origin=http://mailpit:8025
 fi
 printf '\nPENFII_PUBLIC_URL=%s\nPENFII_TRUSTED_PROXIES=%s\nPENFII_VAPID_SUBJECT=mailto:e2e@example.test\n' "$app_origin" "$subnet" >> "$settings"
+# The MCP gateway and client registration, for the specs that make their own token (support/mcpGrant.ts); this stack is disposable.
+printf 'PENFII_MCP_ENABLED=1\nPENFII_MCP_DCR_ENABLED=1\n' >> "$settings"
 "${compose[@]}" run --rm -T --no-deps admin-cli vapid-keys >> "$settings"
 "${compose[@]}" up -d --no-build --wait --wait-timeout 300
 
-seed=(env -i "PATH=$PATH" "HOME=$HOME")
+seed=(env -i "PATH=$PATH" "HOME=$HOME"
+  "E2E_PASSWORD=${E2E_PASSWORD:-}" "E2E_PASSWORD_A=${E2E_PASSWORD_A:-}" "E2E_PASSWORD_B=${E2E_PASSWORD_B:-}")
 "${seed[@]}" apps/e2e/seed.sh --fresh "${compose[@]}" | tee "$artifacts/seed.txt"
 workspace="$(awk '$1 == "workspace_id" {print $2; exit}' "$artifacts/seed.txt")"
 [[ "$workspace" =~ ^[a-f0-9-]{36}$ ]]
@@ -126,9 +136,11 @@ done
 ' > "$artifacts/seed-state.txt"
 
 # Account overrides and endpoints from a previous (external) run must not reach these fixtures.
-test_env=("E2E_RUNNER=${E2E_RUNNER:-host}" "E2E_BASE_URL=$app_origin" "E2E_MAILPIT=$mail_origin" "E2E_EMAIL_MEMBER=mu-member@example.test"
+test_env=("E2E_RUNNER=${E2E_RUNNER:-host}" "E2E_MCP_OAUTH=1" "E2E_BASE_URL=$app_origin" "E2E_MAILPIT=$mail_origin" "E2E_EMAIL_MEMBER=mu-member@example.test"
   "E2E_BROWSERS=${E2E_BROWSERS:-chromium}" "E2E_MULTI_USER=${E2E_MULTI_USER:-}"
-  "E2E_MU_ENGINES=${E2E_MU_ENGINES:-}" "E2E_MU_LOG=$artifacts/multi-user.jsonl")
+  "E2E_MU_ENGINES=${E2E_MU_ENGINES:-}" "E2E_MU_LOG=$artifacts/multi-user.jsonl"
+  "E2E_PASSWORD=${E2E_PASSWORD:-}" "E2E_PASSWORD_A=${E2E_PASSWORD_A:-}" "E2E_PASSWORD_B=${E2E_PASSWORD_B:-}"
+  "E2E_PASSWORD_MFA=${E2E_PASSWORD_MFA:-}" "E2E_PASSWORD_PASSWORD=${E2E_PASSWORD_PASSWORD:-}")
 if [[ "${E2E_RUNNER:-host}" == docker ]]; then
   docker_env=()
   for setting in "${test_env[@]}"; do docker_env+=(-e "$setting"); done
@@ -140,6 +152,16 @@ else
   runner=(env -i "PATH=$PATH" "HOME=$HOME" "${test_env[@]}")
   if [[ -v PLAYWRIGHT_BROWSERS_PATH ]]; then
     runner+=("PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH")
+  fi
+  if [[ -v PW_EXTRA_LIBS ]]; then
+    runner+=("PW_EXTRA_LIBS=$PW_EXTRA_LIBS")
+    runner+=("LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$PW_EXTRA_LIBS")
+  fi
+  if [[ -v GIO_EXTRA_MODULES ]]; then
+    runner+=("GIO_EXTRA_MODULES=$GIO_EXTRA_MODULES")
+  fi
+  if [[ -v PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS ]]; then
+    runner+=("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=$PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS")
   fi
 fi
 # The child shell expands the log path and arguments; setsid lets us cancel that job alone.

@@ -129,6 +129,31 @@ pub async fn begin_upload(
     Ok(file)
 }
 
+/// A file the person may ask about: their own upload in any state (a pending one included), or a file they may read
+/// (`visibility::files`). Anything else, a deleted file included, is not found.
+pub async fn status_for(
+    pool: &PgPool,
+    actor_id: Uuid,
+    file_id: Uuid,
+) -> Result<StoredFile, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let file = load_file(&mut conn, file_id)
+        .await?
+        .ok_or(CoreError::NotFound)?;
+    if file.deleted {
+        return Err(CoreError::NotFound);
+    }
+    if file.created_by == actor_id {
+        return Ok(file);
+    }
+    let visible = crate::visibility::files(&mut conn, actor_id, &[file_id]).await?;
+    if visible.contains(&file_id) {
+        Ok(file)
+    } else {
+        Err(CoreError::NotFound)
+    }
+}
+
 /// Whether `actor_id` has a pending upload of `byte_size` bytes under this id, asked before the body is
 /// read so that an upload nobody may make (no such file, someone else's, deleted, already finished or of
 /// another size) costs no memory. [`finish_upload`] decides again after the body has arrived, since the
@@ -188,17 +213,24 @@ pub async fn finish_upload(
     let filename = file.filename.clone();
     tx.commit().await?;
 
+    // The bytes are written under a key of this request alone, and only the request that finishes the file
+    // publishes them under the file's own key, inside the transaction that says so. Two requests of one upload
+    // (a retry that overlaps the first try, or a different body) may both be writing; whichever finishes the file
+    // decides what the file is, and the object of the file is that request's bytes and no other's. Writing the
+    // file's key directly let the request that wrote last leave its bytes under the state of the one that
+    // finished first.
+    let staging = format!("{key}.u{}", Uuid::new_v4());
     store
-        .put(&key, body.payload())
+        .put(&staging, body.payload())
         .await
         .map_err(CoreError::Internal)?;
 
     let mut tx = pool.begin().await?;
     let Some(current) = load_file_for_update(&mut tx, file_id).await? else {
         drop(tx);
-        // The row is gone. The object this request just wrote is nobody's; drop it after the
-        // transaction, so a slow store does not hold a connection.
-        let _ = store.delete(&key).await;
+        // The row is gone. What this request wrote is nobody's; drop it after the transaction, so a slow
+        // store does not hold a connection.
+        let _ = store.delete(&staging).await;
         return Err(CoreError::NotFound);
     };
     if current.created_by != actor_id
@@ -206,19 +238,11 @@ pub async fn finish_upload(
         || current.generation != generation
         || current.state != "UPLOADING"
     {
-        // The object key is per file and generation. When another request of the same upload
-        // finished it while this one was writing, that request owns the object now: deleting it
-        // would leave a finished file without its bytes. Only an upload that was deleted or
-        // replaced leaves an object nobody refers to. A retired file's object is also removed by
-        // the storage consumer; deleting this request's own write here covers the race where the
-        // bytes landed after that consumer already ran.
-        let finished_by_another = current.created_by == actor_id
-            && !current.deleted_at_present()
-            && current.generation == generation;
+        // Another request of the same upload finished it while this one was writing, or the upload was deleted
+        // or replaced. Either way this request's bytes are not the file's: the file's own key is never touched
+        // here (a finished file keeps the bytes it was judged on), only this request's own staging object goes.
         drop(tx);
-        if !finished_by_another {
-            let _ = store.delete(&key).await;
-        }
+        let _ = store.delete(&staging).await;
         return Err(CoreError::conflict(
             "stale_upload",
             "upload was deleted or replaced",
@@ -230,6 +254,13 @@ pub async fn finish_upload(
     } else {
         "REJECTED"
     };
+    // This request finishes the file: its bytes become the file's object before the state says so, so a file
+    // never reads as finished without them. A store that refuses leaves the upload open for a retry.
+    if let Err(error) = store.copy(&staging, &key).await {
+        drop(tx);
+        let _ = store.delete(&staging).await;
+        return Err(CoreError::Internal(error));
+    }
     sqlx::query(
         "UPDATE penfii.files
          SET state = $2, detected_mime = $3
@@ -248,6 +279,11 @@ pub async fn finish_upload(
         .await?
         .ok_or(CoreError::NotFound)?;
     tx.commit().await?;
+    // The staging object has done its work. If this fails it is an object nobody refers to, under a key that
+    // only this request knew.
+    if let Err(error) = store.delete(&staging).await {
+        tracing::warn!(%error, file = %file_id, "a staging object of an upload was not removed");
+    }
     Ok(stored)
 }
 
@@ -776,7 +812,10 @@ impl FileRow {
 
 const FILE_COLUMNS: &str = "id, workspace_id, storage_key, filename, byte_size, detected_mime, state, generation, created_by, deleted_at";
 
-async fn load_file(conn: &mut PgConnection, id: Uuid) -> Result<Option<StoredFile>, CoreError> {
+pub(crate) async fn load_file(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<StoredFile>, CoreError> {
     let row = sqlx::query_as::<_, FileRow>(&format!(
         "SELECT {FILE_COLUMNS} FROM penfii.files WHERE id = $1"
     ))

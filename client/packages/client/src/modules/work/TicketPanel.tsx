@@ -35,6 +35,7 @@ import { useTicketEditor } from './useTicketEditor'
 import { TicketTitle } from './TicketTitle'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from '../../design/icons'
 import { TicketActionsMenu } from './TicketActionsMenu'
+import { useClipboardCopy } from '../../ui/clipboard'
 
 /** Below this panel width Favorite, Later and Pin fold into one More menu; Watch and Previous / Next stay. */
 const NARROW_PANEL = 600
@@ -174,17 +175,14 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
   const canEdit = ctx.board.canEdit && !ticket.archivedAt
   const mobile = useIsMobile()
   const [copied, setCopied] = useState(false)
+  const clipboard = useClipboardCopy()
   const headRef = useRef<HTMLElement>(null)
   const narrow = useNarrowWidth(headRef, NARROW_PANEL)
 
   async function copyKey() {
-    try {
-      await navigator.clipboard.writeText(ticket.key)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // Clipboard access can be refused; the key stays visible to copy by hand.
-    }
+    if (!(await clipboard.copy(ticket.key))) return
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1500)
   }
 
   return (
@@ -228,6 +226,7 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
           <button type="button" className="icon-button panel-close" aria-label={t('work.panel.close')} onClick={onClose}><CloseIcon /></button>
         </div>
       </header>
+      {clipboard.fallback}
     </>
   )
 }

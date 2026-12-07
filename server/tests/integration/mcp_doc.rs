@@ -221,13 +221,9 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
     assert_eq!(error_code(&stale), "version_conflict");
 
     // Comments.
-    let comment = call(
-        &env,
-        &owner,
-        "doc_comment_create",
-        json!({"docId": doc_id, "body": "looks good"}),
-    )
-    .await;
+    let comment_args =
+        json!({"docId": doc_id, "body": "looks good", "idempotencyKey": "doc-comment"});
+    let comment = call(&env, &owner, "doc_comment_create", comment_args.clone()).await;
     assert!(ok(&comment), "{:?}", comment.body);
     let comment_id = structured(&comment)["id"].as_str().unwrap().to_string();
     let comments = call(&env, &owner, "doc_comment_list", json!({"docId": doc_id})).await;
@@ -267,6 +263,9 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
             .unwrap()
             .is_empty()
     );
+
+    let retry = call(&env, &owner, "doc_comment_create", comment_args).await;
+    assert_eq!(error_code(&retry), "not_found");
 
     // Templates, rename, move.
     let template = call(

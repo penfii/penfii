@@ -189,6 +189,9 @@ services:
       PENFII_MCP_ENABLED: ${PENFII_MCP_ENABLED:-0}
       PENFII_MCP_DEFAULT_POLICY: ${PENFII_MCP_DEFAULT_POLICY:-standard}
       PENFII_MCP_DCR_ENABLED: ${PENFII_MCP_DCR_ENABLED:-0}
+      PENFII_MCP_SMALL_FILE_MAX_BYTES: ${PENFII_MCP_SMALL_FILE_MAX_BYTES:-}
+      # Also write the client address and User-Agent on the diagnostic line of a failed MCP or OAuth request (off by default).
+      PENFII_DIAG_CLIENT_INFO: ${PENFII_DIAG_CLIENT_INFO:-0}
       # Web Push: off while PENFII_VAPID_PRIVATE_KEY is empty (make a pair with `admin-cli vapid-keys`).
       PENFII_VAPID_PRIVATE_KEY: ${PENFII_VAPID_PRIVATE_KEY:-}
       PENFII_VAPID_SUBJECT: ${PENFII_VAPID_SUBJECT:-}

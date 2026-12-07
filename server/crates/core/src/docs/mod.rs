@@ -416,7 +416,60 @@ pub async fn create(
     workspace_id: Uuid,
     input: NewPage,
 ) -> Result<Value, CoreError> {
-    create_once(pool, config, actor, workspace_id, input, None).await
+    create_once(pool, config, actor, workspace_id, input, None, &[]).await
+}
+
+/// Whether the files a Markdown text names as pictures can go in a page: each exists and the person can read
+/// it, and for a page that exists each is attached to it (`doc_file_attach` first). A file that is missing,
+/// that the person cannot read, or that is not attached all answer the same, so the answer does not say which
+/// files exist.
+pub async fn check_content_files(
+    pool: &PgPool,
+    actor: Uuid,
+    page_id: Option<Uuid>,
+    files: &[Uuid],
+) -> Result<(), CoreError> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut conn = pool.acquire().await?;
+    check_content_files_in(&mut conn, actor, page_id, files).await
+}
+
+async fn check_content_files_in(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    page_id: Option<Uuid>,
+    files: &[Uuid],
+) -> Result<(), CoreError> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let unusable = || {
+        CoreError::rule(
+            "doc_file_unusable",
+            "a picture in the Markdown names a file that cannot be used here: it does not exist, you cannot read it, or it is not attached to this page (attach it with doc_file_attach first)",
+        )
+    };
+    let readable = visibility::files(conn, actor, files).await?;
+    if files.iter().any(|file| !readable.contains(file)) {
+        return Err(unusable());
+    }
+    if let Some(page) = page_id {
+        let attached: std::collections::HashSet<Uuid> = sqlx::query_scalar(
+            "SELECT file_id FROM penfii.doc_page_files WHERE page_id=$1
+             UNION SELECT file_id FROM penfii.doc_version_files WHERE page_id=$1",
+        )
+        .bind(page)
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .collect();
+        if files.iter().any(|file| !attached.contains(file)) {
+            return Err(unusable());
+        }
+    }
+    Ok(())
 }
 
 /// The command kind a Doc creation is recorded under for its idempotency key.
@@ -428,6 +481,7 @@ const DOC_CREATE: &str = "doc.create";
 /// shows. With a key the answer, first or repeated, carries `createdRevisionNo`, the revision the page was created
 /// at: a caller can tell from `revisionNo` whether the page changed since. The same key with a different request is
 /// `idempotency_conflict`. Keys are kept with the person's other command receipts and do not expire.
+/// Markdown file references are validated for a fresh creation, after checking the receipt.
 pub async fn create_once(
     pool: &PgPool,
     config: &KnowledgeConfig,
@@ -435,6 +489,7 @@ pub async fn create_once(
     workspace_id: Uuid,
     input: NewPage,
     idempotency_key: Option<&str>,
+    markdown_files: &[Uuid],
 ) -> Result<Value, CoreError> {
     let title = clean_title(&input.title)?;
     check_visibility(&input.visibility)?;
@@ -476,6 +531,7 @@ pub async fn create_once(
             return Ok(page);
         }
     }
+    check_content_files_in(&mut tx, actor, None, markdown_files).await?;
     check_project(&mut tx, workspace_id, input.project_id).await?;
     if let Some(project) = input.project_id {
         access::require_project_participant(&mut tx, project, actor).await?;
@@ -1280,15 +1336,55 @@ async fn comment_mentions(
 
 /// Comments are not a capability of their own: whoever can read the page (`read`) comments, edits their own
 /// and deletes their own; a MANAGER participant also deletes others'. Editing the body is `edit`.
+///
+/// With an `idempotency_key`, the same request again (same page, body and files) makes no second comment: it answers
+/// the comment that was made, read again with the person's current rights. The same key with another request is
+/// `idempotency_conflict`. The receipt holds the id of the comment only, never its text.
 pub async fn create_comment(
     pool: &PgPool,
     actor: Uuid,
     page_id: Uuid,
     body: Value,
     file_ids: &[Uuid],
+    idempotency_key: Option<&str>,
 ) -> Result<Value, CoreError> {
     let mut tx = pool.begin().await?;
     let (workspace, _) = lock_readable(&mut tx, actor, page_id).await?;
+    let request = json!({"pageId": page_id, "body": body, "fileIds": file_ids});
+    if let Some(key) = idempotency_key
+        && let Some(made) = crate::platform::replay::<Value>(
+            &mut tx,
+            workspace,
+            actor,
+            key,
+            "doc.comment",
+            &request,
+        )
+        .await?
+    {
+        let made_id = made
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| CoreError::Internal("doc.comment receipt without an id".into()))?;
+        let row = sqlx::query(&format!(
+            "{COMMENT_SELECT} WHERE c.id=$1 AND c.page_id=$2 AND c.deleted_at IS NULL"
+        ))
+        .bind(made_id)
+        .bind(page_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(CoreError::NotFound)?;
+        let mut value = comment_json(&row)?;
+        value["attachments"] = json!(
+            comment_attachments(&mut tx, &[made_id])
+                .await?
+                .remove(&made_id)
+                .unwrap_or_default()
+        );
+        tx.commit().await?;
+        return Ok(value);
+    }
     // A comment may be only files.
     let mentioned = comment_mentions(&mut tx, workspace, &body, !file_ids.is_empty()).await?;
     let id = Uuid::new_v4();
@@ -1323,6 +1419,9 @@ pub async fn create_comment(
             .remove(&id)
             .unwrap_or_default()
     );
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(&mut tx, workspace, actor, key, 201, &json!({"id": id})).await?;
+    }
     tx.commit().await?;
     Ok(value)
 }

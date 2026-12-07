@@ -908,6 +908,9 @@ button.tree-link { border: 0; background: transparent; }
 .project-switch-item.current { background: var(--accent-soft); font-weight: 650; }
 .project-switch-item small { color: var(--text-muted); }
 .project-switch-all { padding: var(--space-2); border-top: 1px solid var(--border); font-size: 0.875rem; }
+/* The search and the way to every Project stay in view while a long list scrolls between them. */
+.project-switch > .view-search { position: sticky; top: 0; z-index: 1; background: var(--bg-elevated); }
+.project-switch > .project-switch-all { position: sticky; bottom: 0; z-index: 1; background: var(--bg-elevated); }
 @media (max-width: 640px) { .project-switch-item { min-height: 2.75rem; } }
 .project-group-title, .project-grid, .project-browse-tools, .project-rows { margin-inline: var(--space-4); }
 @media (max-width: 640px) { .project-group-title, .project-grid, .project-browse-tools, .project-rows { margin-inline: var(--space-3); } }

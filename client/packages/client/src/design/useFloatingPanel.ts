@@ -58,12 +58,17 @@ export function useFloatingPanel(open: boolean, anchor: RefObject<HTMLElement | 
       if (!from || !box) return
       const current = typeof optionsRef.current === 'function' ? optionsRef.current() : optionsRef.current
       // Measured at its natural size: the limits of the previous placement must not decide the next one.
+      // Taking the limits off lets the content show whole, which puts the panel's own scroll back at the top: the
+      // position it had is kept, or a panel that is longer than the window could not be scrolled at all.
       const { maxHeight, maxWidth } = box.style
+      const { scrollTop, scrollLeft } = box
       box.style.maxHeight = 'none'
       box.style.maxWidth = 'none'
       const size = { width: box.offsetWidth, height: box.offsetHeight }
       box.style.maxHeight = maxHeight
       box.style.maxWidth = maxWidth
+      box.scrollTop = scrollTop
+      box.scrollLeft = scrollLeft
       const next = floatingMenuPosition(from, size, { width: window.innerWidth, height: window.innerHeight }, current)
       setPosition((now) => (now && now.top === next.top && now.left === next.left && now.maxHeight === next.maxHeight && now.maxWidth === next.maxWidth ? now : next))
     }
@@ -71,11 +76,16 @@ export function useFloatingPanel(open: boolean, anchor: RefObject<HTMLElement | 
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
     if (panel.current) observer?.observe(panel.current)
     window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
+    // What scrolls elsewhere (the anchor's list) may move the anchor; the panel's own scrolling moves nothing.
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && panel.current?.contains(event.target)) return
+      update()
+    }
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', update)
-      window.removeEventListener('scroll', update, true)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [open, anchor, panel])
   const style: CSSProperties = position

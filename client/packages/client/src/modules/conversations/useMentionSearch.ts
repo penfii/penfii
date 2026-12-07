@@ -8,6 +8,10 @@ import type { MentionCandidate } from '../../richtext'
 /** Who `@` may offer in a conversation: a channel (its members first, then the rest of the workspace) or a DM (the people in it). */
 export type MentionScope = { kind: 'channel'; channelId: string } | { kind: 'dm'; peers: readonly ConversationPeer[] }
 
+function scopeKeyOf(scope: MentionScope | null): string {
+  return scope === null ? '' : scope.kind === 'channel' ? `c:${scope.channelId}` : `d:${scope.peers.map((peer) => peer.id).join(',')}`
+}
+
 /** People `@` alone lists (no query yet): enough to pick from without a wall of names. */
 const EMPTY_QUERY_LIMIT = 8
 
@@ -49,10 +53,14 @@ export function useMentionSearch(workspaceId: string, scope: MentionScope | null
   // it is called; it offers nobody until the scope is known.
   const scopeRef = useRef(scope)
   scopeRef.current = scope
+  // The function is another one when the scope is (it arrived, or the conversation changed), so an editor with its list
+  // open knows to ask again; while the scope is the same it stays the same.
+  const scopeKey = scopeKeyOf(scope)
   return useCallback(
     async (query: string): Promise<MentionCandidate[]> => {
       const current = scopeRef.current
-      if (!current) return []
+      // A function of an earlier scope offers nobody: the editor asks the current one (this one is not `searchRef`'s any more).
+      if (!current || scopeKeyOf(current) !== scopeKey) return []
       const q = query.trim()
       if (current.kind === 'dm') {
         return current.peers
@@ -84,7 +92,7 @@ export function useMentionSearch(workspaceId: string, scope: MentionScope | null
         .map(({ c }) => c)
       return [...ranked.filter((c) => c.member), ...ranked.filter((c) => !c.member)]
     },
-    [workspaceId, selfId, queryClient],
+    [workspaceId, selfId, queryClient, scopeKey],
   )
 }
 

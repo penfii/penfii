@@ -176,3 +176,98 @@ describe('mentionRank', () => {
     expect(mentionRank('', cathy)).toBe(0)
   })
 })
+
+describe('@mention list while the workspace data arrives (PFI-025)', () => {
+  function mount(search: (query: string) => Promise<typeof people>, env: RichTextEnv) {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
+    const tree = (searchFn: typeof search, current: RichTextEnv) => (
+      <QueryWrapper><I18nProvider><RichTextEnvContext.Provider value={current}>
+        <Composer value={empty} onChange={vi.fn()} onSend={vi.fn()} messageBodyMaxBytes={10_000} busy={false} label="message" workspaceId="w" searchMentions={searchFn} />
+      </RichTextEnvContext.Provider></I18nProvider></QueryWrapper>
+    )
+    const view = render(tree(search, env))
+    const editor = (screen.getByRole('textbox') as unknown as { editor: Editor }).editor
+    return { editor, rerender: (searchFn: typeof search, current: RichTextEnv) => view.rerender(tree(searchFn, current)) }
+  }
+  const baseEnv = (resolver: RichTextEnv['resolver']): RichTextEnv => ({ workspaceId: 'w', resolver, space: undefined, navigate: vi.fn() })
+  const resolverA: RichTextEnv['resolver'] = { subscribe: () => () => undefined, getVersion: () => 0, want: () => undefined }
+
+  it('keeps the list open and the typed word when the space of the same workspace arrives or is fetched again', async () => {
+    const search = vi.fn().mockResolvedValue(people)
+    const env = baseEnv(resolverA)
+    const { editor, rerender } = mount(search, env)
+    act(() => { editor.commands.insertContent('hi @mi') })
+    await screen.findByRole('listbox')
+    const calls = search.mock.calls.length
+    rerender(search, { ...env, space: { channels: [], dms: [], teams: [] } as unknown as RichTextEnv['space'] })
+    rerender(search, { ...env, space: { channels: [], dms: [], teams: [], again: true } as unknown as RichTextEnv['space'] })
+    expect(screen.getByRole('listbox')).toBeTruthy()
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    // and typing on still searches (the word was not put in the dismissed state)
+    act(() => { editor.commands.insertContent('n') })
+    await waitFor(() => expect(search).toHaveBeenCalledWith('min'))
+    expect(search.mock.calls.length).toBeGreaterThan(calls)
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+  })
+
+  it('asks again for the word being typed when the people search is replaced (the scope arrived late)', async () => {
+    const early = vi.fn().mockResolvedValue([])
+    const late = vi.fn().mockResolvedValue(people)
+    const env = baseEnv(resolverA)
+    const { editor, rerender } = mount(early, env)
+    act(() => { editor.commands.insertContent('hi @mi') })
+    await waitFor(() => expect(early).toHaveBeenCalledWith('mi'))
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    rerender(late, env)
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2))
+    expect(late).toHaveBeenCalledWith('mi')
+  })
+
+  it('asks again for a later word too, after an earlier @ was left', async () => {
+    const early = vi.fn().mockResolvedValue([])
+    const late = vi.fn().mockResolvedValue(people)
+    const env = baseEnv(resolverA)
+    const { editor, rerender } = mount(early, env)
+    act(() => { editor.commands.insertContent('a @x') })
+    await waitFor(() => expect(early).toHaveBeenCalledWith('x'))
+    act(() => { editor.commands.insertContent(' and @mi') })
+    await waitFor(() => expect(early).toHaveBeenCalledWith('mi'))
+    rerender(late, env)
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2))
+  })
+
+  it('shows nothing of the old scope after the search is replaced, even when its answer comes late', async () => {
+    let release: (value: typeof people) => void = () => undefined
+    const old = vi.fn().mockImplementation(() => new Promise<typeof people>((resolve) => { release = resolve }))
+    const next = vi.fn().mockResolvedValue([{ id: 'u-new', name: 'Nora New', member: true }])
+    const env = baseEnv(resolverA)
+    const { editor, rerender } = mount(old, env)
+    act(() => { editor.commands.insertContent('hi @n') })
+    await waitFor(() => expect(old).toHaveBeenCalledWith('n'))
+    rerender(next, env)
+    await screen.findByText(/Nora New/)
+    await act(async () => { release(people) })
+    expect(screen.queryByText(/Mina Kim/)).toBeNull()
+    expect(screen.getByText(/Nora New/)).toBeTruthy()
+  })
+
+  it('closes the list for another workspace or person (a new resolver), and does not reopen what Escape closed', async () => {
+    const search = vi.fn().mockResolvedValue(people)
+    const env = baseEnv(resolverA)
+    const { editor, rerender } = mount(search, env)
+    act(() => { editor.commands.insertContent('hi @mi') })
+    await screen.findByRole('listbox')
+    rerender(search, baseEnv({ ...resolverA }))
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+
+    act(() => { editor.commands.insertContent(' @mi') })
+    await screen.findByRole('listbox')
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    const late = vi.fn().mockResolvedValue(people)
+    rerender(late, env)
+    rerender(late, { ...env, space: { channels: [], dms: [], teams: [] } as unknown as RichTextEnv['space'] })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+})
