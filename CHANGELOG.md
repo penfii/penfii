@@ -27,7 +27,7 @@ Follow-up release: a new Ticket's description is written in the Docs editor with
 ### Fixed
 
 - **Enter in a new Ticket's description no longer creates the Ticket** (PFI-036). In the Create form, Enter in the reference picker's search box, and Enter in the link box, also submitted the form: the Ticket was created without the reference, or with nothing picked. Both now act only in their own box.
-- **Ctrl+Enter in a Ticket's description saves again** (PFI-036). In a browser the editor marked every Enter it had no command for as handled, so Ctrl+Enter neither created the Ticket from the Create form nor saved an edited description in the Ticket's panel (the panel has had this fault since 0.2.0). Ctrl+Enter is now taken before the editor sees it.
+- **Ctrl+Enter saves an edited Ticket description.** In a Ticket's panel, Ctrl+Enter in the description did nothing since 0.2.0: the editor marks every Enter it has no command for as handled, and the shortcut gave way to a handled key. It is now taken before the editor sees it, so it saves the description there and creates the Ticket from the Create form's new editor (PFI-036).
 - **A push card with an earlier answer** kept the device's switch when a background refresh failed, instead of replacing it with an error.
 - **A reopened new Ticket** no longer says a draft was restored after a character was typed and deleted.
 - **Dependencies:** `serde_json` 1.0.157 for RUSTSEC-2026-0649.
