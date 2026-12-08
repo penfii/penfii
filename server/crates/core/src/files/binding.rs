@@ -80,7 +80,7 @@ pub(crate) async fn claim_unbound(
 /// Marks files deleted for good (a later upload of the same key can never revive them) and cancels
 /// their intake work. The object is not removed here: the same transaction records
 /// `storage.file_delete`, and the storage consumer deletes the object after commit. The key is
-/// per file (`workspaces/{workspace}/files/{id}/g{generation}`), unique, and never reused.
+/// unique to the uploaded object and never reused.
 /// Returned keys are the objects that were retired; callers do not delete them themselves.
 pub(crate) async fn retire(
     conn: &mut PgConnection,

@@ -12,20 +12,36 @@ function failureSince(device: { lastSuccessAt: string | null; lastFailureAt: str
 
 /**
  * Web Push on this device: one switch (no per-kind settings), the state it is in, and the person's
- * other devices. Hidden while the server has no VAPID key. Which Inbox items are pushed is the
+ * other devices. The card is always there and says why push cannot be used when it cannot: the server is not set
+ * up (no VAPID key), its settings could not be read (with a retry), the browser cannot, an iPhone needs the Home
+ * Screen app, or permission is blocked. Which Inbox items are pushed is the
  * server's rule (DMs, mentions, replies, assignments, reminders). Each device shows when the push service last accepted a push for it (not that the device showed it) and a failure since then.
  */
 export function PushSettings() {
   const { t, locale } = useI18n()
   const push = usePushSubscription()
   const { state } = push
-  if (state.kind === 'unconfigured') return null
-  if (state.kind === 'loading') return null
   const on = state.kind === 'on'
+  const usable = state.kind === 'on' || state.kind === 'off'
   return (
-    <section className="card settings-card push-settings" aria-labelledby="push-title">
+    <section className="card settings-card push-settings" aria-labelledby="push-title" aria-busy={state.kind === 'loading'}>
       <h2 id="push-title">{t('push.title')}</h2>
       <p>{t('push.lead')}</p>
+      <p className="hint">{t('push.scope')}</p>
+      {state.kind === 'loading' ? <p className="hint" role="status">{t('push.loading')}</p> : null}
+      {state.kind === 'error' ? (
+        <div className="board-error" role="alert">
+          <p>{t('push.lookupError')}</p>
+          <Button type="button" variant="secondary" onClick={push.retry}>{t('push.retry')}</Button>
+        </div>
+      ) : null}
+      {state.kind === 'unconfigured' ? (
+        <div className="board-note push-note" role="note" id="push-unconfigured">
+          <p><strong>{t('push.unconfigured.title')}</strong></p>
+          <p>{t('push.unconfigured.admin')}</p>
+          <p>{t('push.unconfigured.member')}</p>
+        </div>
+      ) : null}
       {state.kind === 'ios-needs-install' ? (
         <div className="push-note" role="note">
           <p><strong>{t('push.ios.title')}</strong></p>
@@ -39,18 +55,21 @@ export function PushSettings() {
       ) : null}
       {state.kind === 'unsupported' ? <p className="hint" role="status">{t('push.unsupported')}</p> : null}
       {state.kind === 'denied' ? <p className="board-note" role="status">{t('push.denied')}</p> : null}
-      {state.kind === 'on' || state.kind === 'off' ? (
+      {usable || state.kind === 'unconfigured' ? (
         <label className="radio-row">
           <input
             type="checkbox"
             role="switch"
             checked={on}
-            disabled={push.busy}
+            // Not set up on the server: the switch is shown so the setting can be found, but it cannot be turned on.
+            disabled={push.busy || !usable}
+            aria-describedby={state.kind === 'unconfigured' ? 'push-unconfigured' : undefined}
             onChange={(event) => void (event.target.checked ? push.turnOn() : push.turnOff())}
           />
           {t('push.thisDevice')}
         </label>
       ) : null}
+      {usable ? <p className="hint" role="status">{on ? t('push.state.on') : t('push.state.off')}</p> : null}
       {push.failed ? <p className="board-error" role="alert">{t('push.error')}</p> : null}
       <p className="hint">{t('push.kinds')}</p>
       {push.devices.length > 0 ? (

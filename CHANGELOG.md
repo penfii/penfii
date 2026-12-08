@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.5.4
+
+Follow-up release: a new Ticket's description is written in the Docs editor with the same `/` menu as an existing one, the Notifications settings say why push cannot be used on a device, uploads are finished without a copy under a database lock and get a write time that grows with the file, the release ZIP ships a backup that tells a consistent copy from a best-effort one and a restore rehearsal, PostgreSQL and the object store move to newer images, and every image a release deploys is scanned. No database migration, no new setting, and no search rebuild.
+
+### Upgrading from 0.5.3 (or older)
+
+- Back up first, then check out `v0.5.4` and run `docker compose up -d --build` with the same `docker/.env`, or unpack the v0.5.4 release ZIP and follow its *Upgrade* steps (`docker compose pull` fetches the new images). See [Self-hosting](docs/self-hosting.md#from-v053-to-v054). Coming from 0.5.2 or older, follow the 0.5.3 section below as well.
+- **New images of PostgreSQL and the object store.** The Compose files move PostgreSQL from `postgres:17.11-bookworm` to `postgres:17.12-bookworm` (the same major version: the data directory is used as it is, and Debian bookworm keeps the same glibc collation version, so no index is rebuilt) and the object store from `pgsty/silo:RELEASE.2026-09-16T00-00-00Z` to `pgsty/silo:RELEASE.2026-12-07T07-00-00Z` (the same volume, bucket and app account). Both are pulled on the first `up`.
+- **Nothing else has to change.** There is no migration and no new setting; search indexes are kept.
+- **Going back to 0.5.3** starts on the same database and volumes, because nothing was migrated: bring this directory down and start the 0.5.3 one. PostgreSQL 17.11 reads a 17.12 data directory, and the September SILO release read objects written by the December one in a check. Restoring the pre-upgrade backup remains the fallback.
+- **Backups:** use the new `scripts/backup.sh --pause` before an upgrade and for scheduled backups (see Added below). A backup made by the older `restore-rehearsal.sh backup` can still be rehearsed; [Self-hosting](docs/self-hosting.md#restore-rehearsal) says how.
+
+### Added
+
+- **Backup and restore rehearsal in the release ZIP.** `scripts/backup.sh`, `scripts/restore-rehearsal.sh` and `scripts/restore-check.sh` (the copy of the release tag) are in the ZIP. `backup.sh --pause` makes a **consistent** backup: core-api and its workers stop, PostgreSQL is dumped from one snapshot together with the list of objects it refers to, every referenced object (files and avatars) is read through S3 and its SHA-256 recorded, and MinIO is stopped while its volume is archived; it writes `SHA256SUMS` and exits 0. It refuses to pause with more than one core-api container or another session that can write file metadata. `backup.sh --online` keeps everything running and makes a **best-effort** backup: it writes `BEST-EFFORT.sha256` and exits 2, and records `archive_changed_while_reading yes` when tar saw a file change. Any failure exits 1 and leaves no completion marker. The rehearsal restores into a separate Compose project with mail, push and MCP off, checks the objects against the saved hashes before core-api starts, and says `BEST-EFFORT` for an online backup. See [Self-hosting](docs/self-hosting.md#backup).
+- **Container scans of every deployed image.** A release scans core-api, web, OpenSearch, PostgreSQL and the object store as the ZIP's `compose.yaml` names them, with one vulnerability database, and fails when a scan cannot be completed or trusted. Findings are judged by `docker/scan-policy.toml` (Critical, or High with a fix, would block; High without a fix is for review; exceptions need a reason, an approver and an expiry); the policy is **report-only** for now (`enforce = false`). The raw reports, a manifest and the policy judgement are release assets, and `rescan.yml` scans the latest release again every week. See [Development](docs/development.md#releases).
+
+### Changed
+
+- **A new Ticket's description uses the Docs editor** (PFI-036). The Create form had a plain text box: `/` opened nothing and the text was sent as plain paragraphs. It now has the same editor as a Ticket's description, with the `/` menu, headings, lists, checklists and `@` references, and keeps its draft in that form; a draft kept by an older version opens as one paragraph per line. Ctrl+Enter creates once; Esc closes an open menu and leaves the form open, as before. Files are added as attachments, as before.
+- **The push card always says where a device stands** (PFI-038). Settings → My settings → Notifications shows the push card even when the server has no VAPID key, and says which case applies: checking, the key could not be read (with *Try again*), push not set up on this server (with `PENFII_VAPID_PRIVATE_KEY`, `PENFII_VAPID_SUBJECT` and HTTPS as what an operator sets), a browser without push, an iPhone or iPad that needs the Home Screen app, permission blocked, off or on. A device list that could not be read is an error instead of a confident "off".
+- **Uploads.** The bytes of each upload attempt stay under the attempt's own key, and finishing the upload publishes that key with the file's state and type, without copying the object while a database lock is held. An attempt gets 2 minutes plus one second per 64 KiB to write to object storage (it was a fixed 2 minutes, with a 30-second limit per storage request), and its cleanup is scheduled 15 minutes after that time. See [Configuration](docs/configuration.md#files).
+- **Smaller and fresher images.** The web image upgrades every Alpine package of its release (BusyBox, zstd and apk-tools included), the OpenSearch image takes the Amazon Linux 2023 security updates of its installed packages, and the core-api image no longer contains apt and mount. Release builds take the same security refresh as CI and record the digests of their base images.
+
+### Fixed
+
+- **Enter in a new Ticket's description no longer creates the Ticket** (PFI-036). In the Create form, Enter in the reference picker's search box, and Enter in the link box, also submitted the form: the Ticket was created without the reference, or with nothing picked. Both now act only in their own box.
+- **Ctrl+Enter in a Ticket's description saves again** (PFI-036). In a browser the editor marked every Enter it had no command for as handled, so Ctrl+Enter neither created the Ticket from the Create form nor saved an edited description in the Ticket's panel (the panel has had this fault since 0.2.0). Ctrl+Enter is now taken before the editor sees it.
+- **A push card with an earlier answer** kept the device's switch when a background refresh failed, instead of replacing it with an error.
+- **A reopened new Ticket** no longer says a draft was restored after a character was typed and deleted.
+- **Dependencies:** `serde_json` 1.0.157 for RUSTSEC-2026-0649.
+
+### Security notes
+
+- The scan of the release images (one vulnerability database for all five) leaves findings that the report-only policy would block: in `postgres:17.12-bookworm`, Debian packages without a fix (Critical, marked *won't fix* by Debian) and pam and zlib Highs fixed in Debian but not yet in the official image, and in the web image two Go modules that Caddy 2.11.9 bundles. They are listed in the release's policy asset. No exception is approved, and the policy is not enforced.
+
+### Development
+
+- `docker/release/smoke.sh` rehearses a pause and an online backup and restore; `docker/release/test-rehearsal.sh` and `docker/scripts/test_scan_report.py` run in CI; the smoke install restarts with `stop` and `up` instead of `compose restart`, which started the one-shot `db-setup` against a PostgreSQL that was still shutting down and logged one harmless error.
+- Integration tests and the MCP bench run on PostgreSQL 17.12-bookworm.
+
 ## 0.5.3
 
 Follow-up release: MCP gains large-file transfer links, block edits of Docs, Markdown tables and pictures, retry-safe creation, a catalog fingerprint and request ids for diagnosing a failed call; invitations always carry a server-made HTTPS link; a typed address in a comment or message becomes a link; and review fixes in file transfers, invitations, Docs over MCP and the web client. One database migration (a new table only), two optional settings, and no search rebuild.

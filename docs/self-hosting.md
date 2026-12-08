@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.5.3, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.5.4, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -13,7 +13,7 @@ Penfii is at v0.5.3, an early release: read [Known limitations](known-limitation
 
 ## Install from the release zip
 
-Every release on [GitHub Releases](https://github.com/penfii/penfii/releases) has `penfii-vX.Y.Z-docker.zip` and a `SHA256SUMS` file. The ZIP holds `compose.yaml`, `.env.example`, `minio/setup.sh`, a README and the licence, and no source code. Its `compose.yaml` pulls `ghcr.io/penfii/core-api`, `web` and `opensearch` at the release's own version (images are `linux/amd64` only; other platforms are not tested). It is the same stack as the source install below: the same services, volumes, networks, database roles and container restrictions.
+Every release on [GitHub Releases](https://github.com/penfii/penfii/releases) has `penfii-vX.Y.Z-docker.zip` and a `SHA256SUMS` file. The ZIP holds `compose.yaml`, `.env.example`, `minio/setup.sh`, the backup and rehearsal scripts, a README and the licence. Its `compose.yaml` pulls `ghcr.io/penfii/core-api`, `web` and `opensearch` at the release's own version (images are `linux/amd64`). It uses the same services, volumes, networks, database roles and container restrictions as the source install below.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
@@ -33,7 +33,7 @@ To **upgrade**, unpack the new ZIP into a new directory, copy your `.env` over, 
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.5.3      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.5.4      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -97,61 +97,141 @@ The stack keeps its data in named volumes. They survive `docker compose down` an
 
 ### Backup
 
-Back up PostgreSQL and the file store together; a ticket refers to files by id. PostgreSQL is a custom-format dump (roles are not in it):
+Run these commands in the unpacked release ZIP's `penfii/` directory, or in `docker/` for a source install. Use
+the standard Compose stack on a Linux Docker host with Bash, `flock`, `curl` and the usual core utilities.
+Keep the source's Compose settings in its `.env` file. The script uses that file and the supplied Compose template.
 
 ```sh
-docker compose exec -T postgres pg_dump -U penfii -Fc -f /tmp/penfii.dump penfii
-docker compose cp postgres:/tmp/penfii.dump ./penfii.dump
+mkdir -m 700 -p ~/penfii-backups
+scripts/backup.sh --pause ~/penfii-backups/2026-12-07
 ```
 
-`penfii` here is the bootstrap superuser (`POSTGRES_USER`), which can read every table. The runtime role cannot.
+- `--pause` produces a **consistent** backup. It stops core-api and its workers, dumps PostgreSQL and reads
+  every object referenced by that snapshot through S3, including avatars. It then stops MinIO and archives
+  the volume while writes are paused. Use one core-api container and disconnect other clients that can write
+  Penfii file metadata. Keep any separate database and S3 writers idle throughout. The pause covers the
+  database dump, reading and hashing every referenced object, archiving the volume and waiting for the
+  services to restart. It grows with the number of objects and the amount of stored data. The script restarts
+  the services on failure or interruption too. Use this mode before upgrades and for disaster-recovery backups.
+  The restore rehearsal proves the archive's integrity by comparing the restored objects to the saved hashes.
+- `--online` keeps the services running and produces a **best-effort** backup. The PostgreSQL dump and object
+  reference list share a snapshot. The read-only volume archive is independent and can contain missing or
+  different bytes. If tar reports a change during the read, the manifest records `archive_changed_while_reading yes`.
+- `SOURCE_PROJECT` defaults to `penfii`. Set it if the source stack uses `docker compose -p`. `SOURCE_ENV`
+  defaults to the install's `.env`. Set it to an absolute path when taking a backup of an existing stack
+  with tools from a newly unpacked ZIP.
 
-For the file store, copy the `penfii_penfii-files` volume, for example:
+Use a new output directory outside the install or repository, with an existing parent. The caller writes the
+directory and files with modes 700 and 600. Each complete backup contains the PostgreSQL dump, the file store
+archive, a copy of `.env`, the snapshot report and object references, and a manifest with the backup class and
+image IDs. The completion marker is authoritative. A consistent backup also contains object SHA-256 hashes,
+writes `SHA256SUMS` and returns 0. A
+completed best-effort backup writes `BEST-EFFORT.sha256` and returns 2. Other failures leave no completion
+marker. Keep completed backups private.
+[Protecting backups and off-site copies](#protecting-backups-and-off-site-copies)
 
-```sh
-docker run --rm -v penfii_penfii-files:/data -v "$PWD":/backup alpine:3.24.2 \
-  tar czf /backup/penfii-files.tar.gz -C /data .
+#### Schedule backups
+
+Run the command as an account that can use Docker, read the source's private `.env`, and write to the backup
+parent directory. Schedule a write pause during a quiet period and arrange for the scheduler to alert you
+on failure.
+
+Put this entry in the backup account's crontab and adapt the paths. The backslash protects the percent signs
+from cron.
+
+```cron
+15 2 * * * cd /srv/penfii && scripts/backup.sh --pause "/srv/penfii-backups/$(date -u +\%Y\%m\%dT\%H\%M\%SZ)"
 ```
 
-File objects are removed after the database commit, by a background consumer, and only for a bucket that does not use S3 Versioning. A dump taken in that gap can name a file whose object is still in the volume; restoring both from the same moment is the consistent pair. A failed delete is retried and can be given up (`admin-cli events-dead`, consumer `storage`) and then retried (`events-retry`).
+For systemd, create `penfii-backup.service` and `penfii-backup.timer` under `/etc/systemd/system/`.
+Set `User=` to the installer account if it owns the mode-600 `.env`, or give the chosen backup account
+read access through a file ACL. Then run `systemctl enable --now penfii-backup.timer`.
+
+```ini
+# penfii-backup.service
+[Unit]
+Description=Back up Penfii
+
+[Service]
+Type=oneshot
+User=penfii-backup
+WorkingDirectory=/srv/penfii
+UMask=0077
+ExecStart=/bin/bash -c 'exec scripts/backup.sh --pause "/srv/penfii-backups/$(date -u +%%Y%%m%%dT%%H%%M%%SZ)"'
+```
+
+```ini
+# penfii-backup.timer
+[Unit]
+Description=Run the Penfii backup daily
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Review job failures, choose a retention period that covers your recovery needs and available space, and
+regularly rehearse one of the encrypted copies you retain. Remove expired backups and incomplete attempts
+from the schedules you maintain. [Protecting backups and off-site copies](#protecting-backups-and-off-site-copies)
+
+Each upload attempt writes to its own object key. The database publishes the winning key with the file's state and type. The `storage` consumer checks attempts 15 minutes after their [size-based write budget](configuration.md#files) and removes their objects when no file owns the key. This also covers an upload that lost its connection after writing the object.
+
+Rolling back to v0.5.3 or earlier before the cleanup check can leave an unclaimed attempt's object in the bucket. To find these leftovers, list the `workspaces/*/files/*/uploads/` keys that no `penfii.files.storage_key` names.
+
+Upgrading from v0.5.3 while an upload is in flight can leave rare, harmless staging objects such as `…/g1.u<uuid>` in the bucket.
 
 ### Restore
 
-`restore-check.sh` (below) checks that the database itself comes back. It does not start core-api against the restored data. The [restore rehearsal](#restore-rehearsal) does: it starts the whole service on a copy, with mail and push switched off.
+Use the [restore rehearsal](#restore-rehearsal) to start the whole service on a copy. For a database-only
+check, `scripts/restore-check.sh` dumps and restores into a scratch database with the roles already present.
+It compares migration history, row counts and schema objects, and checks the runtime role's privileges.
+Use it on a scratch server. It refuses to replace a database it did not mark as its own.
 
-Roles are not in the dump. On the cluster you restore into, create them first (`admin-cli db-provision` with `PENFII_PROVISION_DATABASE_URL`), or restore into a scratch database that already has the owner role. `pg_restore` keeps owners when those roles exist; a missing owner role makes it restore objects as the user who runs the restore. Re-run provisioning after a restore so the runtime role's grants and timeouts exist. The script `docker/scripts/restore-check.sh` does this against a scratch server and checks migration history, row counts, that the runtime role can read and write rows and that it cannot change the schema, the migration history or an audit log entry. It refuses, before it dumps or drops anything, a `SCRATCH_DB` that is the same as `SOURCE_DB`, a system database, a name without `restore` or `scratch` in it, or a name that is not a plain lower-case identifier; it also refuses to drop an existing database of that name unless an earlier run of the script made it. The dump and the comparison files are written with mode 600 and never through a symbolic link; they hold your data in clear text, so delete them when the check is done.
-
-Point-in-time recovery (WAL archiving) is not set up here.
+Roles are outside the PostgreSQL dump. To recover onto a fresh stack, provision the matching owner and
+runtime roles before loading the dump. Run provisioning again after loading it so grants and timeouts are
+applied. The rehearsal does both. Point-in-time recovery would require a separate WAL archiving setup.
 
 ### Restore rehearsal
 
-A backup you have never restored is a guess. `docker/scripts/restore-rehearsal.sh` takes a backup of a running stack and restores it into a **second Compose project** that has its own volumes, network and port, then checks the copy. It does not restore into, delete or reset the stack it backs up. Run it from `docker/`, with a backup directory **outside the repository** (the script refuses one inside it) whose parent exists:
+Use a complete backup. The rehearsal uses the backed-up image references and starts a new Compose project
+with separate volumes and networks, with the web proxy on a loopback port. Mail, push and MCP are disabled,
+and the copied API and data services are on internal networks. Backups from the earlier source-checkout
+rehearsal script use the images from the current Compose file. Use the original release images for those backups.
+If a rehearsal from the earlier source-checkout script is still running, use that version of the script to
+run `down DIR` with its original rehearsal settings before starting a new rehearsal.
 
 ```sh
-mkdir -p ~/penfii-backups
-scripts/restore-rehearsal.sh backup  ~/penfii-backups/2026-11-20   # PostgreSQL dump, file store archive, manifest
-scripts/restore-rehearsal.sh restore ~/penfii-backups/2026-11-20   # project penfii-rehearsal on http://127.0.0.1:18080
-scripts/restore-rehearsal.sh verify  ~/penfii-backups/2026-11-20   # readyz, database and file counts, search rebuild
-scripts/restore-rehearsal.sh down    ~/penfii-backups/2026-11-20   # remove the rehearsal project and its volumes
+backup=~/penfii-backups/2026-12-07
+scripts/restore-rehearsal.sh restore "$backup"
+scripts/restore-rehearsal.sh verify  "$backup"
+scripts/restore-rehearsal.sh down    "$backup"
 ```
 
-`SOURCE_PROJECT` (default `penfii`), `SOURCE_ENV` (default `./.env`), `REHEARSAL_PROJECT` (default `penfii-rehearsal`) and `REHEARSAL_PORT` (default `18080`) change the defaults. What it does, and what you need to know before you use it:
+- `restore` validates the backup checksums, refuses an existing Compose project, creates database roles and
+  loads the dump into an empty rehearsal database. It then restores the file store and starts the services.
+  It copies the MinIO setup script with permissions that let a non-root container read it.
+- `REHEARSAL_PROJECT`, `REHEARSAL_PORT` and `REHEARSAL_SUBNET` select the project, loopback port and frontend
+  range at restore time. The defaults are `penfii-rehearsal`, `18080` and `172.29.250.0/24`. Choose a range
+  that does not overlap the source's `PENFII_FRONTEND_SUBNET` or other Docker networks.
+- `verify` checks `/readyz`, the restored database, and readability of every object referenced by the dump.
+  It uses the object measurements from before core-api starts, so cleanup of old uploads cannot change the
+  result. For a consistent backup it also compares every object's SHA-256. It rebuilds search, checks the resulting
+  indices, and requires zero dead deliveries. The backup class and result go into `verify.txt`. A successful
+  check of a best-effort backup still returns 2 because point-in-time consistency is unproven. Older backups
+  without a recorded class are treated as best-effort.
+- `down` reads the recorded project and verifies its ownership marker before removing it and its volumes.
+  It removes the private rehearsal configuration and retains the backup and verification report.
+  Run it after a failed restore that created a project, then start again.
 
-- **A short write pause.** `backup` stops core-api and MinIO while it dumps PostgreSQL and archives the file store volume, so the two come from the same moment, then starts them again and waits until they are healthy. Requests fail during that time (about 20 seconds for a small installation). If the backup fails or is interrupted, the two are started again and the script says the backup is incomplete; delete that directory.
-- **The backup holds everything in clear text**: the database, the uploaded files, and `source.env`, a copy of your `.env` with every password and key the restored data needs (the database and MinIO passwords, `PENFII_WEBHOOK_KEK`: without it Signature webhooks stop verifying, `PENFII_MFA_ENCRYPTION_KEY` when set, the SMTP password and the Web Push key). The directory is mode 700 and its files 600 (the script sets them again at the end of `backup`, and `restore` warns and corrects them when a copy came back with looser modes). Keep it private, and read [Protecting backups and off-site copies](#protecting-backups-and-off-site-copies) before a copy leaves this machine. The script prints no setting values.
-- **It only ever restores into a new project.** `restore` refuses a project that already has volumes or containers (so it never touches the source or another stack), refuses a port in use, and checks that the database it is about to fill is the rehearsal's and is empty. Roles are not in a dump, so it runs `admin-cli db-provision` first, restores the dump over the empty schema that made, then lets `db-setup` run again for the grants, timeouts and the migration check. `down` deletes only a project that `restore` created (it leaves a marker volume for that). A failed `restore` is cleaned up with `down` and run again.
-- **Nothing reaches the outside.** The rehearsal's `rehearsal.env` empties the SMTP and Web Push settings and turns the MCP gateway off, and the public address is `http://127.0.0.1:<port>`, so no mail, push or OAuth fetch is sent from a copy of your data. Incoming webhooks only receive.
-- **Same release.** Restore with the images the backup was taken with (they are built from your checkout), or with a later release whose changelog you have read. The manifest records the commit, the image ids and the migration checksums, and `restore` says when the image differs. That is a warning, not a stop: `verify` writes the image ids the rehearsal actually ran next to the backup's, and its result, to `verify.txt` in the backup directory. Moving between releases is [Updating](#updating); there is no way back to an older release other than a backup.
-- **The rehearsal has its own network range.** The source and the rehearsal run side by side, and two Compose projects cannot share an address range, so the rehearsal's `frontend` network uses `REHEARSAL_SUBNET` (default `172.29.250.0/24`; it must not overlap the source's `PENFII_FRONTEND_SUBNET`).
-- **The object storage account is checked.** MinIO keeps its accounts in the file store volume, so the archive carries the app account. `restore` checks, before `minio-setup` runs, that the app account came back with the volume (`s3-account-restored.txt`), and `verify` checks that it can use the bucket afterwards (both are recorded in `verify.txt`). With no app account configured both say `not-configured`.
-- **Search is rebuilt, not restored.** The new OpenSearch is empty. core-api notices that the indices PostgreSQL names are not there and builds them again in the background (within about a minute for a small installation); until then search says it is still indexing. `verify` also runs `admin-cli search-reindex` and checks that every index kind is listed by `search-status` and is `READY` with a live index; a kind that is missing from the output fails the check.
-- **What `verify` proves**: `/readyz` answers, the migration history (with checksums) and the row count of every table except `sessions` equal the manifest, the number of objects in the file bucket equals the archive, every search index is `READY`, and no event delivery is dead. It does not sign in. Do that in the browser at the rehearsal address with a real account: open a ticket and a document, open a file that was uploaded before the backup, upload a new one, and search for something you know is there. A person who may not see a thing must still not find it.
-
-The script is a rehearsal tool and not a backup service: it does not schedule anything, keep generations or copy the backup off the machine. The restore is checked on the data of the stack it ran against; it says nothing about a backup of another installation until you run it there.
+For an application check, open the rehearsal address, sign in with a test account, open a ticket and a
+document, download an existing file, upload a new one and search for an item the account can open.
 
 ### Protecting backups and off-site copies
 
-A backup is a copy of everything the service can do. Treat the directory `restore-rehearsal.sh backup` makes (and any dump or volume archive you make by hand) like the production secrets, because it is.
+A backup is a copy of everything the service can do. Treat the directory `scripts/backup.sh` makes (and any dump or volume archive you make by hand) like the production secrets, because it is.
 
 **What is in it**
 
@@ -159,7 +239,7 @@ A backup is a copy of everything the service can do. Treat the directory `restor
 |---|---|---|
 | `penfii.dump` | the whole database | all workspaces, messages, documents and tickets, every password hash, session and sign-in record, the sealed authenticator secrets and recovery-code hashes. With no `PENFII_MFA_ENCRYPTION_KEY` it also holds the key that opens those secrets |
 | `penfii-files.tar.gz` | the file store volume | every uploaded file, and MinIO's accounts with their keys |
-| `source.env` (and `rehearsal.env`) | a copy of `.env` | the PostgreSQL, owner, runtime and MinIO root and app passwords, `PENFII_WEBHOOK_KEK`, `PENFII_MFA_ENCRYPTION_KEY` if set, `PENFII_SMTP_PASSWORD`, `PENFII_VAPID_PRIVATE_KEY` |
+| `source.env` | a copy of `.env` | the PostgreSQL, owner, runtime and MinIO root and app passwords, `PENFII_WEBHOOK_KEK`, `PENFII_MFA_ENCRYPTION_KEY` if set, `PENFII_SMTP_PASSWORD`, `PENFII_VAPID_PRIVATE_KEY` |
 
 Anyone who has the dump and `source.env` together has the data and the keys to read it. Keep that in mind when you choose where a copy goes.
 
@@ -179,14 +259,14 @@ Anyone who has the dump and `source.env` together has the data and the keys to r
 # once: make a key pair. Store penfii-backup.key in a password manager or print it; NOT next to the backups.
 age-keygen -o penfii-backup.key          # prints the public key, "age1..."
 # each backup:
-scripts/restore-rehearsal.sh backup ~/penfii-backups/2026-11-20
+scripts/backup.sh --pause ~/penfii-backups/2026-11-20
 tar -C ~/penfii-backups -cf - 2026-11-20 | age -r age1...yourpublickey -o 2026-11-20.tar.age
 # now 2026-11-20.tar.age may be copied off the machine; delete the clear-text directory when you no longer need it
 ```
 
 With GnuPG instead of age, the encryption step is `tar -C ~/penfii-backups -cf - 2026-11-20 | gpg --symmetric --cipher-algo AES256 -o 2026-11-20.tar.gpg` (it asks for a passphrase; store that like the age key) and decryption is `gpg --decrypt 2026-11-20.tar.gpg | tar -x -C ~/penfii-restore`.
 
-**Prove that you can get it back** before you rely on it. The same rehearsal does it, from the decrypted copy, on a machine that has the checkout (and the images: `docker compose build`):
+**Prove that you can get it back** before you rely on it. The same rehearsal does it, from the decrypted copy, from the corresponding unpacked release ZIP or source installation with its images available:
 
 ```sh
 mkdir -p ~/penfii-restore
@@ -251,16 +331,29 @@ What the tools do, the scopes and what stays in the web app are in [MCP tools](m
 
 ## Updating
 
-Back up first ([Backup](#backup)), then check out the release and rebuild:
+For a ZIP install, take a consistent backup with `--pause` before bringing down the old project. Rehearse it and
+follow **Upgrade** in the new ZIP's README using the same Compose project and the saved settings.
+[Backup](#backup) · [Restore rehearsal](#restore-rehearsal)
+
+For a source install, take a consistent backup with `--pause`, then check out the release and rebuild:
 
 ```sh
 git fetch --tags
-git checkout v0.5.3
+git checkout v0.5.4
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.5.3 to v0.5.4
+
+v0.5.4 writes a new Ticket's description in the Docs editor, explains on the Notifications settings why push cannot be used on a device, finishes uploads without a copy under a database lock, ships a consistent backup and a restore rehearsal in the release ZIP, and moves PostgreSQL and the object store to newer images (see the [changelog](../CHANGELOG.md#054)). Back up first with `scripts/backup.sh --pause` ([Backup](#backup)), then check out `v0.5.4` and run `docker compose up -d --build` with the same `docker/.env`, or unpack the release ZIP and follow its *Upgrade* steps (`docker compose pull && docker compose up -d`).
+
+- **Images:** PostgreSQL moves from `postgres:17.11-bookworm` to `postgres:17.12-bookworm` and the object store from `pgsty/silo:RELEASE.2026-09-16T00-00-00Z` to `pgsty/silo:RELEASE.2026-12-07T07-00-00Z`. Both are pulled on the first start. PostgreSQL keeps its major version (17), so the data directory is used as it is; the image stays on Debian bookworm, whose glibc collation version is unchanged, so no index has to be rebuilt. The object store keeps its volume, bucket and app account.
+- **Database, settings and search:** no migration, no new or changed setting, and no index is rebuilt.
+- **Uploads:** an upload's write to object storage now gets 2 minutes plus one second per 64 KiB ([Configuration](configuration.md#files)). Nothing has to be set.
+- **Going back:** nothing was migrated, so v0.5.3 starts on the same database and volumes. Bring the v0.5.4 directory down (no `-v`) and start the v0.5.3 one. PostgreSQL minor releases of one major version read each other's data directory, and the September object-store release read objects written by the December one in a check. Keep the pre-upgrade backup as the fallback.
 
 ### From v0.5.2 to v0.5.3
 

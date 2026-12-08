@@ -13,6 +13,7 @@ use object_store::{
     ClientOptions, GetOptions, GetRange, ObjectStoreExt as _, PutPayload, RetryConfig,
 };
 use tokio::sync::{Notify, Semaphore};
+use tokio::time::{Instant, timeout_at};
 
 /// Why a read from the object store failed. The text is for the server log only: it can carry the
 /// endpoint, the bucket and the key, so no client ever sees it.
@@ -98,6 +99,8 @@ pub struct ObjectStore {
     /// The S3 client again, for the bucket request `object_store` does not make. Absent for the
     /// in-memory store used by tests.
     s3: Option<Arc<AmazonS3>>,
+    /// File uploads use the attempt deadline instead of a fixed HTTP request timeout.
+    upload_s3: Option<Arc<AmazonS3>>,
     /// Test hook: the next this many `delete` calls fail before they touch the store. Shared by
     /// clones. Production leaves it at zero.
     delete_failures: Arc<AtomicU32>,
@@ -106,12 +109,12 @@ pub struct ObjectStore {
     outage: Arc<AtomicBool>,
     /// Test hook: the next this many `put` calls fail before they write anything. Shared by clones.
     put_failures: Arc<AtomicU32>,
-    /// Test hook: every `put` waits here until the test lets it go (see [`WriteGate`]). Production never has one.
+    /// Test hook: every successful `put` waits here before returning its response (see [`WriteGate`]).
     gate: Option<Arc<GateState>>,
 }
 
-/// Lets a test hold every write of an in-memory store until it releases them, one at a time and in the order
-/// they arrived, so two requests can be inside the write at once without depending on timing.
+/// Holds successful writes before they report back, so tests can interleave uploads and cancel a
+/// caller even after the store has its bytes.
 #[derive(Clone)]
 pub struct WriteGate(Arc<GateState>);
 
@@ -122,7 +125,7 @@ struct GateState {
 }
 
 impl WriteGate {
-    /// Returns once `count` writes have reached the gate (and are held there).
+    /// Returns once `count` writes have reached the gate.
     pub async fn wait_for_arrivals(&self, count: usize) {
         loop {
             let notified = self.0.changed.notified();
@@ -167,32 +170,36 @@ impl ObjectStore {
         let region =
             crate::config::get(lookup, "PENFII_S3_REGION").unwrap_or_else(|| "us-east-1".into());
         let endpoint = endpoint.trim_end_matches('/').to_string();
-        // Path-style requests (`{endpoint}/{bucket}/{key}`), which MinIO needs. The client default
-        // timeouts stay (5 s connect, 30 s per request); retries are capped so a stuck store fails
-        // the request within seconds instead of the default three minutes.
-        let s3 = AmazonS3Builder::new()
+        // Path-style requests (`{endpoint}/{bucket}/{key}`), which MinIO needs.
+        let builder = AmazonS3Builder::new()
             .with_endpoint(&endpoint)
             .with_bucket_name(&bucket)
             .with_region(&region)
             .with_access_key_id(&access_key)
             .with_secret_access_key(&secret_key)
             .with_virtual_hosted_style_request(false)
-            .with_client_options(
-                ClientOptions::new().with_allow_http(endpoint.starts_with("http://")),
-            )
             .with_retry(RetryConfig {
                 max_retries: 2,
                 retry_timeout: Duration::from_secs(10),
                 ..Default::default()
-            })
-            .build();
-        let s3 = match s3 {
-            Ok(s3) => Arc::new(s3),
-            Err(error) => return Err(format!("object storage is not usable: {error}")),
+            });
+        let options = ClientOptions::new().with_allow_http(endpoint.starts_with("http://"));
+        let build = |options| {
+            builder
+                .clone()
+                .with_client_options(options)
+                .build()
+                .map(Arc::new)
+                .map_err(|error| format!("object storage is not usable: {error}"))
         };
+        let s3 = build(options.clone())?;
+        // Keep the connection timeout and retries. Only the fixed 30 s total request timeout
+        // would cut off a progressing upload before its own size-based deadline.
+        let upload_s3 = build(options.with_timeout_disabled())?;
         Ok(Some(Self {
             inner: s3.clone(),
             s3: Some(s3),
+            upload_s3: Some(upload_s3),
             delete_failures: Arc::new(AtomicU32::new(0)),
             outage: Arc::new(AtomicBool::new(false)),
             put_failures: Arc::new(AtomicU32::new(0)),
@@ -206,26 +213,7 @@ impl ObjectStore {
         Self {
             inner: Arc::new(InMemory::new()),
             s3: None,
-            delete_failures: Arc::new(AtomicU32::new(0)),
-            outage: Arc::new(AtomicBool::new(false)),
-            put_failures: Arc::new(AtomicU32::new(0)),
-            gate: None,
-        }
-    }
-
-    /// The in-memory store with every write held for `delay`, so a test can have two requests
-    /// of one upload inside the write at the same time. The product never builds one.
-    pub fn in_memory_slow_writes(delay: Duration) -> Self {
-        let config = object_store::throttle::ThrottleConfig {
-            wait_put_per_call: delay,
-            ..Default::default()
-        };
-        Self {
-            inner: Arc::new(object_store::throttle::ThrottledStore::new(
-                InMemory::new(),
-                config,
-            )),
-            s3: None,
+            upload_s3: None,
             delete_failures: Arc::new(AtomicU32::new(0)),
             outage: Arc::new(AtomicBool::new(false)),
             put_failures: Arc::new(AtomicU32::new(0)),
@@ -301,10 +289,41 @@ impl ObjectStore {
     /// Writes an object. The payload is the caller's own buffers (`Bytes`, or a list of chunks), written as
     /// they are: no copy of the content is made here.
     pub async fn put(&self, key: &str, payload: impl Into<PutPayload>) -> Result<(), String> {
+        self.write(self.inner.as_ref(), key, payload.into()).await
+    }
+
+    pub(super) async fn put_upload(
+        &self,
+        key: &str,
+        payload: PutPayload,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        if Instant::now() >= deadline {
+            return Err("object write deadline elapsed".into());
+        }
+        let store = self
+            .upload_s3
+            .as_deref()
+            .map_or(self.inner.as_ref(), |s3| s3);
+        timeout_at(deadline, self.write(store, key, payload))
+            .await
+            .map_err(|_| "object write deadline elapsed".to_owned())?
+    }
+
+    async fn write(
+        &self,
+        store: &dyn object_store::ObjectStore,
+        key: &str,
+        payload: PutPayload,
+    ) -> Result<(), String> {
         if self.put_failures.load(Ordering::SeqCst) > 0 {
             self.put_failures.fetch_sub(1, Ordering::SeqCst);
             return Err("object write failed: injected".into());
         }
+        store
+            .put(&Path::from(key), payload)
+            .await
+            .map_err(|error| format!("object write failed: {error}"))?;
         if let Some(gate) = &self.gate {
             gate.arrived.fetch_add(1, Ordering::SeqCst);
             gate.changed.notify_waiters();
@@ -312,20 +331,7 @@ impl ObjectStore {
                 permit.forget();
             }
         }
-        self.inner
-            .put(&Path::from(key), payload.into())
-            .await
-            .map(|_| ())
-            .map_err(|error| format!("object write failed: {error}"))
-    }
-
-    /// Copies an object inside the store (an S3 server-side copy: the bytes do not travel through Penfii). Replaces
-    /// what is at `to`.
-    pub async fn copy(&self, from: &str, to: &str) -> Result<(), String> {
-        self.inner
-            .copy(&Path::from(from), &Path::from(to))
-            .await
-            .map_err(|error| format!("object copy failed: {error}"))
+        Ok(())
     }
 
     pub async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {
@@ -462,6 +468,44 @@ mod tests {
             }
         });
         port
+    }
+
+    #[tokio::test]
+    async fn an_s3_upload_can_outlast_the_default_http_request_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let store = s3_at(listener.local_addr().unwrap().port());
+        let write = store.put_upload(
+            "file",
+            "x".into(),
+            Instant::now() + Duration::from_secs(120),
+        );
+        tokio::pin!(write);
+        let read_request = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(socket.read_u8().await.unwrap());
+            }
+            assert_eq!(socket.read_u8().await.unwrap(), b'x');
+            socket
+        };
+        let mut socket = tokio::select! {
+            socket = read_request => socket,
+            result = &mut write => panic!("PUT returned before the server read its body: {result:?}"),
+        };
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert!(futures_util::poll!(&mut write).is_pending());
+        tokio::time::resume();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\netag: \"stored\"\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::select! {
+            result = &mut write => result.unwrap(),
+            _ = listener.accept() => panic!("the original PUT timed out and was retried"),
+        }
     }
 
     fn closed_port() -> u16 {

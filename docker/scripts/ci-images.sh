@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Transfer the exact core-api and web images between GitHub jobs in the same workflow run.
+# Transfer the exact core-api, web and OpenSearch images between GitHub jobs in the same workflow run.
 set -euo pipefail
 : "${COMMIT:?set COMMIT to the checkout being verified}"
 
 mode="${1:?use save or load}"
 bundle="${2:?set the image bundle directory}"
 tag="${CI_IMAGE_TAG:-local}"
-images=("penfii-ci-core-api:$tag" "penfii-ci-web:$tag")
+images=("penfii-ci-core-api:$tag" "penfii-ci-web:$tag" "penfii-ci-opensearch:$tag")
 manifest() {
   printf 'commit %s\n' "$COMMIT"
   for image in "${images[@]}"; do

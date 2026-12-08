@@ -22,3 +22,12 @@ RUN set -eu; \
       bin/opensearch-plugin remove "$p"; \
       rm -rf "config/$p"; \
     done
+# Amazon Linux 2023 locks its package repository to the release the base image was made from, so a plain `dnf upgrade`
+# finds nothing: the security updates published since (glibc, krb5, sqlite, python3, gpgme, ...) are taken from the
+# latest release of the same official repository, for the installed packages only (no new or weak dependencies).
+# That needs root; the image then runs as the base's own user again. CI and the release build pass a new value for
+# every run so cached package upgrades cannot go stale.
+ARG PENFII_SECURITY_REFRESH
+USER root
+RUN dnf upgrade -y --releasever=latest --setopt=install_weak_deps=False && dnf clean all && rm -rf /var/cache/dnf
+USER 1000

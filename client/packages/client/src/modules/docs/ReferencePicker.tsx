@@ -60,7 +60,11 @@ export function ReferencePicker({
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing && shown[0]) onPick(shown[0].id)
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+            // Enter is the picker's own, match or not: the picker can sit inside a form (the Create Ticket form's
+            // description), which the browser would otherwise submit.
+            event.preventDefault()
+            if (shown[0]) onPick(shown[0].id)
           }}
         />
         {options.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}

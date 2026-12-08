@@ -171,10 +171,11 @@ jobs:
         run: scripts/ci/gitleaks.sh
 
   # Supply chain, for exactly this commit: a CycloneDX SBOM of the source (Cargo.lock, package-lock.json) and of the
-  # core-api and web images the Compose file builds, each stamped with the commit, the tag (when the ref is a tag) and
-  # the image id and checked against the CycloneDX schema; then a container vulnerability report (Grype). The SBOM step
-  # fails when an SBOM is missing, invalid or unstamped. The report only reports: findings never fail this job, and a
-  # scanner that cannot fetch its database is written down as UNAVAILABLE. This job is not a condition of `deploy`
+  # core-api, web and OpenSearch images the Compose file builds, each stamped with the commit, the tag (when the ref is a tag)
+  # and the image id and checked against the CycloneDX schema; then a container scan (Grype) of those three and of the
+  # external images of docker/install/compose.yaml with one database, and the policy report (docker/scan-policy.toml). The
+  # SBOM step fails when an SBOM is missing, invalid or unstamped. The scan step fails when the scan is incomplete or
+  # cannot be trusted, and is report-only here as on GitHub (continue-on-error). This job is not a condition of `deploy`
   # until it has proved stable. It describes the images built here from this checkout, not images another pipeline
   # builds for a deployment. Same commands locally: docker/scripts/supply-chain.sh.
   supply-chain:
@@ -192,7 +193,7 @@ jobs:
         run: |
           scripts/ci/docker.sh "$RUNNER_TEMP/ci-images"
           scripts/ci/supply-chain.sh sbom "$RUNNER_TEMP/ci-images" supply-chain
-      - name: Vulnerability report (report only)
+      - name: Container scan and policy report (report only)
         continue-on-error: true
         env:
           COMMIT: ${{ github.sha }}

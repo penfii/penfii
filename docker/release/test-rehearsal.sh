@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Fast regression checks for the backup and rehearsal scripts. No Docker resources are created.
+set -euo pipefail
+scripts_dir="$(cd "$(dirname "$0")/../scripts" && pwd)"
+source "$scripts_dir/restore-rehearsal.sh"
+
+work="$(mktemp -d)"
+trap 'rm -r -- "$work"' EXIT
+
+# The EXIT handler must survive a second signal during recovery, and start both containers first.
+(
+  dir="$work"
+  paused=(minio core-api)
+  declare -A running=([minio]=minio [core-api]=core-api)
+  docker() { printf '%s %s\n' "$1" "$2" >> "$work/recovery"; }
+  wait_healthy() {
+    printf 'wait %s\n' "$1" >> "$work/recovery"
+    kill -TERM "$BASHPID"
+  }
+  trap 'backup_exit "$?"' EXIT
+  trap 'exit 130' INT TERM HUP
+  kill -TERM "$BASHPID"
+) 2>"$work/interrupt" &
+pid=$!
+rc=0
+wait "$pid" || rc=$?
+[ "$rc" = 130 ]
+printf 'start minio\nstart core-api\nwait minio\nwait core-api\n' | diff - "$work/recovery"
+echo "ok: consecutive signals cannot interrupt source recovery"
+
+for args in missing empty; do
+  dir_arg=()
+  if [ "$args" = empty ]; then dir_arg=(''); fi
+  rc=0
+  SOURCE_ENV="$work/missing.env" "$scripts_dir/backup.sh" --online "${dir_arg[@]}" >"$work/usage" 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+  grep -q 'usage: backup' "$work/usage"
+done
+echo "ok: backup requires an explicit destination"
+
+(
+  docker() {
+    case "$2" in
+      ls) echo test-network-id;;
+      inspect) printf 'ipv6 fd00::/64\nexisting 172.29.250.0/25\n';;
+    esac
+  }
+  REHEARSAL_SUBNET=172.29.250.128/25
+  check_rehearsal_subnet
+  REHEARSAL_SUBNET=172.29.250.64/26
+  if (check_rehearsal_subnet) >"$work/overlap" 2>&1; then
+    echo "error: restore accepted an overlapping subnet" >&2
+    exit 1
+  fi
+  grep -q 'REHEARSAL_SUBNET 172.29.250.64/26 overlaps Docker network existing (172.29.250.0/25)' "$work/overlap"
+)
+echo "ok: neighboring subnets accepted and overlap refused"
+
+# The missing compose file fails preparation after creating the private rehearsal directory.
+(
+  docker() { :; }
+  timeout() { return 1; }
+  INSTALL="$work/missing"
+  REHEARSAL_PORT=18080
+  REHEARSAL_SUBNET=172.29.250.0/24
+  state="$work/rehearsal"
+  prepare_rehearsal
+) >"$work/prepare" 2>&1 &
+pid=$!
+if wait "$pid"; then
+  echo "error: restore preparation succeeded without a compose file" >&2
+  exit 1
+fi
+grep -q 'compose.yaml' "$work/prepare"
+[ ! -e "$work/rehearsal" ]
+echo "ok: failed preparation removes its state directory"
+
+(
+  dir="$work/restore"
+  backup_class=consistent
+  check_project() { :; }
+  prepare_rehearsal() { :; }
+  rh() { return 2; }
+  cmd_restore
+) >"$work/restore.log" 2>&1 &
+rc=0
+wait "$!" || rc=$?
+[ "$rc" = 1 ]
+grep -q 'Rehearsal incomplete' "$work/restore.log"
+echo "ok: restore maps unexpected status 2 to failure"
+
+(
+  psql_in() {
+    echo poll >> "$work/writer-polls"
+    local poll
+    poll="$(wc -l < "$work/writer-polls")"
+    if [ "$poll" -le "$busy_polls" ]; then
+      echo "penfii_app (PID $poll)"
+    fi
+  }
+  sleep() { echo "$1" >> "$work/writer-sleeps"; }
+
+  writer_case() {
+    local busy_polls="$1" want_status="$2" want_polls="$3" rc=0
+    : > "$work/writer-polls"
+    : > "$work/writer-sleeps"
+    assert_no_database_writers 3 0.5 >"$work/writer.log" 2>&1 &
+    wait "$!" || rc=$?
+    [ "$rc" = "$want_status" ]
+    [ "$(wc -l < "$work/writer-polls")" = "$want_polls" ]
+    [ "$(wc -l < "$work/writer-sleeps")" = "$((want_polls - 1))" ]
+    ! grep -qvxF '0.5' "$work/writer-sleeps"
+    if [ "$want_status" = 0 ]; then [ ! -s "$work/writer.log" ]; fi
+  }
+  writer_case 0 0 1
+  writer_case 2 0 3
+  writer_case 9 1 4
+  grep -Fqx 'error: write pause requires all other Penfii database writers to disconnect: penfii_app (PID 4)' "$work/writer.log"
+)
+echo "ok: writer check returns immediately, rechecks draining sessions and refuses after the limit"
+
+(
+  dir="$work/class"
+  mkdir "$dir"
+  cd "$dir"
+  printf 'source_project backup-test\nbackup_mode online\nbackup_class best-effort\n' > manifest.txt
+  sha256sum manifest.txt > BEST-EFFORT.sha256
+  check_backup
+  [ "$backup_class" = best-effort ]
+  mv BEST-EFFORT.sha256 SHA256SUMS
+  if (check_backup) >"$work/wrong-marker" 2>&1; then
+    echo "error: best-effort backup accepted with a consistent completion marker" >&2
+    exit 1
+  fi
+  grep -q 'backup class does not match its completion marker' "$work/wrong-marker"
+)
+echo "ok: best-effort needs its own completion marker"
+
+(
+  SOURCE_ENV="$work/source.env"
+  : > "$SOURCE_ENV"
+  src() { printf '%s-container\n' "${!#}"; }
+  record_images() { :; }
+  file_volume() { echo fixture-volume; }
+  volume_image() { echo fixture-image; }
+  assert_no_database_writers() { :; }
+  wait_healthy() { :; }
+  hash_objects() { : > "$3"; }
+  capture_database() {
+    [ "$capture_rc" = 0 ] || return "$capture_rc"
+    touch "$dir/penfii.dump" "$dir/database-report.txt" "$dir/object-references.txt"
+  }
+  docker() {
+    case "$1" in
+      run) printf 'fixture archive\n'; return "$tar_rc";;
+      inspect) echo false;;
+      stop|start) :;;
+      *) return 99;;
+    esac
+  }
+  backup_case() {
+    local mode="$1" tar_rc="$2" capture_rc="$3" want="$4" rc=0
+    local destination="$work/$mode-$tar_rc-$capture_rc"
+    cmd_backup "--$mode" "$destination" > "$destination.log" 2>&1 &
+    wait "$!" || rc=$?
+    [ "$rc" = "$want" ] || { cat "$destination.log" >&2; die "expected exit $want, received $rc"; }
+    if [ "$want" = 2 ]; then
+      [ -s "$destination/BEST-EFFORT.sha256" ]
+      grep -qx 'backup_class best-effort' "$destination/manifest.txt"
+      grep -qx 'archive_changed_while_reading yes' "$destination/manifest.txt"
+    else
+      [ ! -e "$destination/BEST-EFFORT.sha256" ] && [ ! -e "$destination/SHA256SUMS" ]
+    fi
+  }
+  backup_case online 1 0 2
+  backup_case pause 1 0 1
+  backup_case online 2 0 1
+  backup_case online 3 0 1
+  backup_case online 0 2 1
+)
+echo "ok: only online tar status 1 completes best-effort and unexpected status 2 is a failure"
+
+(
+  with_s3() { cat >/dev/null; }
+  : > "$work/references"
+  hash_objects src "$work/references" "$work/hashes"
+  printf 'workspaces/one/files/two/uploads/three 4\n' > "$work/references"
+  if (hash_objects src "$work/references" "$work/hashes") >"$work/missing-hash" 2>&1; then
+    echo "error: missing object hash accepted" >&2
+    exit 1
+  fi
+  grep -q 'hashed object keys differ from the snapshot references' "$work/missing-hash"
+)
+echo "ok: an empty snapshot is accepted and missing hashes are refused"
+
+(
+  dir="$work/baseline"
+  state="$dir/rehearsal"
+  backup_class=consistent
+  mkdir -p "$state"
+  printf 'workspaces/object %s\n' "$(printf good | sha256sum | cut -d ' ' -f1)" > "$dir/object-hashes.txt"
+  cp "$dir/object-hashes.txt" "$state/object-hashes.txt"
+  verify_object_baseline >/dev/null
+  printf 'workspaces/object %s\n' "$(printf evil | sha256sum | cut -d ' ' -f1)" > "$state/object-hashes.txt"
+  if (verify_object_baseline) >"$work/mismatch" 2>&1; then
+    echo "error: accepted a different restored digest" >&2
+    exit 1
+  fi
+  grep -q 'restored object SHA-256 hashes differ' "$work/mismatch"
+  rm "$state/object-hashes.txt"
+  if (verify_object_baseline) >"$work/unreadable" 2>&1; then
+    echo "error: accepted an unreadable restored object set" >&2
+    exit 1
+  fi
+  grep -q 'could not read all referenced objects before core-api started' "$work/unreadable"
+)
+echo "ok: verification rejects changed hashes and missing pre-start object measurements"

@@ -60,10 +60,10 @@ You need Docker with Compose v2 (and Git for the source route). Plan for at leas
 
 **From source:** this builds Penfii on your machine, so the first start takes several minutes.
 
-1. Clone the repository and check out the `v0.5.3` release tag.
+1. Clone the repository and check out the `v0.5.4` release tag.
 
    ```sh
-   git clone --branch v0.5.3 https://github.com/penfii/penfii.git
+   git clone --branch v0.5.4 https://github.com/penfii/penfii.git
    cd penfii/docker
    cp .env.example .env
    ```
@@ -89,7 +89,7 @@ Before opening the instance to others, follow the [network and TLS guide](docs/s
 
 ## Project status and upgrades
 
-**v0.5.3 is an early release.** The API, database schema, and settings may change between 0.x releases. Back up before upgrading and check the [upgrade instructions](docs/self-hosting.md#updating) and [changelog](CHANGELOG.md) for your starting version. An open Doc page refreshes after a `doc.changed` notification; edits remain a local draft until saved, and a stale save shows a conflict notice without replacing that draft. This is notification-driven refresh, not collaborative editing. Run one API instance for live updates. See [known limitations](docs/known-limitations.md) before hosting Penfii for a team.
+**v0.5.4 is an early release.** The API, database schema, and settings may change between 0.x releases. Back up before upgrading and check the [upgrade instructions](docs/self-hosting.md#updating) and [changelog](CHANGELOG.md) for your starting version. An open Doc page refreshes after a `doc.changed` notification; edits remain a local draft until saved, and a stale save shows a conflict notice without replacing that draft. This is notification-driven refresh, not collaborative editing. Run one API instance for live updates. See [known limitations](docs/known-limitations.md) before hosting Penfii for a team.
 
 ## Architecture and documentation
 

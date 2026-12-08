@@ -298,7 +298,9 @@
 .create-footer .board-error { margin: 0; }
 .create-actions { gap: var(--space-2) var(--space-3); }
 .create-shortcut { flex: 1 1 auto; min-width: 0; text-align: right; }
-.create-description { min-height: 14rem; resize: vertical; }
+.create-description { min-height: 14rem; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); padding: .55rem .7rem; box-shadow: var(--shadow-sm); }
+.create-description:focus-within { border-color: var(--accent); }
+.create-description .ticket-description-blocknote .bn-editor { min-height: 12.5rem; }
 /* Labels stay beside the first line of a field even when a hint sits under it. */
 .create-panel .prop-row { align-items: start; }
 .create-panel .prop-label { padding-top: .4rem; }

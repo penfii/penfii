@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fixtureBoard, fixtureTicket } from './testFixtures'
-import { textToDescription } from './ticketModel'
 
 const api = vi.hoisted(() => ({
   getProjectBoard: vi.fn(), getFavorites: vi.fn(), getLater: vi.fn(), getProjectPins: vi.fn(), getProjectWorkflow: vi.fn(), getSpace: vi.fn(), getTicket: vi.fn(), getTicketChildren: vi.fn(), getProjectLabels: vi.fn(),
@@ -47,6 +46,11 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('Board', () => {
+  // The Create form loads the description editor (BlockNote) lazily; see the note in 'Ticket panel' below.
+  beforeAll(async () => {
+    await import('./TicketDescriptionEditor')
+  }, 60_000)
+
   it('shows compact cards with child progress and hides subtasks on request', async () => {
     const task = ticket({ id: 'task', title: 'Parent task', childSummary: { total: 2, done: 1, canceled: 0 }, assigneeName: 'John Park', priority: 'HIGH' })
     const sub = ticket({ id: 'sub', key: 'PFI-003', title: 'Child work', hierarchyKind: 'SUBTASK', parentId: 'task', parent: { id: 'task', key: 'PFI-001', title: 'Parent task', hierarchyKind: 'TASK' } })
@@ -77,7 +81,8 @@ describe('Board', () => {
     const create = await within(panel).findByRole('button', { name: 'Create' })
     expect((create as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(within(panel).getByLabelText('Title *'), { target: { value: 'Write release notes' } })
-    fireEvent.change(within(panel).getByLabelText('Description'), { target: { value: 'first line\nsecond line' } })
+    // The description is the Docs editor (its formatting and drafts are covered in ticketDraft.test.tsx).
+    expect(await within(panel).findByRole('textbox', { name: 'Description' })).toBeTruthy()
     fireEvent.change(within(panel).getByLabelText('Assignee'), { target: { value: 'u1' } })
     fireEvent.change(within(panel).getByLabelText('Priority'), { target: { value: 'HIGH' } })
     fireEvent.click(within(panel).getByText('More properties'))
@@ -89,7 +94,6 @@ describe('Board', () => {
     await waitFor(() => expect(api.createTicket).toHaveBeenCalledTimes(1))
     expect(api.createTicket).toHaveBeenCalledWith('p', {
       title: 'Write release notes',
-      description: textToDescription('first line\nsecond line'),
       hierarchyKind: 'TASK', parentId: null, channelId: null, statusId: 's-todo', assigneeId: 'u1', priority: 'HIGH',
       dueOn: '2026-12-24', labelIds: ['l1'], typeId: null,
     }, expect.any(String))

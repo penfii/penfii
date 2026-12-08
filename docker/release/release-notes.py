@@ -3,7 +3,7 @@
 the checksums.
 
   docker/release/release-notes.py VERSION --changelog CHANGELOG.md --sha COMMIT [--digest NAME=sha256:...]...
-                                  [--checksums SHA256SUMS] [--scan-summary FILE]
+                                  [--checksums SHA256SUMS] [--scan-summary FILE]...
 
 VERSION is X.Y.Z. The text is written to standard output; nothing is published.
 """
@@ -15,7 +15,7 @@ ap.add_argument("--changelog", required=True)
 ap.add_argument("--sha", required=True)
 ap.add_argument("--digest", action="append", default=[])
 ap.add_argument("--checksums")
-ap.add_argument("--scan-summary")
+ap.add_argument("--scan-summary", action="append", default=[])
 a = ap.parse_args()
 v, tag = a.version, "v" + a.version
 
@@ -43,9 +43,11 @@ digests = dict(d.split("=", 1) for d in a.digest)
 for name in ("core-api", "web", "opensearch"):
     out.append(f"| `ghcr.io/penfii/{name}` | `{v}` | `{digests.get(name, 'not recorded')}` |")
 out += ["", "Each image carries `org.opencontainers.image.revision`, `.version` and `.source` labels, and a "
-        "provenance and SBOM attestation. The CycloneDX SBOMs and the Grype report of this release are attached as `sbom-*` assets.", ""]
+        "provenance and SBOM attestation. The CycloneDX SBOMs, the Grype reports of every image the install Compose file runs, "
+        "the scan manifest (image digests, scanner and database) and the policy judgement are attached as `sbom-*` assets.", ""]
 if a.scan_summary:
-    out += ["### Vulnerability report (Grype, report only)", "", "```", open(a.scan_summary, encoding="utf-8").read().strip(), "```", ""]
+    out += ["### Container scan (Grype) and release policy", "", "```",
+            "\n".join(open(f, encoding="utf-8").read().strip() for f in a.scan_summary), "```", ""]
 if a.checksums:
     out += ["## Checksums (SHA-256)", "", "```", open(a.checksums, encoding="utf-8").read().strip(), "```", ""]
 print("\n".join(out))

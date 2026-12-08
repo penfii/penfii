@@ -167,7 +167,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Compose files, the three images, the release ZIP (built twice, same bytes); saves core-api and web for supply-chain.
+      # Compose files, the three images, the release ZIP (built twice, same bytes); saves the three images for supply-chain.
       - name: Compose, images and install package
         env:
           COMMIT: ${{ github.sha }}
@@ -194,11 +194,13 @@ jobs:
         run: scripts/ci/gitleaks.sh
 
   # Supply chain, for exactly this commit: a CycloneDX SBOM of the source (Cargo.lock, package-lock.json) and of the
-  # core-api and web images the Compose file builds, each stamped with the commit, the tag (only when the ref is a tag, which this
-  # workflow does not run on: a tag push starts nothing, so a CI SBOM says `none`) and the image id and checked against the CycloneDX schema; then a container vulnerability report (Grype). The SBOM step
-  # fails when an SBOM is missing, invalid or unstamped. The report only reports: findings never fail this job, and a
-  # scanner that cannot fetch its database is written down as UNAVAILABLE. It does not deploy anything. It
-  # describes the images built by the docker job in this workflow, not images another pipeline
+  # core-api, web and OpenSearch images the Compose file builds, each stamped with the commit, the tag (only when the ref is a tag, which this
+  # workflow does not run on: a tag push starts nothing, so a CI SBOM says `none`) and the image id and checked against the CycloneDX schema; then a container scan (Grype) of
+  # those three and of the external images of docker/install/compose.yaml (PostgreSQL, the object store), all with one database, and the
+  # release policy's judgement of the findings (docker/scan-policy.toml, report only). The SBOM step fails when an SBOM is missing, invalid or
+  # unstamped. The scan step fails when the scan is incomplete or cannot be trusted (an image not scanned, no database, a broken report or one
+  # of another image); it is report-only here (continue-on-error): the failure shows on the run without blocking the pull request. A release
+  # fails on it (release.yml). It does not deploy anything. It describes the images built by the docker job in this workflow, not images another pipeline
   # builds for a deployment. Same commands locally: docker/scripts/supply-chain.sh.
   supply-chain:
     needs: docker
@@ -208,6 +210,7 @@ jobs:
     env:
       IMAGE_CORE_API: penfii-ci-core-api:local
       IMAGE_WEB: penfii-ci-web:local
+      IMAGE_OPENSEARCH: penfii-ci-opensearch:local
     steps:
       - name: Require a successful Docker build
         env:
@@ -225,7 +228,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: scripts/ci/supply-chain.sh sbom "$RUNNER_TEMP/ci-images" supply-chain
-      - name: Vulnerability report (report only)
+      - name: Container scan and policy report (report only)
         continue-on-error: true
         env:
           COMMIT: ${{ github.sha }}

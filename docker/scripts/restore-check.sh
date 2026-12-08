@@ -8,8 +8,8 @@
 # schema, the number of indexes, constraints, triggers and functions, who owns the tables, and what the
 # runtime role may do (it can read and write rows in the copy, and it cannot change the schema).
 #
-# Run it from docker/ with the stack up (the default talks to the `postgres` service), ideally while
-# core-api is stopped so no row changes between the dump and the counts:
+# Run it from the unpacked ZIP's penfii/ directory or from docker/ in a source checkout, with the
+# stack up (the default talks to the `postgres` service). Pause core-api for matching row counts:
 #
 #   scripts/restore-check.sh
 #

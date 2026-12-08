@@ -3,18 +3,20 @@
 # tag starts nothing, so mirroring a tag from Forgejo never publishes by itself.
 #
 # Source and tooling are kept apart on purpose. The workflow and docker/release/ come from the branch it is run on
-# (main); everything that goes INTO an image or the ZIP's files comes from the checkout of the tag (`src/`):
-# the images hold exactly the tagged commit, never a later change to main. The tag is checked first: it must be an
+# (main). The images and the ZIP's source settings, storage setup, database restore check and license come from
+# the tag (`src/`). The install template, backup and rehearsal scripts come from the tooling checkout. The tag must be an
 # annotated vX.Y.Z tag on a commit that is in main, whose manifests carry that version, whose changelog has its
 # section and whose CI run on GitHub succeeded.
 #
 # `publish: false` (the default) is a dry run: it verifies the tag, builds the three images locally, builds the ZIP
 # and compares the two Compose files, and publishes nothing. `publish: true` pushes the version tag of each image to
 # GHCR (never `latest`; an existing tag is kept, and the run fails if it was built from another commit), then checks
-# the published images the way a user gets them (anonymous pull, labels), makes the SBOMs and a vulnerability
-# report, installs from the ZIP with those images and runs the smoke test, and finally creates a DRAFT Release with
-# the assets. Making the draft public is a separate, manual step. GHCR makes a new package private: set its
-# visibility to public once (Package settings), and the anonymous-pull check below keeps failing until it is.
+# the published images the way a user gets them (anonymous pull, labels), makes the SBOMs, scans every image of the
+# install Compose file (a scan that is incomplete or cannot be trusted fails the run, so no draft is made) and judges
+# the findings by docker/scan-policy.toml, installs from the ZIP with those images and runs the smoke test, and
+# finally creates a DRAFT Release with the assets. Making the draft public is a separate, manual step. GHCR makes a
+# new package private: set its visibility to public once (Package settings), and the anonymous-pull check below keeps
+# failing until it is.
 name: Release
 
 on:
@@ -106,6 +108,7 @@ jobs:
           echo "CI succeeded for $SHA"
       - name: Compose files and install ZIP
         run: |
+          tooling/docker/release/test-rehearsal.sh
           tooling/docker/release/check-install-compose.py
           tooling/docker/release/package.sh "${{ steps.tag.outputs.version }}" dry-zip src
           tooling/docker/release/package.sh "${{ steps.tag.outputs.version }}" dry-zip2 src
@@ -143,9 +146,20 @@ jobs:
         env:
           PUSH: ${{ inputs.publish && '1' || '0' }}
           OUT: ${{ github.workspace }}/out
+          SECURITY_REFRESH: ${{ github.run_id }}-${{ github.run_attempt }}
         run: tooling/docker/release/build-images.sh "${{ needs.verify.outputs.version }}" src "${{ matrix.image }}"
-      - name: Digest
-        run: cat out/digests.txt
+      # The digest, and for a new build its inputs: the base images by digest, the security-refresh value, the Dockerfile.
+      - name: Digest and build inputs
+        run: |
+          cat out/digests.txt
+          for f in out/*.inputs.txt; do [ ! -f "$f" ] || cat "$f"; done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: build-${{ inputs.tag }}-${{ matrix.image }}
+          path: out/
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
 
   # The images as a user gets them, then the ZIP, SBOMs, scan and the draft Release.
   assets:
@@ -184,9 +198,14 @@ jobs:
             echo "$ref revision $rev"
           done
           cat digests.txt
-      - name: SBOMs and vulnerability report
+      # The SBOMs; the scan of the three images and of the install Compose file's external images, with one database;
+      # the policy's judgement next to the raw reports. A scan that is incomplete or cannot be trusted fails here. The
+      # install Compose file is the tooling's, the one package.sh puts in the ZIP, so the scan and its manifest (what
+      # rescans start from) name the images users of this release run, even when the tag's copy names other ones.
+      - name: SBOMs, container scan and policy
         env:
           REPO: ${{ github.workspace }}/src
+          INSTALL_COMPOSE: ${{ github.workspace }}/tooling/docker/install/compose.yaml
           COMMIT: ${{ needs.verify.outputs.sha }}
           TAG: ${{ inputs.tag }}
           IMAGE_CORE_API: ghcr.io/penfii/core-api:${{ needs.verify.outputs.version }}
@@ -194,7 +213,8 @@ jobs:
           IMAGE_OPENSEARCH: ghcr.io/penfii/opensearch:${{ needs.verify.outputs.version }}
         run: |
           tooling/docker/scripts/supply-chain.sh sbom sbom
-          tooling/docker/scripts/supply-chain.sh scan sbom | tee sbom/scan-summary.txt
+          tooling/docker/scripts/supply-chain.sh scan sbom
+          python3 -I tooling/docker/scripts/scan-report.py policy sbom tooling/docker/scan-policy.toml
       - name: Install ZIP
         run: |
           tooling/docker/release/package.sh "${{ needs.verify.outputs.version }}" dist src
@@ -203,21 +223,29 @@ jobs:
         run: |
           mkdir smoke && unzip -q dist/penfii-${{ inputs.tag }}-docker.zip -d smoke && cd smoke/penfii
           s=../../tooling/docker/release/smoke.sh
+          trap 'PURGE=1 "$s" down .' EXIT
           $s env .; $s up .; $s web .; $s seed .; $s check .; $s restart .; $s check .
+          "$s" rehearse .
+          "$s" check .
           docker compose -p penfii-smoke --env-file .env logs --no-color core-api | grep -iE "panic|error" | head -5 || true
-          PURGE=1 $s down .
       - name: Checksums and release notes
         run: |
           mkdir release-assets
           cp dist/penfii-${{ inputs.tag }}-docker.zip release-assets/
           for f in source core-api web opensearch; do cp "sbom/$f.cdx.json" "release-assets/sbom-$f.cdx.json"; done
           cp sbom/sbom-manifest.txt release-assets/sbom-manifest.txt
-          for f in core-api web opensearch; do [ ! -f "sbom/$f.grype.json" ] || cp "sbom/$f.grype.json" "release-assets/sbom-$f.grype.json"; done
+          # Every scanned image's raw report (the scan step failed if one was missing), the scan manifest that rescans
+          # start from, and the policy's judgement.
+          for f in $(python3 -I -c 'import json;print(" ".join(t["name"] for t in json.load(open("sbom/scan-manifest.json"))["targets"]))'); do
+            cp "sbom/$f.grype.json" "release-assets/sbom-$f.grype.json"
+          done
+          cp sbom/scan-manifest.json release-assets/sbom-scan-manifest.json
+          cp sbom/policy.json release-assets/sbom-policy.json
           (cd release-assets && sha256sum ./* | sed "s# \./# #" > SHA256SUMS)
           args=(); while IFS= read -r l; do args+=(--digest "$l"); done < digests.txt
           tooling/docker/release/release-notes.py "${{ needs.verify.outputs.version }}" --changelog src/CHANGELOG.md \
             --sha "${{ needs.verify.outputs.sha }}" "${args[@]}" --checksums release-assets/SHA256SUMS \
-            --scan-summary sbom/scan-summary.txt > release-notes.md
+            --scan-summary sbom/scan-summary.txt --scan-summary sbom/policy.txt > release-notes.md
           cat release-assets/SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

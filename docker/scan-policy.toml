@@ -1,0 +1,31 @@
+# How the findings of the container scan are judged for a release (docker/scripts/scan-report.py policy). The scan
+# itself (docker/scripts/supply-chain.sh scan) is not judged here: a scan that failed or is incomplete always fails a
+# release, whatever this file says. The Grype reports stay as they are; the judgement is written next to them
+# (policy.json, policy.txt).
+#
+# Every unique finding (image, vulnerability, package, version) is put in one class:
+#   block     its severity is in `block`, or in `block_when_fixed` and Grype knows a fixed version. Its impact has not
+#             been assessed, so it counts as affecting Penfii until an exception says otherwise.
+#   review    its severity is in `review` (and it does not block): no fixed version is not a reason to accept it.
+#   excepted  a block or review finding that a valid exception below covers.
+#   report    everything else: listed in the reports only.
+#
+# enforce = false: the judgement is reported (release notes, release assets, rescans) and nothing fails on it.
+# Turning it on, the severities below and every exception are maintainer decisions (docs/development.md, Releases).
+enforce = false
+block = ["Critical"]
+block_when_fixed = ["High"]
+review = ["High"]
+
+# An exception accepts one vulnerability in named images, for a time. All fields but `package` are required;
+# an exception without `approved_by`/`approved_on` is reported as not approved and not applied, an expired one is
+# reported and not applied, one that matches nothing is reported so it can be removed.
+#
+# [[exception]]
+# id = "CVE-2026-00000"           # the id Grype reports
+# images = ["web"]                # scan target names (core-api, web, opensearch, postgres, silo)
+# package = "busybox"             # optional: only this package
+# reason = "why it is accepted: the affected code is not reachable because ..., or no fix yet and ..."
+# approved_by = "maintainer name"
+# approved_on = 2026-12-07
+# expires = 2027-01-07            # review again by then; after this day it no longer applies

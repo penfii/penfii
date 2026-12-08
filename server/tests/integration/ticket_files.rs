@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use penfii_core::files::ObjectStore;
+use penfii_core::files::{ObjectStore, StoreError};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1295,14 +1295,11 @@ async fn a_file_on_the_body_tells_the_projects_open_screens_to_look_again(pool: 
 
 /// Two requests send the same upload at once (a retry that overlaps the first try). Both are inside
 /// the object write when the first finishes the file; the second must not delete the object the
-/// first now stands on. Writes are held for a moment so the two really overlap.
+/// first now stands on. The gate holds both writes before the file can be published.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn an_upload_sent_twice_at_once_keeps_its_bytes(pool: PgPool) {
-    let env = setup_with(
-        pool,
-        ObjectStore::in_memory_slow_writes(std::time::Duration::from_millis(400)),
-    )
-    .await;
+    let (store, gate) = ObjectStore::in_memory_gated();
+    let env = setup_with(pool, store).await;
     let content = b"sent twice at the same time";
     let created = env
         .send(
@@ -1325,7 +1322,13 @@ async fn an_upload_sent_twice_at_once_keeps_its_bytes(pool: PgPool) {
             Some(content.to_vec()),
         )
     };
-    let (first, second) = tokio::join!(put(), put());
+    let requests = async { tokio::join!(put(), put()) };
+    tokio::pin!(requests);
+    tokio::select! {
+        () = gate.wait_for_arrivals(2) => gate.release(2),
+        (first, second) = &mut requests => panic!("uploads returned before the gate: {}, {}", first.status, second.status),
+    }
+    let (first, second) = requests.await;
 
     let statuses = [first.status, second.status];
     assert!(
@@ -1474,11 +1477,8 @@ async fn retired_files_lose_their_objects_after_commit(pool: PgPool) {
 /// A delete that lands while the upload is still writing must not leave the object behind.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn a_delete_during_upload_leaves_no_object(pool: PgPool) {
-    let env = setup_with(
-        pool,
-        ObjectStore::in_memory_slow_writes(std::time::Duration::from_millis(400)),
-    )
-    .await;
+    let (store, gate) = ObjectStore::in_memory_gated();
+    let env = setup_with(pool, store).await;
     let content = b"uploaded and deleted together";
     let created = env
         .send(
@@ -1491,28 +1491,57 @@ async fn a_delete_during_upload_leaves_no_object(pool: PgPool) {
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let id = created.body["id"].as_str().unwrap().to_string();
     let path = format!("/v1/files/{id}/content");
-    let app = env.app.clone();
-    let cookie = env.owner.cookie.clone();
-    let bytes = content.to_vec();
-    let upload =
-        tokio::spawn(
-            async move { raw(&app, "PUT", &path, Some(&cookie), None, Some(bytes)).await },
-        );
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let upload = raw(
+        &env.app,
+        "PUT",
+        &path,
+        Some(&env.owner.cookie),
+        None,
+        Some(content.to_vec()),
+    );
+    tokio::pin!(upload);
+    tokio::select! {
+        () = gate.wait_for_arrivals(1) => {},
+        uploaded = &mut upload => panic!("upload returned before the gate: {}", uploaded.status),
+    }
     let deleted = env
         .send(&env.owner, "DELETE", &format!("/v1/files/{id}"), None)
         .await;
-    let uploaded = upload.await.unwrap();
-    assert!(
-        deleted.status == StatusCode::NO_CONTENT || deleted.status == StatusCode::CONFLICT,
-        "{}",
-        deleted.body
-    );
-    let _ = uploaded;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    gate.release(1);
+    let uploaded = upload.await;
+    assert_eq!(uploaded.status, StatusCode::CONFLICT, "{}", uploaded.body);
     env.settle_storage().await;
     let file: Uuid = id.parse().unwrap();
+    // The write reached the store under the attempt's own key; the file never published it.
+    let attempt: Uuid = sqlx::query_scalar(
+        "SELECT event_id FROM penfii.domain_events
+         WHERE target_id = $1 AND event_kind = 'storage.upload_cleanup'",
+    )
+    .bind(file)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    let key = format!("workspaces/{}/files/{file}/uploads/{attempt}", env.ws);
     assert!(
-        !env.has_object(file).await,
+        env.objects.get(&key).await.is_ok(),
+        "the late write reached the store"
+    );
+    // Its cleanup is due after the grace period; let it run now.
+    sqlx::query("UPDATE penfii.outbox SET available_at = now() WHERE event_id = $1")
+        .bind(attempt)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let mut registry = penfii_core::events::Registry::default();
+    registry
+        .external
+        .push(penfii_core::files::storage_consumer(env.objects.clone()));
+    penfii_core::events::run_until_idle(&env.pool, &registry)
+        .await
+        .unwrap();
+    assert!(
+        matches!(env.objects.get(&key).await, Err(StoreError::Missing(_))),
         "the late upload must not leave an object"
     );
 }

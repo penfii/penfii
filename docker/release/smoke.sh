@@ -9,6 +9,7 @@
 #   docker/release/smoke.sh check   DIR    sign in again and compare everything seed made (ticket, project, file bytes)
 #   docker/release/smoke.sh web     DIR    the web container answers the app shell and proxies /v1 to core-api
 #   docker/release/smoke.sh restart DIR    stop and start every container (volumes kept), wait until healthy
+#   docker/release/smoke.sh rehearse DIR   back up, restore, verify and remove a seeded ZIP install's rehearsal
 #   docker/release/smoke.sh down    DIR    stop; with PURGE=1 also delete THIS project's volumes
 #
 # Settings (environment): SMOKE_PROJECT (Compose project, default penfii-smoke), SMOKE_PORT (default 18081, on
@@ -42,6 +43,124 @@ login() {
   : > "$JAR"
   api POST /v1/session/login "$(python3 -I -c 'import json,sys;print(json.dumps({"email":sys.argv[1],"password":sys.argv[2]}))' "$OWNER" "$(cat "$DIR/.env-secrets")")" >/dev/null
 }
+
+source_services() {
+  local ids
+  ids="$(dc ps -a -q)"
+  [ -n "$ids" ] || die "source stack is missing"
+  # shellcheck disable=SC2086
+  docker inspect --format '{{.Id}} {{.State.StartedAt}} {{json .Mounts}}' $ids | sort
+}
+
+check_online_backup() {
+  local work="$1" online="$1/online" rc=0
+  # Delete the published avatar through the API after pg_dump returns, before the live archive.
+  # This updates an existing user row and removes its old key without deleting a database row.
+  cat > "$work/after-dump.sh" <<'BASH'
+docker() {
+  command docker "$@" || return
+  if [[ " $* " == *" pg_dump "* ]]; then
+    curl -fsS -X DELETE -b "$SMOKE_COOKIE_JAR" -H 'X-Penfii-Client: 1' "$SMOKE_SOURCE_URL/v1/me/avatar" >/dev/null
+  fi
+}
+BASH
+  BASH_ENV="$work/after-dump.sh" SMOKE_COOKIE_JAR="$JAR" SMOKE_SOURCE_URL="$URL" \
+    "$DIR/scripts/backup.sh" --online "$online" || rc=$?
+  [ "$rc" = 2 ] && [ -s "$online/BEST-EFFORT.sha256" ] && [ ! -e "$online/SHA256SUMS" ] &&
+    grep -qx 'backup_class best-effort' "$online/manifest.txt" || die "online backup class"
+  grep -q '^users/[^/]*/avatars/' "$online/object-references.txt" || die "online inventory lost the snapshot avatar"
+  [ "$(api GET /v1/me | jget hasAvatar)" = False ] || die "the avatar deletion hook did not run"
+  ok "online backup kept the snapshot references and reported best-effort after a same-row-count delete"
+}
+
+retire_rehearsal_upload() {
+  local backup="$1" file="$2" state="$1/rehearsal" key output
+  key="$(awk -v file="/$file/" 'index($1, file) {print $1}' "$backup/object-references.txt")"
+  [ -n "$key" ] || die "unattached fixture is missing from the backup"
+  local -a s3=(docker compose -p "$REHEARSAL_PROJECT" -f "$state/compose.yaml" -f "$state/isolation.yaml"
+    --env-file "$backup/source.env" --env-file "$state/rehearsal.env" run --rm --no-deps -T minio-setup mc)
+
+  curl -fsS -X DELETE -b "$JAR" -H 'X-Penfii-Client: 1' \
+    "http://127.0.0.1:$REHEARSAL_PORT/v1/files/$file"
+  # Finish the storage deletion even if the consumer has not claimed it yet.
+  if ! output="$("${s3[@]}" rm --force "local/penfii/$key" 2>&1)" &&
+      ! grep -Fq 'Object does not exist' <<< "$output"; then
+    echo "$output" >&2
+    die "could not remove the retired rehearsal object"
+  fi
+  if output="$("${s3[@]}" stat "local/penfii/$key" 2>&1)" ||
+      ! grep -Fq 'Object does not exist' <<< "$output"; then
+    die "could not confirm that the retired rehearsal object is absent"
+  fi
+}
+
+rehearse() (
+  umask 077
+  local work copy backup script before marker
+  work="$(mktemp -d)"
+  backup="$work/backup"
+  copy="$work/install"
+  script="$copy/scripts/restore-rehearsal.sh"
+  export SOURCE_PROJECT="$P"
+  export SOURCE_ENV="$DIR/.env"
+  export REHEARSAL_PROJECT="${SMOKE_REHEARSAL_PROJECT:-$P-rehearsal}"
+  export REHEARSAL_PORT="${SMOKE_REHEARSAL_PORT:-18082}"
+  export REHEARSAL_SUBNET="${SMOKE_REHEARSAL_SUBNET:-172.29.252.0/24}"
+  marker="${REHEARSAL_PROJECT}_rehearsal-marker"
+  cleanup_rehearsal() {
+    local rc=$?
+    if [ -f "$backup/rehearsal/token" ] &&
+        [ "$(docker volume inspect -f '{{index .Labels "org.penfii.restore-rehearsal"}}' "$marker" 2>/dev/null)" = "$(cat "$backup/rehearsal/token")" ]; then
+      "$script" down "$backup" || echo "could not clean up rehearsal project $REHEARSAL_PROJECT" >&2
+    fi
+    rm -r -- "$work" || echo "could not remove smoke files in $work" >&2
+    return "$rc"
+  }
+  trap cleanup_rehearsal EXIT
+
+  login
+  printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8XcAAAAASUVORK5CYII=' |
+    base64 -d > "$work/avatar.png"
+  curl -fsS -X PUT -b "$JAR" -H 'X-Penfii-Client: 1' -H 'Content-Type: image/png' \
+    --data-binary "@$work/avatar.png" "$URL/v1/me/avatar"
+  local ws unattached
+  ws="$(api GET /v1/workspaces | jget 0.id)"
+  unattached="$(api POST /v1/workspaces/$ws/files '{"filename":"draft.txt","byteSize":5}' | jget id)"
+  curl -fsS -X PUT -b "$JAR" -H 'X-Penfii-Client: 1' -H 'Content-Type: text/plain' \
+    --data-binary draft "$URL/v1/files/$unattached/content"
+  (cd "$DIR" && scripts/backup.sh --pause "$backup")
+  grep -qx 'backup_class consistent' "$backup/manifest.txt" || die "paused backup class"
+  grep -q '^users/[^/]*/avatars/' "$backup/object-hashes.txt" || die "paused backup did not hash the avatar"
+  [ "$(stat -c %a "$backup")" = 700 ] || die "backup directory permissions"
+  [ -z "$(find "$backup" -type f ! -perm 600 -print)" ] || die "backup file permissions"
+
+  before="$(source_services)"
+  check_online_backup "$work"
+
+  # Reproduce a copied install where the caller can read setup.sh and a non-root job cannot.
+  mkdir -p "$copy/minio"
+  cp "$DIR/compose.yaml" "$copy/"
+  cp -r "$DIR/scripts" "$copy/"
+  cat "$DIR/minio/setup.sh" > "$copy/minio/setup.sh"
+  (
+    cd "$copy"
+    scripts/restore-rehearsal.sh restore "$backup"
+    local state="$backup/rehearsal"
+    docker compose -p "$REHEARSAL_PROJECT" -f "$state/compose.yaml" -f "$state/isolation.yaml" \
+      --env-file "$backup/source.env" --env-file "$state/rehearsal.env" \
+      run --rm --no-deps -T --user 65534:65534 minio-setup
+    retire_rehearsal_upload "$backup" "$unattached"
+    scripts/restore-rehearsal.sh verify "$backup"
+    grep -qx 'backup class: consistent' "$backup/verify.txt" || die "rehearsal verification class"
+    if grep -Fq 'differ from the backup' "$backup/verify.txt"; then die "rehearsal image differs from the backup"; fi
+    ok "verification used the pre-start hashes after retirement of an unattached upload"
+    scripts/restore-rehearsal.sh down "$backup"
+  )
+  [ -z "$(docker volume ls -q --filter "name=^${REHEARSAL_PROJECT}_")" ] || die "rehearsal volumes remain"
+  [ "$(source_services)" = "$before" ] || die "source containers or mounts changed during the rehearsal"
+  [ "$(curl -fsS -o /dev/null -w '%{http_code}' "$URL/readyz")" = 200 ] || die "source is no longer ready"
+  ok "ZIP backup, isolated restore, non-root setup, verification and cleanup; source services unchanged"
+)
 
 case "$CMD" in
   env)
@@ -105,7 +224,11 @@ case "$CMD" in
     [ "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/v1/me")" = 401 ] || die "/v1/me should answer 401 without a session"
     ok "web serves the app, /readyz 200, /v1 reaches core-api (401 without a session)";;
   restart)
-    dc restart; dc up -d --wait --wait-timeout 300; ok "restarted, healthy again";;
+    # Stop, then start through `up`, which honours depends_on: `compose restart` would also start the one-shot
+    # db-setup while PostgreSQL is still shutting down, and it then fails once ("the database system is shutting down").
+    dc stop; dc up -d --wait --wait-timeout 300; ok "restarted, healthy again";;
+  rehearse)
+    rehearse;;
   down)
     if [ "${PURGE:-0}" = 1 ]; then dc down -v; else dc down; fi; ok "down${PURGE:+ (volumes of $P deleted)}";;
   *) sed -n '2,19p' "$0"; exit 2;;

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { BlockNoteEditor } from '@blocknote/core'
 import { descriptionText } from './ticketModel'
-import { ticketDescriptionToDocContent } from './ticketDescriptionContent'
+import { asDocContent, docContentSignature, docContentText, textToDocContent, ticketDescriptionToDocContent, trimmedDocContent } from './ticketDescriptionContent'
 import { docSchema } from '../docs/schema'
+import { toBlocks, toContent } from '../docs/draftModel'
 
 describe('Ticket description conversion to the Docs BlockNote model', () => {
   it('keeps current Docs DocContent unchanged', () => {
@@ -90,5 +91,52 @@ describe('Ticket description conversion to the Docs BlockNote model', () => {
     expect(inline[2]).toEqual({ type: 'mention', props: { userId } })
     expect(inline[3].text).toContain('not-an-id')
     expect(inline[4].text).toContain('USER')
+  })
+})
+
+describe('a new Ticket\'s description in the Docs model', () => {
+  const paragraph = (text: string, id?: string) => ({ ...(id ? { id } : {}), type: 'paragraph', props: {}, content: text ? [{ type: 'text', text, styles: {} }] : [], children: [] })
+
+  it('turns plain text (an older draft, a chat message) into one paragraph per line', () => {
+    const content = textToDocContent('first\n\nthird\n  ')
+    expect(content.blocks).toEqual([paragraph('first'), paragraph(''), paragraph('third')])
+    expect(docContentText(content)).toBe('first\nthird')
+    expect(textToDocContent('').blocks).toEqual([paragraph('')])
+  })
+
+  it('sends nothing for an empty description and drops the blank paragraphs the editor keeps at the end', () => {
+    expect(trimmedDocContent(textToDocContent(''))).toBeNull()
+    expect(trimmedDocContent({ schema: 'penfii.doc', version: 1, blocks: [paragraph(' '), paragraph('')] })).toBeNull()
+    const divider = { type: 'divider', props: {}, content: [], children: [] }
+    expect(trimmedDocContent({ schema: 'penfii.doc', version: 1, blocks: [paragraph(''), divider, paragraph('')] })?.blocks).toEqual([paragraph(''), divider])
+  })
+
+  it('compares descriptions without the editor\'s block ids and trailing blank lines, but with references', () => {
+    const reference = (id: string) => ({ type: 'paragraph', props: {}, content: [{ type: 'reference', props: { kind: 'TICKET', id } }], children: [] })
+    const doc = (...blocks: unknown[]) => ({ schema: 'penfii.doc' as const, version: 1 as const, blocks })
+    expect(docContentSignature(doc(paragraph('a', 'b1'), paragraph('', 'b2')))).toBe(docContentSignature(doc(paragraph('a'))))
+    expect(docContentSignature(doc(paragraph('', 'x')))).toBe('')
+    expect(docContentSignature(doc(reference('11111111-1111-4111-8111-111111111111')))).not.toBe(docContentSignature(doc(reference('22222222-2222-4222-8222-222222222222'))))
+    expect(docContentSignature(doc({ type: 'heading', props: { level: 2 }, content: [{ type: 'text', text: 'a', styles: {} }], children: [] }))).not.toBe(docContentSignature(doc(paragraph('a'))))
+  })
+
+  it('gives the editor\'s own copy of plain text the same signature, though the editor adds default props', () => {
+    const plain = textToDocContent('From chat\nsecond line')
+    const editor = BlockNoteEditor.create({ schema: docSchema, initialContent: toBlocks(plain) as never })
+    const fromEditor = toContent(editor.document)
+    // The editor writes textColor, backgroundColor and textAlignment on every block, and an id.
+    expect(JSON.stringify(fromEditor.blocks)).toContain('"textAlignment":"left"')
+    expect(docContentSignature(fromEditor)).toBe(docContentSignature(plain))
+    // A prop changed away from its default is still an edit.
+    const centred = { ...fromEditor, blocks: [{ ...(fromEditor.blocks[0] as object), props: { textColor: 'default', backgroundColor: 'default', textAlignment: 'center' } }, ...fromEditor.blocks.slice(1)] }
+    expect(docContentSignature(centred)).not.toBe(docContentSignature(plain))
+  })
+
+  it('accepts only the Docs model\'s shape from storage', () => {
+    expect(asDocContent({ schema: 'penfii.doc', version: 1, blocks: [] })).not.toBeNull()
+    expect(asDocContent({ schema: 'penfii.doc', version: 2, blocks: [] })).toBeNull()
+    expect(asDocContent({ type: 'doc', content: [] })).toBeNull()
+    expect(asDocContent('text')).toBeNull()
+    expect(asDocContent(null)).toBeNull()
   })
 })

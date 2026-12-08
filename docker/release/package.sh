@@ -4,8 +4,8 @@
 #   docker/release/package.sh VERSION OUTDIR [SRC]
 #
 # VERSION is X.Y.Z (no v). SRC is the checkout of the release tag (default: the repository this script is in);
-# it provides docker/.env.example, docker/minio/setup.sh and LICENSE, so the files of the package are the ones of
-# the released source. docker/install/ (compose.yaml, README.md) comes from the tooling's own checkout. Writes
+# it provides docker/.env.example, docker/minio/setup.sh, the schema-specific restore-check.sh, and LICENSE.
+# The install template, backup and rehearsal scripts come from the tooling checkout. Writes
 # OUTDIR/penfii-vVERSION-docker.zip and OUTDIR/penfii-vVERSION-docker.zip.sha256. The ZIP is deterministic: the same
 # inputs give the same bytes (sorted entries, fixed timestamps and modes).
 set -euo pipefail
@@ -14,13 +14,15 @@ VERSION="$1"; OUT="$2"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="${3:-$(cd "$HERE/.." && pwd)}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: VERSION must be X.Y.Z" >&2; exit 2; }
-for f in "$HERE/install/compose.yaml" "$HERE/install/README.md" "$SRC/docker/.env.example" "$SRC/docker/minio/setup.sh" "$SRC/LICENSE"; do
+for f in "$HERE/install/compose.yaml" "$HERE/install/README.md" "$SRC/docker/.env.example" \
+    "$SRC/docker/minio/setup.sh" "$SRC/docker/scripts/restore-check.sh" "$SRC/LICENSE"; do
   [ -f "$f" ] || { echo "error: missing $f" >&2; exit 1; }
 done
 mkdir -p "$OUT"
-python3 -I - "$VERSION" "$HERE/install" "$SRC" "$OUT" <<'PY'
+python3 -I - "$VERSION" "$HERE" "$SRC" "$OUT" <<'PY'
 import hashlib, os, re, sys, zipfile
-version, install, src, out = sys.argv[1:5]
+version, docker, src, out = sys.argv[1:5]
+install = f"{docker}/install"
 tag = "v" + version
 def read(p): return open(p, encoding="utf-8").read()
 
@@ -49,7 +51,11 @@ files = {
     "penfii/minio/setup.sh": (open(f"{src}/docker/minio/setup.sh", "rb").read(), 0o755),
     "penfii/README.md": (readme.encode(), 0o644),
     "penfii/LICENSE": (open(f"{src}/LICENSE", "rb").read(), 0o644),
+    "penfii/scripts/restore-check.sh": (open(f"{src}/docker/scripts/restore-check.sh", "rb").read(), 0o755),
 }
+for script in ("backup.sh", "restore-rehearsal.sh"):
+    with open(f"{docker}/scripts/{script}", "rb") as f:
+        files[f"penfii/scripts/{script}"] = (f.read(), 0o755)
 path = f"{out}/penfii-{tag}-docker.zip"
 with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for name in sorted(files):

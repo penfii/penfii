@@ -10,7 +10,7 @@ SHELL := bash
 .ONESHELL:
 .DEFAULT_GOAL := help
 
-PG_IMAGE ?= postgres:17.11-bookworm
+PG_IMAGE ?= postgres:17.12-bookworm
 OS_IMAGE ?= penfii-opensearch:2.19.8
 OS_NAME ?= penfii-os
 # The test server is thrown away after the run, so it skips durability: most of a test's time is

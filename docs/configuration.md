@@ -157,6 +157,8 @@ File attachments need an S3-compatible bucket that accepts path-style requests. 
 | `PENFII_UNBOUND_UPLOAD_GRACE_SECONDS` | `86400` | How long an upload that was never attached may wait before it is removed |
 | `PENFII_TRASH_RETENTION_DAYS` | unset (off) | Days a ticket stays in the trash before it is purged automatically. Unset, empty or `0` keeps the automatic purge **off** (anything else that is not a whole number of at least 0 stops the start): trashed tickets stay until a Project admin restores or purges them. When set, the purge runs hourly and shortly after start (so a server that was down catches up); a ticket that still has children or dependencies is kept and tried again |
 
+After receiving the file body, core-api allows 2 minutes plus one second per 64 KiB (rounded up) for that attempt's write to object storage. This gives larger files more time on slower storage. Cleanup of an unclaimed object becomes eligible 15 minutes after that write budget.
+
 ### Search
 
 OpenSearch is a required part of the install: content search reads from it, and there is no PostgreSQL fallback (permission checks stay in PostgreSQL; ranking and Korean text analysis are OpenSearch's job). Chat, projects and docs keep running without it. It needs OpenSearch 2.x with the `analysis-nori` plugin; `docker/opensearch/Dockerfile` builds the tested image.
@@ -223,7 +225,7 @@ Web Push delivers four kinds of Inbox item to the browsers of the person they ar
 
 | Variable | Default | Effect |
 |---|---|---|
-| `PENFII_VAPID_PRIVATE_KEY` | unset | The server's VAPID private key (32 bytes, base64url). Unset together with `PENFII_VAPID_SUBJECT`: Web Push is off, the server starts normally and the settings screen hides the switch. One set without the other, or a key that is not valid, stops start-up. It is a secret: keep it in the environment or a secret store, never in the database, and do not change it casually (browsers subscribed with the old public key stop receiving pushes) |
+| `PENFII_VAPID_PRIVATE_KEY` | unset | The server's VAPID private key (32 bytes, base64url). Unset together with `PENFII_VAPID_SUBJECT`: Web Push is off, the server starts normally and Settings → My settings → Notifications says push is not set up on this server (with these two settings and HTTPS as what to do), with the switch turned off. One set without the other, or a key that is not valid, stops start-up. It is a secret: keep it in the environment or a secret store, never in the database, and do not change it casually (browsers subscribed with the old public key stop receiving pushes) |
 | `PENFII_VAPID_SUBJECT` | unset | A contact the push services can reach: `mailto:ops@example.com` or `https://...` |
 
 Make a key pair with `admin-cli vapid-keys` (it needs no database). It prints `PENFII_VAPID_PRIVATE_KEY=...` and the matching public key. The browser gets the public key from the API (`GET /v1/push/vapid-public-key`). Browsers need `https://` (or `localhost`) to subscribe. On iPhone and iPad, Web Push works only for the app added to the Home Screen (iOS 16.4 or later). The server must be able to reach the browsers' push services over HTTPS (for example `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `web.push.apple.com`).

@@ -138,3 +138,73 @@ export function docContentText(content: DocContent): string {
   }
   return content.blocks.map(blockText).filter((line) => line.length > 0).join('\n').replace(/\s+$/, '')
 }
+
+/** Plain text as a description in the Docs model: one paragraph per line, so line breaks survive. */
+export function textToDocContent(text: string): DocContent {
+  const trimmed = text.replace(/\s+$/, '')
+  const blocks = trimmed
+    ? trimmed.split('\n').map((line) => ({ type: 'paragraph', props: {}, content: line ? [{ type: 'text', text: line, styles: {} }] : [], children: [] }))
+    : [emptyParagraph()]
+  return { schema: 'penfii.doc', version: 1, blocks }
+}
+
+function isBlankParagraph(block: unknown): boolean {
+  if (!block || typeof block !== 'object') return false
+  const { type, content, children } = block as { type?: unknown; content?: unknown; children?: unknown }
+  const noText = content === undefined || (Array.isArray(content) && content.every((item) => {
+    if (!item || typeof item !== 'object') return false
+    const inline = item as { type?: unknown; text?: unknown }
+    return inline.type === 'text' && typeof inline.text === 'string' && inline.text.trim() === ''
+  }))
+  return type === 'paragraph' && noText && (children === undefined || (Array.isArray(children) && children.length === 0))
+}
+
+/**
+ * The description without the blank paragraphs at its end (the editor always keeps one there), or null when nothing
+ * is left: an empty description is not sent.
+ */
+export function trimmedDocContent(content: DocContent): DocContent | null {
+  const blocks = [...content.blocks]
+  while (blocks.length > 0 && isBlankParagraph(blocks[blocks.length - 1])) blocks.pop()
+  return blocks.length > 0 ? { schema: 'penfii.doc', version: 1, blocks } : null
+}
+
+/**
+ * The block props the editor writes on every block with their default value: text made outside the editor (plain
+ * text, a chat message) leaves them out, so they are left out here too.
+ */
+const DEFAULT_PROPS: Record<string, unknown> = { textColor: 'default', backgroundColor: 'default', textAlignment: 'left' }
+
+function withoutDefaultProps(props: unknown): unknown {
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return props
+  return Object.fromEntries(Object.entries(props).filter(([name, value]) => !(name in DEFAULT_PROPS && DEFAULT_PROPS[name] === value)))
+}
+
+/**
+ * Blocks without the ids the editor gives them and without default props, so equal content gives equal text
+ * wherever it came from (the editor, a draft, plain text).
+ */
+function comparableBlocks(blocks: unknown[]): unknown[] {
+  return blocks.map((block) => {
+    if (!block || typeof block !== 'object') return block
+    const { id: _id, children, props, ...rest } = block as { id?: unknown; children?: unknown; props?: unknown }
+    return {
+      ...rest,
+      ...(props === undefined ? {} : { props: withoutDefaultProps(props) }),
+      ...(Array.isArray(children) ? { children: comparableBlocks(children) } : {}),
+    }
+  })
+}
+
+/** Equal descriptions give equal text (an empty one gives ''); used to tell an edit from no edit. */
+export function docContentSignature(content: DocContent): string {
+  const trimmed = trimmedDocContent(content)
+  return trimmed ? JSON.stringify(comparableBlocks(trimmed.blocks)) : ''
+}
+
+/** A stored value that has the Docs model's shape, or null. */
+export function asDocContent(value: unknown): DocContent | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const item = value as { schema?: unknown; version?: unknown; blocks?: unknown }
+  return item.schema === 'penfii.doc' && item.version === 1 && Array.isArray(item.blocks) ? (value as DocContent) : null
+}

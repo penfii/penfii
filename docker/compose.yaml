@@ -22,7 +22,7 @@ name: penfii
 
 services:
   postgres:
-    image: postgres:17.11-bookworm
+    image: postgres:17.12-bookworm
     restart: unless-stopped
     environment:
       POSTGRES_USER: penfii
@@ -97,7 +97,7 @@ services:
   # S3-compatible file storage. `minio-setup` below makes the bucket `penfii` and, when an app key pair is
   # set, the account core-api uses; the key pair set here is MinIO's root account.
   minio:
-    image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     restart: unless-stopped
     command: ["server", "/data"]
     environment:
@@ -121,7 +121,7 @@ services:
   # core-api keeps using the root key pair, as before. MinIO keeps the account in its data volume, so a
   # backup of that volume holds it. Safe to run again.
   minio-setup:
-    image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     restart: "no"
     entrypoint: ["sh", "/setup.sh"]
     depends_on:

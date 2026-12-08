@@ -2,7 +2,7 @@
 # Run the fixture measurements on a private PostgreSQL instance.
 set -euo pipefail
 cd "$(dirname "$0")/../../server"
-image="${PG_IMAGE:-postgres:17.11-bookworm}"
+image="${PG_IMAGE:-postgres:17.12-bookworm}"
 pg="$(docker run --rm -d -p 127.0.0.1::5432 \
   -e POSTGRES_USER=penfii -e POSTGRES_PASSWORD=penfii -e POSTGRES_DB=penfii \
   "$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off)"

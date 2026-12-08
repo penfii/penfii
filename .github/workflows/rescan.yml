@@ -1,0 +1,95 @@
+# Scans a published release again, every Monday and by hand (Actions > Rescan release > Run workflow), to see new
+# vulnerabilities and new fixes in what users run. Each image is scanned by the digest recorded when the release was
+# made (its `sbom-scan-manifest.json` asset). A release made before that asset existed (up to v0.5.3) has only the
+# digests of its three Penfii images, in its notes: its external images (PostgreSQL, the object store) were not
+# recorded, so they are scanned by the tag its install Compose file names, which may be another image today; the scan
+# manifest says `pinned: false` for them. One database for every image; the findings are judged by the policy on this
+# branch (docker/scan-policy.toml) and compared with the previous rescan of the same release, or the first time with
+# the reports attached to the release: new, resolved and changed findings. A failed scan fails the run.
+#
+# Read only: images are pulled anonymously, and no release, image, tag or ticket is changed; nothing is sent anywhere.
+# The results are the run's summary and an artifact kept for 90 days (`rescan-<tag>`).
+name: Rescan release
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z); empty = the latest published release
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: rescan-${{ inputs.tag || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  rescan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          persist-credentials: false
+      - name: The release and its recorded images
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $tag"; exit 1; }
+          [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ] ||
+            { echo "::error::$tag is not a published release"; exit 1; }
+          mkdir release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir release --pattern 'sbom-*.grype.json' --pattern 'sbom-scan-manifest.json'
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > release/notes.md
+          python3 -I tooling/docker/scripts/scan-report.py release-targets release --notes release/notes.md | tee -a "$GITHUB_ENV"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          path: src
+          persist-credentials: false
+      # The newest successful rescan of the same release that still has its artifact, if any.
+      - name: Previous rescan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow rescan.yml --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "rescan-$TAG" --dir previous 2>/dev/null; then
+              echo "previous rescan: run $id"; exit 0
+            fi
+          done
+          echo "no previous rescan of $TAG: comparing with the reports attached to the release"
+      - name: Scan
+        env:
+          REPO: ${{ github.workspace }}/src
+        run: tooling/docker/scripts/supply-chain.sh scan rescan
+      - name: Policy and changes
+        run: |
+          set -euo pipefail
+          python3 -I tooling/docker/scripts/scan-report.py policy rescan tooling/docker/scan-policy.toml
+          base=release; [ ! -f previous/scan-manifest.json ] || base=previous
+          python3 -I tooling/docker/scripts/scan-report.py diff "$base" rescan --out rescan
+          { echo '```'; cat rescan/scan-summary.txt rescan/policy.txt rescan/diff.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rescan-${{ steps.release.outputs.tag }}
+          path: rescan/
+          overwrite: true
+          if-no-files-found: warn
+          retention-days: 90

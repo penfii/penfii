@@ -47,16 +47,6 @@ export function descriptionText(value: unknown): string {
   return lines.join('\n').replace(/\s+$/, '')
 }
 
-/** A document with one paragraph per line, so line breaks survive a save. */
-export function textToDescription(text: string): { type: 'doc'; content: unknown[] } {
-  const trimmed = text.replace(/\s+$/, '')
-  if (!trimmed) return { type: 'doc', content: [] }
-  return {
-    type: 'doc',
-    content: trimmed.split('\n').map((line) => (line ? { type: 'paragraph', content: [{ type: 'text', text: line }] } : { type: 'paragraph' })),
-  }
-}
-
 /** Children that are neither Completed nor Canceled: what the Task or Epic still has open (the same meaning as the server's check). */
 export function openChildCount(summary: ChildSummary): number {
   return Math.max(summary.total - summary.done - summary.canceled, 0)

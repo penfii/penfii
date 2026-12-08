@@ -7,7 +7,10 @@ import { currentEnvironment, deviceLabel, pushSupport, urlBase64ToBytes, type Pu
 
 export type PushState =
   | { kind: 'loading' }
+  /** The server answered that it has no VAPID key: an administrator has to set push up. */
   | { kind: 'unconfigured' }
+  /** The server's push settings could not be read (network, server error); not the same as "not set up". */
+  | { kind: 'error' }
   | { kind: 'unsupported' }
   | { kind: 'ios-needs-install' }
   | { kind: 'denied' }
@@ -15,6 +18,37 @@ export type PushState =
   | { kind: 'on' }
 
 const KEY = queryKeys.pushSubscriptions
+
+export type PushFacts = {
+  /** The server's public key lookup: still running, failed, or its answer. */
+  key: { pending: boolean; failed: boolean; configured: boolean }
+  support: PushSupport
+  permission: NotificationPermission
+  /** The server lists this browser's subscription. */
+  subscribed: boolean
+  /** The person's devices are still being read. */
+  devicesPending: boolean
+  /** The person's devices could not be read, so whether this device is subscribed is not known. */
+  devicesFailed: boolean
+}
+
+/**
+ * The one state this device's push is in, from what is known about the server, the browser and the person. A key
+ * lookup that failed is an error with a retry, never "not set up": only the server's own answer says that.
+ */
+export function pushStateOf(facts: PushFacts): PushState {
+  if (facts.key.pending) return { kind: 'loading' }
+  if (facts.key.failed) return { kind: 'error' }
+  if (!facts.key.configured) return { kind: 'unconfigured' }
+  if (facts.support === 'unsupported') return { kind: 'unsupported' }
+  if (facts.support === 'ios-needs-install') return { kind: 'ios-needs-install' }
+  if (facts.permission === 'denied') return { kind: 'denied' }
+  if (facts.devicesPending) return { kind: 'loading' }
+  // Without the device list "off" would be a guess: a failed read is an error with a retry, like the key's.
+  if (facts.devicesFailed) return { kind: 'error' }
+  if (facts.permission === 'granted' && facts.subscribed) return { kind: 'on' }
+  return { kind: 'off' }
+}
 
 /**
  * Whether this device receives Web Push, and the switch for it. The switch is per device: turning
@@ -47,14 +81,25 @@ export function usePushSubscription() {
   }, [refreshEndpoint])
 
   const mine: PushSubscriptionInfo | undefined = devices.data?.find((device) => device.endpoint === endpoint)
-  let state: PushState
-  if (key.isPending) state = { kind: 'loading' }
-  else if (!key.data?.configured) state = { kind: 'unconfigured' }
-  else if (support === 'unsupported') state = { kind: 'unsupported' }
-  else if (support === 'ios-needs-install') state = { kind: 'ios-needs-install' }
-  else if (permission === 'denied') state = { kind: 'denied' }
-  else if (permission === 'granted' && mine) state = { kind: 'on' }
-  else state = devices.isPending && key.data.configured ? { kind: 'loading' } : { kind: 'off' }
+  // A read counts as failed only while there is no answer at all: a background refetch that fails (focus, back
+  // online) keeps the last answer, and React Query keeps its data, so the card keeps showing what it knew.
+  const keyFailed = key.isError && key.data === undefined
+  const devicesFailed = devices.isError && devices.data === undefined
+  const state = pushStateOf({
+    // A retry after a failed read shows "checking" again until it answers.
+    key: { pending: key.isPending || (keyFailed && key.isFetching), failed: keyFailed, configured: key.data?.configured === true },
+    support,
+    permission,
+    subscribed: mine !== undefined,
+    devicesPending: (devices.isPending && !devicesFailed) || (devicesFailed && devices.isFetching),
+    devicesFailed,
+  })
+  const { refetch: refetchKey } = key
+  const { refetch: refetchDevices } = devices
+  const retry = useCallback(() => {
+    if (keyFailed) void refetchKey()
+    else if (devicesFailed) void refetchDevices()
+  }, [keyFailed, devicesFailed, refetchKey, refetchDevices])
 
   const turnOn = useCallback(async () => {
     const publicKey = key.data?.publicKey
@@ -110,5 +155,5 @@ export function usePushSubscription() {
     if (mine) await removeDevice(mine)
   }, [mine, removeDevice])
 
-  return { state, busy, failed, devices: devices.data ?? [], thisEndpoint: endpoint, turnOn, turnOff, removeDevice }
+  return { state, retry, busy, failed, devices: devices.data ?? [], thisEndpoint: endpoint, turnOn, turnOff, removeDevice }
 }

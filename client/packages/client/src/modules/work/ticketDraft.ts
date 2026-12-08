@@ -1,9 +1,14 @@
-import type { HierarchyKind } from '@penfii/contracts'
+import type { DocContent, HierarchyKind } from '@penfii/contracts'
+import { asDocContent, docContentText, textToDocContent } from './ticketDescriptionContent'
 
 /**
  * The unsent "create ticket" form, kept in this browser so closing the panel (Esc, back, a reload) does not lose
  * it. It never goes to the server and never holds files: an upload is deleted when its form goes away, so only the
  * fact that there were attachments is kept (`hadAttachments`).
+ *
+ * The description is kept in the Docs model (`descriptionDoc`) with its plain text beside it (`description`), so a
+ * draft written before the description had formatting still opens (as paragraphs) and an older build that reads a
+ * newer draft still gets the text.
  *
  * One draft per person, Workspace, Project and origin (a chat message, a parent Ticket, or the Project itself).
  * The sign-out boundary clears every `penfii.*` key, so a draft never reaches the next person on this browser.
@@ -15,7 +20,7 @@ export const DRAFT_TTL_MS = 14 * 24 * 60 * 60 * 1000
 
 export type TicketDraft = {
   title: string
-  description: string
+  description: DocContent
   kind: HierarchyKind
   parentId: string | null
   channelId: string | null
@@ -60,7 +65,7 @@ function parse(raw: string): TicketDraft | null {
     if (data === null || typeof data !== 'object' || Array.isArray(data) || typeof data.updatedAt !== 'number') return null
     return {
       title: text(data.title),
-      description: text(data.description),
+      description: asDocContent(data.descriptionDoc) ?? textToDocContent(text(data.description)),
       kind: KINDS.includes(text(data.kind)) ? (data.kind as HierarchyKind) : 'TASK',
       parentId: nullable(data.parentId),
       channelId: nullable(data.channelId),
@@ -101,7 +106,7 @@ export function writeTicketDraft(key: string, draft: TicketDraft): boolean {
   const store = storage()
   if (!store) return false
   try {
-    store.setItem(key, JSON.stringify(draft))
+    store.setItem(key, JSON.stringify({ ...draft, description: docContentText(draft.description), descriptionDoc: draft.description }))
     return true
   } catch {
     return false

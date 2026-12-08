@@ -49,11 +49,40 @@ Open the address from `PENFII_PUBLIC_URL` and sign in. Before you let others in,
 published port is bound to this machine only (`PENFII_HTTP_BIND=127.0.0.1`), and OpenSearch has no authentication,
 so it stays on the internal network.
 
+## Backup and restore rehearsal
+
+Run the packaged scripts on the Linux Docker host with Bash, `flock` and `curl`.
+
+```sh
+mkdir -m 700 -p ~/penfii-backups
+backup=~/penfii-backups/2026-12-07
+scripts/backup.sh --pause "$backup"
+scripts/restore-rehearsal.sh restore "$backup"
+scripts/restore-rehearsal.sh verify  "$backup"
+scripts/restore-rehearsal.sh down    "$backup"
+```
+
+`--pause` produces a consistent backup and records the SHA-256 of every object referenced by the database
+snapshot. Use it before upgrades and for scheduled disaster-recovery backups. The outage covers the database
+dump, reading and hashing each referenced object, archiving the volume and restarting the services. Larger
+stores and more objects extend the pause. The restore rehearsal proves archive integrity by comparing the
+restored hashes against the recorded hashes.
+
+`--online` keeps the app up and produces a best-effort backup. PostgreSQL and the file store can represent
+different moments. The completion marker is authoritative. A completed best-effort backup writes
+`BEST-EFFORT.sha256` and returns 2. A completed consistent backup writes `SHA256SUMS` and returns 0.
+
+Set `SOURCE_PROJECT` if you started the source with a different Compose project name. The rehearsal uses its
+own project and opens on `http://127.0.0.1:18080`. If you copy the install by hand, keep `minio/setup.sh` readable
+by the one-shot container (`chmod 644 minio/setup.sh` is sufficient) and keep `.env` private.
+The backup holds clear-text data and secrets. Encrypt it before copying it elsewhere and keep the key separate.
+[Backup scheduling and retention](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#backup)
+
 ## Upgrade
 
-1. Back up PostgreSQL and the file store first
-   ([Backup](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#backup)). There is no down
-   migration: going back means restoring the backup.
+1. Take a consistent backup with `--pause` and rehearse the restore before upgrading. Run the commands above from the
+   old install. For an older ZIP without these tools, run the backup from the new ZIP and set
+   `SOURCE_ENV=/absolute/path/to/old/penfii/.env`. Going back requires the pre-upgrade backup of both stores.
 2. Read the [changelog](https://github.com/penfii/penfii/blob/v@VERSION@/CHANGELOG.md) of every release you move across.
 3. Unpack the new ZIP into a new directory, copy your `.env` into it and compare it with the new `.env.example`.
 4. In the old directory run `docker compose down` (**without** `-v`: the volumes hold your data), then in the new one:

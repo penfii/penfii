@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { deviceLabel, isIos, pushSupport, urlBase64ToBytes, type PushEnvironment } from './pushSupport'
+import { pushStateOf, type PushFacts } from './usePushSubscription'
 
 // The worker is a plain script (it is served as /sw.js); it exports its logic only for this test.
 const source = readFileSync(fileURLToPath(new URL('../../../../../apps/web/public/sw.js', import.meta.url)), 'utf8')
@@ -72,6 +73,45 @@ describe('what this browser can do about Web Push', () => {
     expect([...urlBase64ToBytes('-_8')]).toEqual([251, 255])
     expect(deviceLabel('Mozilla/5.0 (Windows NT 10.0) Chrome/120 Edg/120')).toBe('Edge · Windows')
     expect(deviceLabel('Mozilla/5.0 (iPhone) Safari/604')).toBe('Safari · iPhone')
+  })
+})
+
+describe('the state of push on this device', () => {
+  const facts = (patch: Partial<PushFacts> = {}, key: Partial<PushFacts['key']> = {}): PushFacts => ({
+    key: { pending: false, failed: false, configured: true, ...key },
+    support: 'supported', permission: 'default', subscribed: false, devicesPending: false, devicesFailed: false, ...patch,
+  })
+
+  it('tells a failed key lookup apart from a server that is not set up', () => {
+    expect(pushStateOf(facts({}, { failed: true, configured: false })).kind).toBe('error')
+    expect(pushStateOf(facts({}, { configured: false })).kind).toBe('unconfigured')
+    // A failed lookup is an error whatever the browser could do.
+    expect(pushStateOf(facts({ support: 'unsupported', permission: 'denied' }, { failed: true, configured: false })).kind).toBe('error')
+  })
+
+  it('is loading while the key or the devices are still being read, including a retry', () => {
+    expect(pushStateOf(facts({}, { pending: true, configured: false })).kind).toBe('loading')
+    expect(pushStateOf(facts({}, { pending: true, failed: true, configured: false })).kind).toBe('loading')
+    expect(pushStateOf(facts({ devicesPending: true })).kind).toBe('loading')
+  })
+
+  it('does not guess "off" when the person\'s devices could not be read', () => {
+    expect(pushStateOf(facts({ devicesFailed: true })).kind).toBe('error')
+    expect(pushStateOf(facts({ devicesFailed: true, permission: 'granted' })).kind).toBe('error')
+    // What the browser alone decides is still said.
+    expect(pushStateOf(facts({ devicesFailed: true, permission: 'denied' })).kind).toBe('denied')
+    expect(pushStateOf(facts({ devicesFailed: true, devicesPending: true })).kind).toBe('loading')
+  })
+
+  it('then follows the browser, the permission and this device\'s subscription', () => {
+    expect(pushStateOf(facts({ support: 'unsupported' })).kind).toBe('unsupported')
+    expect(pushStateOf(facts({ support: 'ios-needs-install' })).kind).toBe('ios-needs-install')
+    expect(pushStateOf(facts({ permission: 'denied' })).kind).toBe('denied')
+    expect(pushStateOf(facts({ permission: 'granted', subscribed: true })).kind).toBe('on')
+    expect(pushStateOf(facts({ permission: 'granted' })).kind).toBe('off')
+    expect(pushStateOf(facts()).kind).toBe('off')
+    // The server not being set up comes first: nothing on this device can help then.
+    expect(pushStateOf(facts({ support: 'unsupported' }, { configured: false })).kind).toBe('unconfigured')
   })
 })
 

@@ -1,385 +1,664 @@
 #!/usr/bin/env bash
-# Full-service backup and an isolated restore rehearsal for the Compose stack (docs/self-hosting.md,
-# "Restore rehearsal"). It never restores into, resets or deletes the source stack; the only thing it does
-# to the source is a short write pause while the backup is taken (core-api and MinIO are stopped, then
-# started again and checked).
+# Back up the Compose install and rehearse recovery in a separate project.
 #
-#   scripts/restore-rehearsal.sh backup  DIR   PostgreSQL dump + file store archive + manifest (+ source.env)
-#   scripts/restore-rehearsal.sh restore DIR   a second Compose project from that backup (own volumes, network
-#                                              and port), mail, push and MCP switched off
-#   scripts/restore-rehearsal.sh verify  DIR   compare the restored stack with the manifest, rebuild search;
-#                                              what it checked and the result go to DIR/verify.txt
-#   scripts/restore-rehearsal.sh down    DIR   stop the rehearsal project and delete ITS volumes
+#   scripts/backup.sh [--online|--pause] DIR
+#   scripts/restore-rehearsal.sh restore DIR
+#   scripts/restore-rehearsal.sh verify  DIR
+#   scripts/restore-rehearsal.sh down    DIR
 #
-# Run from docker/. DIR must be outside this repository (a backup is never something to commit).
-# Settings (environment):
-#   SOURCE_PROJECT    Compose project that is backed up (default penfii)
-#   REHEARSAL_PROJECT Compose project that is restored into (default penfii-rehearsal; must differ, and must
-#                     not exist yet: restore refuses a project that has volumes, down refuses one that this
-#                     script did not create)
-#   REHEARSAL_PORT    host port of the rehearsal web app, on 127.0.0.1 (default 18080)
-#   REHEARSAL_SUBNET  address range of the rehearsal's `frontend` network (default 172.29.250.0/24); it must
-#                     not overlap the source's PENFII_FRONTEND_SUBNET (default 172.29.240.0/24)
-#   SOURCE_ENV        the .env of the source (default ./.env)
-#   ALPINE_IMAGE      helper image for the file store archive (default alpine:3.24.2, a pinned version)
-#
-# The backup directory holds the database, the uploaded files and source.env (the passwords and
-# PENFII_WEBHOOK_KEK, PENFII_MFA_ENCRYPTION_KEY and the object storage keys the restored data needs) in clear
-# text, with mode 700/600. Keep it private; docs/self-hosting.md, "Protecting backups and off-site copies",
-# says how to encrypt it for storage elsewhere. This script prints no setting values.
+# The legacy "restore-rehearsal.sh backup" command accepts the same options.
+# Put backups outside the install and any source checkout. The parent must exist.
+# SOURCE_PROJECT (penfii) and SOURCE_ENV (<install>/.env) select the source.
+# REHEARSAL_PROJECT (penfii-rehearsal), REHEARSAL_PORT (18080) and
+# REHEARSAL_SUBNET (172.29.250.0/24) select the isolated project on restore.
 set -euo pipefail
+umask 077
 
+INSTALL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SOURCE_PROJECT="${SOURCE_PROJECT:-penfii}"
+SOURCE_ENV="${SOURCE_ENV:-$INSTALL/.env}"
 REHEARSAL_PROJECT="${REHEARSAL_PROJECT:-penfii-rehearsal}"
 REHEARSAL_PORT="${REHEARSAL_PORT:-18080}"
 REHEARSAL_SUBNET="${REHEARSAL_SUBNET:-172.29.250.0/24}"
-SOURCE_ENV="${SOURCE_ENV:-./.env}"
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # docker/
-REPO="$(cd "$HERE/.." && pwd)"
-COMPOSE_FILE="$HERE/compose.yaml"
-MARKER_LABEL="org.penfii.restore-rehearsal"
-# The helper image that archives and unpacks the file store volume: a pinned version, so a backup is not
-# made by whatever `alpine:latest` is that day. Change it on purpose (ALPINE_IMAGE) when you update it.
-ALPINE_IMAGE="${ALPINE_IMAGE:-alpine:3.24.2}"
+MARKER_LABEL=org.penfii.restore-rehearsal
 
 die() { echo "error: $*" >&2; exit 1; }
-# An interrupt goes through `exit`, so the EXIT trap (which starts the source again) always runs.
-trap 'exit 130' INT TERM HUP
 say() { echo "== $*"; }
-
-# Compose project names are lower-cased by Docker, so 'Penfii' would be the project 'penfii'. Accept only
-# names that are already in Docker's form, and compare those.
 valid_project() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; }
-valid_project "$SOURCE_PROJECT" || die "SOURCE_PROJECT must be lower-case letters, digits, '-' or '_'"
-valid_project "$REHEARSAL_PROJECT" || die "REHEARSAL_PROJECT must be lower-case letters, digits, '-' or '_'"
-[ "$SOURCE_PROJECT" != "$REHEARSAL_PROJECT" ] || die "SOURCE_PROJECT and REHEARSAL_PROJECT must differ"
-[[ "$REHEARSAL_PORT" =~ ^[0-9]+$ ]] || die "REHEARSAL_PORT must be a number"
-[[ "$REHEARSAL_SUBNET" =~ ^[0-9.]+/[0-9]+$ ]] || die "REHEARSAL_SUBNET must be an IPv4 range such as 172.29.250.0/24"
+# Status 2 is reserved for an explicitly completed best-effort operation.
+map_failure_status() { if [ "$1" = 2 ]; then exit 1; fi; }
 
-src() { docker compose -p "$SOURCE_PROJECT" -f "$COMPOSE_FILE" --env-file "$SOURCE_ENV" "$@"; }
-# rh ENVFILE ARGS...: the rehearsal project, with that backup's rehearsal.env.
-rh()  { docker compose -p "$REHEARSAL_PROJECT" -f "$COMPOSE_FILE" --env-file "$1" "${@:2}"; }
+# Explicit files and project names bypass local overrides. Compose otherwise gives exported settings
+# precedence over the saved env file, even when a setting (such as SMTP) must be disabled on the copy.
+compose() (
+  local key
+  for key in $(compgen -e); do
+    case "$key" in PENFII_*|POSTGRES_PASSWORD|COMPOSE_*) unset "$key";; esac
+  done
+  docker compose "$@"
+)
+src() { compose -p "$SOURCE_PROJECT" -f "$INSTALL/compose.yaml" --env-file "$SOURCE_ENV" "$@"; }
+rh() {
+  compose -p "$REHEARSAL_PROJECT" -f "$state/compose.yaml" -f "$state/isolation.yaml" \
+    --env-file "$dir/source.env" --env-file "$state/rehearsal.env" "$@"
+}
 marker_volume() { echo "${REHEARSAL_PROJECT}_rehearsal-marker"; }
+abs() { (cd "$1" && pwd -P); }
 
-abs() { (cd "$1" && pwd); }
-
-# The backup must not land in the repository, where it could be committed by accident.
-outside_repo() { # absolute dir
-  case "$1/" in "$REPO"/*) die "$1 is inside the repository; put backups elsewhere";; esac
+pg() { "$1" exec -T postgres "${@:2}"; }
+psql_in() { pg "$1" psql -X -U penfii -d penfii -v ON_ERROR_STOP=1 -qAt -c "$2"; }
+snapshot_query() {
+  local begin="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;"
+  if [ -n "${3:-}" ]; then begin+=" SET TRANSACTION SNAPSHOT '$3';"; fi
+  psql_in "$1" "$begin $2 COMMIT;"
 }
-
-# --- manifest: what the backup is expected to contain ---------------------------------------------------
-# The state of the object storage account core-api uses (docs/self-hosting.md, "Object storage access key"):
-# `works` (the app account signs in and can list the bucket), `missing`, or `not-configured` (no
-# PENFII_S3_APP_ACCESS_KEY: core-api uses the root key pair). Run in the minio-setup service's environment,
-# so no key is printed. Needs minio running.
-s3_app_probe() { # compose command words...
-  # The app key pair goes to mc in a config file in the container's tmpfs, not on its command line.
-  # shellcheck disable=SC2016 # expanded by the shell in the container, from its environment
-  "$@" run --rm --no-deps -T --entrypoint sh minio-setup -c '
-    if [ -z "$APP_USER" ]; then echo not-configured; exit 0; fi
-    esc() { r=$1 o=; while [ -n "$r" ]; do c=${r%"${r#?}"}; r=${r#?}; case $c in "\"" | \\) o="$o\\$c" ;; *) o="$o$c" ;; esac; done; printf %s "$o"; }
-    umask 077; export MC_CONFIG_DIR=/tmp/mc-probe; mkdir -p "$MC_CONFIG_DIR"
-    printf "{\"version\":\"10\",\"aliases\":{\"probe\":{\"url\":\"http://minio:9000\",\"accessKey\":\"%s\",\"secretKey\":\"%s\",\"api\":\"s3v4\",\"path\":\"auto\"}}}" \
-      "$(esc "$APP_USER")" "$(esc "$APP_PASSWORD")" > "$MC_CONFIG_DIR/config.json"
-    if mc ls "probe/$BUCKET" >/dev/null 2>&1; then echo works; else echo missing; fi' 2>/dev/null | tail -1 | tr -d '\r'
-}
-
-# `sessions` is left out: signing in to the restored copy adds rows to it.
-report() { # compose command words... : prints a text report of the database
-  "$@" exec -T postgres psql -U penfii -d penfii -v ON_ERROR_STOP=1 -At -c "
-    SELECT 'migration ' || version || ' ' || success || ' ' || encode(checksum, 'hex')
-      FROM penfii._sqlx_migrations ORDER BY version;
+migrations_sql="SELECT 'migration ' || version || ' ' || success || ' ' || encode(checksum, 'hex')
+  FROM penfii._sqlx_migrations ORDER BY version;"
+report() {
+  snapshot_query "$1" "
+    $migrations_sql
     SELECT 'rows ' || table_name || ' ' ||
            (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text
       FROM information_schema.tables WHERE table_schema = 'penfii' AND table_type = 'BASE TABLE'
-        AND table_name <> 'sessions' ORDER BY table_name;"
+      ORDER BY table_name;" "${2:-}"
 }
 
-# wait_healthy SECONDS SERVICE COMPOSE-COMMAND-WORDS...
+object_references() {
+  snapshot_query "$1" "
+    SELECT key || ' ' || bytes FROM (
+      SELECT storage_key AS key, byte_size::text AS bytes FROM penfii.files
+        WHERE deleted_at IS NULL AND state <> 'UPLOADING'
+      UNION ALL
+      SELECT avatar_object_key, '-' FROM penfii.users WHERE avatar_object_key IS NOT NULL
+    ) refs ORDER BY key COLLATE \"C\";" "${2:-}"
+}
+
+capture_database() (
+  # Keep the exporter alive until pg_dump and both inventory queries have imported its snapshot.
+  coproc EXPORTER { pg src psql -X -U penfii -d penfii -v ON_ERROR_STOP=1 -qAt; }
+  local snapshot exporter_pid="$EXPORTER_PID"
+  printf '%s\n' 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;' 'SELECT pg_export_snapshot();' >&"${EXPORTER[1]}"
+  read -r -u "${EXPORTER[0]}" snapshot || die "could not export a PostgreSQL snapshot"
+  [[ "$snapshot" =~ ^[0-9A-Fa-f-]+$ ]] || die "invalid PostgreSQL snapshot identifier"
+  pg src pg_dump -U penfii -Fc --snapshot="$snapshot" penfii > "$dir/penfii.dump"
+  [ -s "$dir/penfii.dump" ] || die "empty dump"
+  report src "$snapshot" > "$dir/database-report.txt"
+  object_references src "$snapshot" > "$dir/object-references.txt"
+  printf '\\q\n' >&"${EXPORTER[1]}"
+  wait "$exporter_pid"
+)
+
+# Read the same account core-api uses, with its credentials in the job's private tmpfs.
+# The list travels on stdin, so neither the container's uid nor bind mount permissions affect it.
+with_s3() { # compose function, action (hash reads its keys from stdin)
+  # shellcheck disable=SC2016
+  "$1" run --rm --no-deps -T --entrypoint bash minio-setup -ec '
+    set -o pipefail
+    umask 077
+    escape() { local v=$1; v=${v//\\/\\\\}; printf "%s" "${v//\"/\\\"}"; }
+    export MC_CONFIG_DIR=/tmp/penfii-backup-mc
+    mkdir "$MC_CONFIG_DIR"
+    # Rehearsal hashes are taken before setup can recreate a missing app account.
+    if [ "$2" = root ]; then APP_USER= APP_PASSWORD=; fi
+    printf "{\"version\":\"10\",\"aliases\":{\"store\":{\"url\":\"http://minio:9000\",\"accessKey\":\"%s\",\"secretKey\":\"%s\",\"api\":\"s3v4\",\"path\":\"auto\"}}}\n" \
+      "$(escape "${APP_USER:-$ROOT_USER}")" "$(escape "${APP_PASSWORD:-$ROOT_PASSWORD}")" > "$MC_CONFIG_DIR/config.json"
+    case "$1" in
+      probe)
+        if [ -z "$APP_USER" ]; then echo not-configured
+        elif mc ls "store/$BUCKET" </dev/null >/dev/null; then echo works
+        else echo missing; fi;;
+      list) mc ls "store/$BUCKET" </dev/null;;
+      hash)
+        while IFS=" " read -r key expected; do
+          [[ "$key" =~ ^[a-zA-Z0-9/_-]+$ && "$expected" =~ ^([0-9]+|-)$ ]] || exit 1
+          IFS=/ read -r _ owner kind id _ <<< "$key"
+          object="object $key"
+          case "$kind" in
+            files) object+=" (file ID $id)";;
+            avatars) object+=" (avatar for user ID $owner)";;
+          esac
+          exec {counter_fd}> >(wc -c > "$MC_CONFIG_DIR/size")
+          counter=$!
+          if ! digest="$(mc cat "store/$BUCKET/$key" </dev/null | tee "/dev/fd/$counter_fd" | sha256sum)"; then
+            echo "could not read $object" >&2
+            exit 1
+          fi
+          exec {counter_fd}>&-
+          wait "$counter"
+          read -r bytes < "$MC_CONFIG_DIR/size"
+          if [ "$expected" != - ] && [ "$bytes" != "$expected" ]; then
+            echo "size mismatch for $object: expected $expected bytes, read $bytes" >&2
+            exit 1
+          fi
+          printf "%s %s\n" "$key" "${digest%% *}"
+        done;;
+      *) exit 2;;
+    esac
+  ' bash "$2" "${3:-app}"
+}
+
+hash_objects() { # compose function, snapshot references, output hashes
+  with_s3 "$1" hash "${4:-app}" < "$2" > "$3" || die "could not read all referenced objects through S3"
+  cut -d ' ' -f1 "$2" | cmp -s - <(cut -d ' ' -f1 "$3") || die "hashed object keys differ from the snapshot references"
+}
+
+verify_object_baseline() {
+  [ -f "$state/object-hashes.txt" ] || die "could not read all referenced objects before core-api started"
+  echo "$(wc -l < "$state/object-hashes.txt") referenced objects readable before core-api started"
+  if [ "$backup_class" = consistent ]; then
+    cmp -s "$dir/object-hashes.txt" "$state/object-hashes.txt" || die "restored object SHA-256 hashes differ from the backup"
+    echo "all referenced object SHA-256 hashes matched"
+  fi
+}
+
+volume_image() { # postgres has GNU tar, find and a shell in both installs
+  docker inspect --format '{{.Image}}' "$("$1" ps -q postgres)"
+}
+
+file_volume() { # project name
+  local volume="${1}_penfii-files"
+  [ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}} {{index .Labels "com.docker.compose.volume"}}' "$volume")" = "$1 penfii-files" ] \
+    || die "no Compose file store volume for $1"
+  printf '%s\n' "$volume"
+}
+
+record_images() {
+  local svc
+  for svc in postgres minio opensearch core-api web; do
+    printf 'image %s ' "$svc"
+    docker inspect -f '{{.Config.Image}} {{.Image}}' "$("$1" ps -a -q "$svc")"
+  done
+}
+
 wait_healthy() {
-  local n="$1" svc="$2" id st; shift 2
-  for _ in $(seq 1 "$n"); do
-    id="$("$@" ps -q "$svc" 2>/dev/null || true)"
-    if [ -n "$id" ]; then
-      st="$(docker inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null || true)"
-      [ "$st" = healthy ] && return 0
-    fi
+  local until=$((SECONDS + 120))
+  while [ "$SECONDS" -lt "$until" ]; do
+    if [ "$(docker inspect -f '{{.State.Health.Status}}' "$1")" = healthy ]; then return 0; fi
     sleep 1
   done
   return 1
 }
 
-image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null | cut -c1-19; }
-# The image a service's container runs (empty when there is none).
-container_image() { # service compose-command-words...
-  local id; id="$("${@:2}" ps -a -q "$1" 2>/dev/null | head -1)" || true
-  [ -z "$id" ] || docker inspect --format '{{.Image}}' "$id" 2>/dev/null | cut -c1-19 || true
-}
-
-# The search index kinds of this checkout (server/crates/core/src/search/mapping.rs), one per line.
-search_kinds() {
-  local kinds
-  kinds="$(sed -n 's/^pub const KINDS: &\[&str\] = &\[\(.*\)\];$/\1/p' "$REPO/server/crates/core/src/search/mapping.rs" 2>/dev/null \
-    | tr -d '" ' | tr ',' '\n' | grep -E '^[a-z]+$' || true)"
-  [ -n "$kinds" ] || die "cannot read the search index kinds from server/crates/core/src/search/mapping.rs"
-  echo "$kinds"
-}
-
-# check_search_status KINDS < search-status output: every kind has exactly one line, READY with a live
-# index, and the prefix check passed. Missing, partial or unexpected output fails.
-check_search_status() {
-  local status ok=0 kind lines
-  status="$(cat)"
-  if grep -q '^prefix check:' <<<"$status"; then echo "   FAILED: the index prefix check failed"; ok=1; fi
-  for kind in $1; do
-    lines="$(grep -E "^$kind +phase=" <<<"$status" || true)"
-    if [ -z "$lines" ]; then echo "   FAILED: no status for search index '$kind'"; ok=1
-    elif [ "$(wc -l <<<"$lines")" != 1 ]; then echo "   FAILED: more than one status line for '$kind'"; ok=1
-    elif ! grep -qE "^$kind +phase=READY live=[^- ]" <<<"$lines"; then echo "   FAILED: search index '$kind' is not READY with a live index"; ok=1
+restart_source() {
+  local svc id failed=0
+  local -a started=()
+  for svc in "${paused[@]}"; do
+    id="${running[$svc]}"
+    # Compose start can also run the one-shot setup jobs. Resume only what the pause stopped.
+    if docker start "$id" >/dev/null; then
+      started+=("$svc")
+    else
+      echo "error: could not start $svc in $SOURCE_PROJECT" >&2
+      failed=1
     fi
   done
-  [ "$ok" = 0 ] && echo "   every index READY: $(echo $1)"
-  return "$ok"
+  for svc in "${started[@]}"; do
+    if ! wait_healthy "${running[$svc]}"; then
+      echo "error: $svc did not become healthy in $SOURCE_PROJECT" >&2
+      failed=1
+    fi
+  done
+  return "$failed"
 }
 
-cmd_backup() {
-  local dir="${1:?usage: backup DIR (outside the repository)}"
+backup_exit() {
+  trap '' INT TERM HUP
+  if [ "${#paused[@]}" -gt 0 ]; then
+    restart_source || echo "error: check the source services in $SOURCE_PROJECT" >&2
+  fi
+  if [ ! -s "$dir/SHA256SUMS" ] && [ ! -s "$dir/BEST-EFFORT.sha256" ]; then
+    echo "Backup incomplete: $dir" >&2
+  fi
+  map_failure_status "$1"
+}
+
+assert_stopped() {
+  local ids status
+  ids="$(src ps -a -q "$1")"
+  [ "$ids" = "${running[$1]}" ] || die "$1 containers changed during the write pause"
+  status="$(docker inspect -f '{{.State.Running}}' "$ids")"
+  [ "$status" = false ] || die "$1 is running during the write pause"
+}
+
+assert_no_database_writers() {
+  local retries="${1:-35}" interval="${2:-1}" sessions
+  # Active statements can outlive a stopped client. Allow for the runtime role's 30s timeout.
+  while :; do
+    # Check privileges so custom Compose role names and the schema owner are covered.
+    sessions="$(psql_in src "
+      SELECT usename || ' (PID ' || pid || ')' FROM pg_stat_activity
+      WHERE datname = current_database() AND backend_type = 'client backend'
+        AND pid <> pg_backend_pid()
+        AND has_table_privilege(usesysid, 'penfii.files', 'INSERT,UPDATE,DELETE,TRUNCATE')
+      ORDER BY pid;")" || return "$?"
+    [ -n "$sessions" ] || return 0
+    [ "$retries" -gt 0 ] || die "write pause requires all other Penfii database writers to disconnect: $sessions"
+    sleep "$interval"
+    retries=$((retries - 1))
+  done
+}
+
+archive_file_store() {
+  local rc=0
+  local -a warnings=()
+  if [ "$mode" = online ]; then warnings=(--warning=no-file-changed --warning=no-file-removed); fi
+  docker run --rm --network none --mount "type=volume,src=$volume,dst=/data,readonly" \
+    --entrypoint tar "$helper" "${warnings[@]}" -czf - -C /data . > "$dir/penfii-files.tar.gz" || rc=$?
+  case "$mode:$rc" in
+    *:0) ;;
+    online:1) echo "archive_changed_while_reading yes" >> "$dir/manifest.txt";;
+    *) die "file store archive failed (tar or Docker exit status $rc)";;
+  esac
+  [ -s "$dir/penfii-files.tar.gz" ] || die "empty file store archive"
+}
+
+cmd_backup() (
+  trap 'map_failure_status "$?"' EXIT
+  local mode=pause class=consistent marker=SHA256SUMS
+  while [ "$#" -gt 1 ]; do
+    case "$1" in
+      --online) mode=online;;
+      --pause) mode=pause;;
+      *) die "unknown backup option $1";;
+    esac
+    shift
+  done
+  [[ "$#" = 1 && -n "$1" && "$1" != -* ]] || die "usage: backup [--online|--pause] DIR"
+  if [ "$mode" = online ]; then
+    class=best-effort
+    marker=BEST-EFFORT.sha256
+  fi
+  valid_project "$SOURCE_PROJECT" || die "invalid SOURCE_PROJECT"
   [ -f "$SOURCE_ENV" ] || die "no $SOURCE_ENV"
-  [ ! -e "$dir" ] || die "$dir exists"
-  local parent; parent="$(abs "$(dirname "$dir")")" || die "the parent of $dir does not exist"
-  dir="$parent/$(basename "$dir")"
-  outside_repo "$dir"
-  local files_volume="${SOURCE_PROJECT}_penfii-files"
-  docker volume inspect "$files_volume" >/dev/null 2>&1 || die "no volume $files_volume (is $SOURCE_PROJECT the right project?)"
-  [ -n "$(src ps -q postgres 2>/dev/null)" ] || die "the postgres service of $SOURCE_PROJECT is not running"
-  umask 077
-  mkdir "$dir"
+  exec 8<"$SOURCE_ENV"
+  flock -n 8 || die "another backup is using $SOURCE_ENV"
+  local dir parent volume helper install_root
+  local -a paused=()
+  local -A running=()
+  parent="$(abs "$(dirname "$1")")" || die "the backup's parent directory must exist"
+  dir="$parent/$(basename "$1")"
+  install_root="$INSTALL"
+  [ ! -e "$INSTALL/../.git" ] || install_root="$(abs "$INSTALL/..")"
+  case "$dir/" in "$install_root"/*) die "put backups outside $install_root";; esac
 
-  # A short write pause: nothing writes to PostgreSQL or the file store without core-api, and MinIO is
-  # stopped so the volume is not copied while it changes. They are started again whatever happens.
-  say "pausing writes (stop core-api, minio)"
-  trap 'src start minio core-api >/dev/null 2>&1 || true; echo "the source was started again; the backup in $dir is incomplete" >&2' EXIT
-  src stop core-api minio >/dev/null 2>&1
+  local svc core_containers
+  core_containers="$(src ps -a -q core-api)"
+  [[ "$core_containers" != *$'\n'* ]] || die "more than one core-api container exists in $SOURCE_PROJECT"
+  for svc in postgres core-api minio web opensearch; do
+    running[$svc]="$(src ps -q "$svc")"
+    [ -n "${running[$svc]}" ] || die "$svc is not running in $SOURCE_PROJECT"
+  done
+  volume="$(file_volume "$SOURCE_PROJECT")"
+  helper="$(volume_image src)"
+  mkdir -m 700 -- "$dir" || die "cannot create a new backup directory $dir"
+  trap 'backup_exit "$?"' EXIT
+  trap 'exit 130' INT TERM HUP
 
-  say "dump PostgreSQL (custom format)"
-  src exec -T postgres pg_dump -U penfii -Fc penfii > "$dir/penfii.dump"
-  [ -s "$dir/penfii.dump" ] || die "empty dump"
-
-  say "archive the file store volume"
-  # Streamed, so the archive is written by this shell (umask 077, owned by the caller), not by the container.
-  docker run --rm -v "$files_volume":/data:ro "$ALPINE_IMAGE" tar czf - -C /data . > "$dir/penfii-files.tar.gz"
-
-  say "manifest"
+  cat -- "$SOURCE_ENV" > "$dir/source.env"
   {
     echo "created $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "source_project $SOURCE_PROJECT"
-    echo "git_head $(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
-    echo "git_describe $(git -C "$REPO" describe --tags --always --dirty 2>/dev/null || echo unknown)"
-    echo "image_core_api $(docker inspect --format '{{.Image}}' "$(src ps -a -q core-api)" 2>/dev/null | cut -c1-19)"
-    echo "image_web $(docker inspect --format '{{.Image}}' "$(src ps -q web)" 2>/dev/null | cut -c1-19)"
-    echo "files_archive_bytes $(stat -c %s "$dir/penfii-files.tar.gz")"
-    # Objects of the bucket `penfii` (one xl.meta per object); MinIO's own files outside it change while it runs.
-    # Whether the source had a separate object storage account for core-api (no value is recorded).
-    if grep -qE '^[[:space:]]*(export[[:space:]]+)?PENFII_S3_APP_ACCESS_KEY=.+' "$SOURCE_ENV"; then echo "s3_app_account configured"; else echo "s3_app_account root_fallback"; fi
-    echo "files_objects $(tar tzf "$dir/penfii-files.tar.gz" | grep -c '^\./penfii/.*xl\.meta$' || true)"
-    report src
+    echo "backup_mode $mode"
+    record_images src
   } > "$dir/manifest.txt"
-  ( cd "$dir" && sha256sum penfii.dump penfii-files.tar.gz > SHA256SUMS )
 
-  # The settings the restored data needs (secrets): kept with the backup, never printed.
-  cp "$SOURCE_ENV" "$dir/source.env"; chmod 600 "$dir/source.env"
+  if [ "$mode" = pause ]; then
+    say "pausing core-api writes"
+    paused=(core-api)
+    docker stop "${running[core-api]}" >/dev/null
+    assert_stopped core-api
+    assert_no_database_writers
+  fi
+  say "dumping PostgreSQL and inventorying objects from one snapshot"
+  capture_database
+  if [ "$mode" = pause ]; then
+    assert_stopped core-api
+    say "hashing every object referenced by the PostgreSQL snapshot"
+    hash_objects src "$dir/object-references.txt" "$dir/object-hashes.txt"
+    paused=(minio core-api)
+    docker stop "${running[minio]}" >/dev/null
+  fi
 
-  say "start the source again"
-  src start minio core-api >/dev/null 2>&1
+  say "archiving the file store from a read-only mount"
+  if [ "$mode" = pause ]; then
+    assert_stopped core-api
+    assert_stopped minio
+  fi
+  archive_file_store
+
+  if [ "${#paused[@]}" -gt 0 ]; then
+    say "starting the source again"
+    restart_source
+    paused=()
+  fi
+  echo "backup_class $class" >> "$dir/manifest.txt"
+  (
+    cd "$dir"
+    files=(penfii.dump penfii-files.tar.gz source.env manifest.txt database-report.txt object-references.txt)
+    if [ "$class" = consistent ]; then files+=(object-hashes.txt); fi
+    sha256sum "${files[@]}" > .checksums
+    mv .checksums "$marker"
+  )
+  say "backup complete ($class): $dir"
   trap - EXIT
-  wait_healthy 120 core-api src || die "source core-api is not healthy again: check 'docker compose -p $SOURCE_PROJECT ps'"
-  wait_healthy 60 minio src || die "source minio is not healthy again"
-  chmod -R go-rwx "$dir"
-  say "source is writing again. Backup: $dir"
-  echo "   It holds your data and secrets in clear text (mode 700). To keep a copy elsewhere, encrypt it first and keep"
-  echo "   the key apart from it: docs/self-hosting.md, \"Protecting backups and off-site copies\"."
-  grep -E '^(created|git_|image_|files_)' "$dir/manifest.txt"
+  if [ "$class" = best-effort ]; then exit 2; fi
+)
+
+backup_field() { awk -v key="$1" '$1 == key {print $2}' "$dir/manifest.txt"; }
+
+backup_image() {
+  local ref
+  ref="$(awk -v svc="$1" '$1 == "image" && $2 == svc {print $3}' "$dir/manifest.txt")"
+  [[ "$ref" =~ ^[a-zA-Z0-9._/:@-]+$ ]] || die "missing or invalid image reference for $1"
+  printf '%s\n' "$ref"
 }
 
-# The rehearsal settings: the source settings the data needs (database role passwords, file store keys,
-# webhook key, limits) with everything that talks to the outside switched off and the address changed.
-make_rehearsal_env() { # dir
-  local dir="$1" env="$1/rehearsal.env"
-  grep -vE '^[[:space:]]*(export[[:space:]]+)?(PENFII_PUBLIC_URL|PENFII_HTTP_BIND|PENFII_HTTP_PORT|PENFII_SMTP_[A-Z_]+|PENFII_VAPID_[A-Z_]+|PENFII_MCP_[A-Z_]+|PENFII_OPENSEARCH_INDEX_PREFIX|PENFII_FRONTEND_SUBNET|PENFII_TRUSTED_PROXIES)[[:space:]]*=' \
-    "$dir/source.env" > "$env" || true
-  {
-    echo "PENFII_PUBLIC_URL=http://127.0.0.1:$REHEARSAL_PORT"
-    echo "PENFII_HTTP_BIND=127.0.0.1"
-    echo "PENFII_HTTP_PORT=$REHEARSAL_PORT"
-    # The source is running, so the rehearsal's network needs its own range (core-api trusts the web container on it).
-    echo "PENFII_FRONTEND_SUBNET=$REHEARSAL_SUBNET"
-    echo "PENFII_SMTP_HOST="
-    echo "PENFII_VAPID_PRIVATE_KEY="
-    echo "PENFII_VAPID_SUBJECT="
-    echo "PENFII_MCP_ENABLED=0"
-    echo "PENFII_MCP_DCR_ENABLED=0"
-  } >> "$env"
-  chmod 600 "$env"
+lock_backup() {
+  dir="$(abs "$1")" || die "no backup directory $1"
+  state="$dir/rehearsal"
+  [ -O "$dir" ] && [ "$(stat -c %a "$dir")" = 700 ] || die "the backup directory must be caller-owned, mode 700"
+  # Hold this until exit so restore, verify and down of the same backup cannot overlap.
+  exec 9<"$dir"
+  flock -n 9 || die "another rehearsal command is using $dir"
 }
+
+check_backup() {
+  local marker
+  if [ -s "$dir/SHA256SUMS" ] && [ ! -e "$dir/BEST-EFFORT.sha256" ]; then
+    marker=SHA256SUMS
+  elif [ -s "$dir/BEST-EFFORT.sha256" ] && [ ! -e "$dir/SHA256SUMS" ]; then
+    marker=BEST-EFFORT.sha256
+  else
+    die "backup is incomplete or has conflicting completion markers"
+  fi
+  (cd "$dir" && sha256sum --strict --status -c "$marker") || die "backup checksum mismatch"
+  backup_class="$(backup_field backup_class)"
+  case "$marker:$backup_class" in
+    SHA256SUMS:consistent|BEST-EFFORT.sha256:best-effort) ;;
+    SHA256SUMS:) backup_class=best-effort;; # older backups have no consistency proof
+    *) die "backup class does not match its completion marker";;
+  esac
+  SOURCE_PROJECT="$(backup_field source_project)"
+  valid_project "$SOURCE_PROJECT" || die "invalid source project in the manifest"
+  legacy=0
+  if [ -z "$(backup_field backup_mode)" ]; then
+    # The earlier source-checkout tool kept row counts and the object count in its manifest.
+    [[ "$(backup_field files_objects)" =~ ^[0-9]+$ ]] || die "unrecognized backup manifest"
+    legacy=1
+  fi
+}
+
+check_project() {
+  valid_project "$REHEARSAL_PROJECT" || die "invalid rehearsal project"
+  [ "$SOURCE_PROJECT" != "$REHEARSAL_PROJECT" ] || die "source and rehearsal projects must differ"
+}
+
+check_marker() {
+  local token
+  check_project
+  token="$(cat "$state/token")"
+  [ -n "$token" ] && \
+    [ "$(docker volume inspect -f "{{index .Labels \"$MARKER_LABEL\"}}" "$(marker_volume)")" = "$token" ] \
+    || die "project $REHEARSAL_PROJECT does not belong to this rehearsal"
+}
+
+load_rehearsal() {
+  [ -f "$state/project" ] || die "run restore first"
+  REHEARSAL_PROJECT="$(cat "$state/project")"
+  REHEARSAL_PORT="$(cat "$state/port")"
+  SOURCE_PROJECT="$(cat "$state/source-project")"
+  check_marker
+}
+
+ipv4_range() {
+  [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$ ]] || return 1
+  local octet address=0 prefix=$((10#${BASH_REMATCH[5]})) size first
+  [ "$prefix" -le 32 ] || return 1
+  for octet in "${BASH_REMATCH[@]:1:4}"; do
+    [ "$((10#$octet))" -le 255 ] || return 1
+    address=$((address * 256 + 10#$octet))
+  done
+  size=$((1 << (32 - prefix)))
+  first=$((address / size * size))
+  printf '%s %s\n' "$first" "$((first + size - 1))"
+}
+
+check_rehearsal_subnet() {
+  local range first last networks subnets name subnet other_first other_last
+  range="$(ipv4_range "$REHEARSAL_SUBNET")" || die "REHEARSAL_SUBNET must be an IPv4 range such as 172.29.250.0/24"
+  read -r first last <<< "$range"
+  networks="$(docker network ls -q)"
+  [ -n "$networks" ] || return 0
+  local -a ids
+  mapfile -t ids <<< "$networks"
+  subnets="$(docker network inspect --format '{{ $name := .Name }}{{ range .IPAM.Config }}{{ if .Subnet }}{{ println $name .Subnet }}{{ end }}{{ end }}' "${ids[@]}")"
+  while read -r name subnet; do
+    [[ -n "$subnet" && "$subnet" != *:* ]] || continue
+    range="$(ipv4_range "$subnet")" || die "could not read the IPv4 range of Docker network $name"
+    read -r other_first other_last <<< "$range"
+    if (( first <= other_last && other_first <= last )); then
+      die "REHEARSAL_SUBNET $REHEARSAL_SUBNET overlaps Docker network $name ($subnet)"
+    fi
+  done <<< "$subnets"
+}
+
+rollback_preparation() {
+  trap '' INT TERM HUP
+  local marker
+  if [ -s "$state/token" ]; then
+    marker="$(docker volume ls -q --filter "name=^$(marker_volume)$" \
+      --filter "label=$MARKER_LABEL=$(cat "$state/token")")" || return 1
+    if [ -n "$marker" ]; then docker volume rm "$marker" >/dev/null || return 1; fi
+  fi
+  rm -r -- "$state"
+}
+
+prepare_rehearsal() (
+  [[ "$REHEARSAL_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$REHEARSAL_PORT" -le 65535 ] || die "invalid rehearsal port"
+  # shellcheck disable=SC2016
+  if timeout 2 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$REHEARSAL_PORT" 2>/dev/null; then
+    die "port $REHEARSAL_PORT is in use"
+  fi
+  local filter="label=com.docker.compose.project=$REHEARSAL_PROJECT" existing
+  existing="$(docker ps -aq --filter "$filter" &&
+    docker volume ls -q --filter "$filter" &&
+    docker volume ls -q --filter "name=^${REHEARSAL_PROJECT}_" &&
+    docker network ls -q --filter "$filter" &&
+    docker network ls -q --filter "name=^${REHEARSAL_PROJECT}_")"
+  [ -z "$existing" ] || die "project $REHEARSAL_PROJECT already exists"
+  check_rehearsal_subnet
+  mkdir -m 700 -- "$state" || die "rehearsal already recorded for this backup; run down first"
+  trap 'if [ "$?" -ne 0 ]; then rollback_preparation; fi' EXIT
+  trap 'exit 130' INT TERM HUP
+  mkdir -- "$state/minio"
+  cp -- "$INSTALL/compose.yaml" "$state/compose.yaml"
+  # The bind-mounted script contains no secrets, and a non-root job must be able to read it.
+  install -m 644 -- "$INSTALL/minio/setup.sh" "$state/minio/setup.sh"
+  local svc source ref
+  {
+    printf 'services:\n  web:\n    networks: [frontend, rehearsal-edge]\n'
+    if [ "$legacy" = 0 ]; then
+      ref="$(backup_image web)"
+      printf '    image: "%s"\n' "$ref"
+      # Keep the source's image references even when the tools came from a newer ZIP.
+      for svc in postgres minio minio-setup opensearch core-api db-setup admin-cli; do
+        case "$svc" in
+          db-setup|admin-cli) source=core-api;;
+          minio-setup) source=minio;;
+          *) source="$svc";;
+        esac
+        ref="$(backup_image "$source")"
+        printf '  %s:\n    image: "%s"\n' "$svc" "$ref"
+      done
+    fi
+    cat <<'YAML'
+networks:
+  frontend:
+    internal: true
+  # Only the web proxy needs a published port. The copied API and data services stay internal.
+  rehearsal-edge: {}
+YAML
+  } > "$state/isolation.yaml"
+  cat > "$state/rehearsal.env" <<ENV
+PENFII_HTTP_BIND=127.0.0.1
+PENFII_HTTP_PORT=$REHEARSAL_PORT
+PENFII_PUBLIC_URL=http://127.0.0.1:$REHEARSAL_PORT
+PENFII_FRONTEND_SUBNET=$REHEARSAL_SUBNET
+PENFII_TRUSTED_PROXIES=$REHEARSAL_SUBNET
+PENFII_SMTP_HOST=
+PENFII_SMTP_PORT=
+PENFII_SMTP_SECURITY=
+PENFII_SMTP_USER=
+PENFII_SMTP_PASSWORD=
+PENFII_SMTP_FROM=
+PENFII_VAPID_PRIVATE_KEY=
+PENFII_VAPID_SUBJECT=
+PENFII_MCP_ENABLED=0
+PENFII_MCP_DCR_ENABLED=0
+ENV
+  printf '%s\n' "$REHEARSAL_PROJECT" > "$state/project"
+  printf '%s\n' "$SOURCE_PROJECT" > "$state/source-project"
+  printf '%s\n' "$REHEARSAL_PORT" > "$state/port"
+  local unique
+  unique="$(mktemp "$state/owner.XXXXXXXXXXXX")"
+  basename "$unique" > "$state/token"
+  rm -- "$unique"
+  docker volume create --label "$MARKER_LABEL=$(cat "$state/token")" "$(marker_volume)" >/dev/null
+  check_marker
+)
 
 cmd_restore() {
-  local dir; dir="$(abs "${1:?usage: restore DIR}")"
-  [ -s "$dir/penfii.dump" ] && [ -s "$dir/penfii-files.tar.gz" ] && [ -f "$dir/source.env" ] || die "$dir is not a backup made by this script"
-  ( cd "$dir" && sha256sum -c SHA256SUMS >/dev/null ) || die "checksum mismatch: the backup is damaged"
-  # A backup that came back from encrypted storage may have lost its modes: source.env holds every secret.
-  if [ -n "$(find "$dir" -maxdepth 1 \( -name source.env -o -name rehearsal.env -o -name '*.dump' \) -perm /077 2>/dev/null)" ]; then
-    echo "   warning: files in $dir are readable by other users; setting the backup directory to mode 700 and its files to 600"
-    chmod 700 "$dir"; chmod 600 "$dir"/source.env "$dir"/*.dump "$dir"/*.tar.gz 2>/dev/null || true
+  check_project
+  say "restoring backup class: $backup_class"
+  prepare_rehearsal
+  trap 'rc=$?
+        if [ "$rc" != 0 ]; then
+          echo "Rehearsal incomplete. For cleanup: $0 down $dir" >&2 || :
+        fi
+        map_failure_status "$rc"' EXIT
+  trap 'exit 130' INT TERM HUP
+
+  say "starting PostgreSQL of $REHEARSAL_PROJECT"
+  rh up -d --no-build --wait --wait-timeout 90 postgres
+  local postgres_id
+  postgres_id="$(rh ps -q postgres)"
+  [ -n "$postgres_id" ] || die "the rehearsal PostgreSQL container is not running"
+  [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$postgres_id")" = "$REHEARSAL_PROJECT" ] \
+    || die "the PostgreSQL container is not the rehearsal's"
+  [ "$(psql_in rh "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii'")" = 0 ] \
+    || die "the rehearsal database is not empty"
+
+  say "creating the database roles and restoring the dump"
+  # shellcheck disable=SC2016
+  rh run --rm --no-deps -T --entrypoint sh db-setup \
+    -c 'admin-cli db-provision --owner-role "$PENFII_DB_OWNER_USER" --runtime-role "$PENFII_DB_RUNTIME_USER"'
+  pg rh pg_restore -U penfii -d penfii --clean --if-exists --exit-on-error < "$dir/penfii.dump"
+  # Keep the baseline from before migrations and background workers can modify the restored database.
+  report rh > "$state/report-restored.txt"
+  object_references rh > "$state/object-references.txt"
+
+  say "restoring the file store"
+  rh create --no-build minio
+  local volume helper
+  volume="$(file_volume "$REHEARSAL_PROJECT")"
+  helper="$(volume_image rh)"
+  docker run --rm -i --network none --mount "type=volume,src=$volume,dst=/data" \
+    --entrypoint tar "$helper" -xzf - -C /data < "$dir/penfii-files.tar.gz"
+
+  rh up -d --no-build --wait --wait-timeout 90 minio
+  with_s3 rh probe > "$state/s3-account.txt"
+  # Workers may retire historical unattached files as soon as core-api starts. Measure the archive first.
+  if (hash_objects rh "$state/object-references.txt" "$state/.object-hashes.txt" root); then
+    mv "$state/.object-hashes.txt" "$state/object-hashes.txt"
+  else
+    rm -f -- "$state/.object-hashes.txt"
+    say "one or more snapshot objects could not be read; verification will fail"
   fi
-  # The rehearsal must be new: no volume and no container of that project may exist, and the port is free.
-  local existing
-  existing="$(docker volume ls -q --filter "label=com.docker.compose.project=$REHEARSAL_PROJECT"; docker volume ls -q --filter "name=^${REHEARSAL_PROJECT}_")"
-  [ -z "$existing" ] || die "project $REHEARSAL_PROJECT already has volumes: run '$0 down DIR' first (or choose another REHEARSAL_PROJECT)"
-  [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$REHEARSAL_PROJECT")" ] || die "project $REHEARSAL_PROJECT already has containers"
-  if (exec 3<>"/dev/tcp/127.0.0.1/$REHEARSAL_PORT") 2>/dev/null; then die "port $REHEARSAL_PORT is in use"; fi
-  make_rehearsal_env "$dir"
-  local env="$dir/rehearsal.env"
-  # Marks the project as one this script made, so that `down` may delete it (and nothing else).
-  docker volume create --label "$MARKER_LABEL=1" "$(marker_volume)" >/dev/null
-
-  local want_api; want_api="$(sed -n 's/^image_core_api //p' "$dir/manifest.txt")"
-  if [ -n "$want_api" ] && [ "$want_api" != "$(image_id penfii-core-api:local)" ]; then
-    echo "   note: penfii-core-api:local is not the image the backup was taken with (see manifest.txt);"
-    echo "         restore with the same release, or a later one whose changelog you have read"
-    echo "         (verify records the images it checked in verify.txt)"
-  fi
-
-  say "1. PostgreSQL of $REHEARSAL_PROJECT"
-  rh "$env" up -d --no-build postgres >/dev/null 2>&1
-  wait_healthy 90 postgres rh "$env" || die "rehearsal postgres is not healthy"
-
-  say "2. roles first (they are not in a dump), then the dump"
-  rh "$env" run --rm --no-deps --entrypoint sh db-setup \
-    -c 'admin-cli db-provision --owner-role "$PENFII_DB_OWNER_USER" --runtime-role "$PENFII_DB_RUNTIME_USER"' >/dev/null 2>&1
-  # Before anything is replaced: this must be the new, empty database of the rehearsal project.
-  local pg_project tables
-  pg_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$(rh "$env" ps -q postgres)")"
-  [ "$pg_project" = "$REHEARSAL_PROJECT" ] || die "the postgres container is not the rehearsal's"
-  tables="$(rh "$env" exec -T postgres psql -U penfii -d penfii -At -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii'")"
-  [ "$tables" = 0 ] || die "the rehearsal database is not empty ($tables tables); refusing to restore over it"
-  # db-provision made an empty schema `penfii`; --clean --if-exists replaces it with the dump's (same owner).
-  rh "$env" exec -T postgres pg_restore -U penfii -d penfii --clean --if-exists --exit-on-error < "$dir/penfii.dump"
-
-  say "3. file store"
-  rh "$env" create --no-build minio >/dev/null 2>&1   # creates the volume without starting the service
-  docker run --rm -i -v "${REHEARSAL_PROJECT}_penfii-files":/data "$ALPINE_IMAGE" tar xzf - -C /data < "$dir/penfii-files.tar.gz"
-
-  # MinIO keeps its accounts in the volume just unpacked, so the app account must already be there, before
-  # minio-setup (which would make it again) has run. A backup without it still restores: minio-setup makes it.
-  rh "$env" up -d --no-build --no-deps minio >/dev/null 2>&1
-  wait_healthy 90 minio rh "$env" || die "rehearsal minio is not healthy"
-  local acct; acct="$(s3_app_probe rh "$env")"
-  echo "$acct" > "$dir/s3-account-restored.txt"
-  case "$acct" in
-    works) echo "   object storage app account came back with the file store volume";;
-    not-configured) echo "   no app account configured (core-api uses the root key pair)";;
-    *) echo "   note: the app account is not in the restored file store; minio-setup makes it in the next step";;
-  esac
-
-  say "4. db-setup (grants, timeouts, migration check), then the services"
-  rh "$env" up -d --no-build >/dev/null 2>&1
-  wait_healthy 180 core-api rh "$env" || die "rehearsal core-api is not healthy: docker compose -p $REHEARSAL_PROJECT logs core-api"
-  wait_healthy 60 web rh "$env" || die "rehearsal web is not healthy"
-  say "restored: http://127.0.0.1:$REHEARSAL_PORT  (project $REHEARSAL_PROJECT; mail, push and MCP are off)"
+  rh up -d --no-build --wait --wait-timeout 300
+  say "restored $REHEARSAL_PROJECT on http://127.0.0.1:$REHEARSAL_PORT"
 }
 
-cmd_verify() {
-  local dir; dir="$(abs "${1:?usage: verify DIR}")"
-  local env="$dir/rehearsal.env" fail=0
-  [ -f "$env" ] || die "run restore first"
+search_kinds() { awk '/^[a-z][a-z0-9_-]* +phase=/ {print $1}' | LC_ALL=C sort; }
 
-  # What was verified: the images the rehearsal runs (which may differ from the backup's, see restore),
-  # recorded in verify.txt next to the manifest.
-  say "versions (recorded in verify.txt)"
-  local result="$dir/verify.txt" svc img want
+verify_search() {
+  local initial kinds rebuilt status
+  initial="$(rh run --rm --no-deps -T admin-cli search-status)"
+  kinds="$(search_kinds <<< "$initial")"
+  [ -n "$kinds" ] || die "admin-cli reported no search kinds"
+  [ "$(sort -u <<< "$kinds")" = "$kinds" ] || die "admin-cli reported duplicate search kinds"
+  rebuilt="$(rh run --rm --no-deps -T admin-cli search-reindex)"
+  grep '^rebuilt:' <<< "$rebuilt"
+  status="$(rh run --rm --no-deps -T admin-cli search-status)"
+  printf '%s\n' "$status"
+  if grep -q '^prefix check:' <<< "$status"; then die "search index prefix check failed"; fi
+  [ "$(search_kinds <<< "$status")" = "$kinds" ] || die "search kinds changed during reindex"
+  [ "$(awk '/^[a-z][a-z0-9_-]* +phase=READY live=[^- ]/ {print $1}' <<< "$status" | LC_ALL=C sort)" = "$kinds" ] \
+    || die "some search indices are not READY with live indices"
+}
+
+cmd_verify() (
+  trap 'map_failure_status "$?"' EXIT
+  load_rehearsal
+  local result="$dir/verify.txt" dead expected="$state/report-restored.txt"
+  trap 'rc=$?; echo "result FAILED" >> "$result" || :; map_failure_status "$rc"' EXIT
   {
     echo "verified $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "rehearsal_project $REHEARSAL_PROJECT"
-    echo "checkout_git_head $(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
-    echo "checkout_git_describe $(git -C "$REPO" describe --tags --always --dirty 2>/dev/null || echo unknown)"
-    echo "backup_git_describe $(sed -n 's/^git_describe //p' "$dir/manifest.txt")"
+    record_images rh
   } > "$result"
-  for svc in core_api web; do
-    img="$(container_image "${svc/_/-}" rh "$env")"
-    want="$(sed -n "s/^image_$svc //p" "$dir/manifest.txt")"
-    echo "image_$svc ${img:-none}" >> "$result"
-    if [ -n "$img" ] && [ "$img" = "$want" ]; then
-      echo "image_${svc}_same_as_backup yes" >> "$result"; echo "   ${svc/_/-} $img (same as the backup)"
-    else
-      echo "image_${svc}_same_as_backup no" >> "$result"; echo "   ${svc/_/-} ${img:-none} (the backup was taken with ${want:-unknown})"
-    fi
-  done
-
-  say "readyz"
-  if curl -fsS "http://127.0.0.1:$REHEARSAL_PORT/readyz" >/dev/null; then echo "   200"; else echo "   FAILED"; fail=1; fi
-
-  say "object storage account"
-  local acct; acct="$(s3_app_probe rh "$env")"
-  echo "s3_app_account_after_setup ${acct:-unknown}" >> "$result"
-  echo "s3_app_account_in_restored_volume $(cat "$dir/s3-account-restored.txt" 2>/dev/null || echo unknown)" >> "$result"
-  case "$acct" in
-    works|not-configured) echo "   $acct";;
-    *) echo "   FAILED: the app account cannot use the bucket (${acct:-no answer})"; fail=1;;
-  esac
-
-  say "database against the manifest (migrations with checksums, row counts)"
-  report rh "$env" > "$dir/restored-report.txt"
-  grep -E '^(migration|rows) ' "$dir/manifest.txt" > "$dir/manifest-db.txt"
-  if diff -u "$dir/manifest-db.txt" "$dir/restored-report.txt"; then
-    echo "   same: $(grep -c '^migration ' "$dir/restored-report.txt") migrations, $(grep -c '^rows ' "$dir/restored-report.txt") tables"
-  else echo "   FAILED: differs"; fail=1; fi
-
-  say "file store: objects of the bucket against the manifest"
-  local want got
-  want="$(sed -n 's/^files_objects //p' "$dir/manifest.txt")"
-  got="$(docker run --rm -v "${REHEARSAL_PROJECT}_penfii-files":/data:ro "$ALPINE_IMAGE" sh -c 'find /data/penfii -name xl.meta 2>/dev/null | wc -l' | tr -d ' ')"
-  echo "   manifest $want, restored volume $got"
-  [ "$want" = "$got" ] || { echo "   FAILED"; fail=1; }
-
-  say "search: rebuild from PostgreSQL, then status"
-  local kinds reindex status
-  kinds="$(search_kinds)"
-  if reindex="$(rh "$env" run --rm admin-cli search-reindex 2>&1)" && grep -q '^rebuilt:' <<<"$reindex"; then
-    grep '^rebuilt:' <<<"$reindex" | sed 's/^/   /'
-  else
-    grep -v '^ Container ' <<<"$reindex" | tail -5; echo "   FAILED: search-reindex"; fail=1
+  echo "backup class: $backup_class" | tee -a "$result"
+  if [ "$legacy" = 0 ] && ! diff -u <(grep '^image ' "$dir/manifest.txt") <(grep '^image ' "$result"); then
+    echo "image references or IDs differ from the backup" | tee -a "$result"
   fi
-  status="$(rh "$env" run --rm admin-cli search-status 2>/dev/null)" || { echo "   FAILED: search-status"; fail=1; }
-  echo "$status" | tail -12
-  if ! check_search_status "$kinds" <<<"$status"; then fail=1; fi
+  [ "$(curl --noproxy '*' --max-time 10 -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$REHEARSAL_PORT/readyz")" = 200 ] \
+    || die "rehearsal /readyz did not return 200"
+  echo "readyz 200" | tee -a "$result"
 
-  say "event deliveries that were given up on"
-  local dead; dead="$(rh "$env" run --rm admin-cli events-dead 2>/dev/null || true)"
-  echo "$dead" | tail -3
-  echo "$dead" | grep -q 'dead deliveries: 0' || { echo "   FAILED: dead deliveries"; fail=1; }
+  if [ -n "$(backup_field backup_class)" ]; then
+    expected="$dir/database-report.txt"
+    diff -u "$expected" "$state/report-restored.txt" || die "the restored database differs from the snapshot report"
+    cmp -s "$dir/object-references.txt" "$state/object-references.txt" || die "the restored object references differ from the snapshot"
+  fi
+  psql_in rh "$migrations_sql" > "$state/migrations-live.txt"
+  grep '^migration ' "$expected" | diff -u - "$state/migrations-live.txt" || die "live migration history differs"
+  printf 'database matched: %s migrations, %s table row counts\n' \
+    "$(grep -c '^migration ' "$expected")" "$(grep -c '^rows ' "$expected")" | tee -a "$result"
 
-  if [ "$fail" != 0 ]; then echo "result FAILED" >> "$result"; die "verification failed (see $result)"; fi
-  echo "result OK" >> "$result"
-  say "OK (signing in and opening tickets, documents and files in the browser is a separate check; see docs/self-hosting.md)"
-}
+  with_s3 rh list >/dev/null
+  echo "object store readable (app account before setup: $(cat "$state/s3-account.txt"))" | tee -a "$result"
+  verify_object_baseline | tee -a "$result"
+
+  verify_search | tee -a "$result"
+  dead="$(rh run --rm --no-deps -T admin-cli events-dead)"
+  printf '%s\n' "$dead" | tee -a "$result"
+  grep -qx 'dead deliveries: 0' <<< "$dead" || die "dead deliveries found"
+  if [ "$backup_class" = best-effort ]; then
+    echo "result BEST-EFFORT: rehearsal checks passed, point-in-time consistency unproven" | tee -a "$result"
+    trap - EXIT
+    exit 2
+  fi
+  echo "result OK (consistent)" | tee -a "$result"
+  trap - EXIT
+)
 
 cmd_down() {
-  local dir; dir="$(abs "${1:?usage: down DIR}")"
-  local env="$dir/rehearsal.env"
-  [ -f "$env" ] || die "$env does not exist"
-  docker volume inspect --format "{{index .Labels \"$MARKER_LABEL\"}}" "$(marker_volume)" 2>/dev/null | grep -qx 1 \
-    || die "project $REHEARSAL_PROJECT was not made by this script; refusing to delete it"
-  say "stopping $REHEARSAL_PROJECT and deleting its volumes (never the source's)"
-  rh "$env" down -v --remove-orphans >/dev/null 2>&1
+  load_rehearsal
+  say "removing rehearsal project $REHEARSAL_PROJECT and its volumes"
+  rh --profile cli down -v
   docker volume rm "$(marker_volume)" >/dev/null
-  say "removed"
+  rm -r -- "$state"
 }
 
-case "${1:-}" in
-  backup)  shift; cmd_backup "$@";;
-  restore) shift; cmd_restore "$@";;
-  verify)  shift; cmd_verify "$@";;
-  down)    shift; cmd_down "$@";;
-  *) sed -n '2,24p' "$0"; exit 2;;
-esac
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  trap 'map_failure_status "$?"' EXIT
+  case "${1:-}" in
+    backup) shift; trap - EXIT; cmd_backup "$@";;
+    restore|verify|down)
+      [ "$#" = 2 ] || die "usage: $0 $1 DIR"
+      lock_backup "$2"
+      if [ "$1" != down ]; then check_backup; fi
+      if [ "$1" = verify ]; then trap - EXIT; fi
+      "cmd_$1";;
+    *) sed -n '2,13p' "$0"; exit 1;;
+  esac
+fi

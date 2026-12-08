@@ -2,11 +2,12 @@
 # usage: docker.sh BUNDLE_DIR
 # docker/compose.yaml is valid with docker/.env.example; the core-api, web and OpenSearch images build from this checkout
 # (pulling fresh bases); the release ZIP's compose.yaml is valid and matches, and the ZIP builds to the same bytes twice.
-# The built core-api and web images are saved to BUNDLE_DIR for supply-chain.sh. SECURITY_REFRESH busts the cached
-# security-update layer (CI: the run id).
+# The three built images are saved to BUNDLE_DIR for supply-chain.sh. SECURITY_REFRESH busts the cached
+# security-update layer (CI: the run id); docker/release/build-images.sh does the same for a release.
 source "$(dirname "$0")/common.sh"
 bundle="${1:?image bundle directory}"
 refresh="${SECURITY_REFRESH:-local-$(date -u +%Y%m%d)}"
+docker/release/test-rehearsal.sh
 docker compose --env-file docker/.env.example -f docker/compose.yaml config --quiet
 docker compose --env-file docker/.env.example -f docker/compose.yaml -f docker/compose.ci.yaml \
   build --pull --build-arg "PENFII_SECURITY_REFRESH=$refresh"

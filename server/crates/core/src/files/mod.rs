@@ -16,7 +16,7 @@ use crate::limits::Limits;
 
 pub(crate) use binding::{bound_anywhere, bound_outside_docs, claim_unbound, retire};
 pub use cleanup::consumer as storage_consumer;
-pub use store::{ObjectStore, StoreError};
+pub use store::{ObjectStore, StoreError, WriteGate};
 
 /// The content of an upload, as the chunks it arrived in. It is kept as they are (no one contiguous copy of a
 /// file that may be 100 MB): the store writes the chunks, and the type of the file is read from its first
@@ -109,7 +109,8 @@ pub async fn begin_upload(
     access::require_member(&mut tx, workspace_id, actor_id).await?;
     let id = Uuid::new_v4();
     let generation = 1_i64;
-    let storage_key = format!("workspaces/{workspace_id}/files/{id}/g{generation}");
+    // This placeholder is never written. A completed upload publishes the key of its own PUT.
+    let storage_key = format!("workspaces/{workspace_id}/files/{id}/pending");
     sqlx::query(
         "INSERT INTO penfii.files
             (id, workspace_id, storage_key, filename, byte_size, state, generation, created_by)
@@ -196,10 +197,10 @@ pub async fn finish_upload(
         ));
     }
     let mut tx = pool.begin().await?;
-    let Some(file) = load_file_for_update(&mut tx, file_id).await? else {
-        return Err(CoreError::NotFound);
-    };
-    if file.created_by != actor_id || file.deleted_at_present() {
+    let file = load_file(&mut tx, file_id)
+        .await?
+        .ok_or(CoreError::NotFound)?;
+    if file.created_by != actor_id || file.deleted {
         return Err(CoreError::NotFound);
     }
     if file.state != "UPLOADING" || file.byte_size != len {
@@ -209,28 +210,18 @@ pub async fn finish_upload(
         ));
     }
     let generation = file.generation;
-    let key = file.storage_key.clone();
-    let filename = file.filename.clone();
+    let (attempt, deadline) = cleanup::schedule_upload_cleanup(&mut tx, &file).await?;
+    let key = cleanup::upload_key(file.workspace_id, file_id, attempt);
     tx.commit().await?;
 
-    // The bytes are written under a key of this request alone, and only the request that finishes the file
-    // publishes them under the file's own key, inside the transaction that says so. Two requests of one upload
-    // (a retry that overlaps the first try, or a different body) may both be writing; whichever finishes the file
-    // decides what the file is, and the object of the file is that request's bytes and no other's. Writing the
-    // file's key directly let the request that wrote last leave its bytes under the state of the one that
-    // finished first.
-    let staging = format!("{key}.u{}", Uuid::new_v4());
     store
-        .put(&staging, body.payload())
+        .put_upload(&key, body.payload(), deadline)
         .await
         .map_err(CoreError::Internal)?;
 
+    let mime = accept_body(&file.filename, body);
     let mut tx = pool.begin().await?;
     let Some(current) = load_file_for_update(&mut tx, file_id).await? else {
-        drop(tx);
-        // The row is gone. What this request wrote is nobody's; drop it after the transaction, so a slow
-        // store does not hold a connection.
-        let _ = store.delete(&staging).await;
         return Err(CoreError::NotFound);
     };
     if current.created_by != actor_id
@@ -238,38 +229,32 @@ pub async fn finish_upload(
         || current.generation != generation
         || current.state != "UPLOADING"
     {
-        // Another request of the same upload finished it while this one was writing, or the upload was deleted
-        // or replaced. Either way this request's bytes are not the file's: the file's own key is never touched
-        // here (a finished file keeps the bytes it was judged on), only this request's own staging object goes.
-        drop(tx);
-        let _ = store.delete(&staging).await;
         return Err(CoreError::conflict(
             "stale_upload",
             "upload was deleted or replaced",
         ));
     }
-    let mime = accept_body(&filename, body);
+    if !cleanup::can_publish(&mut tx, attempt).await? {
+        return Err(CoreError::conflict(
+            "stale_upload",
+            "upload attempt expired",
+        ));
+    }
     let next = if mime.accepted {
         "QUARANTINED"
     } else {
         "REJECTED"
     };
-    // This request finishes the file: its bytes become the file's object before the state says so, so a file
-    // never reads as finished without them. A store that refuses leaves the upload open for a retry.
-    if let Err(error) = store.copy(&staging, &key).await {
-        drop(tx);
-        let _ = store.delete(&staging).await;
-        return Err(CoreError::Internal(error));
-    }
     sqlx::query(
         "UPDATE penfii.files
-         SET state = $2, detected_mime = $3
+         SET state = $2, detected_mime = $3, storage_key = $5
          WHERE id = $1 AND generation = $4 AND deleted_at IS NULL AND state = 'UPLOADING'",
     )
     .bind(file_id)
     .bind(next)
     .bind(mime.detected)
     .bind(generation)
+    .bind(&key)
     .execute(&mut *tx)
     .await?;
     if mime.accepted {
@@ -279,11 +264,6 @@ pub async fn finish_upload(
         .await?
         .ok_or(CoreError::NotFound)?;
     tx.commit().await?;
-    // The staging object has done its work. If this fails it is an object nobody refers to, under a key that
-    // only this request knew.
-    if let Err(error) = store.delete(&staging).await {
-        tracing::warn!(%error, file = %file_id, "a staging object of an upload was not removed");
-    }
     Ok(stored)
 }
 

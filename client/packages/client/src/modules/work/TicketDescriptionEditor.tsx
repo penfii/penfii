@@ -16,16 +16,23 @@ function useTicketDocContext(workspaceId: string): DocEditorContext {
   return useMemo(() => ({ workspaceId, resolver, open }), [workspaceId, resolver, open])
 }
 
-function useDocModelEditor(content: DocContent) {
+function useDocModelEditor(content: DocContent, label?: string) {
   const { locale } = useI18n()
-  return useCreateBlockNote({ schema: docSchema, dictionary: blockNoteDictionary(locale), initialContent: toBlocks(content) as any }, [locale])
+  return useCreateBlockNote({
+    schema: docSchema,
+    dictionary: blockNoteDictionary(locale),
+    initialContent: toBlocks(content) as any,
+    // A field among others (the Create form) names its text area, as a labelled textarea would be named.
+    domAttributes: label ? { editor: { 'aria-label': label } } : undefined,
+  }, [locale, label])
 }
 
 /**
  * A Ticket description on the Docs editor model, without files (a Ticket holds files as attachments). It starts
- * from `content` once; to start over, mount it again with a new `key`.
+ * from `content` once; to start over, mount it again with a new `key`. It is used where a description is edited
+ * (a Ticket's panel) and where a Ticket is created, so both offer the same blocks and the same `/` menu.
  */
-export function TicketDescriptionEditor({ content, workspaceId, projectId, onChange, editable, onCancel, onSave }: {
+export function TicketDescriptionEditor({ content, workspaceId, projectId, onChange, editable, onCancel, onSave, autoFocus = true, label }: {
   content: DocContent
   workspaceId: string
   projectId: string
@@ -33,25 +40,37 @@ export function TicketDescriptionEditor({ content, workspaceId, projectId, onCha
   editable: boolean
   onCancel: () => void
   onSave: () => void
+  /** Takes the focus when it opens (an Edit click); the Create form leaves it with the title. */
+  autoFocus?: boolean
+  /** The accessible name of the text area, when no heading names it. */
+  label?: string
 }) {
   const { t } = useI18n()
   const context = useTicketDocContext(workspaceId)
   const [picker, setPicker] = useState<{ kind: DocReferenceKind; insert: (id: string) => void } | null>(null)
-  const editor = useDocModelEditor(content)
+  const editor = useDocModelEditor(content, label)
   const changeRef = useRef(onChange)
   changeRef.current = onChange
+  const focusOnOpen = useRef(autoFocus)
   useEffect(() => {
-    editor.focus()
+    if (focusOnOpen.current) editor.focus()
     return editor.onChange(() => changeRef.current(toContent(editor.document)))
   }, [editor])
   return (
     <DocContext.Provider value={context}>
-      <div className="ticket-description-blocknote" onKeyDown={(event) => {
+      <div className="ticket-description-blocknote" onKeyDownCapture={(event) => {
+        // Ctrl+Enter saves (or creates) before the editor sees it: ProseMirror marks every Enter it has no command for
+        // as handled, so in the bubbling handler below it would always look taken. No menu of the editor uses it.
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          event.stopPropagation()
+          onSave()
+        }
+      }} onKeyDown={(event) => {
         // A key an open menu or toolbar of the editor has already taken (Escape closing the `/` or `@` menu) is not
         // the editor's own: it must not end the edit and drop what was typed.
         if (event.defaultPrevented) return
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel() }
-        else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); onSave() }
       }}>
         <BlockNoteSurface editor={editor} editable={editable}>
           {editable ? <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashMenuItems(editor, query, { files: false, t, pickReference: (kind, insert) => setPicker({ kind, insert }) })} /> : null}

@@ -1,8 +1,8 @@
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react'
+import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react'
 import { UNSAFE_DataRouterContext, useBlocker, useNavigate, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, newIdempotencyKey } from '@penfii/api-client'
-import type { HierarchyKind, ProjectBoard, Ticket } from '@penfii/contracts'
+import type { DocContent, HierarchyKind, ProjectBoard, Ticket } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Dialog } from '../../design/ui'
 import { notify } from '../../design/notices'
@@ -19,7 +19,8 @@ import { isEstimateText, normalizeEstimateText } from './planValues'
 import { recallPrefill } from './fromChat'
 import { refreshTicket } from './refresh'
 import { boardTicket } from './boardMoves'
-import { allTickets, parentCandidates, parentKind, textToDescription } from './ticketModel'
+import { allTickets, parentCandidates, parentKind } from './ticketModel'
+import { docContentSignature, textToDocContent, trimmedDocContent } from './ticketDescriptionContent'
 import { useProjectContext } from './useProjectContext'
 import { CloseIcon } from '../../design/icons'
 import { AttachButton } from '../files/AttachButton'
@@ -27,9 +28,13 @@ import { UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
 
+// The description editor (BlockNote) stays out of the first load, as it does in the Ticket panel.
+const TicketDescriptionEditor = lazy(() => import('./TicketDescriptionEditor').then((module) => ({ default: module.TicketDescriptionEditor })))
+
 type Form = {
   title: string
-  description: string
+  /** In the Docs model, as the Ticket panel edits it, so the formatting made here is what is created. */
+  description: DocContent
   kind: HierarchyKind
   parentId: string | null
   channelId: string | null
@@ -48,7 +53,8 @@ function initialForm(context: CreateContext, board: ProjectBoard | undefined): F
   const prefill = context.source ? recallPrefill(context.source.messageId) : null
   return {
     title: prefill?.title ?? '',
-    description: prefill?.description ?? '',
+    // A chat message gives plain text: one paragraph per line.
+    description: textToDocContent(prefill?.description ?? ''),
     kind,
     parentId: parent?.id ?? null,
     // A Subtask stays in its parent's channel; otherwise the channel comes from where Create was opened.
@@ -80,7 +86,7 @@ function formFromDraft(draft: TicketDraft): Form {
 
 /** Equal forms give equal text; used to tell an edit from no edit. */
 function formSignature(form: Form, attachments: number): string {
-  return JSON.stringify([form.title.trim(), form.description.trim(), form.kind, form.parentId, form.channelId, form.assigneeId, form.priority, form.dueOn, form.typeId, [...form.labelIds].sort(), form.estimate.trim(), attachments > 0])
+  return JSON.stringify([form.title.trim(), docContentSignature(form.description), form.kind, form.parentId, form.channelId, form.assigneeId, form.priority, form.dueOn, form.typeId, [...form.labelIds].sort(), form.estimate.trim(), attachments > 0])
 }
 
 function withBoardAdded(board: ProjectBoard, created: Ticket): ProjectBoard {
@@ -238,6 +244,9 @@ function CreateForm({
   const [confirm, setConfirm] = useState<'files' | 'noStorage' | null>(null)
   const [discarding, setDiscarding] = useState(false)
   const changed = formSignature(form, attachments) !== formSignature(baseline.current, 0)
+  // The description editor starts from its content once; a new seed starts it over (Discard, Create another).
+  const [editorSeed, setEditorSeed] = useState(0)
+  const changeDescription = useCallback((description: DocContent) => setForm((current) => ({ ...current, description })), [])
   const latest = useRef({ form, attachments })
   latest.current = { form, attachments }
 
@@ -337,6 +346,7 @@ function CreateForm({
     savedSignature.current = formSignature(baseline.current, attachments)
     setRestored(null)
     setForm(baseline.current)
+    setEditorSeed((seed) => seed + 1)
     setTitleTouched(false)
     setDiscarding(false)
     setStorageFailed(false)
@@ -374,7 +384,7 @@ function CreateForm({
     if (!canSubmit || !initialState) return
     const body = {
       title: form.title.trim(),
-      description: form.description.trim() ? textToDescription(form.description) : undefined,
+      description: trimmedDocContent(form.description) ?? undefined,
       hierarchyKind: form.kind,
       parentId: form.parentId,
       channelId: form.kind === 'EPIC' ? null : form.channelId,
@@ -409,6 +419,7 @@ function CreateForm({
         baseline.current = next
         savedSignature.current = formSignature(next, 0)
         setForm(next)
+        setEditorSeed((seed) => seed + 1)
         setCreated(ticket)
         setTitleTouched(false)
         titleRef.current?.focus()
@@ -426,6 +437,8 @@ function CreateForm({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    // The description editor answers its own Ctrl+Enter (and marks it handled); the form must not submit a second time.
+    if (event.defaultPrevented) return
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void submit()
@@ -439,6 +452,9 @@ function CreateForm({
       onKeyDown={onKeyDown}
       onSubmit={(event) => {
         event.preventDefault()
+        // A form inside the description (the editor's link box) has its own submit, and React passes it on to this
+        // handler too: only this form's own submit creates the Ticket.
+        if (event.target !== event.currentTarget) return
         void submit()
       }}
     >
@@ -481,10 +497,25 @@ function CreateForm({
         {titleTouched && titleMissing ? <small className="field-error" role="alert">{t('work.create.titleRequired')}</small> : null}
       </label>
       <FileDropZone onFiles={addFiles} disabled={busy} className="create-drop">
-        <label className="field">
-        <span>{t('work.field.description')}</span>
-        <textarea className="create-description" rows={10} placeholder={t('work.description.placeholder')} value={form.description} onChange={(event) => patch({ description: event.target.value })} />
-      </label>
+        <div className="field">
+          <span>{t('work.field.description')}</span>
+          <div className="create-description">
+            <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
+              <TicketDescriptionEditor
+                key={editorSeed}
+                content={form.description}
+                workspaceId={workspaceId}
+                projectId={projectId}
+                label={t('work.field.description')}
+                autoFocus={false}
+                editable={!busy}
+                onChange={changeDescription}
+                onCancel={requestClose}
+                onSave={() => void submit()}
+              />
+            </Suspense>
+          </div>
+        </div>
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
         <div className="attachment-actions"><AttachButton onFiles={addFiles} disabled={busy} /></div>

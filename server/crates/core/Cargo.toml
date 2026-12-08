@@ -1,6 +1,6 @@
 [package]
 name = "penfii-core"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -40,4 +40,5 @@ web-push-native = { workspace = true }
 yrs = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
