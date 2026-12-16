@@ -1,11 +1,12 @@
 # Known limitations
 
-Penfii is at v0.5.4, an early release. This list says what is missing or not yet safe to rely on. It is kept short on purpose; if you find something that belongs here, open an issue.
+Penfii is at v0.6.0, an early release. This list says what is missing or not yet safe to rely on. It is kept short on purpose; if you find something that belongs here, open an issue.
 
 ## Stability
 
-- The HTTP API, the database schema and the settings can change between 0.x releases, and there is no upgrade guarantee. The database migrations from v0.1.0 to v0.2.0 are tested (v0.2.1, v0.2.2, v0.3.0, v0.3.1, v0.4.1 and v0.5.4 add none; v0.4.0 adds migration 0003, v0.5.0 adds migration 0004, v0.5.1 adds migration 0005, v0.5.2 adds migration 0006 and v0.5.3 adds migration 0007, which `db-setup` applies on the first start); read the [changelog](../CHANGELOG.md) for the settings an upgrade needs.
+- The HTTP API, the database schema and the settings can change between 0.x releases, and there is no upgrade guarantee. The database migrations from v0.1.0 to v0.2.0 are tested (v0.2.1, v0.2.2, v0.3.0, v0.3.1, v0.4.1 and v0.5.4 add none; v0.4.0 adds migration 0003, v0.5.0 adds migration 0004, v0.5.1 adds migration 0005, v0.5.2 adds migration 0006, v0.5.3 adds migration 0007 and v0.6.0 adds migration 0008 and converts every stored text to Markdown, which `db-setup` applies on the first start; the upgrade to v0.6.0 is tested from v0.5.4 only); read the [changelog](../CHANGELOG.md) for the settings an upgrade needs.
 - Backups, upgrades and monitoring are your responsibility. A database restore check is in [Self-hosting](self-hosting.md#restore) (`docker/scripts/restore-check.sh`). It does not start the application; `docker/scripts/restore-rehearsal.sh` does, on a copy in a second Compose project ([restore rehearsal](self-hosting.md#restore-rehearsal)). There is no point-in-time recovery, no scheduled backup and no off-machine copy. Moving between releases is described in [Self-hosting](self-hosting.md#updating); there is no way back to an older release other than restoring a backup.
+- Projects and channels cannot be archived, trashed or deleted yet: the data model has the fields and reads them, but no command in the web app, the API, MCP or `admin-cli` sets them. A Team can be archived.
 - Object storage is assumed not to use S3 Versioning. Deleting a file removes the current object after the database commit; older versions in a versioned bucket are left behind.
 
 ## Invitations and e-mail

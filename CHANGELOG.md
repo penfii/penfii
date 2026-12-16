@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+Markdown release: everything people write (Ticket descriptions and comments, chat messages, Doc pages, versions, templates, Doc comments, drafts and short text fields) is stored and exchanged as Markdown instead of rich-text JSON, live co-editing of Doc pages is removed, and the upgrade converts the stored text once. It also adds Workflow transitions and rules, Tickets from Doc lines and comments, more Automation actions and templates, dragged Mirror cards, and a rehearsed upgrade and restore at scale. **The HTTP API and MCP text fields change in ways that break existing clients, and the upgrade cannot be undone except by restoring a backup:** read *Upgrading from 0.5.4* and *Changed* before you upgrade.
+
+### Upgrading from 0.5.4
+
+- **Only from 0.5.4.** The upgrade, its conversion and both restores were rehearsed from v0.5.4. Coming from an older release, upgrade to v0.5.4 first (its section below) and check it, then upgrade to v0.6.0.
+- **Back up first, with `scripts/backup.sh --pause`, and keep the backup until you have checked the result.** `db-setup` runs `admin-cli migrate`: it applies migration `0008_after_v0_5_4.sql`, converts every stored body to Markdown in batches (safe to repeat; a run that stopped resumes) and, only after a complete conversion in the same run, drops the old JSON body columns and the co-editing tables. It prints per-table counts and what Markdown could not keep (colours, underline, alignment, cell merging and the like). When anything is left unconverted it drops nothing, exits non-zero and core-api refuses to start; fix the cause and run `db-setup` again.
+- **Before you stop 0.5.4**, run its `admin-cli docs-collab-status` and let pages with a `lag` save (people leave their pages); the conversion refuses to run while a page holds unsaved co-editing changes.
+- **Going back is a restore, never a downgrade.** There is no down migration. After `migrate` completed, restore the pre-upgrade backup (PostgreSQL **and** the file store) and start the 0.5.4 directory; what was written since is lost. Do not start the 0.5.4 images on the upgraded database: they start and report ready, but every Doc and Ticket read answers `500`. A backup made after the upgrade restores into 0.6.0.
+- **Search is rebuilt once in the background** (mapping version 3); the old index answers until the new one is promoted (`admin-cli search-status`).
+- **Settings:** `PENFII_DOC_COLLAB_*` and `PENFII_DOC_MATERIALIZE_*` are no longer read. No new setting is required. The PostgreSQL and object-store images are the same as in 0.5.4.
+- **Clients:** update HTTP API clients, MCP connectors, webhook senders that post Markdown and Automation rules as described under *Changed* before or right after the upgrade; MCP clients should refresh their cached tool list (the catalog fingerprint changes).
+- The procedure, the measured times at scale and the stop conditions are in [Self-hosting](docs/self-hosting.md#from-v054-to-v060).
+
+### Supported platforms and known limitations
+
+- The images are `linux/amd64` only, for Docker with Compose v2; other platforms are not tested and not supported.
+- The web app no longer edits Docs together live; an open page refreshes when someone else saves.
+- `{"format": "richtext", ...}` MCP input is accepted with a warning until v0.7 and will then be refused.
+- Projects and channels cannot be archived or deleted yet (the data model has the fields, nothing sets them).
+- See [Known limitations](docs/known-limitations.md) for the full list.
 
 ### Changed (API and MCP clients: read this)
 
@@ -22,7 +43,7 @@
   - **Incoming webhooks.** A post without `format` is stored literally (escaped), so it cannot format, mention or link; `format: "markdown"` is stored as sent and a post that names a Ticket, Doc, record or file is refused with `422`. A webhook post never notifies anybody. Delivery-key retries work as before, and a receipt is now kept for 7 days and then removed by the hourly sweep; a retry after that is a new message (M30).
   - **Automation.** The text of a message or comment action is literal unless the action's params say `"format": "markdown"`; variables filled into the text are escaped.
 
-- **Short text fields are Markdown** (PFI-106): a Sprint's goal, a Milestone's, a Team's and a channel's description, and the reason of a status change. The HTTP field names are unchanged and now hold Markdown, written through the same contract as other text (`body_invalid_character`, `reference_invalid`; limits 500, 500, 2000, 2000 and 500 characters, markup counted); a line break is allowed in a channel description. MCP: these inputs take `{"format": "markdown"|"plain", "value": ...}`; a bare string is plain text and is escaped, so it shows as typed. **Upgrade:** `admin-cli migrate` rewrites the text already stored as its escaped form, once (resumable, recorded in the new table `penfii.data_steps`, migration `0012`), so old text keeps showing as typed; text written afterwards is never changed. A client that sends plain text to the HTTP routes must now escape Markdown characters.
+- **Short text fields are Markdown** (PFI-106): a Sprint's goal, a Milestone's, a Team's and a channel's description, and the reason of a status change. The HTTP field names are unchanged and now hold Markdown, written through the same contract as other text (`body_invalid_character`, `reference_invalid`; limits 500, 500, 2000, 2000 and 500 characters, markup counted); a line break is allowed in a channel description. MCP: these inputs take `{"format": "markdown"|"plain", "value": ...}`; a bare string is plain text and is escaped, so it shows as typed. **Upgrade:** `admin-cli migrate` rewrites the text already stored as its escaped form, once (resumable, recorded in the new table `penfii.data_steps` of migration `0008_after_v0_5_4.sql`), so old text keeps showing as typed; text written afterwards is never changed. A client that sends plain text to the HTTP routes must now escape Markdown characters.
 
 ### Added
 
@@ -64,6 +85,10 @@
 ### Security
 
 - `lettre` 0.11.26 (outgoing e-mail) fixes RUSTSEC-2026-0665 to 0669 in 0.11.24: path traversal in `FileTransport::read`, quadratic line-ending conversion, predictable MIME boundaries on wasm32, CR/LF in custom header names, and line breaks in SMTP command arguments. Penfii sends mail over SMTP with built headers and does not use `FileTransport` or wasm32; the update closes the advisories regardless. Yanked `serde` 1.0.229 and `ecdsa` 0.17.0 move to 1.0.230 and 0.17.1.
+
+### Security notes
+
+- A pre-release scan of images built from this source (Grype 0.122.1, database of 2026-12-15, one database for all five images of the install `compose.yaml`) found no known vulnerability in the OpenSearch image and none with a fix in core-api (its Highs are Debian trixie packages marked *won't fix*). The report-only policy (`docker/scan-policy.toml`) would block findings outside Penfii's code: in `postgres:17.12-bookworm`, Debian packages without a fix (Critical: glibc, libxml2, sqlite) and Highs fixed in Debian but not yet in the official image (pam, glibc, util-linux, zlib); in `pgsty/silo:RELEASE.2026-12-07T07-00-00Z`, a glibc High fixed in EL9; in the web image, two Go modules that Caddy bundles (`golang.org/x/net`, `klauspost/compress`). PostgreSQL and the object store use the same images as in 0.5.4; their new findings come from advisories published since, and both are reachable only on the internal `data` network of the Compose file. The Release carries the raw reports and the policy's judgement of the published images.
 
 ## 0.5.4
 

@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.5.4, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.6.0, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -33,7 +33,7 @@ To **upgrade**, unpack the new ZIP into a new directory, copy your `.env` over, 
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.5.4      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.6.0      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -339,7 +339,7 @@ For a source install, take a consistent backup with `--pause`, then check out th
 
 ```sh
 git fetch --tags
-git checkout v0.5.4
+git checkout v0.6.0
 cd docker
 docker compose up -d --build
 ```
@@ -348,7 +348,7 @@ docker compose up -d --build
 
 ### From v0.5.4 to v0.6.0
 
-v0.6.0 stores every text people write (Ticket descriptions and comments, chat messages, Doc pages, versions, templates, Doc comments, drafts) as Markdown instead of rich-text JSON, removes live co-editing of Doc pages, and drops the old JSON storage (see the [changelog](../CHANGELOG.md#unreleased) and [Markdown in the API](api.md#markdown)). Existing text is converted during the upgrade.
+v0.6.0 stores every text people write (Ticket descriptions and comments, chat messages, Doc pages, versions, templates, Doc comments, drafts) as Markdown instead of rich-text JSON, removes live co-editing of Doc pages, and drops the old JSON storage (see the [changelog](../CHANGELOG.md#060) and [Markdown in the API](api.md#markdown)). Existing text is converted during the upgrade.
 
 **Take a consistent backup first, and keep it until you have checked the result.** This release rewrites the stored form of every body, and from the first start new text is written only as Markdown, which v0.5.4 cannot read. There is no down migration, and the last step of the upgrade deletes the old JSON columns: the only way back is to restore the backup taken before the upgrade (PostgreSQL and the file store), which loses what was written since. Run `scripts/backup.sh --pause` ([Backup](#backup)) and rehearse it if you have not ([Restore rehearsal](#restore-rehearsal)) before you start.
 
