@@ -1,4 +1,5 @@
 import { onlineManager, type QueryClient } from '@tanstack/react-query'
+import { forgetUnsent } from './unsent'
 import { endSession } from '@penfii/api-client'
 import { LOCALE_STORAGE_KEY } from '../i18n/messages'
 import { THEME_KEY } from '../design/theme'
@@ -6,7 +7,8 @@ import { closeAllProjectLive } from '../modules/work/live'
 import { allowLiveSockets, closeAllLiveSockets } from '../realtime/liveSocket'
 import { NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY } from '../shell/paneWidth'
 import { LOGIN_EMAIL_KEY, LOGIN_KEEP_KEY, LOGIN_METHOD_KEY, LOGIN_PENDING_KEY } from '../modules/identity/loginMemory'
-import { clearHighlightCache } from '../richtext/highlightCache'
+import { clearHighlightCache } from '../markdown/highlightCache'
+import { SIGNED_OUT_NOTICE_KEY, sessionEnded } from './sessionExpiry'
 
 /**
  * Whose state this tab holds. Everything one person reads or writes (query cache, requests in flight, drafts,
@@ -15,10 +17,15 @@ import { clearHighlightCache } from '../richtext/highlightCache'
  */
 const LAST_USER_KEY = 'penfii.lastUserId'
 const RETURN_KEY = 'penfii.afterLogin'
+/**
+ * A person signed out on purpose in this browser and nobody has signed in since (M62). Another tab whose requests are
+ * then refused learns from this that it was a sign-out, not an expiry: it clears what it holds and promises nothing.
+ */
+const SIGNED_OUT_KEY = 'penfii.signedOut'
 
 /** Settings of the device, not of a person: kept across people. Every other `penfii.*` key is a person's. */
 const DEVICE_KEYS = new Set([
-  LOCALE_STORAGE_KEY, THEME_KEY, NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY, LAST_USER_KEY, RETURN_KEY,
+  LOCALE_STORAGE_KEY, THEME_KEY, NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY, LAST_USER_KEY, RETURN_KEY, SIGNED_OUT_KEY, SIGNED_OUT_NOTICE_KEY,
   // What the sign-in page remembers (a kept e-mail address, the last method, the keep-signed-in choice) is for the next
   // sign-in, whoever it is: signing out does not clear it, and the person removes it on the page.
   LOGIN_EMAIL_KEY, LOGIN_METHOD_KEY, LOGIN_KEEP_KEY, LOGIN_PENDING_KEY,
@@ -54,6 +61,32 @@ export function purgeUserStorage(): void {
 
 let clearPending = false
 let clearTimer: number | undefined
+/** The person asked to sign out, in this tab or in another one that told it, and nobody has signed in since (see `signedOutHere`). */
+let signOutAsked = false
+
+/**
+ * Whether the person signed out (this tab asked, or was told by the tab that did) and nobody has signed in since. The sign-in page then shows its form without
+ * asking the server whether a session exists: a sign-out the page gave up waiting for (PFI-021) may not have reached the
+ * server yet, and a session that is still alive for that moment must not take the person back into the app they left
+ * (whose reads would then be answered 401 once the server has ended it). A reload asks the server again, as always.
+ */
+export function signedOutHere(): boolean {
+  return signOutAsked
+}
+
+/** The session is over, by itself or by a sign-out (here or in another tab): leaving a screen asks nothing. */
+export function sessionIsOver(): boolean {
+  return signOutAsked || sessionEnded()
+}
+
+/**
+ * Another tab of this browser signed the person out. Its request may still be on the way, so this tab's sign-in page must
+ * not ask whether the session lives: the answer could be yes for that moment, and would take the person back into the app,
+ * forget the sign-out, and have the refusal that follows say "expired, your text is kept" (M62).
+ */
+export function signedOutByAnotherTab(): void {
+  signOutAsked = true
+}
 
 // The browser's `online` event would lift the hold (the query client's online state is what holds the reads): while a
 // person is being signed out it is ignored, and `completeUserSessionClear` sets the state from the browser when the hold ends.
@@ -90,6 +123,12 @@ export function completeUserSessionClear(queryClient: QueryClient): void {
  * sign-out has answered (with the answer or the failure alike, as before).
  */
 export function holdUserReads(queryClient: QueryClient): void {
+  signOutAsked = true
+  try {
+    localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()))
+  } catch {
+    // Without storage the other tabs cannot be told; each says its session ended when it is refused.
+  }
   endSession()
   closeAllProjectLive()
   closeAllLiveSockets()
@@ -122,6 +161,8 @@ export function endUserSession(queryClient: QueryClient, options: { forget: bool
     allowLiveSockets()
   }
   clearHighlightCache()
+  // Unsent text was held in memory only for an access-ended screen of this session.
+  forgetUnsent()
   if (options.forget) {
     purgeUserStorage()
     try {
@@ -133,10 +174,38 @@ export function endUserSession(queryClient: QueryClient, options: { forget: bool
   }
 }
 
-/** A person is signed in. When they are not who was signed in before, the earlier person's saved state is dropped. */
+/** Whether a person signed out on purpose in this browser (in any tab) and nobody has signed in since. */
+export function signedOutInThisBrowser(): boolean {
+  try {
+    return localStorage.getItem(SIGNED_OUT_KEY) !== null
+  } catch {
+    return false
+  }
+}
+
+/** Calls `fn` when a person signs out on purpose in another tab of this browser. */
+export function onSignOutElsewhere(fn: () => void): () => void {
+  const listener = (event: StorageEvent) => {
+    if (event.key === SIGNED_OUT_KEY && event.newValue !== null) fn()
+  }
+  window.addEventListener('storage', listener)
+  return () => window.removeEventListener('storage', listener)
+}
+
+/**
+ * A person is signed in. When they are not who was signed in before, the earlier person's saved state is dropped. Nor
+ * is anything kept when nobody is known to have been signed in (after a sign-out): a tab that wrote a draft after the
+ * sign-out had cleared storage must not hand it to whoever signs in next.
+ */
 export function adoptUser(userId: string): boolean {
+  signOutAsked = false
   const before = lastUserId()
-  const changed = before !== null && before !== userId
+  const changed = before !== userId
+  try {
+    localStorage.removeItem(SIGNED_OUT_KEY)
+  } catch {
+    // ignore
+  }
   if (changed) {
     purgeUserStorage()
     clearHighlightCache()

@@ -32,6 +32,36 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('sign-in after the session ended (SI-13, M53)', () => {
+  it('says the session expired, offers one "Log in again", keeps no hint about the account, and forgets the notice after signing in', async () => {
+    sessionStorage.setItem('penfii.sessionExpired', '1')
+    api.login.mockResolvedValue(undefined)
+    mount()
+    expect(await screen.findByRole('heading', { name: 'Your session has expired' })).toBeTruthy()
+    expect(screen.getByText(/What you were writing is kept in this browser/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Log in' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'dana@example.com' } })
+    fireEvent.change(document.querySelector('input[type=password]')!, { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Log in again' }))
+    await waitFor(() => expect(api.login).toHaveBeenCalled())
+    await waitFor(() => expect(sessionStorage.getItem('penfii.sessionExpired')).toBeNull())
+  })
+
+  it('after a sign-out in another tab says "signed out" and promises no kept text (M62)', async () => {
+    sessionStorage.setItem('penfii.signedOutNotice', '1')
+    mount()
+    expect(await screen.findByRole('heading', { name: 'You signed out' })).toBeTruthy()
+    expect(screen.queryByText(/What you were writing is kept/)).toBeNull()
+    sessionStorage.removeItem('penfii.signedOutNotice')
+  })
+
+  it('is the ordinary sign-in when the session did not expire', async () => {
+    mount()
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeTruthy()
+    expect(screen.queryByText(/session has expired/)).toBeNull()
+  })
+})
+
 describe('sign-in form', () => {
   it('applies no password rule: a short password is sent to the server as typed', async () => {
     api.login.mockRejectedValue(new ApiError(401, 'unauthenticated', 'unauthenticated'))
@@ -41,6 +71,16 @@ describe('sign-in form', () => {
     await submit('1234')
     expect(await screen.findByText(/incorrect/i)).toBeTruthy()
     expect(api.login).toHaveBeenCalledWith({ email: 'dana@example.com', password: '1234' })
+  })
+
+  it('SI-07: after a refused sign-in, one general sentence on whom to ask, the same whatever the account', async () => {
+    api.login.mockRejectedValue(new ApiError(401, 'unauthenticated', 'unauthenticated'))
+    mount()
+    expect(screen.queryByText(/ask a workspace admin/i)).toBeNull()
+    await submit('wrong')
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'The email or password is incorrect')
+    const help = screen.getByText('If you still cannot sign in, ask a workspace admin rather than trying again: the account may have been turned off.')
+    expect(help.closest('[role=alert]')).toBeNull()
   })
 
   it('says it is a lock, and for how long, when the server answers 429', async () => {

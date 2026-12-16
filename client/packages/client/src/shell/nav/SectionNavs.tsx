@@ -1,5 +1,6 @@
 import { settingsGroups } from '../settingsEntries'
-import { DocTree } from '../../modules/docs/DocTree'
+import type { SettingsRouteState } from '../settings/useOpenSettings'
+import { LazyDocTree as DocTree } from '../../modules/docs/LazyDocTree'
 import { Link,NavLink,useLocation,useSearchParams } from 'react-router'
 import { inboxSearch,parseInboxLocation } from '../../modules/attention/inboxModel'
 import { useUnread } from '../../modules/attention/useUnread'
@@ -11,14 +12,19 @@ import { useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
 export function SettingsNav({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n()
   const role = useWorkspaceRole(workspaceId)
+  const location = useLocation()
+  // Beside a settings screen (Automation) a category opens over that screen, and closing returns to it, as from anywhere
+  // else; before, it opened over the workspace home and the screen was lost (PR-30).
+  const onSettingsAddress = /\/settings(\/|$)/.test(location.pathname)
+  const state: SettingsRouteState | undefined = onSettingsAddress ? undefined : { settingsBackground: { pathname: location.pathname, search: location.search, hash: location.hash } }
   return (
     <>
-      {settingsGroups(isWorkspaceManager(role)).map((group) => (
+      {settingsGroups(isWorkspaceManager(role), workspaceId).map((group) => (
         <section key={group.id} className="tree-block">
           <h3>{t(group.heading)}</h3>
           <ul>
             {group.entries.map((entry) => (
-              <li key={entry.id}><NavLink end={entry.end ?? entry.path === ''} className="tree-link" to={`/w/${workspaceId}/settings${entry.path}`}>{t(entry.label)}</NavLink></li>
+              <li key={entry.id}><NavLink end={entry.end} className="tree-link" to={entry.screen ?? `/w/${workspaceId}/settings${entry.path}`} state={entry.screen ? undefined : state}>{t(entry.label)}</NavLink></li>
             ))}
           </ul>
         </section>

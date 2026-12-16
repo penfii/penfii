@@ -1,3 +1,5 @@
+import { formatDate } from '../../format'
+
 /*
  * A planned start is an instant (UTC) that a person reads and types as a wall-clock time in the
  * Project calendar's zone. The browser only converts for the zone it runs in, so the conversion to
@@ -75,7 +77,7 @@ export function localInputToInstant(local: string, timeZone: string): string | n
 
 /** An instant as a person reads it in `timeZone`: date and time, in their language. */
 export function formatZoned(iso: string, timeZone: string, locale: string): string {
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(iso))
+  return formatDate(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone }, new Date(iso))
 }
 
 /** The IANA zones this browser knows, for a list to pick from; empty where the browser cannot say. */

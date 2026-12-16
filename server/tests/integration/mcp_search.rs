@@ -24,6 +24,7 @@ async fn engine_for(pool: &PgPool) -> Option<penfii_core::search::SearchEngine> 
     let config = penfii_core::search::client::OsConfig::with_prefix(&url, &prefix_of(pool));
     let client = penfii_core::search::client::OsClient::new(config).unwrap();
     let engine = penfii_core::search::SearchEngine::new(pool.clone(), client);
+    let _turn = crate::common::SEARCH_INDEX_BUILD.lock().await;
     engine.indexer.delete_everything_for_tests().await;
     engine
         .indexer
@@ -259,4 +260,204 @@ async fn search_without_an_index_is_a_clear_error(pool: PgPool) {
     )
     .await;
     assert_eq!(error_code(&reply), "search_unavailable", "{:?}", reply.body);
+}
+
+/// The Web's search answer carries `normalized` and `status` (index ready/stale): without them an
+/// index being rebuilt looks like "no hits" over MCP. And with `kind: all` the people hits belong to
+/// the first page only, not to every page of the cursor.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn search_answers_with_the_index_status_and_people_only_on_the_first_page(pool: PgPool) {
+    crate::common::migrate(&pool).await;
+    let Some(engine) = engine_for(&pool).await else {
+        eprintln!("SKIPPING: PENFII_TEST_OPENSEARCH_URL is not set");
+        return;
+    };
+    let tweak_engine = engine.clone();
+    let env = setup_with(pool, move |config| config.search = Some(tweak_engine)).await;
+    let ws = env.workspace_id.to_string();
+    add_member(&env, "gravel@penfii.test", "MEMBER").await;
+    let project = rest(
+        &env,
+        "POST",
+        &format!("/v1/workspaces/{ws}/projects"),
+        &env.owner_cookie,
+        Some("p-gravel"),
+        Some(json!({"name": "Gravel project", "teamIds": []})),
+    )
+    .await;
+    let project_id = project.body["id"].as_str().unwrap().to_string();
+    for n in 0..3 {
+        let ticket = rest(
+            &env,
+            "POST",
+            &format!("/v1/projects/{project_id}/tickets"),
+            &env.owner_cookie,
+            Some(&format!("t-gravel-{n}")),
+            Some(json!({"title": format!("Gravel ticket {n}"), "hierarchyKind": "TASK"})),
+        )
+        .await;
+        assert!(ticket.status.is_success(), "{:?}", ticket.body);
+    }
+    index_now(&engine, env.workspace_id).await;
+    let token = token_for(
+        &env,
+        &env.owner_cookie,
+        "workspace:read search:read ticket:read member:read",
+    )
+    .await;
+    let first = find(
+        &env,
+        &token,
+        json!({"workspaceId": ws, "query": "Gravel", "limit": 2}),
+    )
+    .await;
+    assert_eq!(first.body["result"]["isError"], false, "{:?}", first.body);
+    let page = structured(&first);
+    assert_eq!(page["status"]["ready"], true, "{page}");
+    assert_eq!(page["status"]["stale"], false, "{page}");
+    assert!(page["normalized"].is_object(), "{page}");
+    let web = rest(
+        &env,
+        "GET",
+        &format!("/v1/workspaces/{ws}/search?q=Gravel&kind=ticket&limit=2"),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(web.body["status"]["ready"], page["status"]["ready"]);
+    let people_first = kinds_of(&first).iter().filter(|k| *k == "person").count();
+    assert!(people_first > 0, "page one has the people hits: {page}");
+    let cursor = page["nextCursor"].as_str().expect("a second page exists");
+    let second = find(
+        &env,
+        &token,
+        json!({"workspaceId": ws, "query": "Gravel", "limit": 2, "cursor": cursor}),
+    )
+    .await;
+    assert_eq!(second.body["result"]["isError"], false, "{:?}", second.body);
+    assert!(
+        !kinds_of(&second).iter().any(|k| k == "person"),
+        "people are not repeated on page two: {:?}",
+        structured(&second)
+    );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn null_optional_arguments_are_absent_and_a_nul_in_the_text_names_the_query(pool: PgPool) {
+    crate::common::migrate(&pool).await;
+    let Some(engine) = engine_for(&pool).await else {
+        eprintln!("SKIPPING: PENFII_TEST_OPENSEARCH_URL is not set");
+        return;
+    };
+    let tweak_engine = engine.clone();
+    let env = setup_with(pool, move |config| config.search = Some(tweak_engine)).await;
+    let token = token_for(
+        &env,
+        &env.owner_cookie,
+        "workspace:read member:read ticket:read doc:read conversation:read file:read search:read",
+    )
+    .await;
+    // A client that fills every optional field of a strict schema sends null for the ones it does not use.
+    let reply = find(
+        &env,
+        &token,
+        json!({"workspaceId": env.workspace_id, "query": "anything", "cursor": null, "kind": null, "limit": null}),
+    )
+    .await;
+    assert_ne!(reply.body["result"]["isError"], true, "{:?}", reply.body);
+    // The NUL is refused with the tool's own argument name, not the HTTP parameter's.
+    let reply = find(
+        &env,
+        &token,
+        json!({"workspaceId": env.workspace_id, "query": "a\u{0}b"}),
+    )
+    .await;
+    assert_eq!(reply.body["result"]["isError"], true, "{:?}", reply.body);
+    let message = structured(&reply)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(message.starts_with("query "), "{message}");
+}
+
+/// `timeZone` has the web's meaning: the day of `after:` and `before:` starts at midnight in that zone. A Ticket made at noon UTC on
+/// 10 March is after midnight of 11 March in Kiritimati (UTC+14, where that midnight is 10:00 UTC on the 10th) and before it in UTC; MCP
+/// and HTTP give the same answer for each zone.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_time_zone_moves_the_day_of_a_date_filter_as_on_the_web(pool: PgPool) {
+    crate::common::migrate(&pool).await;
+    let Some(engine) = engine_for(&pool).await else {
+        eprintln!("SKIPPING: PENFII_TEST_OPENSEARCH_URL is not set");
+        return;
+    };
+    let tweak_engine = engine.clone();
+    let env = setup_with(pool.clone(), move |config| {
+        config.search = Some(tweak_engine)
+    })
+    .await;
+    let ws = env.workspace_id.to_string();
+    let token = token_for(
+        &env,
+        &env.owner_cookie,
+        "workspace:read search:read ticket:read",
+    )
+    .await;
+    let project = rest(
+        &env,
+        "POST",
+        &format!("/v1/workspaces/{ws}/projects"),
+        &env.owner_cookie,
+        Some("p1"),
+        Some(json!({"name": "Zonefish project", "teamIds": []})),
+    )
+    .await;
+    let project_id = project.body["id"].as_str().unwrap().to_string();
+    let ticket = rest(
+        &env,
+        "POST",
+        &format!("/v1/projects/{project_id}/tickets"),
+        &env.owner_cookie,
+        Some("t1"),
+        Some(json!({"title": "Zonefish ticket", "hierarchyKind": "TASK"})),
+    )
+    .await;
+    assert!(ticket.status.is_success(), "{:?}", ticket.body);
+    let ticket_id: Uuid = ticket.body["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE penfii.tickets SET created_at = '2026-03-10T12:00:00Z' WHERE id = $1")
+        .bind(ticket_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    index_now(&engine, env.workspace_id).await;
+
+    let q = "Zonefish after:2026-03-11";
+    for (zone, expected) in [
+        (None, 0),
+        (Some("UTC"), 0),
+        (Some("Pacific/Kiritimati"), 1),
+        (Some("Asia/Seoul"), 0),
+    ] {
+        let mut args = json!({"workspaceId": ws, "query": q, "kind": "ticket"});
+        let mut path =
+            format!("/v1/workspaces/{ws}/search?q=Zonefish%20after:2026-03-11&kind=ticket");
+        if let Some(zone) = zone {
+            args["timeZone"] = json!(zone);
+            path.push_str(&format!("&tz={zone}"));
+        }
+        let mcp = find(&env, &token, args).await;
+        let web = rest(&env, "GET", &path, &env.owner_cookie, None, None).await;
+        assert_eq!(
+            structured(&mcp)["results"].as_array().unwrap().len(),
+            expected,
+            "{zone:?}: {:?}",
+            mcp.body
+        );
+        assert_eq!(
+            web.body["results"].as_array().unwrap().len(),
+            expected,
+            "{zone:?} over HTTP: {:?}",
+            web.body
+        );
+    }
 }

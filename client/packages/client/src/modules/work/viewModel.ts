@@ -1,5 +1,6 @@
 import type {
   BoardColumn,
+  MirrorCard,
   EstimateFilter,
   HierarchyKind,
   ProjectBoard,
@@ -30,7 +31,7 @@ import { estimateHundredths, estimateSortValue, isEstimateText, normalizeEstimat
  * A Ticket with the places it lives in. Project scope builds these from the Board, wider scopes get them from the server.
  * Lists never show a description, and the Board does not send one.
  */
-export type WorkTicket = Omit<ScopedTicket, 'description'>
+export type WorkTicket = Omit<ScopedTicket, 'descriptionMd'>
 
 export const SORT_FIELDS: ViewSortField[] = ['RANK', 'PRIORITY', 'DUE_ON', 'CREATED', 'UPDATED', 'TITLE', 'ESTIMATE']
 export const CATEGORIES: WorkflowState['category'][] = ['NOT_STARTED', 'IN_PROGRESS', 'DONE', 'CANCELED']
@@ -381,6 +382,8 @@ export type ColumnModel = {
   sprintId?: string | null
   category?: WorkflowState['category']
   wipLimit: number | null
+  /** Mirror cards shown after the real cards; never part of `total` or the WIP count. */
+  mirrors?: MirrorCard[]
   /** Tickets in the State before the View filter. WIP warns on this, not on what the filter leaves. */
   total: number
 }
@@ -390,10 +393,11 @@ export type GroupLabels = { unassigned: string; noPriority: string; backlog: str
 const flatRows = (tickets: BoardTicket[]): ColumnRow[] => tickets.map((ticket) => ({ kind: 'ticket', ticket, nested: false }))
 
 /**
- * Display order of one State column: parent groups, newest parent update first; inside a group
- * the children of this State in the shared order. A child's own update time never moves its
- * group. A parent that is not in the column becomes a context row. Nothing here is stored.
- * `tickets` come in the shared order; ties between groups keep that order.
+ * Display order of one State column: parent groups in the shared order of the Project (where the
+ * parent is, or for a parent shown as context where its first child is); inside a group the
+ * children of this State in the shared order. An update moves nothing: "Manual order" is the
+ * order a drag or a keyboard step leaves, the same for everybody. A parent that is not in the
+ * column becomes a context row. `tickets` come in the shared order.
  */
 export function hierarchyRows(tickets: BoardTicket[], everyTicket: Map<string, BoardTicket>, stateNames: Map<string, string>): ColumnRow[] {
   // A ticket that has children here anchors its own group; it is not nested under its own parent.
@@ -408,24 +412,16 @@ export function hierarchyRows(tickets: BoardTicket[], everyTicket: Map<string, B
       group = { key, first: index, children: [], head: null, ref: null }
       groups.set(key, group)
     }
-    group.first = Math.min(group.first, index)
     if (nested) {
       group.children.push(ticket)
       group.ref = ticket.parent
     } else {
+      // The parent's own place decides where its group is, so moving the parent moves the group.
       group.head = ticket
+      group.first = index
     }
   })
-  // A parent counts as touched when it was last updated or last put on top by hand.
-  const touched = (ticket: BoardTicket): number => Math.max(Date.parse(ticket.updatedAt), ticket.movedToTopAt ? Date.parse(ticket.movedToTopAt) : Number.NEGATIVE_INFINITY)
-  const stamp = (group: Group): number => {
-    const owner = group.head ?? everyTicket.get(group.key)
-    return owner ? touched(owner) : Number.NEGATIVE_INFINITY
-  }
-  const ordered = [...groups.values()].sort((a, b) => {
-    const diff = stamp(b) - stamp(a)
-    return Number.isNaN(diff) || diff === 0 ? a.first - b.first : diff
-  })
+  const ordered = [...groups.values()].sort((a, b) => a.first - b.first)
   const rows: ColumnRow[] = []
   for (const group of ordered) {
     if (group.head) rows.push({ kind: 'ticket', ticket: group.head, nested: false })
@@ -445,14 +441,15 @@ export function isHierarchical(definition: ViewDefinition): boolean {
 
 /**
  * The cards a drop or a keyboard step is positioned against: in a flat column all of them; in a
- * grouped one only the other children of the same parent. A parent or a lone card has none, so
- * moving it never changes the shared order.
+ * grouped one the other children of the same parent, or for a parent or a lone card the other
+ * top-level cards, so a card lands where the person put it among what they see.
  */
 export function siblingIds(column: Pick<ColumnModel, 'hierarchical' | 'tickets' | 'rows'>, ticket: BoardTicket): string[] {
   if (!column.hierarchical) return column.tickets.map((item) => item.id)
   const own = column.rows.find((row) => row.kind === 'ticket' && row.ticket.id === ticket.id)
-  if (own?.kind === 'ticket' && !own.nested) return []
-  if (ticket.parentId === null || ticket.parent === null) return []
+  const topLevel = () => column.rows.flatMap((row) => (row.kind === 'ticket' && !row.nested ? [row.ticket.id] : []))
+  if (own?.kind === 'ticket' && !own.nested) return topLevel()
+  if (ticket.parentId === null || ticket.parent === null) return topLevel()
   const ids: string[] = []
   for (const row of column.rows) if (row.kind === 'ticket' && row.nested && row.ticket.parentId === ticket.parentId) ids.push(row.ticket.id)
   return ids
@@ -470,6 +467,7 @@ function stateColumn(column: BoardColumn, tickets: BoardTicket[], rows: ColumnRo
     category: column.category,
     wipLimit: column.wipLimit,
     total: column.tickets.length,
+    mirrors: column.mirrors ?? [],
   }
 }
 
@@ -642,11 +640,27 @@ export function buildSections(
   }
 }
 
-/** The Table columns a View shows, in the order of the full set. */
+/**
+ * The Table columns a View shows, in the order the person put them (the default set in the order of the full set). The Key
+ * and the Title are always there: an empty choice means the default set, and a Table without its Title names nothing. A scope
+ * that mixes Projects always shows which Project a Ticket belongs to (after the Title, when a chosen order leaves it out).
+ */
 export function tableColumns(definition: ViewDefinition, wide: boolean): TableColumn[] {
-  const chosen = definition.display.columns.length > 0 ? definition.display.columns : DEFAULT_TABLE_COLUMNS
-  const set = new Set<TableColumn>(chosen)
-  // A scope that mixes Projects always shows which Project a Ticket belongs to.
-  if (wide) set.add('PROJECT')
-  return TABLE_COLUMNS.filter((column) => set.has(column))
+  const chosen = definition.display.columns.filter((column, index, all) => TABLE_COLUMNS.includes(column) && all.indexOf(column) === index)
+  const list = chosen.length > 0 ? chosen : TABLE_COLUMNS.filter((column) => DEFAULT_TABLE_COLUMNS.includes(column) || (wide && column === 'PROJECT'))
+  if (!list.includes('KEY')) list.unshift('KEY')
+  if (!list.includes('TITLE')) list.splice(list.indexOf('KEY') + 1, 0, 'TITLE')
+  if (wide && !list.includes('PROJECT')) list.splice(list.indexOf('TITLE') + 1, 0, 'PROJECT')
+  return list
+}
+
+/** Moves one shown column one place earlier (-1) or later (+1); the list is returned unchanged at either end. */
+export function moveColumn(columns: TableColumn[], column: TableColumn, step: -1 | 1): TableColumn[] {
+  const from = columns.indexOf(column)
+  const to = from + step
+  if (from < 0 || to < 0 || to >= columns.length) return columns
+  const next = [...columns]
+  next.splice(from, 1)
+  next.splice(to, 0, column)
+  return next
 }

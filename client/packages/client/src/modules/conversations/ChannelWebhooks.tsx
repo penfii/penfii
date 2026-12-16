@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { queryKeys } from '../../queryKeys'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Webhook, WebhookCreated } from '@penfii/contracts'
@@ -7,14 +7,23 @@ import { Button, Dialog, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useReauth } from '../identity/reauth'
 import { errorText } from '../../ui/errorText'
+import { WebhookGuide } from './WebhookGuide'
+import { useClipboardCopy } from '../../ui/clipboard'
+import { formatStamp } from '../../format'
 
 /** Incoming webhooks for one channel. The secret from create or rotate stays on screen until the person dismisses it. */
 export function ChannelWebhooksButton({ channelId, canIssue = true }: { channelId: string; canIssue?: boolean }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  // One plain row in the channel's settings: what there is, and the way to manage it (no title repeated as a bar).
+  const { data } = useQuery({ queryKey: queryKeys.channelWebhooks(channelId), queryFn: () => api.listChannelWebhooks(channelId) })
+  const active = data?.items.filter((webhook) => !webhook.revoked).length
   return (
     <>
-      <Button type="button" onClick={() => setOpen(true)}>{t('channel.webhooks')}</Button>
+      <div className="settings-row">
+        <h3>{active === undefined ? t('channel.webhooks') : t('channel.webhooks.count', { count: String(active) })}</h3>
+        <Button type="button" variant="secondary" aria-label={t('channel.webhooks.manageLabel')} onClick={() => setOpen(true)}>{t('channel.manage')}</Button>
+      </div>
       {open ? <ChannelWebhooks channelId={channelId} canIssue={canIssue} onClose={() => setOpen(false)} /> : null}
     </>
   )
@@ -22,7 +31,7 @@ export function ChannelWebhooksButton({ channelId, canIssue = true }: { channelI
 
 /** `canIssue` false: the caller runs the channel but may not post to it, so they only see the webhooks and revoke them. */
 function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; canIssue: boolean; onClose: () => void }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const queryClient = useQueryClient()
   const reauth = useReauth()
   const { confirm, dialog: confirmDialog } = useConfirm()
@@ -36,6 +45,23 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
   const [secret, setSecret] = useState<WebhookCreated | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [guide, setGuide] = useState(false)
+  const { copy, fallback: copyFallback } = useClipboardCopy()
+  const [copied, setCopied] = useState<'url' | 'secret' | null>(null)
+  // The form that had focus is replaced by the secret: focus goes to the address, not to the page behind the dialog.
+  const secretView = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (secret) secretView.current?.focus()
+  }, [secret])
+
+  /** While the secret is on screen, leaving it (Esc, ×, Back) is asked first: it cannot be shown again (CA-16). */
+  async function close() {
+    if (secret && !(await confirm({ title: t('channel.webhooks.leaveSecret'), body: t('channel.webhooks.leaveSecretBody'), confirmLabel: t('channel.webhooks.leaveSecretConfirm'), tone: 'primary' }))) return
+    onClose()
+  }
+  async function copyValue(which: 'url' | 'secret', value: string) {
+    if (await copy(value)) setCopied(which)
+  }
 
   function refresh() {
     return queryClient.invalidateQueries({ queryKey: queryKeys.channelWebhooks(channelId) })
@@ -91,25 +117,44 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
   }
 
   return (
-    <Dialog open title={t('channel.webhooks.title')} onClose={onClose}>
+    <Dialog open title={t('channel.webhooks.title')} onClose={() => void close()}>
       <div>
         {secret ? (
-          <div>
+          <div ref={secretView} tabIndex={-1} className="webhook-secret-view">
             <p>{t('channel.webhooks.secretOnce')}</p>
             <p>{secret.webhook.authMode === 'SIGNATURE' ? t('channel.webhooks.signatureHint') : t('channel.webhooks.urlHint')}</p>
-            <p><code>{secret.secret}</code></p>
+            {/* The whole address to post to, ready to paste; with a signature the address names the webhook and the secret signs. */}
+            <div className="webhook-secret-field">
+              <span>{t('channel.webhooks.postUrl')}</span>
+              <span className="webhook-secret-row">
+                <code>{hookUrl(secret)}</code>
+                <Button type="button" variant="secondary" onClick={() => void copyValue('url', hookUrl(secret))}>{copied === 'url' ? t('channel.webhooks.copied') : t('channel.webhooks.copy')}</Button>
+              </span>
+            </div>
+            {secret.webhook.authMode === 'SIGNATURE' ? (
+              <div className="webhook-secret-field">
+                <span>{t('channel.webhooks.signingSecret')}</span>
+                <span className="webhook-secret-row">
+                  <code>{secret.secret}</code>
+                  <Button type="button" variant="secondary" onClick={() => void copyValue('secret', secret.secret)}>{copied === 'secret' ? t('channel.webhooks.copied') : t('channel.webhooks.copy')}</Button>
+                </span>
+              </div>
+            ) : null}
+            {copyFallback}
             <div className="dialog-actions">
-              <Button type="button" onClick={() => setSecret(null)}>{t('channel.webhooks.done')}</Button>
+              <Button type="button" onClick={() => { setSecret(null); setCopied(null) }}>{t('channel.webhooks.secretDone')}</Button>
             </div>
           </div>
         ) : (
           <>
+            <p><Button type="button" variant="secondary" onClick={() => setGuide(true)}>{t('channel.webhooks.guide.open')}</Button></p>
             {list.data && list.data.items.length === 0 ? <p className="hint">{t('channel.webhooks.empty')}</p> : null}
             <ul className="plain-list">
               {(list.data?.items ?? []).map((webhook) => (
                 <li key={webhook.id}>
                   <strong>{webhook.name}</strong>
-                  <span className="hint"> {webhook.actorDisplayName} · {webhook.revoked ? t('channel.webhooks.revoked') : t('channel.webhooks.active')}</span>
+                  {/* Webhooks of one name are told apart by when they were made (and when their secret was last replaced). */}
+                  <span className="hint"> {webhook.actorDisplayName} · {webhook.revoked ? t('channel.webhooks.revoked') : t('channel.webhooks.active')} · {t('channel.webhooks.created', { date: formatStamp(webhook.createdAt, locale) })}{webhook.rotatedAt ? ` · ${t('channel.webhooks.rotated', { date: formatStamp(webhook.rotatedAt, locale) })}` : ''}</span>
                   {webhook.revoked ? null : (
                     <span className="dialog-actions">
                       {canIssue ? <Button type="button" variant="secondary" disabled={busy} onClick={() => void rotate(webhook)}>{t('channel.webhooks.rotate')}</Button> : null}
@@ -153,9 +198,16 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
             )}
           </>
         )}
+        {guide ? <WebhookGuide defaultMode={list.data?.items.find((webhook) => !webhook.revoked)?.authMode === 'SIGNATURE' ? 'SIGNATURE' : 'URL_SECRET'} onClose={() => setGuide(false)} /> : null}
         {reauth.dialog}
         {confirmDialog}
       </div>
     </Dialog>
   )
+}
+
+/** Where a webhook posts: the secret is the address with URL_SECRET; with SIGNATURE the address names the webhook. */
+function hookUrl(created: WebhookCreated): string {
+  const credential = created.webhook.authMode === 'SIGNATURE' ? created.webhook.id : created.secret
+  return `${window.location.origin}/v1/hooks/${credential}`
 }

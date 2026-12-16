@@ -148,6 +148,8 @@ async fn inbox_read_all(
         body.filter.as_deref().unwrap_or("all"),
     )
     .await?;
+    // The person's other open pages and devices learn it, as for a single item (and as for MCP).
+    state.publish([penfii_core::ChangeNotice::Inbox { user_id }]);
     Ok(Json(json!({"changed": changed})).into_response())
 }
 

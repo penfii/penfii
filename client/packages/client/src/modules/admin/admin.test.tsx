@@ -107,7 +107,7 @@ describe('workspace administration', () => {
     await screen.findByText('Mina')
     await choose('Mina', 'Make Owner')
     expect(within(await screen.findByRole('dialog')).getByText(/Change the role of Mina from Member to Owner\?.*Owners hold every administrative right/)).toBeTruthy()
-    await answer('Cancel')
+    await answer('Go back')
     expect(api.changeMemberRole).not.toHaveBeenCalled()
     await choose('Mina', 'Make Owner')
     await answer('Confirm')
@@ -166,7 +166,7 @@ describe('workspace administration', () => {
     mount('OWNER')
     await screen.findByText('Mina')
     await choose('Mina', 'Remove')
-    await answer('Cancel')
+    await answer('Go back')
     expect(api.removeMember).not.toHaveBeenCalled()
   })
 
@@ -464,16 +464,16 @@ describe('workspace administration', () => {
     await screen.findByText('a@example.com')
     for (const label of ['Pending', 'Accepted', 'Expired', 'Revoked']) expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     // An admin may not revoke an invitation for an admin; finished ones cannot be revoked.
-    expect(screen.queryByRole('button', { name: 'Revoke admin-invite@example.com' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Revoke done@example.com' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Revoke late@example.com' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke a@example.com' }))
-    await answer('Revoke')
+    expect(screen.queryByRole('button', { name: 'Revoke invitation admin-invite@example.com' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Revoke invitation done@example.com' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Revoke invitation late@example.com' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke invitation a@example.com' }))
+    await answer('Revoke invitation')
     await waitFor(() => expect(api.revokeInvitation).toHaveBeenCalledWith(W, 'i1'))
     cleanup()
     api.listInvitations.mockResolvedValue([invite({ id: 'i2', email: 'admin-invite@example.com', role: 'ADMIN' })])
     mount('OWNER', 'u1', undefined, 'invitations')
-    expect(await screen.findByRole('button', { name: 'Revoke admin-invite@example.com' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Revoke invitation admin-invite@example.com' })).toBeTruthy()
   })
 
   it('adds Team members with a role, changes a role and removes a member', async () => {
@@ -511,6 +511,28 @@ describe('workspace administration', () => {
     fireEvent.click(within(teamCard).getByRole('button', { name: 'Remove Mina' }))
     await waitFor(() => expect(api.removeTeamMember).toHaveBeenCalledWith(W, 't1', 'u2'))
     expect(await within(teamCard).findByText(/keeps at least one manager/)).toBeTruthy()
+  })
+
+  // The refusal and the return to the saved role are one update: no render shows the refused role next to its refusal. Every
+  // change of the page is looked at as it is made, so the answer does not depend on when the test's own lines run.
+  it('never shows the refused role next to the refusal of the last team manager', async () => {
+    api.listTeamMembers.mockResolvedValue([{ userId: 'u2', displayName: 'Mina', email: 'mina@example.com', role: 'MANAGER' }])
+    api.addTeamMember.mockRejectedValue(new ApiError(409, 'last_team_manager', 'a Team keeps at least one manager'))
+    api.searchDirectory.mockResolvedValue({ results: [] })
+    mount('OWNER', 'u1', undefined, 'teams')
+    const teamCard = (await screen.findByRole('heading', { name: 'Team members' })).closest('div') as HTMLElement
+    const select = (await within(teamCard).findByLabelText('Mina: Role')) as HTMLSelectElement
+    const together: string[] = []
+    const watch = new MutationObserver(() => {
+      if (/keeps at least one manager/.test(teamCard.textContent ?? '') && select.value !== 'MANAGER') together.push(select.value)
+    })
+    watch.observe(teamCard, { childList: true, subtree: true, characterData: true, attributes: true })
+    fireEvent.change(select, { target: { value: 'MEMBER' } })
+    expect(await within(teamCard).findByText(/keeps at least one manager/)).toBeTruthy()
+    await waitFor(() => expect(select.value).toBe('MANAGER'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    watch.disconnect()
+    expect(together, 'the refused role was shown while its refusal was').toEqual([])
   })
 
   it('shows the audit log with readable actions, filters by kind and loads more', async () => {
@@ -580,7 +602,7 @@ describe('administration pages and the member list', () => {
     mount('OWNER', 'u1', undefined, 'invitations')
     expect(await screen.findByRole('heading', { name: 'Manage W' })).toBeTruthy()
     const strip = screen.getByRole('navigation', { name: 'Administration sections' })
-    expect(within(strip).getAllByRole('link').map((link) => link.textContent)).toEqual(['Workspace information', 'Members', 'Team members', 'Invitations', 'Recovery', 'Integrations (MCP)', 'Audit log'])
+    expect(within(strip).getAllByRole('link').map((link) => link.textContent)).toEqual(['Workspace information', 'Members', 'Team members', 'Invitations', 'Recovery', 'Integrations (MCP)', 'Audit log', 'Ticket fields'])
     expect(screen.queryByRole('heading', { name: 'Members' })).toBeNull()
     expect(screen.queryByLabelText('Search by name, e-mail or team')).toBeNull()
   })

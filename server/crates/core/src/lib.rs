@@ -8,14 +8,22 @@
 
 mod error;
 pub mod invite_link;
+pub mod legacy_markdown;
 pub mod lifecycle;
 mod limits;
 pub mod mail;
+pub mod markdown_migration;
+pub mod mdbody;
+pub mod mdderive;
+pub mod mdfiles;
 mod migrate;
 pub mod provision;
+pub mod restricted;
+pub mod short_text_migration;
 
 pub mod access;
 pub mod admin;
+pub mod automation;
 pub mod calendar;
 pub mod config;
 pub mod consumers;
@@ -30,6 +38,7 @@ pub mod identity;
 pub mod inbox;
 pub mod knowledge;
 pub mod membership;
+mod message_view;
 pub mod net;
 pub mod notify;
 pub mod oauth;
@@ -51,12 +60,17 @@ pub mod reminders;
 pub mod reports;
 pub mod scope;
 pub mod search;
+pub mod team_live;
+pub mod text_edit;
+pub mod ticket_fields;
 pub mod ticket_files;
 pub mod ticket_key;
 pub mod ticket_lifecycle;
+pub mod ticket_watchers;
 pub mod transfers;
 pub mod visibility;
 pub mod watch;
+pub mod webhook_text;
 pub mod webhooks;
 pub mod work;
 pub mod work_history;
@@ -64,8 +78,8 @@ pub mod work_history;
 pub use error::CoreError;
 pub use limits::{Bucket, Limits, LongSession, MCP_SMALL_FILE_DEFAULT_BYTES, ThrottleLimits};
 pub use migrate::{
-    MigrationRun, apply_migrations, connect, migration_url_from_env, protect_history,
-    require_current_schema, run_migrator,
+    MigrationRun, apply_migrations, apply_migrations_through, connect, migration_url_from_env,
+    protect_history, require_current_schema, run_migrator,
 };
 pub use platform::ChangeNotice;
 

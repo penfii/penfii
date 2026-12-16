@@ -75,16 +75,14 @@ async fn channel_with_mention(env: &Env, member_cookie: &str, member: Uuid) -> S
     )
     .await;
     assert!(join.status.is_success(), "{:?}", join.body);
-    let body = json!({"type":"doc","content":[{"type":"paragraph","content":[
-        {"type":"mention","attrs":{"occurrenceId":Uuid::new_v4(),"kind":"USER","userId":member}},
-        {"type":"text","text":" please look"}]}]});
+    let body = format!("[@](penfii:user/{member}) please look");
     let sent = rest(
         env,
         "POST",
         &format!("/v1/conversations/{channel_id}/messages"),
         &env.owner_cookie,
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"bodySchemaVersion":1,"body":body,"threadRootId":null,"replyToId":null})),
+        Some(json!({"bodyMd":body,"threadRootId":null,"replyToId":null})),
     )
     .await;
     assert!(sent.status.is_success(), "{:?}", sent.body);
@@ -409,7 +407,7 @@ async fn later_favorites_folders_and_drafts_belong_to_one_person(pool: PgPool) {
     // Drafts: private to their author, versioned, closed sessions refused.
     let member_id = user_of(&env, "member@penfii.test").await;
     let channel_id = channel_with_mention(&env, &member_cookie, member_id).await;
-    let body = json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"half a thought"}]}]});
+    let body = json!({"format":"markdown","value":"half a thought"});
     let gen1 = Uuid::from_u128(1 << 100);
     let saved = call(&env, &member, "draft_save", json!({"contextKind": "CHANNEL_COMPOSE", "contextId": channel_id, "generation": gen1, "body": body})).await;
     let draft = ok(&saved).clone();
@@ -417,7 +415,7 @@ async fn later_favorites_folders_and_drafts_belong_to_one_person(pool: PgPool) {
     let draft_id = draft["id"].as_str().unwrap().to_string();
     let conflict = call(&env, &member, "draft_save", json!({"contextKind": "CHANNEL_COMPOSE", "contextId": channel_id, "generation": gen1, "expectedVersion": 42, "body": body})).await;
     assert_eq!(error_code(&conflict), "draft_conflict");
-    let empty = call(&env, &member, "draft_save", json!({"contextKind": "CHANNEL_COMPOSE", "contextId": channel_id, "generation": gen1, "body": {"type":"doc","content":[]}})).await;
+    let empty = call(&env, &member, "draft_save", json!({"contextKind": "CHANNEL_COMPOSE", "contextId": channel_id, "generation": gen1, "body":{"format":"markdown","value":""}})).await;
     assert_eq!(error_code(&empty), "invalid_arguments");
     let mine = call(&env, &member, "draft_list", json!({"workspaceId": ws})).await;
     let web = rest(
@@ -722,15 +720,13 @@ async fn favorites_take_dms_and_docs_and_a_listed_order(pool: PgPool) {
     .await;
     assert!(dm.status.is_success(), "{:?}", dm.body);
     let dm_id = dm.body["id"].as_str().unwrap().to_string();
-    let page = json!({"schema":"penfii.doc","version":1,"blocks":[
-        {"id":Uuid::new_v4().to_string(),"type":"paragraph","props":{},"content":[{"type":"text","text":"x","styles":{}}],"children":[]}]});
     let open = rest(
         &env,
         "POST",
         &format!("/v1/workspaces/{ws}/docs"),
         &env.owner_cookie,
         None,
-        Some(json!({"title": "Open page", "visibility": "WORKSPACE", "content": page})),
+        Some(json!({"title": "Open page", "visibility": "WORKSPACE", "contentMd": "x"})),
     )
     .await;
     assert!(open.status.is_success(), "{:?}", open.body);
@@ -741,7 +737,7 @@ async fn favorites_take_dms_and_docs_and_a_listed_order(pool: PgPool) {
         &format!("/v1/workspaces/{ws}/docs"),
         &env.owner_cookie,
         None,
-        Some(json!({"title": "Closed page", "visibility": "RESTRICTED", "content": page})),
+        Some(json!({"title": "Closed page", "visibility": "RESTRICTED", "contentMd": "x"})),
     )
     .await;
     let closed_id = closed.body["id"].as_str().unwrap().to_string();

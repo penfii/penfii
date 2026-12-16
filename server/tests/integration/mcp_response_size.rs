@@ -78,7 +78,7 @@ async fn measure_response_sizes(pool: PgPool) {
     )
     .await;
     let doc_id = &doc["id"];
-    for representation in ["richtext", "markdown", "metadata", "block"] {
+    for representation in ["markdown", "metadata"] {
         measure(
             &env,
             &token,
@@ -98,15 +98,22 @@ async fn measure_response_sizes(pool: PgPool) {
             "doc_save",
             json!({
                 "docId": doc_id, "expectedRevision": revision,
-                "content": {"format": "richtext", "value": doc["content"]}, "response": response
+                "content": {"format": "markdown", "value": doc["content"]}, "response": response
             }),
         )
         .await;
     }
-    measure(&env, &token, "doc.write.blocks-edit", "doc_blocks_edit", json!({
-        "docId": doc_id, "expectedRevision": revision,
-        "operations": [{"op": "insert", "at": "end", "content": {"format": "plain", "value": "Appendix"}}]
-    })).await;
+    measure(
+        &env,
+        &token,
+        "doc.write.text-edit",
+        "doc_text_edit",
+        json!({
+            "docId": doc_id, "expectedRevision": revision,
+            "edits": [{"op": "insert_after", "find": "# Report", "text": "\nAppendix"}]
+        }),
+    )
+    .await;
 
     let description = json!({"format": "plain", "value": "The ticket describes requirements and acceptance criteria. ".repeat(170)});
     let ticket = measure(
@@ -207,7 +214,7 @@ async fn measure_response_sizes(pool: PgPool) {
     let body = "The report includes observations from every part of the run. ".repeat(300);
     let mut latest = Value::Null;
     for n in 0..12 {
-        let args = json!({"conversationId": conversation_id, "body": format!("{n} {body}")});
+        let args = json!({"conversationId": conversation_id, "body": {"format": "plain", "value": format!("{n} {body}")}});
         latest = if n == 11 {
             measure(&env, &token, "message.write.send", "message_send", args).await
         } else {
@@ -215,7 +222,7 @@ async fn measure_response_sizes(pool: PgPool) {
         };
     }
     let edited = measure(&env, &token, "message.write.edit", "message_edit", json!({
-        "messageId": latest["id"], "expectedVersion": latest["version"], "body": format!("Edited {body}")
+        "messageId": latest["id"], "expectedVersion": latest["version"], "body": {"format": "plain", "value": format!("Edited {body}")}
     })).await;
     let all = measure(
         &env,

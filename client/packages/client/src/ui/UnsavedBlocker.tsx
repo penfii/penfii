@@ -1,8 +1,10 @@
 import { useContext } from 'react'
-import { UNSAFE_DataRouterContext, useBlocker } from 'react-router'
+import { UNSAFE_DataRouterContext, useBlocker, type Location } from 'react-router'
 import { Button, Dialog } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
 import type { MessageKey } from '../i18n/messages'
+import { useOpenEdit } from '../app/openEdits'
+import { sessionIsOver } from '../app/userBoundary'
 
 /** The words of the question. The default is the Wiki's; another screen names its own keys. */
 export type UnsavedCopy = { title: MessageKey; body: MessageKey; keep: MessageKey; leave: MessageKey; saveAndLeave: MessageKey }
@@ -23,22 +25,47 @@ const DOCS_COPY: UnsavedCopy = {
  * It needs a data router and renders nothing without one (a plain test router).
  * The safe answer ("keep editing") has the first focus; Esc is that answer.
  */
-export function UnsavedBlocker({ active, onSave, copy = DOCS_COPY }: { active: boolean; /** When given, the question offers to save first; it answers whether the save worked, and only then is the navigation let through. */ onSave?: () => Promise<boolean>; copy?: UnsavedCopy }) {
-  return useContext(UNSAFE_DataRouterContext) ? <Blocker active={active} onSave={onSave} copy={copy} /> : null
+export function UnsavedBlocker(props: BlockerProps) {
+  return useContext(UNSAFE_DataRouterContext) ? <Blocker {...props} /> : null
 }
 
-function Blocker({ active, onSave, copy }: { active: boolean; onSave?: () => Promise<boolean>; copy: UnsavedCopy }) {
+type BlockerProps = {
+  active: boolean
+  /** When given, the question offers to save first; it answers whether the save worked, and only then is the navigation let through. */
+  onSave?: () => Promise<boolean>
+  copy?: UnsavedCopy
+  /** Which navigations leave the draft. By default any change of the path or the query does. */
+  leaves?: (current: Location, next: Location) => boolean
+  /** Runs when the person chooses to leave, just before the navigation goes on (to drop the draft's own uploads). */
+  onLeave?: () => void
+  /** The look of the leave button: `danger` where leaving discards the text. */
+  leaveTone?: 'primary' | 'danger'
+  /** The text is also kept in this browser, where a sign-out counts it (see `keptDrafts`): it is not counted twice. */
+  kept?: boolean
+}
+
+const changesPage = (current: Location, next: Location) => current.pathname !== next.pathname || current.search !== next.search
+
+function Blocker({ active, onSave, copy = DOCS_COPY, leaves = changesPage, onLeave, leaveTone = 'primary', kept = false }: BlockerProps) {
   const { t } = useI18n()
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      active && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search),
-  )
+  useOpenEdit(active && !kept)
+  // After the session ended nothing can be saved, and the draft stays in this browser for the return (SI-13); a sign-out has
+  // asked before (M62), and what was written must not stay on the screen after it: no question.
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => active && !sessionIsOver() && leaves(currentLocation, nextLocation))
   return (
     <Dialog open={blocker.state === 'blocked'} title={t(copy.title)} onClose={() => blocker.reset?.()} closeWithBack={false}>
       <p>{t(copy.body)}</p>
       <div className="dialog-actions">
         <Button variant="ghost" data-autofocus onClick={() => blocker.reset?.()}>{t(copy.keep)}</Button>
-        <Button variant={onSave ? 'secondary' : 'primary'} onClick={() => blocker.proceed?.()}>{t(copy.leave)}</Button>
+        <Button
+          variant={onSave ? 'secondary' : leaveTone}
+          onClick={() => {
+            onLeave?.()
+            blocker.proceed?.()
+          }}
+        >
+          {t(copy.leave)}
+        </Button>
         {onSave ? (
           <Button
             onClick={() => {

@@ -98,6 +98,48 @@ export function buildAxis(dates: Array<Date | string>, timeZone: string, dayWidt
   return { from, to, dayWidth, width: ((to - from) / DAY_MS) * dayWidth, days, x: (instant) => ((new Date(instant).getTime() - from) / DAY_MS) * dayWidth }
 }
 
+/** Room one axis label ("12-31") needs from the one before it, in CSS px. */
+export const AXIS_LABEL_GAP = 36
+
+/**
+ * The days of the axis that carry a label at a scale (PR-15): every day, each seventh day and the first of each month,
+ * or the first of each month. A label closer than {@link AXIS_LABEL_GAP} to the one before is skipped, except a month's
+ * first day, which takes the place of the week label before it, so "12-31" and "01-01" are never drawn over each other.
+ */
+export function axisLabelDays(axis: Axis, scale: string, minGap = AXIS_LABEL_GAP): Set<number> {
+  const shown: number[] = []
+  axis.days.forEach((day, at) => {
+    const wanted = scale === 'day' || (scale === 'week' && (at % 7 === 0 || day.first)) || (scale === 'month' && day.first)
+    if (!wanted) return
+    const last = shown[shown.length - 1]
+    if (last === undefined || day.x - axis.days[last]!.x >= minGap) shown.push(at)
+    else if (day.first && !axis.days[last]!.first) {
+      // The month start wins, unless it would now crowd the label before that one.
+      const before = shown[shown.length - 2]
+      if (before === undefined || day.x - axis.days[before]!.x >= minGap) shown[shown.length - 1] = at
+      else shown.pop()
+    }
+  })
+  return new Set(shown)
+}
+
+/** Narrowest and widest day in the fitted view (CSS px): narrower is unreadable, wider gains nothing over the Day scale. */
+export const FIT_MIN_DAY = 2
+export const FIT_MAX_DAY = 48
+
+/**
+ * The day width that shows the whole plan (`dates`: bars, Sprints, Milestones) in `viewWidth` CSS px, with the day before
+ * and the two days after that the axis adds (`buildAxis`). Chosen from the room, never from the screen's resolution;
+ * clamped to {@link FIT_MIN_DAY}..{@link FIT_MAX_DAY}, so a long plan scrolls instead of shrinking past reading.
+ */
+export function fitDayWidth(dates: Array<Date | string>, viewWidth: number): number {
+  const times = dates.map((d) => new Date(d).getTime()).filter((t) => Number.isFinite(t))
+  if (times.length === 0 || !(viewWidth > 0)) return FIT_MAX_DAY
+  const days = Math.ceil((Math.max(...times) - Math.min(...times)) / DAY_MS) + 4
+  const width = Math.floor((viewWidth / days) * 10) / 10
+  return Math.min(FIT_MAX_DAY, Math.max(FIT_MIN_DAY, width))
+}
+
 /** The axis day (`YYYY-MM-DD` on the calendar's zone) at a horizontal position, or null left of the axis. */
 export function dayAtX(axis: Axis, x: number): string | null {
   let found: string | null = null

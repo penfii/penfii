@@ -164,7 +164,7 @@ async fn archive_is_admin_only_read_only_and_independent_of_the_trash(pool: PgPo
         &world.owner_cookie,
         &format!("/v1/tickets/{child}/comments"),
         "ar-cm",
-        json!({"body":{"type":"doc","content":[]}}),
+        json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[]}), false)}),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1294,7 +1294,7 @@ async fn every_write_path_refuses_an_archived_ticket_and_dependencies_follow_the
         (
             "POST",
             format!("/v1/tickets/{target}/comments"),
-            json!({"body":{"type":"doc","content":[]}}),
+            json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[]}), false)}),
         ),
         (
             "POST",
@@ -2043,7 +2043,7 @@ async fn a_ticket_reopened_while_the_schedule_runs_is_not_archived(pool: PgPool)
 }
 
 fn comment_body(text: &str) -> Value {
-    json!({"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":text}]}]}})
+    json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":text}]}]}), false)})
 }
 
 /// Every read of a trashed Ticket's content, for one signed-in person: the answers in the order of the paths.
@@ -2289,4 +2289,93 @@ async fn the_trash_list_of_a_private_channel_ticket_opens_no_content_to_an_admin
     for (path, status) in trashed_reads(world, &owner, &private).await {
         assert_eq!(status, StatusCode::OK, "{path}");
     }
+}
+
+/// PFI-103 (consumers.md, Trash): a purge empties every stored Markdown body of the Ticket, not only its title: the
+/// description, each comment, and the description kept in its revision snapshots.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_purge_empties_the_description_every_comment_and_the_revision_snapshots(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let owner = world.owner_cookie.clone();
+    let (project_id, _) = new_project(world, world.workspace_id, "Purged bodies").await;
+    let id = ticket(
+        world,
+        &project_id,
+        "pb-t",
+        json!({"title":"Plan","hierarchyKind":"TASK","descriptionMd":"## quartz-description\n\n- secret step"}),
+    )
+    .await;
+    // A second revision, so a snapshot holds the first description.
+    let (s, v, _) = call(
+        &world.app,
+        "PATCH",
+        &format!("/v1/tickets/{id}"),
+        Some(&owner),
+        Some("pb-e"),
+        Some(json!({"expectedRevision":1,"descriptionMd":"quartz-description, edited"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for (n, text) in ["quartz-comment one", "**quartz-comment** two"]
+        .iter()
+        .enumerate()
+    {
+        let (s, v) = post_as(
+            world,
+            &owner,
+            &format!("/v1/tickets/{id}/comments"),
+            &format!("pb-c{n}"),
+            json!({"bodyMd": text}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+    let stored = |sql: &'static str| {
+        let pool = world.pool.clone();
+        let id = Uuid::parse_str(&id).unwrap();
+        async move {
+            sqlx::query_scalar::<_, String>(sql)
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let snapshots = "SELECT snapshot::text FROM penfii.ticket_revisions WHERE ticket_id=$1";
+    // The bodies are there before the purge, so the checks below see a change.
+    assert!(
+        stored(snapshots)
+            .await
+            .iter()
+            .any(|s| s.contains("quartz-description"))
+    );
+    assert_eq!(
+        stored("SELECT body_md FROM penfii.ticket_comments WHERE ticket_id=$1")
+            .await
+            .len(),
+        2
+    );
+
+    assert_eq!(
+        command(world, &owner, &id, "trash", "pb-tr").await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        command(world, &owner, &id, "purge", "pb-px").await.0,
+        StatusCode::NO_CONTENT
+    );
+
+    assert_eq!(
+        stored("SELECT description_md FROM penfii.tickets WHERE id=$1").await,
+        vec![String::new()]
+    );
+    let comments = stored("SELECT body_md FROM penfii.ticket_comments WHERE ticket_id=$1").await;
+    assert_eq!(
+        comments,
+        vec![String::new(), String::new()],
+        "every comment body is emptied"
+    );
+    let after = stored(snapshots).await;
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|s| !s.contains("quartz")), "{after:?}");
 }

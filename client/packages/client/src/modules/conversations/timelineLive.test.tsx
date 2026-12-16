@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ConversationChange, Message, RichTextDoc } from '@penfii/contracts'
+import type { ConversationChange, Message } from '@penfii/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 import { I18nProvider } from '../../i18n/I18nProvider'
@@ -24,7 +24,7 @@ class FakeSocket {
   sent: string[] = []
   onopen: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
-  onclose: (() => void) | null = null
+  onclose: ((event: { code: number }) => void) | null = null
   constructor(readonly url: string) {
     FakeSocket.sockets.push(this)
     queueMicrotask(() => this.onopen?.())
@@ -33,7 +33,11 @@ class FakeSocket {
     this.sent.push(data)
   }
   close() {
-    this.onclose?.()
+    this.onclose?.({ code: 1005 })
+  }
+  /** The server ends it with a close code. */
+  end(code: number) {
+    this.onclose?.({ code })
   }
   receive(frame: object) {
     this.onmessage?.({ data: JSON.stringify(frame) })
@@ -60,9 +64,6 @@ class FakeObserver {
   }
 }
 
-function doc(text: string): RichTextDoc {
-  return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } as RichTextDoc
-}
 
 function message(id: string, streamSeq: number, text: string, patch: Partial<Message> = {}): Message {
   return {
@@ -73,7 +74,7 @@ function message(id: string, streamSeq: number, text: string, patch: Partial<Mes
     authorKind: 'HUMAN',
     version: 1,
     deleted: false,
-    body: doc(text),
+    bodyMd: text,
     createdAt: '2026-11-05T00:00:00Z',
     editedAt: null,
     replyCount: 0,
@@ -112,7 +113,11 @@ function newest(count: number, start: number, text: (seq: number) => string): Me
   })
 }
 
-function mount(conversationId = 'c1', target: { targetMessageId?: string; onLeaveTarget?: () => void } = {}) {
+function mount(
+  conversationId = 'c1',
+  target: { targetMessageId?: string; onLeaveTarget?: () => void } = {},
+  onNotFound: () => void = () => undefined,
+) {
   localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
@@ -128,7 +133,7 @@ function mount(conversationId = 'c1', target: { targetMessageId?: string; onLeav
               showDmWarning={false}
               attempt={null}
               onRetry={() => undefined}
-              onNotFound={() => undefined}
+              onNotFound={onNotFound}
               {...target}
             />
           </ConversationLiveProvider>
@@ -248,6 +253,21 @@ describe('conversation realtime cursor', () => {
     expect(calls[0]?.beforeSeq).toBeUndefined()
   })
 
+  it('a conversation the person lost ends as "cannot open", without a failed request or another attempt', async () => {
+    api.getConversation.mockResolvedValue(conversation('c1', 40))
+    api.listMessages.mockResolvedValue([message('m1', 1, 'hello')])
+    const onNotFound = vi.fn()
+    mount('c1', {}, onNotFound)
+    expect(await sentHellos()).toEqual([40])
+    await screen.findByText('hello')
+    const open = FakeSocket.sockets.find((socket) => socket.sent.length > 0)
+    open?.end(4404)
+    await waitFor(() => expect(onNotFound).toHaveBeenCalled())
+    // The snapshot was read once and no socket opened again (liveSocket.test checks that none ever does).
+    expect(api.getConversation).toHaveBeenCalledTimes(1)
+    expect(FakeSocket.sockets).toHaveLength(1)
+  })
+
   it('reconnects from the cursor the live frames advanced', async () => {
     api.getConversation.mockResolvedValue(conversation('c1', 40))
     api.listMessages.mockResolvedValue([message('m1', 1, 'hello')])
@@ -276,7 +296,7 @@ describe('conversation realtime cursor', () => {
       const current = older.find((item) => item.streamSeq === seq)
       if (!current) return []
       if (current.id === 'old-b') return [{ ...current, deleted: true, body: null }]
-      return [{ ...current, version: 2, body: doc(`${current.id}-edited`) }]
+      return [{ ...current, version: 2, bodyMd: `${current.id}-edited` }]
     })
     mount()
     expect(await sentHellos()).toEqual([100])

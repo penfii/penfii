@@ -4,6 +4,9 @@ import type { DocVisibility } from '@penfii/contracts'
 import { api } from '../../api'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
+import { startScope, type ShareScope } from './ShareScopePicker'
+
+const shareFields = (scope: ShareScope) => ({ visibility: scope.visibility, scopeProjectId: scope.projectId, scopeTeamId: scope.teamId })
 
 export function useDocTree(workspaceId: string, projectId?: string | null) {
   return useQuery(queries.docTree(workspaceId, projectId))
@@ -20,7 +23,8 @@ export function useDocTreeCommands(workspaceId: string) {
   return {
     create: useMutation({
       mutationFn: (input: { title: string; parentId?: string | null; projectId?: string | null; visibility?: DocVisibility; scopeProjectId?: string | null; scopeTeamId?: string | null; templateId?: string }) =>
-        api.createDoc(workspaceId, { visibility: 'WORKSPACE', ...input }),
+        // A caller that names no sharing gets the place's (M42); the server's own default is unchanged.
+        api.createDoc(workspaceId, { ...shareFields(startScope(input.projectId ?? null)), ...input }),
       onSuccess: refresh,
     }),
     rename: useMutation({
@@ -31,9 +35,14 @@ export function useDocTreeCommands(workspaceId: string) {
       },
     }),
     move: useMutation({
-      mutationFn: ({ id, parentId, beforeId }: { id: string; parentId: string | null; beforeId?: string | null }) =>
-        api.moveDoc(id, { parentId, beforeId }),
-      onSuccess: refresh,
+      mutationFn: ({ id, parentId, beforeId, projectId }: { id: string; parentId: string | null; beforeId?: string | null; projectId?: string | null }) =>
+        api.moveDoc(id, { parentId, beforeId, ...(projectId !== undefined ? { projectId } : {}) }),
+      // A page can leave its Project: the shortcuts, key docs and home lists name it too.
+      onSuccess: async () => {
+        await refresh()
+        await queryClient.invalidateQueries({ queryKey: queryKeys.all.docHome(workspaceId) })
+        await queryClient.invalidateQueries({ queryKey: queryKeys.all.projectPinsAll })
+      },
     }),
   }
 }

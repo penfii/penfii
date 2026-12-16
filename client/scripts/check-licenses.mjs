@@ -7,7 +7,10 @@ const ALLOWED = new Set([
   'MPL-2.0', 'BlueOak-1.0.0', 'Python-2.0', 'CC-BY-4.0', 'GPL-3.0-only', 'GPL-3.0-or-later', 'LGPL-3.0-or-later',
 ]);
 // Packages whose licence field is missing or non-SPDX, reviewed by hand. Each entry needs a reason.
-const REVIEWED = new Map([]);
+const REVIEWED = new Map([
+  // mermaid's dependency: the package ships a license file (MIT, Fabio Spampinato) but its package.json has no license field.
+  ['khroma', 'MIT'],
+]);
 
 function ok(expr) {
   const tokens = expr.replace(/[()]/g, (c) => ` ${c} `).split(/\s+/).filter(Boolean);

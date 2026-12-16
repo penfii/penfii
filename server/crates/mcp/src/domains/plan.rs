@@ -20,8 +20,9 @@ use super::{Handled, cap_arrays};
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, object_schema,
-    resolve, uuid_property, workspace_id_property,
+    resolve, short_markdown_input, uuid_property, workspace_id_property,
 };
+use crate::content_input::Feedback;
 use crate::tools::{
     Done, Failure, announce, date_arg, datetime_arg, done, idempotency, limit_arg, nullable,
     parse_uuid, string_arg, text_arg, to_value, uuid_arg,
@@ -69,6 +70,35 @@ fn schema_project() -> Value {
 fn schema_sprint() -> Value {
     object_schema(json!({"sprintId": sprint_id_prop()}), &["sprintId"])
 }
+/// The two arguments that page the lists of an answer (see [`page_lists`]).
+fn paging_properties() -> (Value, Value) {
+    (
+        json!({"type": "integer", "minimum": 1, "maximum": 100, "description": "Entries per list in one answer (default 100)."}),
+        json!({"type": "string", "description": "nextCursor of the previous answer; it moves every list of the answer on together."}),
+    )
+}
+fn schema_project_paged() -> Value {
+    let (limit, cursor) = paging_properties();
+    object_schema(
+        json!({"projectId": project_id_prop(), "limit": limit, "cursor": cursor}),
+        &["projectId"],
+    )
+}
+fn schema_sprint_paged() -> Value {
+    let (limit, cursor) = paging_properties();
+    object_schema(
+        json!({"sprintId": sprint_id_prop(), "limit": limit, "cursor": cursor}),
+        &["sprintId"],
+    )
+}
+fn schema_sprint_results() -> Value {
+    object_schema(
+        json!({"sprintId": sprint_id_prop(),
+               "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Tasks per page (default 100)."},
+               "cursor": {"type": "string", "description": "nextCursor of the previous page."}}),
+        &["sprintId"],
+    )
+}
 fn schema_board() -> Value {
     object_schema(
         json!({"projectId": project_id_prop(),
@@ -90,7 +120,7 @@ fn schema_schedule() -> Value {
 fn schema_velocity() -> Value {
     object_schema(
         json!({"projectId": project_id_prop(),
-               "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "How many closed Sprints."}}),
+               "limit": {"type": "integer", "minimum": 1, "maximum": 12, "description": "How many closed Sprints. Default 6, at most 12; a larger value is read as 12."}}),
         &["projectId"],
     )
 }
@@ -123,7 +153,7 @@ fn schema_sprint_create() -> Value {
     object_schema(
         json!({"projectId": project_id_prop(),
                "name": {"type": "string", "minLength": 1},
-               "goal": {"type": "string"},
+               "goal": short_markdown_input("The Sprint goal, at most 500 characters.", false),
                "startsOn": {"type": "string", "format": "date"},
                "endsOn": {"type": "string", "format": "date"},
                "timeZone": {"type": "string", "description": "IANA zone; default the Project's."},
@@ -136,7 +166,7 @@ fn schema_sprint_update() -> Value {
     object_schema(
         json!({"sprintId": sprint_id_prop(), "expectedVersion": version_prop(),
                "name": {"type": "string"},
-               "goal": {"type": ["string", "null"], "description": "null clears the goal."},
+               "goal": short_markdown_input("The Sprint goal, at most 500 characters. null clears it.", true),
                "startsOn": {"type": "string", "format": "date"},
                "endsOn": {"type": "string", "format": "date"},
                "timeZone": {"type": "string"}, "estimateUnit": {"type": "string"}}),
@@ -176,7 +206,7 @@ fn schema_archive_cancel() -> Value {
 fn schema_milestone_create() -> Value {
     object_schema(
         json!({"projectId": project_id_prop(), "name": {"type": "string", "minLength": 1},
-               "description": {"type": "string"}, "targetOn": {"type": "string", "format": "date"},
+               "description": short_markdown_input("The Milestone description, at most 500 characters.", false), "targetOn": {"type": "string", "format": "date"},
                "idempotencyKey": idempotency_key_property()}),
         &["projectId", "name"],
     )
@@ -185,7 +215,7 @@ fn schema_milestone_update() -> Value {
     object_schema(
         json!({"milestoneId": uuid_property("Milestone id from plan_get."), "expectedVersion": version_prop(),
                "name": {"type": "string"},
-               "description": {"type": ["string", "null"]},
+               "description": short_markdown_input("The Milestone description, at most 500 characters. null clears it.", true),
                "targetOn": {"type": ["string", "null"], "format": "date"},
                "state": {"type": "string", "enum": ["OPEN", "REACHED", "CANCELED"]}}),
         &["milestoneId", "expectedVersion"],
@@ -289,11 +319,11 @@ pub static OPS: &[Operation] = &[
         "plan.get",
         "plan_get",
         "Project planning overview",
-        "Sprints (with their ids, dates, state and `version`) and Milestones of a Project: the starting point for every other planning tool. Read-only.",
+        "Sprints (newest first; with their ids, dates, state and `version`) and Milestones of a Project: the starting point for every other planning tool. Milestones come in the web app's order (nearest target first, undated last). `limit` (up to 100, default 100) entries of each list come at a time; `totals` says how long each list is and `nextCursor` (present while a list has more) goes into `cursor` for the next page, so nothing is cut. Read-only.",
         PLAN_R,
         RiskClass::Read,
         WorkspaceResolver::Project,
-        schema_project,
+        schema_project_paged,
     ),
     Operation::new(
         Toolset::Plan,
@@ -355,33 +385,33 @@ pub static OPS: &[Operation] = &[
         "sprint.report",
         "sprint_report",
         "Sprint report",
-        "The figures of one Sprint (scope, completed, burndown) as the person may see them. Read-only.",
+        "The figures of one Sprint (scope, completed, burndown) as the person may see them. `burndown` and `changes` come newest first (the web app lists them oldest first), `tickets` in the web app's order, `limit` (up to 100, default 100) entries of each list at a time; `totals` says how long each list is and `nextCursor` (present while a list has more) goes into `cursor` for the next page, so nothing is cut. Read-only.",
         PLAN_R,
         RiskClass::Read,
         resolve::SPRINT,
-        schema_sprint,
+        schema_sprint_paged,
     ),
     Operation::new(
         Toolset::Plan,
         "sprint.results",
         "sprint_results",
         "Sprint results",
-        "The frozen results of a closed Sprint. Historical figures never change. Read-only.",
+        "The frozen results of a closed Sprint. Historical figures never change. The Tasks come in the web app's order, `limit` (up to 100, default 100) at a time: `total` is how many there are and `nextCursor` (when present) goes into `cursor` for the next page. Read-only.",
         PLAN_R,
         RiskClass::Read,
         resolve::SPRINT,
-        schema_sprint,
+        schema_sprint_results,
     ),
     Operation::new(
         Toolset::Plan,
         "sprint.close_preview",
         "sprint_close_preview",
         "Preview closing a Sprint",
-        "What closing the Sprint would do: finished and unfinished Tasks and the Sprints that could take the rest. Changes nothing. Read this before sprint_complete.",
+        "What closing the Sprint would do: finished and unfinished Tasks and the Sprints that could take the rest. Changes nothing. Read this before sprint_complete. The lists (`done`, `canceled`, `unfinished`, `targets`) come in the web app's order, `limit` (up to 100, default 100) entries of each at a time; `totals` says how long each is and `nextCursor` (present while a list has more) goes into `cursor`, so the unfinished Tasks are never cut off. Read the totals before you confirm a close.",
         PLAN_R,
         RiskClass::Read,
         resolve::SPRINT,
-        schema_sprint,
+        schema_sprint_paged,
     ),
     Operation::new(
         Toolset::Plan,
@@ -467,7 +497,7 @@ pub static OPS: &[Operation] = &[
         "sprint.start",
         "sprint_start",
         "Start a Sprint",
-        "Make a PLANNED Sprint ACTIVE. Needs `version`; Core's rules apply (one active Sprint, dates). Pass idempotencyKey to retry safely.",
+        "Make a PLANNED Sprint ACTIVE. Needs `version`; Core's rules apply (dates and the Project's plan; several Sprints may be active at once). Pass idempotencyKey to retry safely.",
         PLAN_W,
         RiskClass::Write,
         resolve::SPRINT,
@@ -673,6 +703,35 @@ fn clamp_cursor_offset(args: &Value) -> Result<usize, Failure> {
     }
 }
 
+/// Pages the named top-level lists of `value`: `limit` entries (1..=100, default 100) from the offset in `cursor`,
+/// the same window for every list. Adds `totals` (the length of each list) and `nextCursor` (while any list has more),
+/// so a client reaches every entry and is told when there is more; nothing is cut without a way to the rest.
+fn page_lists(value: &mut Value, keys: &[&str], args: &Value) -> Result<(), Failure> {
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 100,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| Failure::invalid("limit must be between 1 and 100"))?
+            as usize,
+    };
+    let offset = clamp_cursor_offset(args)?;
+    let mut totals = serde_json::Map::new();
+    let mut more = false;
+    for key in keys {
+        if let Some(list) = value[*key].as_array_mut() {
+            totals.insert((*key).to_string(), json!(list.len()));
+            more |= offset + limit < list.len();
+            let page: Vec<Value> = list.drain(..).skip(offset).take(limit).collect();
+            *list = page;
+        }
+    }
+    value["totals"] = Value::Object(totals);
+    value["nextCursor"] = json!(more.then(|| (offset + limit).to_string()));
+    cap_arrays(value, 100);
+    Ok(())
+}
+
 fn target_of(
     args: &Value,
     workspace_id: Uuid,
@@ -712,7 +771,11 @@ async fn run_plan(
         "plan.get" => {
             let project_id = uuid_arg(args, "projectId")?;
             let mut value = to_value(&planning::project_planning(pool, user, project_id).await?)?;
-            cap_arrays(&mut value, 100);
+            // The web app lists Sprints oldest first. Here the newest come first, so the first page has them.
+            if let Some(sprints) = value["sprints"].as_array_mut() {
+                sprints.reverse();
+            }
+            page_lists(&mut value, &["sprints", "milestones"], args)?;
             Ok(Done::about(value, "project", project_id))
         }
         "board.get" => {
@@ -744,6 +807,11 @@ async fn run_plan(
                     let cut = tickets.len() > per_column;
                     tickets.truncate(per_column);
                     let returned = tickets.len();
+                    crate::tools::markdown_items(
+                        &mut column["tickets"],
+                        "descriptionMd",
+                        "description",
+                    );
                     column["ticketsReturned"] = json!(returned);
                     if cut {
                         column["ticketsTruncated"] = json!(true);
@@ -795,12 +863,38 @@ async fn run_plan(
         "sprint.report" => {
             let sprint_id = uuid_arg(args, "sprintId")?;
             let mut value = to_value(&reports::sprint_report(pool, user, sprint_id).await?)?;
-            cap_arrays(&mut value, 100);
+            // Chronological lists newest first, so the first page has what happened last.
+            for key in ["burndown", "changes"] {
+                if let Some(list) = value[key].as_array_mut() {
+                    list.reverse();
+                }
+            }
+            page_lists(&mut value, &["burndown", "changes", "tickets"], args)?;
             Ok(Done::about(value, "sprint", sprint_id))
         }
         "sprint.results" => {
             let sprint_id = uuid_arg(args, "sprintId")?;
+            let limit = match args.get("limit") {
+                None | Some(Value::Null) => 100,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=100).contains(n))
+                    .ok_or_else(|| Failure::invalid("limit must be between 1 and 100"))?
+                    as usize,
+            };
+            let offset = clamp_cursor_offset(args)?;
             let mut value = to_value(&planning::sprint_results(pool, user, sprint_id).await?)?;
+            // The rows are the route's, in the route's order; they are paged here instead of cut,
+            // so every Task can be reached with `cursor`.
+            let total = value["results"].as_array().map_or(0, Vec::len);
+            if let Some(rows) = value["results"].as_array_mut() {
+                let page: Vec<Value> = rows.drain(..).skip(offset).take(limit).collect();
+                *rows = page;
+            }
+            let shown = value["results"].as_array().map_or(0, Vec::len);
+            let next = (offset + shown < total).then(|| (offset + shown).to_string());
+            value["total"] = json!(total);
+            value["nextCursor"] = json!(next);
             cap_arrays(&mut value, 100);
             Ok(Done::about(value, "sprint", sprint_id))
         }
@@ -808,7 +902,11 @@ async fn run_plan(
             let sprint_id = uuid_arg(args, "sprintId")?;
             let mut value =
                 to_value(&planning::sprint_close_preview(pool, user, sprint_id).await?)?;
-            cap_arrays(&mut value, 100);
+            page_lists(
+                &mut value,
+                &["done", "canceled", "unfinished", "targets"],
+                args,
+            )?;
             Ok(Done::about(value, "sprint", sprint_id))
         }
         "sprint.archive_schedule" => {
@@ -844,13 +942,15 @@ async fn run_plan(
         "work.list" => work_list(ctx, principal, args).await,
         "sprint.create" => {
             let project_id = uuid_arg(args, "projectId")?;
+            let mut feedback = Feedback::default();
+            let goal = feedback.read_short(args, "goal")?.flatten();
             let sprint = planning::create_sprint(
                 pool,
                 user,
                 project_id,
                 SprintInput {
                     name: text_arg(args, "name")?,
-                    goal: string_arg(args, "goal").map(str::to_string),
+                    goal,
                     starts_on: date_arg(args, "startsOn")?,
                     ends_on: date_arg(args, "endsOn")?,
                     time_zone: string_arg(args, "timeZone").map(str::to_string),
@@ -863,12 +963,15 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: sprint.project_id,
+                    write_id: None,
                 }],
             );
-            Ok(Done::about_own(to_value(&sprint)?, "sprint"))
+            Ok(feedback.apply(Done::about_own(to_value(&sprint)?, "sprint")))
         }
         "sprint.update" => {
             let sprint_id = uuid_arg(args, "sprintId")?;
+            let mut feedback = Feedback::default();
+            let goal = feedback.read_short(args, "goal")?;
             let sprint = planning::update_sprint(
                 pool,
                 user,
@@ -876,7 +979,7 @@ async fn run_plan(
                 version_arg(args)?,
                 SprintUpdate {
                     name: string_arg(args, "name").map(str::to_string),
-                    goal: nullable(args, "goal", |v| v.as_str().map(str::to_string))?,
+                    goal,
                     starts_on: args
                         .get("startsOn")
                         .map(|_| date_arg(args, "startsOn"))
@@ -894,9 +997,10 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: sprint.project_id,
+                    write_id: None,
                 }],
             );
-            Ok(Done::about_own(to_value(&sprint)?, "sprint"))
+            Ok(feedback.apply(Done::about_own(to_value(&sprint)?, "sprint")))
         }
         "sprint.start" | "sprint.complete" | "sprint.cancel" => {
             let sprint_id = uuid_arg(args, "sprintId")?;
@@ -927,7 +1031,7 @@ async fn run_plan(
                 version_arg(args)?,
                 command,
                 planning::CloseChoice {
-                    carry_to: args.get("carryToSprintId").and_then(parse_uuid),
+                    carry_to: crate::tools::optional_uuid(args, "carryToSprintId")?,
                     archive,
                 },
                 &idempotency(args)?,
@@ -938,6 +1042,7 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: sprint.project_id,
+                    write_id: None,
                 }],
             );
             Ok(Done::about_own(to_value(&sprint)?, "sprint"))
@@ -957,19 +1062,27 @@ async fn run_plan(
                 planning::cancel_archive(pool, user, sprint_id, version_arg(args)?).await?
             };
             if let Ok(project_id) = planning::sprint_project_id(pool, sprint_id).await {
-                announce(ctx, [ChangeNotice::Project { project_id }]);
+                announce(
+                    ctx,
+                    [ChangeNotice::Project {
+                        project_id,
+                        write_id: None,
+                    }],
+                );
             }
             Ok(Done::about(to_value(&schedule)?, "sprint", sprint_id))
         }
         "milestone.create" => {
             let project_id = uuid_arg(args, "projectId")?;
+            let mut feedback = Feedback::default();
+            let description = feedback.read_short(args, "description")?.flatten();
             let milestone = planning::create_milestone(
                 pool,
                 user,
                 project_id,
                 MilestoneInput {
                     name: text_arg(args, "name")?,
-                    description: string_arg(args, "description").map(str::to_string),
+                    description,
                     target_on: args
                         .get("targetOn")
                         .map(|_| date_arg(args, "targetOn"))
@@ -982,12 +1095,15 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: milestone.project_id,
+                    write_id: None,
                 }],
             );
-            Ok(Done::about_own(to_value(&milestone)?, "milestone"))
+            Ok(feedback.apply(Done::about_own(to_value(&milestone)?, "milestone")))
         }
         "milestone.update" => {
             let milestone_id = uuid_arg(args, "milestoneId")?;
+            let mut feedback = Feedback::default();
+            let description = feedback.read_short(args, "description")?;
             let milestone = planning::update_milestone(
                 pool,
                 user,
@@ -995,7 +1111,7 @@ async fn run_plan(
                 version_arg(args)?,
                 MilestoneUpdate {
                     name: string_arg(args, "name").map(str::to_string),
-                    description: nullable(args, "description", |v| v.as_str().map(str::to_string))?,
+                    description,
                     target_on: nullable(args, "targetOn", |v| {
                         v.as_str().and_then(|s| s.parse().ok())
                     })?,
@@ -1007,9 +1123,10 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: milestone.project_id,
+                    write_id: None,
                 }],
             );
-            Ok(Done::about_own(to_value(&milestone)?, "milestone"))
+            Ok(feedback.apply(Done::about_own(to_value(&milestone)?, "milestone")))
         }
         "ticket.assign_sprint" => {
             let ticket_id = uuid_arg(args, "ticketId")?;

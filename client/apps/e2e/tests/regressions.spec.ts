@@ -1,6 +1,6 @@
 import { request as playwrightRequest, type Page, type WebSocketRoute } from '@playwright/test'
 import { expect, test } from '../support/test'
-import { accountA, accountB, passwordFor } from '../support/accounts'
+import { accountA, passwordFor } from '../support/accounts'
 import { apiAs, logIn, signedInContext } from '../support/api'
 
 // The risks the frontend-quality audit found, each as the person would meet it. They are interaction and
@@ -9,8 +9,12 @@ import { apiAs, logIn, signedInContext } from '../support/api'
 const column = (page: Page, name: string) => page.getByRole('region', { name, exact: true })
 
 test.describe('FEA-088: a person never sees another person\'s data', () => {
-  test('an expired session, then another person signing in on the same tab', async ({ browser, watchPage, allowProblem }) => {
+  test('an expired session, then another person signing in on the same tab', async ({ browser, request, watchPage, allowProblem }) => {
     allowProblem(/status of 401/)
+    // The other person is made for this test: a fixture account may show the first one's name on its own screens (a DM
+    // another spec sent), which says nothing about what this tab kept.
+    const owner = await apiAs(request, accountA.email)
+    const next = await owner.newPerson(await owner.workspaceId(), 'fea088')
     // Queries already scheduled by the shell and the protected page can race to notice the expired session.
     allowProblem(/^401 GET .*\/v1\/(?:me$|workspaces(?:$|\/[^/]+\/(?:space$|work\?|docs\/tree$|inbox\?)))/)
     const { context, page } = await signedInContext(browser, accountA.email, watchPage)
@@ -25,11 +29,11 @@ test.describe('FEA-088: a person never sees another person\'s data', () => {
     await page.goto(inbox!)
     await expect(page).toHaveURL(/\/login/)
 
-    await page.getByLabel('Email').fill(accountB.email)
-    await page.getByLabel('Password').fill(passwordFor(accountB.email))
+    await page.getByLabel('Email').fill(next.email)
+    await page.getByLabel('Password').fill(passwordFor(next.email))
     await page.getByRole('button', { name: 'Log in' }).click()
     await expect(page).not.toHaveURL(/\/login/)
-    await expect(page.getByRole('button', { name: accountB.name })).toBeVisible()
+    await expect(page.getByRole('button', { name: next.name })).toBeVisible()
     await expect(page.getByText(accountA.name)).toHaveCount(0)
     expect(await page.evaluate(() => localStorage.getItem('penfii.e2e.canary'))).toBeNull()
     await context.close()
@@ -39,7 +43,7 @@ test.describe('FEA-088: a person never sees another person\'s data', () => {
     const { context, page } = await signedInContext(browser, accountA.email, watchPage)
     await page.evaluate(() => localStorage.setItem('penfii.e2e.canary', 'belongs to A'))
     await page.getByRole('button', { name: accountA.name }).click()
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'Sign out' }).click()
     await expect(page).toHaveURL(/\/login/)
     expect(await page.evaluate(() => localStorage.getItem('penfii.e2e.canary'))).toBeNull()
     await context.close()
@@ -56,16 +60,16 @@ test.describe('FEA-089: crossing 640px keeps what is on screen', () => {
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/docs?doc=${doc.id}`)
     await page.getByRole('button', { name: 'Edit' }).click()
-    const editor = page.locator('[data-doc-editor] .bn-editor[contenteditable="true"]')
+    const editor = page.locator('[data-doc-editor] textarea.md-textarea')
     await editor.click()
     await page.keyboard.type(text)
     await expect(page.getByRole('status').filter({ hasText: 'Unsaved changes' })).toBeVisible()
 
     await page.setViewportSize({ width: 600, height: 900 })
-    await expect(editor).toContainText(text)
+    await expect(editor).toHaveValue(text)
     await expect(page.getByRole('status').filter({ hasText: 'Unsaved changes' })).toBeVisible()
     await page.setViewportSize({ width: 1280, height: 800 })
-    await expect(editor).toContainText(text)
+    await expect(editor).toHaveValue(text)
     await expect(page.getByRole('status').filter({ hasText: 'Unsaved changes' })).toBeVisible()
   })
 
@@ -91,7 +95,7 @@ test.describe('FEA-089: crossing 640px keeps what is on screen', () => {
 })
 
 test.describe('FEA-090 / FEA-091: the board follows other people and catches up after a gap', () => {
-  test('a ticket moved elsewhere moves here, also after the network was away', async ({ browser, request, watchPage }) => {
+  test('a ticket moved elsewhere moves here, also after the network was away', async ({ browser, request, watchPage, allowProblem }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const project = await api.createProject(workspaceId, `E2E realtime ${Date.now()}`)
@@ -103,15 +107,25 @@ test.describe('FEA-090 / FEA-091: the board follows other people and catches up 
     // Every live socket passes through here, so the test can cut them and keep new ones from connecting (a real gap;
     // `setOffline` does not close a socket that is already open).
     let reachable = true
-    const sockets: WebSocketRoute[] = []
-    await page.routeWebSocket(/\/v1\/ws/, (route) => {
-      if (!reachable) {
-        void route.close()
-        return
-      }
-      route.connectToServer()
-      sockets.push(route)
-    })
+    const pageSocketPath = `/w/${workspaceId}/projects/${project.id}/work`
+    const socketFailure = (path: string) => new RegExp(
+      `^(?:WebSocket error|navigation WebSocket close): wss?:\\/\\/[^/]+${path.replaceAll('/', '\\/')} ` +
+        `\\((?:CLOSE_ABNORMAL|WebSocket is closed before the connection is established\\.)\\) at https?:\\/\\/[^/]+${pageSocketPath.replaceAll('/', '\\/')}$`,
+    )
+    const socketPaths = [`/v1/ws/projects/${project.id}`, '/v1/ws/user']
+    const sockets: Array<{ route: WebSocketRoute; expectedFailure: RegExp }> = []
+    for (const path of socketPaths) {
+      const expectedFailure = socketFailure(path)
+      await page.routeWebSocket(new RegExp(`${path.replaceAll('/', '\\/')}$`), async (route) => {
+        if (!reachable) {
+          allowProblem(expectedFailure)
+          await route.close()
+          return
+        }
+        route.connectToServer()
+        sockets.push({ route, expectedFailure })
+      })
+    }
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work`)
     await expect(column(page, 'Todo').getByText('Moves around')).toBeVisible()
     await expect.poll(() => sockets.length, { message: 'the board opened its live socket' }).toBeGreaterThan(0)
@@ -129,7 +143,10 @@ test.describe('FEA-090 / FEA-091: the board follows other people and catches up 
 
     // The network goes away; the change happens meanwhile; when it is back, the board catches up without a reload.
     reachable = false
-    for (const route of sockets.splice(0)) void route.close()
+    for (const { route, expectedFailure } of sockets.splice(0)) {
+      allowProblem(expectedFailure)
+      await route.close()
+    }
     await other.api.moveTicket(ticket.id, state('Done'), revision)
     // Nothing reached this page while the socket was away.
     await page.waitForTimeout(1500)
@@ -213,10 +230,11 @@ test.describe('FEA-094: a draft does not come back after the message was sent', 
     await box.click()
     await page.keyboard.type(text)
     await expect.poll(() => heldSave, { timeout: 15_000 }).toBe(true)
+    const answered = (method: string) => page.waitForResponse((response) => response.url().includes('/v1/drafts') && response.request().method() === method)
+    const saved = answered('PUT')
+    const closed = answered('DELETE')
     await page.getByRole('button', { name: 'Send' }).click()
     await expect(page.getByRole('article').getByText(text)).toBeVisible()
-    const answered = (method: string) => page.waitForResponse((response) => response.url().includes('/v1/drafts') && response.request().method() === method)
-    const [saved, closed] = [answered('PUT'), answered('DELETE')]
     release()
     // Both have been answered (in whichever order) before the page is left; the session is over on the server by then.
     await Promise.all([saved, closed])

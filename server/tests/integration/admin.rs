@@ -6,9 +6,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{
-    self, MEMBER_PASSWORD as PASSWORD, Person, call_parts as call, doc, limits, login,
-};
+use crate::common::{self, MEMBER_PASSWORD as PASSWORD, Person, call_parts as call, limits, login};
 
 /// The shared fixture, with the shapes this file reads: `(status, body)` pairs.
 struct Env(common::Env);
@@ -260,7 +258,7 @@ async fn removed_member_loses_access_at_once_and_returns_by_invitation(pool: PgP
     .await;
     assert_eq!(status, StatusCode::CREATED, "{dm}");
     let dm_id = dm["id"].as_str().unwrap().to_string();
-    let message = json!({"bodySchemaVersion": 1, "body": doc("hello"), "threadRootId": null, "replyToId": null});
+    let message = json!({"bodyMd": "hello", "threadRootId": null, "replyToId": null});
     let (status, body) = env
         .send(
             &member,
@@ -1073,7 +1071,7 @@ async fn trash_restore_and_purge_a_ticket(pool: PgPool) {
         }
     };
     let parent = create(
-        json!({"title": "secret plan", "hierarchyKind": "TASK", "description": doc("do not keep")}),
+        json!({"title": "secret plan", "hierarchyKind": "TASK", "descriptionMd": "do not keep"}),
     )
     .await;
     let child = {
@@ -1085,7 +1083,7 @@ async fn trash_restore_and_purge_a_ticket(pool: PgPool) {
             &env.owner,
             "POST",
             &format!("/v1/tickets/{parent}/comments"),
-            Some(json!({"body": doc("private remark")})),
+            Some(json!({"bodyMd": "private remark"})),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{comment}");
@@ -1385,21 +1383,49 @@ async fn health_and_readiness(pool: PgPool) {
     );
     assert!(!body.to_string().contains("127.0.0.1"), "{body}");
 
-    // Hung, together with a hung search: the checks run at once and each has 2 s, so the answer
-    // comes well inside the 5 s of the container health check.
-    let hung_search = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hung_search_url = format!("http://{}", hung_search.local_addr().unwrap());
-    tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((socket, _)) = hung_search.accept().await {
-            held.push(socket);
+    // The checks run at once, shown by order and not by time: a search and a store that each answer
+    // only once the other has been asked. Checks made at once both answer (`ok`); checks made one after
+    // the other would leave the first waiting until its 2 s ran out (`unavailable`).
+    let (asked, _) = tokio::sync::watch::channel(0u8);
+    let meeting = |bit: u8, answer: &'static str| {
+        let asked = asked.clone();
+        async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let asked = asked.clone();
+                    tokio::spawn(async move {
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut request = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match socket.read(&mut buf).await {
+                                Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                                _ => return,
+                            }
+                        }
+                        asked.send_modify(|seen| *seen |= bit);
+                        let mut seen = asked.subscribe();
+                        let _ = seen.wait_for(|seen| *seen == 0b11).await;
+                        let _ = socket.write_all(answer.as_bytes()).await;
+                    });
+                }
+            });
+            port
         }
-    });
+    };
+    let search_port = meeting(
+        0b01,
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 18\r\n\r\n{\"status\":\"green\"}",
+    )
+    .await;
+    let storage_port = meeting(0b10, "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").await;
     let search = penfii_core::search::SearchEngine::new(
         env.pool.clone(),
         penfii_core::search::client::OsClient::new(
             penfii_core::search::client::OsConfig::with_prefix(
-                &hung_search_url,
+                &format!("http://127.0.0.1:{search_port}"),
                 "penfii-health-test",
             ),
         )
@@ -1409,7 +1435,51 @@ async fn health_and_readiness(pool: PgPool) {
         env.pool.clone(),
         limits(),
         false,
-        Some(crate::common::silent_store().await),
+        Some(crate::common::s3_store_at(storage_port)),
+        Some(search),
+    );
+    let (status, body, _) = call(&app, "GET", "/readyz", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (
+            body["checks"]["search"].as_str(),
+            body["checks"]["storage"].as_str()
+        ),
+        (Some("ok"), Some("ok")),
+        "both checks were under way at once: {body}"
+    );
+
+    // Hung, together with a hung search: each check gives up after its 2 s, and the answer is
+    // degraded. The bound is the product requirement itself, not a measure of speed: the Compose
+    // health check gives up after 5 s, and readiness must answer inside it with every optional
+    // service hung (docs/operations.md); the answer takes the 2 s check limit.
+    let hung = || async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        port
+    };
+    let (search_port, storage_port) = (hung().await, hung().await);
+    let search = penfii_core::search::SearchEngine::new(
+        env.pool.clone(),
+        penfii_core::search::client::OsClient::new(
+            penfii_core::search::client::OsConfig::with_prefix(
+                &format!("http://127.0.0.1:{search_port}"),
+                "penfii-health-test",
+            ),
+        )
+        .unwrap(),
+    );
+    let app = penfii_http_api::router_with(
+        env.pool.clone(),
+        limits(),
+        false,
+        Some(crate::common::s3_store_at(storage_port)),
         Some(search),
     );
     let started = std::time::Instant::now();
@@ -1420,7 +1490,7 @@ async fn health_and_readiness(pool: PgPool) {
     assert_eq!(body["checks"]["storage"], "unavailable");
     assert_eq!(body["checks"]["search"], "unavailable");
     assert!(
-        took < std::time::Duration::from_millis(3500),
+        took < std::time::Duration::from_secs(5),
         "readiness answered in {took:?}"
     );
     println!("readyz with hung storage and search answered in {took:?}");
@@ -1646,7 +1716,7 @@ async fn archiving_a_team_keeps_everything_and_makes_its_channels_read_only_unti
                 },
                 "POST",
                 &path,
-                Some(json!({"bodySchemaVersion": 1, "body": doc("hello")})),
+                Some(json!({"bodyMd": "hello"})),
             )
             .await
         }
@@ -1749,7 +1819,7 @@ async fn archiving_a_team_keeps_everything_and_makes_its_channels_read_only_unti
             &format!("/v1/messages/{message_id}"),
             Some(&member.cookie),
             Some(&Uuid::new_v4().to_string()),
-            Some(json!({"body": doc("edited"), "expectedVersion": 1})),
+            Some(json!({"bodyMd": "edited", "expectedVersion": 1})),
         ),
     )
     .await;

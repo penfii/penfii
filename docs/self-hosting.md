@@ -192,7 +192,7 @@ Use it on a scratch server. It refuses to replace a database it did not mark as 
 
 Roles are outside the PostgreSQL dump. To recover onto a fresh stack, provision the matching owner and
 runtime roles before loading the dump. Run provisioning again after loading it so grants and timeouts are
-applied. The rehearsal does both. Point-in-time recovery would require a separate WAL archiving setup.
+applied, then run `ANALYZE` (a dump has no planner statistics; see [Checks before, during and after the upgrade](#checks-before-during-and-after-the-upgrade-of-a-large-installation)). The rehearsal does all three. Point-in-time recovery would require a separate WAL archiving setup.
 
 ### Restore rehearsal
 
@@ -211,7 +211,7 @@ scripts/restore-rehearsal.sh down    "$backup"
 ```
 
 - `restore` validates the backup checksums, refuses an existing Compose project, creates database roles and
-  loads the dump into an empty rehearsal database. It then restores the file store and starts the services.
+  loads the dump into an empty rehearsal database and runs `ANALYZE` on it. It then restores the file store and starts the services.
   It copies the MinIO setup script with permissions that let a non-root container read it.
 - `REHEARSAL_PROJECT`, `REHEARSAL_PORT` and `REHEARSAL_SUBNET` select the project, loopback port and frontend
   range at restore time. The defaults are `penfii-rehearsal`, `18080` and `172.29.250.0/24`. Choose a range
@@ -345,6 +345,76 @@ docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.5.4 to v0.6.0
+
+v0.6.0 stores every text people write (Ticket descriptions and comments, chat messages, Doc pages, versions, templates, Doc comments, drafts) as Markdown instead of rich-text JSON, removes live co-editing of Doc pages, and drops the old JSON storage (see the [changelog](../CHANGELOG.md#unreleased) and [Markdown in the API](api.md#markdown)). Existing text is converted during the upgrade.
+
+**Take a consistent backup first, and keep it until you have checked the result.** This release rewrites the stored form of every body, and from the first start new text is written only as Markdown, which v0.5.4 cannot read. There is no down migration, and the last step of the upgrade deletes the old JSON columns: the only way back is to restore the backup taken before the upgrade (PostgreSQL and the file store), which loses what was written since. Run `scripts/backup.sh --pause` ([Backup](#backup)) and rehearse it if you have not ([Restore rehearsal](#restore-rehearsal)) before you start.
+
+1. **Let live co-editing save (with v0.5.4).** The conversion refuses to run while a Doc page has live edits that were never saved to the page (it converts nothing and prints the page ids, see below). Before you stop the old version, run v0.5.4's own `admin-cli docs-collab-status` (v0.6.0 no longer has it): a page with a `lag` above 0 holds co-editing changes not yet saved; they are saved a few seconds after the last edit (`PENFII_DOC_MATERIALIZE_MAX_WAIT_MS`, 15 seconds by default) while the page is open, so ask people to leave their pages, wait, and look again.
+2. **Back up, then bring the new version up** as in every upgrade (`docker compose up -d --build` from a checkout of the release tag, or the ZIP's *Upgrade* steps). `db-setup` runs `admin-cli migrate`, which applies the SQL migrations with the owner's credential and then **converts the bodies still stored as JSON**: Docs, versions, templates and Doc comments, Tickets, Ticket comments and revisions, messages and message versions, and drafts and draft conflicts. The step works in batches (500 rows), changes nothing else (no revision number, version number, timestamp, event or notification), and is safe to repeat: a row is converted only while it has no Markdown yet, so a run that stopped resumes where it stopped and a second run changes nothing. **Only after a complete conversion in the same run**, `migrate` rebuilds the Doc back-references from the Markdown and then drops the old JSON body columns and the co-editing tables of v0.5.4 in one transaction; when anything is left unconverted it drops nothing.
+3. **Read the report.** `migrate` prints `markdown: <table>: <n> converted` per table, and `markdown: expression not kept: <kind> xN` for what Markdown cannot say and the conversion dropped (text and background colour, underline, alignment, cell merging and widths, emphasis CommonMark cannot show at that place, an unknown node's kind, and the like): these are counts, not errors. When it prints `markdown: N pages have co-editing changes that were never saved to the page; nothing was converted: <ids>`, or `markdown: N rows could not be converted (first 200):` followed by `<table> <key>: <reason>`, it ends with `migrate: the Markdown conversion is incomplete` and a non-zero status, so `db-setup` fails and core-api does not start. The service also checks at start-up that no body is left without Markdown and refuses to serve otherwise (`some bodies are not converted to Markdown yet (...): run admin-cli migrate`), so a partly converted database is never served. Fix the cause (save the pages, or read the failing row) and run `docker compose run --rm db-setup` or `admin-cli migrate` again; it continues with what is left.
+4. **`admin-cli convert-markdown [--batch N]`** runs only the conversion step, with the runtime credential, for the case where the SQL migrations are already applied (it prints the same report and exits non-zero when anything is left). `migrate` runs it by itself; you normally never call it.
+5. **Search is rebuilt once, automatically.** The search mapping changed (version 3), so core-api rebuilds every index in the background after it starts; the old index keeps answering until the new one is promoted. `admin-cli search-status` shows the progress and `admin-cli search-reindex` starts it by hand. Excerpts in search results are now derived from the Markdown text.
+6. **Settings:** `PENFII_DOC_COLLAB_*` and `PENFII_DOC_MATERIALIZE_*` are no longer read; one that is still set is ignored.
+7. **Check:** open a Doc page, a Ticket with a description and comments, and a channel's history; look at `docker compose logs db-setup` for the report.
+
+What changes for callers:
+
+- **HTTP API clients** must use `bodyMd`, `descriptionMd` and `contentMd`; a request with the old `body`, `description` or `content` is refused with `400 content_field_renamed` and a hint. No answer carries both. See [Markdown in the API](api.md#markdown).
+- **MCP clients** keep the tool names. Every text input is `{"format": "markdown" | "plain", "value": "..."}`; a bare string is refused with `content_format_required` (it used to be read as plain text). `{"format": "richtext", ...}` is still accepted until v0.7, converted with a `richtext_deprecated` warning. Reads return Markdown in `description`, `body` and `content` with `format` and `contentVersion: 2`. `doc_blocks_edit` answers `tool_replaced` (use `doc_text_edit`), and `doc_get` with `representation` `richtext` or `block` answers `representation_removed` (`markdown`, the default, and `metadata` remain). Ask the owners of connectors to update them before the upgrade; the tool catalog fingerprint changes, so clients should refresh their cached tool list. See [MCP tools](mcp-tools.md).
+- **Incoming webhooks** keep `text` and `format`. Plain text is now stored escaped, so it shows exactly as sent; a Markdown post that names a Ticket, Doc, record or file is refused with `422`. Nothing has to change for a sender that posted plain text or ordinary Markdown.
+- **Browser drafts** kept by an older version are converted by the new web client when the person opens them (`POST /v1/markdown/convert`); a person who still has an old page open gets `content_field_renamed` on the next save and keeps their text in the browser, then reloads.
+- **Automation rules** keep their meaning: the text of a message or comment action is literal unless its params say `"format": "markdown"` (`plain` is the default), and a variable filled into the text is escaped either way.
+- **Going back:** after `migrate` completed, only the backup taken before the upgrade restores v0.5.4: restore it and start the v0.5.4 directory.
+
+#### Checks before, during and after the upgrade of a large installation
+
+The upgrade, a failed or interrupted conversion, a second `migrate` and both kinds of restore were rehearsed on **synthetic v0.5.4 data at a recorded scale** with `scripts/upgrade/scale.py` (fixed seed, disposable PostgreSQL, OpenSearch and object store on loopback, no mail, no deploy; see [Rehearsing it yourself](#rehearsing-it-yourself)). It is evidence for how the procedure behaves, not a validation of your data: run the same checks on a restored copy of your own backup first.
+
+**Measured at the `full` profile** (12 Projects, 20,000 Doc pages, 4,000 Doc versions, 20,000 Doc comments, 20,000 Tickets with 7,000 edits and 40,000 comments, 100,000 chat messages, 1,514 files of 360 MB, 300,000 webhook receipts; 1.9 million rows in 61 tables, database 915 MB; one 32-core machine, PostgreSQL 17.12 in a container with 2 GB of shared buffers, a release build of `admin-cli`):
+
+| Step | Time | Notes |
+| --- | --- | --- |
+| `scripts/backup.sh --pause` (dump, hashing every object, archive) | 20 to 33 s | writes are paused for this long; 150 MB dump |
+| `admin-cli migrate` (SQL migration 0008, conversion, drop of the old columns) | 24 to 26 s | database about 900 -> 1,115 MB, 0.5 to 0.6 GB of WAL, PostgreSQL container peak 2.3 GiB, `admin-cli` itself 9 MiB |
+| a second `migrate` | 1 s | changes nothing in any table |
+| `admin-cli search-reindex` (every kind) | 25 s | core-api does it by itself after start; the old index answers meanwhile |
+| core-api ready after the upgrade | 0.2 s | the first sweep of webhook receipts starts 30 s after start |
+| restore of the pre-upgrade backup into v0.5.4, or of a v0.6 backup | 10 to 14 s (database) | file store restored separately |
+| the permission gate triggers alone (measured before they became a section of migration 0008) | under 0.1 s | two writers (a permission table, Tickets) saw no wait longer than 10 ms |
+
+Size your own window from these only as an order of magnitude: the numbers scale with the amount of text (`doc_pages`, `messages`, `tickets`, their revisions) and with the disk. Plan for the database to grow by about a quarter during the upgrade (both columns exist until the last step) and for WAL of about half the database size.
+
+**Before you start (stop if any answer is no):**
+
+1. A backup made with `scripts/backup.sh --pause` is complete (`backup_class consistent`, `SHA256SUMS`), is **outside** the install, and a [restore rehearsal](#restore-rehearsal) of it has passed on this machine. The backup scope is the PostgreSQL dump **and** the file store archive from the same moment; a database restored without its file store starts and reads, but every file download fails (checked), and an archive whose checksum no longer matches must not be used.
+2. Free disk: at least the size of the database plus its WAL (about 1.5 times the database), on the volume of PostgreSQL, plus room for the backup.
+3. People have left their Doc pages and `admin-cli docs-collab-status` of v0.5.4 shows no `lag` (step 1 above).
+4. Nothing else writes while `migrate` runs: stop core-api (and any separate writer) first. A writer that holds a transaction on `tickets` or on a permission table makes migration 0008 wait for it (and, behind it, the other writers; the runtime role's `lock_timeout` of 5 s cancels them with an error): a 20 s open transaction made `migrate` wait 18 s in the rehearsal.
+5. You know who may run the Doc tree repair and the checks below, and you have a test account for them.
+
+**If the upgrade fails or is interrupted, stop and read the report; do not delete anything.** Rehearsed: bodies that cannot be converted are listed by table and id, `migrate` stops without dropping a column (the old JSON stays untouched) and core-api refuses to start (`some bodies are not converted to Markdown yet`); after the cause is fixed, the same `migrate` finishes and the result is identical to an upgrade that never failed. A `migrate` killed in the middle of the conversion (SIGKILL at 2,500 of 100,006 messages) leaves the old columns in place, and the next run converts exactly the rest. Never delete the old columns or the backup by hand.
+
+**Going back is a restore, never a downgrade.** Restore the backup taken before the upgrade (database **and** file store) and start the v0.5.4 directory. **Do not start the v0.5.4 image on the upgraded database:** it starts and reports ready, but every Doc and Ticket read answers `500`. A backup made after the upgrade (v0.6 line) restores into this version: its `migrate` is a no-op.
+
+**After the upgrade, and after every restore, check:** core-api answers `/readyz`; a Doc, a Ticket with description and comments and a channel's history read as Markdown; a new comment and a new message can be written; search finds text you know (`admin-cli search-status` all `READY`; after a restore run `admin-cli search-reindex`, the index is not part of the backup); a back-reference (`@` mention) of a Ticket lists its Doc; an existing file downloads with the same SHA-256; a person who may not read a restricted Doc gets `404`.
+
+**Right after a restore, run `ANALYZE`.** A dump carries no planner statistics, and PostgreSQL then plans every query as if each table held one row until autovacuum has analyzed it (within about a minute) or you run `ANALYZE`. On the restored `full` database (20,000 Tickets) this made the first Ticket reads answer `500` (the 30 s statement timeout) in earlier builds: the query that counts a Ticket's blockers was planned as a nested loop over two full index scans of `tickets`. That query is now written so that its work is bounded by the Ticket's own dependencies whatever the estimates are (the restored `full` database answers every read with `200`, with and without `ANALYZE`), but other queries can still be planned badly on a database without statistics, so `ANALYZE` stays the last step of every restore. `scripts/restore-rehearsal.sh restore` runs it for you. If you load a dump yourself (a restore onto a fresh stack), run `docker compose exec postgres psql -U penfii -d penfii -c ANALYZE` after provisioning the roles and loading the dump, before people sign in; it takes about 4 s at this size. A small database does not show the difference.
+
+**Doc pages of two Projects in one tree.** Older data can have a Doc page below a parent that belongs to another Project. They are listed and repaired through the API (a Doc manager; the Docs screen uses the same calls), not by `admin-cli`:
+
+- `GET /v1/workspaces/{id}/docs/project-conflicts` lists every page whose Project differs from its parent's.
+- `POST /v1/docs/{id}/project-conflict-repair` with `{"parentId": "<the listed parent>", "action": "ADOPT_PARENT_PROJECT" | "DETACH"}` repairs one page and the pages below it follow. `ADOPT_PARENT_PROJECT` is refused with `422 doc_project_explicit` for a page that has a Project of its own (detach it instead); a repair whose parent changed since the list is refused with `409 doc_project_conflict_changed`, so list again; running it twice is refused the same way and changes nothing.
+- A repair changes the Project (and the sharing scope that follows it) of the page and the pages below it, and nothing else: text, title, revision, participants and versions are unchanged (checked).
+- At the `full` profile (200 mixed trees, 1,680 conflicting pages) the list took 0.15 s.
+
+**Webhook receipts.** Receipts of incoming webhooks are kept 7 days and removed by core-api: the first pass 30 s after start, then hourly, at most 100,000 per pass, oldest first, in batches of 1,000. With 150,000 expired and 150,000 unexpired receipts, two passes (after two starts) removed exactly the expired ones, took about 2 s of deletes each, never touched an unexpired receipt or any other command, and a ticket-comment writer running alongside saw p95 10 to 17 ms with no error. A retry of a delivery whose receipt is still there returns the first result; after the sweep it is a new delivery (the documented behavior). A further start removes nothing.
+
+#### Rehearsing it yourself
+
+`scripts/upgrade/scale.py` builds a disposable v0.5.4 system from a fixed seed (`--profile smoke|mid|full`, `--seed N`), upgrades it with the candidate build and checks, by row fingerprints (not counts), that every pre-existing column of every table is byte-identical except the converted bodies, that every body keeps its text, that files are byte-identical, and that a second `migrate`, both restores and the failure cases behave as described above. It needs a PostgreSQL superuser on loopback, an OpenSearch on loopback and two build directories; read its header for the arguments. It never touches a deployment and removes only what it created. The smaller `scripts/upgrade/v054.py` is the quick regression of the same upgrade.
 
 ### From v0.5.3 to v0.5.4
 

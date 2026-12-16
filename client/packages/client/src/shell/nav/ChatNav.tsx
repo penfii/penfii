@@ -660,8 +660,9 @@ export function ChannelLink({ workspaceId, channel, to, context, canManageSettin
   const destination = to ?? `/w/${workspaceId}/c/${channel.conversationId}`
   return (
     <>
-      <NavLink className="tree-link" to={destination}>
-        <span className="hash">#</span> {channel.name}
+      {/* One line (CA-05, L2): the name and the Project are cut with an ellipsis, the Project first; the whole is the title. */}
+      <NavLink className="tree-link channel-row" to={destination} title={context && context !== channel.name ? `#${channel.name} · ${context}` : `#${channel.name}`}>
+        <span className="hash">#</span> <span className="tree-name">{channel.name}</span>
         {context && context !== channel.name ? <small className="tree-context"> · {context}</small> : null}
         {channel.unreadCount > 0 ? <span className="unread-count">{channel.unreadCount}</span> : null}
       </NavLink>
@@ -673,7 +674,7 @@ export function ChannelLink({ workspaceId, channel, to, context, canManageSettin
 function DmLink({ workspaceId, dm, locale, fallback }: { workspaceId: string; dm: Dm; locale: string; fallback: string }) {
   const name = dm.peers.map((peer) => peer.displayName).join(', ') || fallback
   return (
-    <NavLink className="conv-row" to={`/w/${workspaceId}/c/${dm.conversationId}`}>
+    <NavLink className="conv-row" to={`/w/${workspaceId}/c/${dm.conversationId}`} title={name}>
       <Avatar name={name} />
       <span className="conv-copy">
         <strong>{name}</strong>

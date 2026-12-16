@@ -3,34 +3,55 @@
 
 mod access;
 mod archive_pages;
+mod automation_actions;
+mod automation_engine;
+mod automation_races;
+mod automation_rules;
+mod automation_schedule_clock;
+mod automation_templates;
 mod board_realtime;
-mod collab;
+mod doc_audience;
+mod doc_backrefs;
+mod doc_comment_files;
 mod doc_create_retry;
+mod doc_home;
+mod doc_place_review;
+mod doc_project_tree;
 mod doc_realtime;
 mod docs;
 mod estimates;
 mod events;
 mod inbox;
+mod markdown_integrity;
+mod markdown_migration;
 mod messages;
+mod mirror;
 mod openapi;
 mod personal;
 mod planning;
+mod project_change_locks;
 mod push;
 mod realtime;
 mod reference_candidates;
 mod reports;
 mod request_bodies;
+mod restricted_security;
 mod runtime_role;
 mod search;
 mod search_files;
+mod team_archive_live;
 mod ticket_archive;
+mod ticket_copy;
+mod ticket_move;
 mod ticket_origin;
+mod ticket_transfer;
 mod tickets;
 mod worker_failures;
+mod workflow_transitions;
 
 use search::SearchWorld;
 
-use crate::common::{self, OWNER_EMAIL, OWNER_PASSWORD, doc};
+use crate::common::{self, OWNER_EMAIL, OWNER_PASSWORD};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -49,8 +70,18 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) async fn new(pool: PgPool) -> World {
+        World::build(pool, None).await
+    }
+
+    /// A world whose router stores files (in memory), so file content routes answer with the bytes.
+    /// Without a store every content route answers 404 before it looks at who is asking.
+    pub(crate) async fn with_objects(pool: PgPool) -> World {
+        World::build(pool, Some(penfii_core::files::ObjectStore::in_memory())).await
+    }
+
+    async fn build(pool: PgPool, objects: Option<penfii_core::files::ObjectStore>) -> World {
         let boot = common::setup(&pool).await;
-        let app = penfii_http_api::router(pool.clone(), common::limits(), false, None);
+        let app = penfii_http_api::router(pool.clone(), common::limits(), false, objects);
         let owner_cookie = common::sign_in(&app, OWNER_EMAIL, OWNER_PASSWORD).await;
         World {
             pool,
@@ -133,8 +164,7 @@ async fn send(
         Some(cookie),
         Some(&Uuid::new_v4().to_string()),
         Some(json!({
-            "bodySchemaVersion": 1,
-            "body": doc(text),
+            "bodyMd": text,
             "threadRootId": thread_root_id,
             "replyToId": reply_to_id
         })),

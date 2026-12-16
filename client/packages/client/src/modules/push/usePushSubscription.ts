@@ -65,9 +65,15 @@ export function usePushSubscription() {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
 
-  // This browser's own subscription, if it has one.
+  // This browser's own subscription, if it has one. A subscription cannot exist before the person gave the permission, so the
+  // browser is not asked before: WebKit freezes the whole page inside pushManager.getSubscription() while the permission is
+  // still 'default' (Settings -> Notifications hung in WebKit). Asking is the only thing that ever hangs there, so it waits.
   const refreshEndpoint = useCallback(async () => {
     if (support !== 'supported') return
+    if (permission !== 'granted') {
+      setEndpoint(null)
+      return
+    }
     try {
       const registration = await navigator.serviceWorker.ready
       const current = await registration.pushManager.getSubscription()
@@ -75,7 +81,7 @@ export function usePushSubscription() {
     } catch {
       setEndpoint(null)
     }
-  }, [support])
+  }, [support, permission])
   useEffect(() => {
     void refreshEndpoint()
   }, [refreshEndpoint])

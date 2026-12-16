@@ -8,7 +8,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::error::CoreError;
-use crate::work_history::description_text;
+use crate::restricted::index_excerpt;
 
 const COMMENT_CAP_BYTES: usize = 50 * 1024;
 
@@ -111,7 +111,7 @@ async fn build_in_snapshot(
 
 async fn messages(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, CoreError> {
     let rows = sqlx::query(
-        "SELECT m.id, m.conversation_id, m.author_id, m.thread_root_id, m.version, m.body, m.created_at,
+        "SELECT m.id, m.conversation_id, m.author_id, m.thread_root_id, m.version, m.body_md, m.created_at,
                 COALESCE(m.edited_at, m.created_at) AS updated_at, c.workspace_id, c.kind AS conv_kind,
                 EXISTS(SELECT 1 FROM penfii.message_attachments a WHERE a.message_id = m.id) AS has_file,
                 COALESCE((SELECT array_agg(mm.user_id) FROM penfii.message_mentions mm
@@ -127,8 +127,7 @@ async fn messages(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, C
         let id: Uuid = row.try_get("id")?;
         let conversation: Uuid = row.try_get("conversation_id")?;
         let conv_kind: String = row.try_get("conv_kind")?;
-        let body: Value = row.try_get("body")?;
-        let text = description_text(&body);
+        let text = index_excerpt(&row.try_get::<String, _>("body_md")?, usize::MAX);
         let mentioned: Vec<Uuid> = row.try_get("mentioned")?;
         out.push(Built {
             id,
@@ -154,7 +153,7 @@ async fn messages(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, C
 
 async fn tickets(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, CoreError> {
     let rows = sqlx::query(
-        "SELECT t.id, t.workspace_id, t.project_id, t.channel_id, t.public_key, t.title, t.description,
+        "SELECT t.id, t.workspace_id, t.project_id, t.channel_id, t.public_key, t.title, t.description_md,
                 t.ticket_type_id, t.status_id, ws.category, t.assignee_id, t.created_by, t.priority,
                 t.parent_id, t.due_on, t.revision_no, t.created_at, t.updated_at,
                 COALESCE((SELECT array_agg(tl.label_id) FROM penfii.ticket_labels tl WHERE tl.ticket_id = t.id), '{}') AS labels
@@ -167,15 +166,15 @@ async fn tickets(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, Co
     let mut out = Vec::new();
     for row in rows {
         let id: Uuid = row.try_get("id")?;
-        let comments: Vec<Value> = sqlx::query_scalar(
-            "SELECT body FROM penfii.ticket_comments WHERE ticket_id = $1 AND deleted_at IS NULL ORDER BY created_at, id",
+        let comments: Vec<String> = sqlx::query_scalar(
+            "SELECT body_md FROM penfii.ticket_comments WHERE ticket_id = $1 AND deleted_at IS NULL ORDER BY created_at, id",
         )
         .bind(id)
         .fetch_all(&mut *conn)
         .await?;
         let mut joined = String::new();
         for body in comments {
-            let text = description_text(&body);
+            let text = index_excerpt(&body, usize::MAX);
             if joined.len() + text.len() + 1 > COMMENT_CAP_BYTES {
                 break;
             }
@@ -183,18 +182,25 @@ async fn tickets(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, Co
             joined.push('\n');
         }
         let due: Option<chrono::NaiveDate> = row.try_get("due_on")?;
+        let previous_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT alias_key FROM penfii.ticket_key_aliases WHERE ticket_id = $1 ORDER BY moved_at",
+        )
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await?;
         out.push(Built {
             id,
             version: 0,
             doc: Some(json!({
                 "workspaceId": row.try_get::<Uuid, _>("workspace_id")?,
                 "kind": "ticket", "id": id,
+                "previousKeys": previous_keys,
                 "createdAt": time(row.try_get("created_at")?),
                 "updatedAt": time(row.try_get("updated_at")?),
                 "sourceVersion": row.try_get::<i64, _>("revision_no")?,
                 "key": row.try_get::<String, _>("public_key")?,
                 "title": row.try_get::<String, _>("title")?,
-                "description": description_text(&row.try_get::<Value, _>("description")?),
+                "description": index_excerpt(&row.try_get::<String, _>("description_md")?, usize::MAX),
                 "comments": joined,
                 "projectId": row.try_get::<Uuid, _>("project_id")?,
                 "channelId": row.try_get::<Option<Uuid>, _>("channel_id")?,
@@ -377,14 +383,14 @@ pub async fn file_sources(
         let mut pages: Vec<Uuid> = on_pages.iter().map(|(_, page)| *page).collect();
         pages.sort();
         pages.dedup();
-        let bodies: HashMap<Uuid, BTreeSet<Uuid>> = sqlx::query_as::<_, (Uuid, Value)>(
-            "SELECT id, content FROM penfii.doc_pages WHERE id = ANY($1) AND deleted_at IS NULL",
+        let bodies: HashMap<Uuid, BTreeSet<Uuid>> = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, content_md FROM penfii.doc_pages WHERE id = ANY($1) AND deleted_at IS NULL",
         )
         .bind(&pages)
         .fetch_all(&mut *conn)
         .await?
         .into_iter()
-        .map(|(page, content)| (page, crate::docs::content::extract(&content).files))
+        .map(|(page, content)| (page, crate::mdderive::derive(&content).files))
         .collect();
         for (file, page) in on_pages {
             if bodies.get(&page).is_some_and(|named| named.contains(&file)) {
@@ -476,15 +482,15 @@ async fn views(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Built>, Core
     Ok(out)
 }
 
-/// A Doc page and its comments are one document. The body is plain text taken from the
-/// materialized `doc_pages.content`, never from the live Yjs state.
+/// A Doc page and its comments are one document. The body is plain text taken from the page's
+/// Markdown, `doc_pages.content_md`.
 async fn doc_pages(
     conn: &mut PgConnection,
     ids: &[Uuid],
     limits: &BuildLimits,
 ) -> Result<Vec<Built>, CoreError> {
     let rows = sqlx::query(
-        "SELECT id, workspace_id, project_id, parent_id, title, content, revision_no, created_by, created_at, updated_at
+        "SELECT id, workspace_id, project_id, parent_id, title, content_md, revision_no, created_by, created_at, updated_at
          FROM penfii.doc_pages WHERE id = ANY($1) AND deleted_at IS NULL",
     )
     .bind(ids)
@@ -493,20 +499,19 @@ async fn doc_pages(
     let mut out = Vec::new();
     for row in rows {
         let id: Uuid = row.try_get("id")?;
-        let content: Value = row.try_get("content")?;
-        let (body, cut) = crate::docs::content::plain_text(&content, limits.doc_body_max_bytes);
-        if cut {
-            tracing::info!(page = %id, "search_doc_body_truncated");
-        }
-        let comments: Vec<Value> = sqlx::query_scalar(
-            "SELECT body FROM penfii.doc_comments WHERE page_id = $1 AND deleted_at IS NULL ORDER BY created_at, id",
+        let body = index_excerpt(
+            &row.try_get::<String, _>("content_md")?,
+            limits.doc_body_max_bytes,
+        );
+        let comments: Vec<String> = sqlx::query_scalar(
+            "SELECT body_md FROM penfii.doc_comments WHERE page_id = $1 AND deleted_at IS NULL ORDER BY created_at, id",
         )
         .bind(id)
         .fetch_all(&mut *conn)
         .await?;
         let mut joined = String::new();
         for body in comments {
-            let text = description_text(&body);
+            let text = index_excerpt(&body, usize::MAX);
             if joined.len() + text.len() + 1 > limits.doc_comments_max_bytes {
                 break;
             }

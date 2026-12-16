@@ -52,6 +52,23 @@ afterEach(() => {
 })
 
 describe('Push settings', () => {
+  // WebKit (as Playwright runs it) freezes the page's main thread in pushManager.getSubscription() while the permission has not
+  // been given, on Settings -> Notifications and nowhere else (the only page that asks). A subscription cannot exist without
+  // the permission, so the browser is not asked until it was given.
+  it('does not ask the browser for its subscription before the notification permission was given', async () => {
+    api.getPushPublicKey.mockResolvedValue({ configured: true, publicKey: 'BEl62iUYgUivxIkv69yViEuiBIa40HI0DLLuxazjqAKVxy0F7ECxpOP4FJxNAbYkYT_ATGNg5R3ZhUGkaH8YjsQ' })
+    api.listPushSubscriptions.mockResolvedValue([])
+    for (const permission of ['default', 'denied'] as const) {
+      const browser = fakeBrowser({ permission })
+      const view = mount()
+      await screen.findByRole('region', { name: 'Push notifications' })
+      await waitFor(() => expect(api.listPushSubscriptions).toHaveBeenCalled())
+      await act(async () => { await Promise.resolve() })
+      expect(browser.pushManager.getSubscription, `asked with the permission ${permission}`).not.toHaveBeenCalled()
+      view.unmount()
+    }
+  })
+
   it('explains a server without a VAPID key, with what the administrator sets, and keeps the switch off', async () => {
     api.getPushPublicKey.mockResolvedValue({ configured: false, publicKey: null })
     fakeBrowser({})

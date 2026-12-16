@@ -1,24 +1,24 @@
-POST	/v1/invitations/accept	web	The invited person accepts in the browser (sign-in / password)
-POST	/v1/invitations/preview	web	Takes the secret invitation token; the invited person uses it in the browser
-GET	/v1/server-info	excluded	Instance metadata for the web client; MCP has server/discover
+POST	/v1/invitations/accept	web	KEEP-security: The invited person accepts in the browser (sign-in / password)
+POST	/v1/invitations/preview	web	KEEP-security: Takes the secret invitation token; the invited person uses it in the browser
+GET	/v1/server-info	excluded	KEEP-technical: Instance metadata for the web client; MCP has server/discover
 GET	/v1/workspaces	tool	workspace_list
 POST	/v1/workspaces	tool	workspace_create
-GET	/v1/workspaces/creation	excluded	Only tells the web app whether the instance still allows a first Workspace; workspace_create reports workspace_creation_closed
+GET	/v1/workspaces/creation	excluded	KEEP-technical: Only tells the web app whether the instance still allows a first Workspace; workspace_create reports workspace_creation_closed
 PATCH	/v1/workspaces/{id}	tool	workspace_update
 GET	/v1/workspaces/{id}/departments	tool	department_list
 POST	/v1/workspaces/{id}/departments	tool	department_create
 DELETE	/v1/workspaces/{id}/departments/{department_id}	tool	department_delete
 PATCH	/v1/workspaces/{id}/departments/{department_id}	tool	department_update
 GET	/v1/workspaces/{id}/invitations	tool	invitation_list
-POST	/v1/workspaces/{id}/invitations	tool	invitation_create (MEMBER only; OWNER/ADMIN invitations are web-only; no link returned)
+POST	/v1/workspaces/{id}/invitations	tool	invitation_create (MEMBER only; OWNER/ADMIN invitations are web-only; the answer carries `inviteLink`, once: a retry with the same idempotency key has none)
 DELETE	/v1/workspaces/{id}/invitations/{invitation_id}	tool	invitation_revoke
-POST	/v1/workspaces/{id}/invitations/{invitation_id}/reissue	tool	invitation_reissue (MEMBER invitations; no link returned)
+POST	/v1/workspaces/{id}/invitations/{invitation_id}/reissue	tool	invitation_reissue (MEMBER invitations; the answer carries the new `inviteLink`, once; the old link stops working)
 GET	/v1/workspaces/{id}/mcp-policy	tool	workspace_mcp_policy
-PUT	/v1/workspaces/{id}/mcp-policy	web	Needs a recent sign-in; decides what MCP may do
+PUT	/v1/workspaces/{id}/mcp-policy	web	KEEP-security: Needs a recent sign-in; decides what MCP may do
 GET	/v1/workspaces/{id}/members	tool	member_list
-DELETE	/v1/workspaces/{id}/members/{user_id}	web	Forced removal needs a recent sign-in (RecentActor)
-PATCH	/v1/workspaces/{id}/members/{user_id}	web	Role change to or from OWNER/ADMIN is a privilege change; the web app asks for a recent sign-in
-PUT	/v1/workspaces/{id}/members/{user_id}/account	web	Account disable/enable needs a recent sign-in (RecentActor)
+DELETE	/v1/workspaces/{id}/members/{user_id}	web	KEEP-security: Forced removal needs a recent sign-in (RecentActor)
+PATCH	/v1/workspaces/{id}/members/{user_id}	web	KEEP-security: Role change to or from OWNER/ADMIN is a privilege change; the web app asks for a recent sign-in
+PUT	/v1/workspaces/{id}/members/{user_id}/account	web	KEEP-security: Account disable/enable needs a recent sign-in (RecentActor)
 GET	/v1/workspaces/{id}/members/{user_id}/offboarding-impact	tool	member_offboarding_impact
 GET	/v1/workspaces/{id}/organizations/{organization_id}	tool	workspace_overview covers the organisation tree; no separate tool
 GET	/v1/workspaces/{id}/people	tool	member_directory

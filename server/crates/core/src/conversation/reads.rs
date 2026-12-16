@@ -150,6 +150,8 @@ async fn update_read(
             "read was not observed",
         ));
     }
+    // Before the read row: the order every path that takes both keeps (see `lock_reader`).
+    lock_reader(&mut tx, cmd.actor_id, cmd.target_id, false).await?;
     let current = ensure(&mut tx, kind, cmd.target_id, cmd.actor_id).await?;
     let actor = platform::actor_key(cmd.actor_id);
     let digest = platform::fingerprint(kind.read_kind(), &cmd.raw);
@@ -199,6 +201,22 @@ async fn update_read(
         return Err(stale_read(&current));
     };
     let state = state_from(row);
+    let mut changes = Vec::new();
+    if state.read_through_seq > current.read_through_seq
+        && read_inbox_items(
+            &mut tx,
+            kind,
+            cmd.target_id,
+            cmd.actor_id,
+            state.read_through_seq,
+        )
+        .await?
+            > 0
+    {
+        changes.push(crate::ChangeNotice::Inbox {
+            user_id: cmd.actor_id,
+        });
+    }
     let body =
         serde_json::to_value(&state).map_err(|error| CoreError::Internal(error.to_string()))?;
     platform::complete(
@@ -214,8 +232,108 @@ async fn update_read(
     Ok(Outcome {
         http_status: 200,
         value: state,
-        changes: Vec::new(),
+        changes,
     })
+}
+
+/// M48: once a person has read a DM or a thread up to a message, the Inbox items that only said
+/// "a new message" (`dm.message`, `thread.reply`) for that message and the ones before it are read
+/// too, in the same transaction as the read. Mentions, replies to the person and assignments stay
+/// until they are opened or handled.
+///
+/// It starts from the person's unread items of those two kinds (so its work is bounded by what is
+/// unread, not by the length of the conversation) and looks each message up by its primary key,
+/// the second part of the item's logical key (`dm:<message>:<user>`, `thread:<message>:<user>`).
+/// The lookup is a subquery on purpose: as a join, the planner hashes every message of the
+/// conversation instead (EXPLAIN in the fix1 report).
+async fn read_inbox_items(
+    conn: &mut PgConnection,
+    kind: Kind,
+    target_id: Uuid,
+    user_id: Uuid,
+    read_through_seq: i64,
+) -> Result<u64, CoreError> {
+    let sql = match kind {
+        Kind::Conversation => {
+            "UPDATE penfii.inbox_items i SET state = 'READ', version = i.version + 1
+             WHERE i.recipient_id = $2 AND i.state = 'UNREAD' AND i.notification_kind = 'dm.message'
+               AND (SELECT m.stream_seq FROM penfii.messages m
+                    WHERE m.id = split_part(i.logical_key, ':', 2)::uuid
+                      AND m.conversation_id = $1 AND m.thread_root_id IS NULL) <= $3"
+        }
+        Kind::Thread => {
+            "UPDATE penfii.inbox_items i SET state = 'READ', version = i.version + 1
+             WHERE i.recipient_id = $2 AND i.state = 'UNREAD'
+               AND i.notification_kind IN ('thread.reply', 'dm.message')
+               AND (SELECT m.stream_seq FROM penfii.messages m
+                    WHERE m.id = split_part(i.logical_key, ':', 2)::uuid
+                      AND m.thread_root_id = $1) <= $3"
+        }
+    };
+    let done = sqlx::query(sql)
+        .bind(target_id)
+        .bind(user_id)
+        .bind(read_through_seq)
+        .execute(&mut *conn)
+        .await?;
+    Ok(done.rows_affected())
+}
+
+/// R1: a person's read of a conversation (or a thread) and the delivery of a new-message item to
+/// them for it take this lock first, so one of the two always sees what the other did: a read that
+/// commits first is seen by the delivery (which then makes the item already read), and a delivery
+/// that commits first is seen by the read (which then reads the item). `target_id` is the
+/// conversation, or the thread root for a reply.
+///
+/// A read takes it exclusively, before its read row; a delivery takes it shared. The Inbox handles
+/// a batch of events in one transaction, so a delivery may hold several of these locks until the
+/// batch commits: shared, two deliveries never wait for each other, and a read holds only its own
+/// and waits for no row a delivery writes (deliveries only insert), so the two cannot deadlock.
+pub(crate) async fn lock_reader(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    target_id: Uuid,
+    delivery: bool,
+) -> Result<(), CoreError> {
+    let sql = if delivery {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('penfii.read:' || $1::text || ':' || $2::text, 0))"
+    } else {
+        "SELECT pg_advisory_xact_lock(hashtextextended('penfii.read:' || $1::text || ':' || $2::text, 0))"
+    };
+    sqlx::query(sql)
+        .bind(user_id)
+        .bind(target_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether `user_id` has already read `message_id` where it is shown: its thread for a reply, its
+/// conversation otherwise. A message from where the person marked "unread from here" is not read.
+pub(crate) async fn has_read(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    message_id: Uuid,
+) -> Result<bool, CoreError> {
+    let covered: Option<bool> = sqlx::query_scalar(
+        "SELECT CASE WHEN m.thread_root_id IS NULL
+                    THEN COALESCE(r.read_through_seq >= m.stream_seq
+                                  AND (r.manual_unread_from_seq IS NULL OR m.stream_seq < r.manual_unread_from_seq), false)
+                    ELSE COALESCE(t.read_through_seq >= m.stream_seq
+                                  AND (t.manual_unread_from_seq IS NULL OR m.stream_seq < t.manual_unread_from_seq), false)
+                END
+         FROM penfii.messages m
+         LEFT JOIN penfii.conversation_reads r
+           ON m.thread_root_id IS NULL AND r.conversation_id = m.conversation_id AND r.user_id = $1
+         LEFT JOIN penfii.thread_reads t
+           ON m.thread_root_id IS NOT NULL AND t.thread_root_id = m.thread_root_id AND t.user_id = $1
+         WHERE m.id = $2",
+    )
+    .bind(user_id)
+    .bind(message_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(covered.unwrap_or(false))
 }
 
 async fn manual_unread(

@@ -77,10 +77,10 @@ describe('optimistic board', () => {
 
 describe('board tickets', () => {
   it('drops the description of a whole Ticket and keeps everything else', () => {
-    const whole = { ...ticket({ id: 'a', title: 'Long' }), description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x'.repeat(5000) }] }] } }
+    const whole = { ...ticket({ id: 'a', title: 'Long' }), descriptionMd: 'x'.repeat(5000) }
     const listed = boardTicket(whole)
     expect('description' in listed).toBe(false)
-    const { description: _description, ...rest } = whole
+    const { descriptionMd: _description, ...rest } = whole
     expect(listed).toEqual(rest)
   })
 })

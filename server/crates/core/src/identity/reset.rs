@@ -127,8 +127,9 @@ async fn try_process(pool: &PgPool, mailer: &Mailer, email_key: &str) -> Result<
 
 /// Uses a reset token to set a new password. Every refusal of the token (unknown, used, replaced,
 /// expired, account disabled) is the same `reset_token_invalid`. A password that does not meet the
-/// rule is refused without using the token up, so the person can try again with the same link.
-pub async fn confirm(pool: &PgPool, token: &str, password: &str) -> Result<(), CoreError> {
+/// rule is refused without using the token up, so the person can try again with the same link. Answers with the
+/// account whose sessions ended, so that its open sockets can be told.
+pub async fn confirm(pool: &PgPool, token: &str, password: &str) -> Result<Uuid, CoreError> {
     let invalid = || {
         CoreError::conflict(
             "reset_token_invalid",
@@ -195,7 +196,7 @@ pub async fn confirm(pool: &PgPool, token: &str, password: &str) -> Result<(), C
     crate::admin::end_all_access(&mut tx, user_id, "password_reset").await?;
     audit(&mut tx, user_id, "user.password_reset").await?;
     tx.commit().await?;
-    Ok(())
+    Ok(user_id)
 }
 
 /// A user-level entry (no Workspace) of the audit log. It names the account and nothing else: no

@@ -36,6 +36,7 @@ hmac = { workspace = true }
 http-body-util = { workspace = true }
 jsonwebtoken = { workspace = true }
 penfii-contracts = { workspace = true }
+penfii-core = { workspace = true, features = ["test-hooks"] }
 rand = { workspace = true }
 rsa = { workspace = true }
 serde_json = { workspace = true }
@@ -46,4 +47,3 @@ tokio-tungstenite = { workspace = true }
 tower = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
-yrs = { workspace = true }

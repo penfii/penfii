@@ -11,12 +11,14 @@
 .mobile-main > .product-main { flex: 1 1 auto; min-height: 0; width: 100%; }
 .mobile-main > .workspace-nav, .mobile-main > .mobile-list { flex: 1 1 auto; min-height: 0; max-height: none; width: 100%; border: 0; overflow: auto; overscroll-behavior: contain; }
 .mobile-main > .workspace-nav { padding: var(--space-4); background: var(--bg); }
+.mobile-shell.is-root[data-section='docs'] .mobile-main > .workspace-nav { flex: none; }
 .mobile-main .nav-resize, .mobile-main .resize-handle { display: none; }
 
 .mobile-bar {
   flex: 0 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  column-gap: var(--space-2);
   align-items: center;
   min-height: 48px;
   padding: 0 var(--space-2);
@@ -25,7 +27,9 @@
 }
 .mobile-bar h1 { margin: 0; font-size: 1rem; font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50vw; }
 .mobile-back { justify-self: start; display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 var(--space-2); border: 0; background: none; color: var(--accent-strong); font: inherit; font-size: .9rem; font-weight: 600; cursor: pointer; max-width: 100%; overflow: hidden; white-space: nowrap; }
-.mobile-back span { font-size: 1.4rem; line-height: 1; }
+.mobile-back > [aria-hidden] { font-size: 1.4rem; line-height: 1; flex: none; }
+/* A long name of the screen it goes back to ends in an ellipsis before the title, never runs into it. */
+.mobile-back-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-bar-end { justify-self: end; display: inline-flex; min-width: 44px; justify-content: flex-end; }
 
 .mobile-tabs {
@@ -48,7 +52,7 @@
 }
 .mobile-tab-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-tab.active { color: var(--accent-strong); background: var(--accent-soft); }
-.mobile-tab-badge { position: absolute; top: 4px; right: max(2px, calc(50% - 22px)); min-width: 18px; padding: 0 4px; border-radius: 9px; background: var(--danger, #8d3535); color: #fff; font-size: .65rem; line-height: 18px; text-align: center; }
+.mobile-tab-badge { position: absolute; top: 4px; right: max(2px, calc(50% - 22px)); min-width: 1.125rem; padding: 0 4px; border-radius: 99px; background: var(--danger); color: var(--on-danger); font-size: .65rem; line-height: 1.125rem; text-align: center; }
 
 
 .mobile-shortcuts { flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); padding: var(--space-4) var(--space-4) 0; }
@@ -86,7 +90,7 @@
 .mobile-resume { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 var(--space-4); background: var(--accent-soft); color: var(--accent-strong); font-size: .9rem; font-weight: 650; text-decoration: none; }
 
 /* Offline: say so on top and dim the main write controls. The writes themselves are stopped in the API client (setWriteBlocker). */
-.mobile-offline { flex: 0 0 auto; margin: 0; padding: var(--space-2) var(--space-4); background: #3a342a; color: #fff; font-size: .8rem; text-align: center; }
+.mobile-offline { flex: 0 0 auto; margin: 0; padding: var(--space-2) var(--space-4); background: var(--inverse-bg); color: var(--inverse-text); font-size: .8rem; text-align: center; }
 .mobile-shell.is-offline button[type="submit"], .mobile-shell.is-offline .composer, .mobile-shell.is-offline .create-ticket { opacity: .5; pointer-events: none; }
 
 /* Work toolbar: one row that scrolls sideways instead of five wrapped rows. */
@@ -103,14 +107,14 @@
 
 /* Project screen: the top bar keeps the name on one line; the header shows it whole (three lines, then "Show full name"),
    with the actions on their own row at 40px. On a narrow phone "Create ticket" takes a row of its own. */
-.mobile-shell .project-title-left h1 { font-size: 1.25rem; line-height: 28px; }
+.mobile-shell .project-title-left h1 { font-size: 1.25rem; line-height: 1.75rem; }
 .mobile-shell .project-title-name .pop-label { -webkit-line-clamp: 3; line-clamp: 3; }
 .mobile-shell .project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); }
 .mobile-shell .project-title-right { gap: var(--space-2); flex: 1 1 100%; }
 .mobile-shell .project-title-right .member-stack { display: none; }
 .mobile-shell .project-title-right > .favorite-star, .mobile-shell .project-title-right .icon-outline { width: 40px; height: 40px; }
-.mobile-shell .project-title-right .watch-chip { height: 40px; border-radius: 20px; }
-.mobile-shell .project-title-right .create-ticket { flex: 1 0 auto; height: 40px; justify-content: center; }
+.mobile-shell .project-title-right .watch-chip { min-height: 40px; border-radius: 20px; }
+.mobile-shell .project-title-right .create-ticket { flex: 1 0 auto; min-height: 40px; justify-content: center; }
 .mobile-shell .project-header { padding-top: var(--space-2); }
 
 /* Pins: a card that says who shares it and who edits it. */
@@ -132,7 +136,7 @@
 .mobile-shell .project-page .doc-sheet { margin-top: var(--space-2); }
 .mobile-shell .project-title-left { display: flex; align-items: flex-start; gap: var(--space-1); }
 
-.mobile-search { width: 100%; min-height: 48px; padding: 0 var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-elevated); color: var(--text); font: inherit; font-size: 16px; }
+.mobile-search { width: 100%; min-height: 48px; padding: 0 var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-elevated); color: var(--text); font: inherit; font-size: 1rem; }
 .mobile-choice { display: flex; width: 100%; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--space-4); border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .mobile-choice.on { background: var(--accent-soft); color: var(--accent-strong); font-weight: 650; }
 .mobile-list form { margin-bottom: var(--space-3); }
@@ -141,7 +145,6 @@
 .mobile-shell .doc-draft-bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--bg-elevated); border-bottom: 1px solid var(--border); }
 .mobile-shell .doc-draft-bar p { display: none; }
 .mobile-shell .doc-draft-bar .doc-actions { flex-wrap: nowrap; flex: 0 0 auto; }
-.mobile-shell .doc-help-bar .hint { display: none; }
 .mobile-shell .doc-page { padding-inline: var(--space-4); }
 
 /* Common states: loading and empty text sit inside the screen's margins. */
@@ -206,8 +209,9 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell .conversation-frame > .context-bar h1 { display: none; }
 /* A DM has only its name there, which the phone's top bar already shows: no empty band under it. */
 .mobile-shell .conversation-frame > .context-bar:not(:has(.context-actions, p)) { display: none; }
-.mobile-shell .conversation-frame > .context-bar { flex-wrap: wrap; gap: var(--space-2); padding-block: var(--space-2); }
-.mobile-shell .conversation-frame > .context-bar .context-actions { flex-wrap: wrap; }
+.mobile-shell .conversation-frame > .context-bar { flex-wrap: nowrap; align-items: center; gap: var(--space-2); min-height: 0; padding: var(--space-1) var(--space-3); }
+.mobile-shell .conversation-frame > .context-bar > div:first-child { flex: 1 1 0; min-width: 0; }
+.mobile-shell .conversation-frame > .context-bar .context-actions { flex-wrap: nowrap; flex: none; }
 /* Touch targets: small controls that sit next to each other or in lists are at least ~40px to hit. */
 .mobile-shell .icon-button, .mobile-shell .icon-add { min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
 .mobile-shell .tree-fold, .mobile-shell .tree-more, .mobile-shell .doc-group { min-height: 40px; }
@@ -215,13 +219,13 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell .list-row-open { min-height: 40px; }
 .mobile-shell .reply-count, .mobile-shell .author-link, .mobile-shell .chip, .mobile-shell .saved-open, .mobile-shell .quick-add-trigger { min-height: 36px; }
 .mobile-shell .reply-count, .mobile-shell .author-link { display: inline-flex; align-items: center; }
-.mobile-shell input[type="checkbox"], .mobile-shell input[type="radio"] { width: 22px; height: 22px; }
+.mobile-shell input[type="checkbox"], .mobile-shell input[type="radio"] { width: 24px; height: 24px; } /* 24 px: the smallest target WCAG 2.2 accepts */
 
 /* Root app bar: the area's name at the left, Search and the account at the right. */
 .mobile-bar.is-root { display: flex; justify-content: space-between; gap: var(--space-2); padding-inline: var(--space-4) var(--space-2); }
 .mobile-bar.is-root h1 { text-align: left; max-width: none; min-width: 0; flex: 1 1 auto; }
 .mobile-bar.is-root .mobile-bar-end { gap: 2px; }
-.mobile-bar-button { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; color: var(--text); }
+.mobile-bar-button { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; border-radius: 50%; color: var(--text); }
 .mobile-bar-button[aria-current="page"] { background: var(--accent-soft); color: var(--accent-strong); }
 
 /*
@@ -266,3 +270,10 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell .view-bar-line .view-layouts { grid-column: 1; grid-row: 2; justify-self: start; }
 .mobile-shell .view-bar-line .view-bar-fixed { grid-column: 2; grid-row: 2; height: auto; padding: 0; border: 0; }
 .mobile-shell .workflow-trigger { min-height: 40px; }
+
+/* PFI-115: on a short window (a 400 % zoom is 320 x 256 CSS px) the channel's own header is one slim row of 28 px targets (WCAG 2.2
+   accepts 24 px) instead of 45 px, so the messages keep more of the window. */
+@media (max-height: 480px) {
+  .mobile-shell .conversation-frame > .context-bar { padding-block: 0; }
+  .mobile-shell .conversation-frame > .context-bar :is(button, .icon-button) { min-width: 28px; min-height: 28px; height: 28px; }
+}

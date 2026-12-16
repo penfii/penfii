@@ -1,6 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '@penfii/contracts'
 import { I18nProvider } from '../../i18n/I18nProvider'
@@ -19,13 +19,21 @@ const message = {
 } as unknown as Message
 
 const onManualUnread = vi.fn()
+function Where() {
+  return <output data-testid="where">{useLocation().search}</output>
+}
 function row() {
   localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/w/w1/c/c1']}>
         <I18nProvider>
-          <MessageRow message={message} currentUserId="u1" names={{}} scrollRoot={null} onVisible={() => undefined} onMessage={() => undefined} onNotFound={() => undefined} onManualUnread={onManualUnread} />
+          <Where />
+          <Routes>
+            <Route path="/w/:workspaceId/c/:conversationId" element={
+              <MessageRow message={message} currentUserId="u1" names={{}} scrollRoot={null} onVisible={() => undefined} onMessage={() => undefined} onNotFound={() => undefined} onManualUnread={onManualUnread} />
+            } />
+          </Routes>
         </I18nProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -72,6 +80,19 @@ describe('a message on a phone', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Mark unread from here' }))
     expect(onManualUnread).toHaveBeenCalledWith(2)
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('moves to the Ticket form first and closes the sheet after: a sheet that closes first has its Back undo the move (S2)', async () => {
+    const view = row()
+    hold(view.container.querySelector('article') as Element, 'touch')
+    // The form is prepared with real asynchronous work (a module load): real timers from here.
+    vi.useRealTimers()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Create work' }))
+    // While it is prepared the sheet is open and the address has not moved.
+    expect(screen.queryByRole('dialog')).not.toBeNull()
+    expect(screen.getByTestId('where').textContent).toBe('')
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toContain('panel=ticket-new'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('has a visible actions button, because there is no hover: it opens the same sheet', () => {

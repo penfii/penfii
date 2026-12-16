@@ -1,0 +1,19 @@
+/* Save actions of a long settings form stay reachable: in the one region that scrolls they stick to the bottom edge
+   (a low window, a long form), so Save never needs a scroll to be found. The row grows with its message beside the button. */
+.settings-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+  padding-block: var(--space-3);
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border);
+}
+.settings-actions > p { margin: 0; }
+.settings-actions > button:not(.secondary):not(.ghost) { min-height: 40px; padding: 0 1.4rem; font-weight: 700; }
+/* The profile form's own save bar does the same inside its card. */
+.profile-layout .profile-savebar { position: sticky; bottom: 0; z-index: 2; }

@@ -8,14 +8,16 @@ import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
-import { buildAxis, dayAtX, edgePath, ganttRows, nonWorkingSpans, planBar, planConflict, planConflicts, resizeDuration, scheduleBody, shiftStart, unplannedReason, workDayMinutes, type GanttRow } from './ganttModel'
+import { axisLabelDays, buildAxis, dayAtX, edgePath, fitDayWidth, ganttRows, nonWorkingSpans, planBar, planConflict, planConflicts, resizeDuration, scheduleBody, shiftStart, unplannedReason, workDayMinutes, type GanttRow } from './ganttModel'
 import { useTicketPanel } from './panelParam'
 import { useNow } from '../../ui/useNow'
 import { formatMinutes } from './planValues'
 import { errorCode } from './ticketModel'
 import { browserZone, formatZoned, localInputToInstant } from './zonedTime'
 import { CalendarView } from './CalendarView'
+import { useUrlText } from '../../app/useUrlText'
 import { addDays, filterItems, isDay, isMonth, middleOf, type Day, type Filters } from './calendarModel'
+import { refreshOwn } from './ownWrites'
 
 const ROW_FINE = 30
 /** A finger needs more room than a pointer: rows are taller where the pointer is coarse. */
@@ -66,6 +68,7 @@ export function TimelinePage({ workspaceId, projectId }: { workspaceId: string; 
   const hideDone = params.get('done') === 'hide'
   const text = params.get('q') ?? ''
   const filters = useMemo<Filters>(() => ({ hideDone, text }), [hideDone, text])
+  const search = useUrlText(text, (q) => update({ q }))
   const update = (patch: Record<string, string | null>) =>
     setParams((current) => {
       const next = new URLSearchParams(current)
@@ -99,7 +102,7 @@ export function TimelinePage({ workspaceId, projectId }: { workspaceId: string; 
           ))}
         </div>
         <div className="timeline-filters" role="group" aria-label={t('timeline.filters')}>
-          <input type="search" className="view-search" aria-label={t('timeline.filter.text')} placeholder={t('timeline.filter.text')} value={text} onChange={(event) => update({ q: event.target.value })} />
+          <input type="search" className="view-search" aria-label={t('timeline.filter.text')} placeholder={t('timeline.filter.text')} {...search} />
           <label className="switch-line">
             <input type="checkbox" checked={hideDone} onChange={(event) => update({ done: event.target.checked ? 'hide' : null })} />
             <span>{t('timeline.filter.hideDone')}</span>
@@ -129,14 +132,17 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   const settle = useRef(0)
   const today = useNow()
   const [coarse] = useState(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches)
-  const ROW = coarse ? ROW_TOUCH : ROW_FINE
+  // Rows follow the reader's text size (the root font size), so a label never overflows its row at 200 % text; 1 at the default size.
+  const textScale = Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16)
+  const ROW = Math.round((coarse ? ROW_TOUCH : ROW_FINE) * textScale)
   const scrollRef = useRef<HTMLDivElement>(null)
   const schedule = useQuery(queries.projectSchedule(projectId))
   useProjectLive(projectId)
   const calendar = useQuery(queries.projectCalendar(projectId))
-  const [scale, setScale] = useState<'day' | 'week' | 'month'>('week')
+  const [scale, setScale] = useState<'day' | 'week' | 'month' | 'fit'>('week')
   const planning = useQuery(queries.projectPlanning(projectId))
-  const dayWidth = scale === 'day' ? 36 : scale === 'month' ? 8 : 16
+  // The chart's own width, for the fitted view (PFI-091 #7): the plan fits the room the chart has, not the screen.
+  const [chartWidth, setChartWidth] = useState(0)
   const [live, setLive] = useState('')
   // A bar being dragged: body moves the start, the right handle changes the duration, in whole days.
   const [drag, setDrag] = useState<{ id: string; kind: 'move' | 'resize'; startX: number; days: number; moved: boolean } | null>(null)
@@ -146,7 +152,8 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   const rows = useMemo(() => ganttRows(filterItems(data?.items ?? [], filters)), [data?.items, filters])
   const dayMinutes = workDayMinutes(calendar.data?.calendar?.definition)
 
-  const axis = useMemo(() => {
+  // What is planned: bars, Sprints and Milestones. The fitted view shows exactly this.
+  const planned = useMemo(() => {
     const dates: string[] = []
     for (const row of rows) {
       const bar = planBar(row.item)
@@ -154,6 +161,13 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
     }
     for (const sprint of planning.data?.sprints ?? []) dates.push(`${sprint.startsOn}T00:00:00Z`, `${sprint.endsOn}T00:00:00Z`)
     for (const milestone of planning.data?.milestones ?? []) if (milestone.targetOn && milestone.state !== 'CANCELED') dates.push(`${milestone.targetOn}T00:00:00Z`)
+    return dates
+  }, [rows, planning.data])
+  const plannedFrom = planned.length > 0 ? planned.reduce((first, date) => (date < first ? date : first)) : null
+  const dayWidth = scale === 'fit' ? fitDayWidth(planned, chartWidth) : scale === 'day' ? 36 : scale === 'month' ? 8 : 16
+
+  const axis = useMemo(() => {
+    const dates: string[] = [...planned]
     dates.push(new Date(today).toISOString())
     // The day the chart was opened on is always on the axis, even a month with nothing planned in it, so there is somewhere to
     // scroll to, with half a screen of days either side so it can sit in the middle. It is the day from the address at the time
@@ -165,7 +179,8 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
       if (instant) dates.push(instant)
     }
     return buildAxis(dates, zone, dayWidth)
-  }, [rows, zone, planning.data, dayWidth, today, openedOn])
+  }, [planned, zone, dayWidth, today, openedOn])
+  const labelDays = useMemo(() => (axis ? axisLabelDays(axis, scale) : new Set<number>()), [axis, scale])
 
   /** Opens the Ticket and remembers where from, so closing the panel puts the focus back there. */
   function open(ticketId: string) {
@@ -209,14 +224,60 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [axis, schedule.isSuccess, today])
 
-  // Another zoom keeps the day that was in the middle, not the pixel that was.
+  // Another zoom keeps the day that was in the middle, not the pixel that was; the fitted view starts at the plan's first day.
   const lastWidth = useRef(dayWidth)
   useEffect(() => {
     if (lastWidth.current === dayWidth) return
     lastWidth.current = dayWidth
-    if (centre.current) showDay(centre.current)
+    if (scale === 'fit' && axis && plannedFrom) scrollChartTo(axis.x(plannedFrom) - axis.dayWidth)
+    else if (centre.current) showDay(centre.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dayWidth, axis])
+
+  // While the plan is fitted, the chart's width is followed: a narrower window or a ticket panel beside it refits.
+  useEffect(() => {
+    if (scale !== 'fit') return
+    const measure = () => setChartWidth(scrollRef.current?.clientWidth ?? 0)
+    measure()
+    window.addEventListener('resize', measure)
+    const box = scrollRef.current
+    const observer = box && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    if (box) observer?.observe(box)
+    return () => {
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+    }
+  }, [scale])
+
+  /**
+   * Pans the chart with the mouse: a press on the background (not on a bar, which moves the bar) and a drag scroll it
+   * sideways. Touch and trackpads already pan by scrolling.
+   */
+  function beginPan(event: ReactPointerEvent<HTMLDivElement>) {
+    const box = scrollRef.current
+    if (!box || event.pointerType !== 'mouse' || event.button !== 0) return
+    if (event.target instanceof Element && event.target.closest('[data-gantt-bar]')) return
+    const startX = event.clientX
+    const startLeft = box.scrollLeft
+    let moved = false
+    const move = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== event.pointerId) return
+      if (!moved && Math.abs(pointer.clientX - startX) < 3) return
+      moved = true
+      box.classList.add('is-panning')
+      box.scrollLeft = startLeft - (pointer.clientX - startX)
+    }
+    const end = (pointer: PointerEvent) => {
+      if (pointer.pointerId !== event.pointerId) return
+      box.classList.remove('is-panning')
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+  }
 
   /** Once the chart has stopped moving, the day in its middle becomes the shared day (replacing the address, not adding to it). */
   function onChartScroll() {
@@ -250,7 +311,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   }
 
   async function refresh() {
-    await queryClient.invalidateQueries({ queryKey: queryKeys.projectSchedule(projectId) })
+    await refreshOwn(queryClient, [queryKeys.projectSchedule(projectId)])
   }
 
   async function change(row: GanttRow, kind: 'move' | 'resize', direction: number) {
@@ -349,7 +410,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
     <div className="gantt-view">
       <div className="timeline-head gantt-tools">
         <div className="kind-switch" role="radiogroup" aria-label={t('timeline.scale')}>
-          {(['day', 'week', 'month'] as const).map((value) => (
+          {(['day', 'week', 'month', 'fit'] as const).map((value) => (
             <label key={value} className={scale === value ? 'is-selected' : undefined}>
               <input type="radio" name="timeline-scale" value={value} checked={scale === value} onChange={() => setScale(value)} />
               {t(`timeline.scale.${value}`)}
@@ -411,7 +472,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                 )
               })}
             </ul>
-            <div className="gantt-scroll" ref={scrollRef} onScroll={onChartScroll}>
+            <div className="gantt-scroll" ref={scrollRef} role="region" tabIndex={0} aria-label={t('timeline.chart.scroll')} onScroll={onChartScroll} onPointerDown={beginPan}>
               <svg width={axis.width} height={height} viewBox={`0 0 ${String(axis.width)} ${String(height)}`} className="gantt-svg">
                 <defs>
                   <marker id="gantt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -440,7 +501,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                   )
                 })}
                 {axis.days.map((day, at) => {
-                  const showLabel = scale === 'day' || (scale === 'week' && (at % 7 === 0 || day.first)) || (scale === 'month' && day.first)
+                  const showLabel = labelDays.has(at)
                   return (
                   <g key={day.label}>
                     <line x1={day.x} x2={day.x} y1={HEAD - 6} y2={height} className="grid" />

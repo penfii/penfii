@@ -1,7 +1,7 @@
 //! One module per product area, each owning a slice of the Operation Catalog and its handlers.
 //! An operation is declared with `Operation::new` in its module's `OPS` and handled in that module's
 //! `run`, which `run` below calls by the operation's domain. Argument and result helpers
-//! (`uuid_arg`, `rich_text`, `Done::about`, ...) are in `crate::tools`, schema helpers in
+//! (`uuid_arg`, `Done::about`, ...) are in `crate::tools`, schema helpers in
 //! `crate::catalog`, list paging and capping at the end of this file. Adding a tool also means a line
 //! in `coverage/<area>.tsv` and the table in `docs/mcp-tools.md`; tests check both.
 
@@ -13,6 +13,7 @@ use crate::catalog::Operation;
 use crate::tools::{Done, Failure, limit_arg, string_arg, to_value};
 
 mod admin;
+mod automation;
 mod conversation;
 mod doc;
 mod file;
@@ -28,6 +29,7 @@ mod tickets;
 pub fn operations() -> Vec<&'static [Operation]> {
     vec![
         admin::OPS,
+        automation::OPS,
         conversation::OPS,
         doc::OPS,
         file::OPS,
@@ -47,6 +49,7 @@ pub(crate) type Handled = Option<Result<Done, Failure>>;
 pub async fn run(ctx: &McpContext, principal: &Principal, op: &Operation, args: &Value) -> Handled {
     match op.domain {
         "admin" => admin::run(ctx, principal, op, args).await,
+        "automation" => automation::run(ctx, principal, op, args).await,
         "conversation" => conversation::run(ctx, principal, op, args).await,
         "doc" => doc::run(ctx, principal, op, args).await,
         "file" => file::run(ctx, principal, op, args).await,

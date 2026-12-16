@@ -11,12 +11,14 @@ function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
 
 export const PaperclipIcon = () => <Icon><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.6 8.6a2 2 0 0 1-3-3L14 7" /></Icon>
 export const DownloadIcon = () => <Icon><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" /></Icon>
+export const PlugIcon = () => <Icon><path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zm6 9v4" /></Icon>
 export const CloseIcon = () => <Icon><path d="m6 6 12 12M18 6 6 18" /></Icon>
 export const TrashIcon = () => <Icon><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" /></Icon>
 export const MoreIcon = () => <Icon><circle cx="5" cy="12" r="1.2" fill="currentColor" /><circle cx="12" cy="12" r="1.2" fill="currentColor" /><circle cx="19" cy="12" r="1.2" fill="currentColor" /></Icon>
 export const ChevronLeftIcon = () => <Icon><path d="m15 5-7 7 7 7" /></Icon>
 export const ChevronRightIcon = () => <Icon><path d="m9 5 7 7-7 7" /></Icon>
-export const GearIcon = () => <Icon><circle cx="12" cy="12" r="3" /><path d="M12 3v2m0 14v2m9-9h-2M5 12H3m15.4-6.4-1.4 1.4M7 17l-1.4 1.4m12.8 0L17 17M7 7 5.6 5.6" /></Icon>
+/** The settings cog: the outline of the rail's Settings icon (`shell/icons.tsx`), never the sun-like rays of a theme switch. */
+export const GearIcon = () => <Icon><path d="m20.2 12-2.1-.6a6.8 6.8 0 0 0-.8-1.9l1.2-1.8-1.6-1.6-1.8 1.2a6.8 6.8 0 0 0-1.9-.8L12.6 4h-1.2l-.6 2.1a6.8 6.8 0 0 0-1.9.8L7.1 5.7 5.5 7.3l1.2 1.8c-.3.6-.6 1.2-.8 1.9L3.8 11.6v1.6l2.1.6c.2.7.5 1.3.8 1.9l-1.2 1.8 1.6 1.6 1.8-1.2c.6.3 1.2.6 1.9.8l.6 2.1h1.2l.6-2.1c.7-.2 1.3-.5 1.9-.8l1.8 1.2 1.6-1.6-1.2-1.8c.3-.6.6-1.2.8-1.9l2.1-.6z" /><circle cx="12" cy="12" r="3" /></Icon>
 export const FileIcon = () => <Icon size={22}><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5" /></Icon>
 export const EyeIcon = () => <Icon><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" /><circle cx="12" cy="12" r="2.5" /></Icon>
 export const PinIcon = () => <Icon><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7" /></Icon>

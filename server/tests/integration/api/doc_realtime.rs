@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use uuid::Uuid;
 
 /// What a person who may not open the socket is answered: the status of the refused upgrade.
-async fn refused(live: &Live, cookie: Option<&str>, path: &str) -> StatusCode {
+pub(super) async fn refused(live: &Live, cookie: Option<&str>, path: &str) -> StatusCode {
     let mut request = format!("ws://{}{path}", live.addr)
         .into_client_request()
         .unwrap();
@@ -34,7 +34,7 @@ async fn refused(live: &Live, cookie: Option<&str>, path: &str) -> StatusCode {
     }
 }
 
-async fn open_doc(live: &Live, cookie: &str, id: &str) -> Ws {
+pub(super) async fn open_doc(live: &Live, cookie: &str, id: &str) -> Ws {
     let mut ws = connect(live, cookie, &format!("/v1/ws/docs/{id}")).await;
     let ready = next_frame(&mut ws).await.expect("doc.ready");
     assert_eq!(ready["type"], "doc.ready", "{ready}");
@@ -310,19 +310,49 @@ async fn the_changes_a_reader_sees_become_notices_and_the_others_do_not(pool: Pg
         "participants"
     );
 
-    // Comments, and what comes with them, are not the page.
+    // Comments are part of what an open page shows: a new one, an edit and a deletion each tell the page to read again.
     let (status, comment) = api(
         world,
         "POST",
         &reader,
         &format!("/v1/docs/{id}/comments"),
-        Some(json!({"body": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]}]}})),
+        Some(json!({"bodyMd": "hi"})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{comment}");
-    assert!(
-        notices(world, &registry, &mut receiver).await.is_empty(),
-        "comment"
+    assert_eq!(
+        notices(world, &registry, &mut receiver).await,
+        vec![pid],
+        "comment created"
+    );
+    let comment_id = comment["id"].as_str().unwrap();
+    let (status, edited) = api(
+        world,
+        "PATCH",
+        &reader,
+        &format!("/v1/docs/{id}/comments/{comment_id}"),
+        Some(json!({"bodyMd": "hi again", "expectedVersion": comment["version"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(
+        notices(world, &registry, &mut receiver).await,
+        vec![pid],
+        "comment edited"
+    );
+    let (status, _) = api(
+        world,
+        "DELETE",
+        &reader,
+        &format!("/v1/docs/{id}/comments/{comment_id}"),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status}");
+    assert_eq!(
+        notices(world, &registry, &mut receiver).await,
+        vec![pid],
+        "comment deleted"
     );
 
     // The deletion.
@@ -332,5 +362,156 @@ async fn the_changes_a_reader_sees_become_notices_and_the_others_do_not(pool: Pg
         notices(world, &registry, &mut receiver).await,
         vec![pid],
         "deletion"
+    );
+}
+
+/// Security review #13: a change of a page's participants changes what the people added or removed may read
+/// elsewhere (reference titles in Tickets, messages, other pages). Each of them, and only they, is told on their own
+/// socket (`space.changed`) so their client asks for those titles again; a role change that keeps reading is not a
+/// change of what they may read.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_people_added_to_or_removed_from_a_page_are_told_to_read_titles_again(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("doc-grant-{}", Uuid::new_v4())).await;
+    let owner = world.owner_cookie.clone();
+    let (reader_id, _) = member(world, ws, "reader").await;
+    let (bystander_id, _) = member(world, ws, "bystander").await;
+    let page = make_doc(
+        world,
+        &owner,
+        ws,
+        "Grants",
+        json!({"visibility": "RESTRICTED", "participants": [{"userId": world.owner_id, "role": "MANAGER"}]}),
+    )
+    .await;
+    let id = page["id"].as_str().unwrap().to_owned();
+    let (sender, mut receiver) = broadcast::channel(64);
+    let mut registry = penfii_core::consumers::registry(None, Some(sender));
+    registry.workspace = Some(ws);
+
+    async fn told(
+        world: &World,
+        registry: &penfii_core::events::Registry,
+        receiver: &mut broadcast::Receiver<ChangeNotice>,
+    ) -> Vec<Uuid> {
+        penfii_core::events::run_until_idle(&world.pool, registry)
+            .await
+            .unwrap();
+        let mut people = Vec::new();
+        while let Ok(notice) = receiver.try_recv() {
+            if let ChangeNotice::Space { user_id } = notice {
+                people.push(user_id);
+            }
+        }
+        people.sort_unstable();
+        people
+    }
+    told(world, &registry, &mut receiver).await;
+    let set = |participants: serde_json::Value| {
+        let (world, owner, id) = (world, owner.clone(), id.clone());
+        async move {
+            let (status, value) = api(
+                world,
+                "PUT",
+                &owner,
+                &format!("/v1/docs/{id}/participants"),
+                Some(json!({ "participants": participants })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+    };
+
+    set(json!([{"userId": world.owner_id, "role": "MANAGER"}, {"userId": reader_id, "role": "VIEWER"}])).await;
+    assert_eq!(
+        told(world, &registry, &mut receiver).await,
+        vec![reader_id],
+        "added"
+    );
+    set(json!([{"userId": world.owner_id, "role": "MANAGER"}, {"userId": reader_id, "role": "EDITOR"}])).await;
+    assert!(
+        told(world, &registry, &mut receiver).await.is_empty(),
+        "a role change keeps reading"
+    );
+    set(json!([{"userId": world.owner_id, "role": "MANAGER"}])).await;
+    let removed = told(world, &registry, &mut receiver).await;
+    assert_eq!(removed, vec![reader_id], "removed");
+    assert!(!removed.contains(&bystander_id));
+}
+
+/// Lead decision on #13: a visibility change may change what anyone in the Workspace may read, so every active member is
+/// told once on their own socket (`space.changed`, no page id); saying the visibility it already has tells nobody, and
+/// nobody outside the Workspace is told.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_visibility_change_tells_every_member_of_the_workspace_to_read_titles_again(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("doc-visibility-{}", Uuid::new_v4())).await;
+    let owner = world.owner_cookie.clone();
+    let (reader_id, _) = member(world, ws, "reader").await;
+    let (left_id, _) = member(world, ws, "left").await;
+    sqlx::query("UPDATE penfii.workspace_members SET state = 'INACTIVE' WHERE workspace_id = $1 AND user_id = $2")
+        .bind(ws)
+        .bind(left_id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (elsewhere_id, _) = member(world, world.workspace_id, "elsewhere").await;
+    let page = make_doc(world, &owner, ws, "Visibility", json!({})).await;
+    let id = page["id"].as_str().unwrap().to_owned();
+    let (sender, mut receiver) = broadcast::channel(64);
+    let mut registry = penfii_core::consumers::registry(None, Some(sender));
+    registry.workspace = Some(ws);
+
+    async fn told(
+        world: &World,
+        registry: &penfii_core::events::Registry,
+        receiver: &mut broadcast::Receiver<ChangeNotice>,
+    ) -> Vec<Uuid> {
+        penfii_core::events::run_until_idle(&world.pool, registry)
+            .await
+            .unwrap();
+        let mut people = Vec::new();
+        while let Ok(notice) = receiver.try_recv() {
+            if let ChangeNotice::Space { user_id } = notice {
+                people.push(user_id);
+            }
+        }
+        people.sort_unstable();
+        people
+    }
+    told(world, &registry, &mut receiver).await;
+    let set = |visibility: &'static str| {
+        let (world, owner, id) = (world, owner.clone(), id.clone());
+        async move {
+            let (status, value) = api(
+                world,
+                "PUT",
+                &owner,
+                &format!("/v1/docs/{id}/visibility"),
+                Some(json!({ "visibility": visibility })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+    };
+    let mut everyone = vec![world.owner_id, reader_id];
+    everyone.sort_unstable();
+
+    set("RESTRICTED").await;
+    let closed = told(world, &registry, &mut receiver).await;
+    assert_eq!(closed, everyone, "closed to the Workspace");
+    assert!(!closed.contains(&left_id) && !closed.contains(&elsewhere_id));
+    set("RESTRICTED").await;
+    assert!(
+        told(world, &registry, &mut receiver).await.is_empty(),
+        "no change, no notice"
+    );
+    set("WORKSPACE").await;
+    assert_eq!(
+        told(world, &registry, &mut receiver).await,
+        everyone,
+        "opened to the Workspace"
     );
 }

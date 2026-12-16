@@ -1,9 +1,12 @@
 @import './tokens.css';
+@import './layout.css';
 
 * { box-sizing: border-box; }
 
 html, body, #root { height: 100%; }
 
+/* Korean breaks between words, not inside one ("멤버 9" / "명"); a string with no space in it still wraps at the edge. */
+:lang(ko) { word-break: keep-all; overflow-wrap: break-word; }
 body {
   margin: 0;
   color: var(--text);
@@ -18,10 +21,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 
 button:disabled { cursor: not-allowed; opacity: 0.55; }
+button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.55; } /* a button that says it does nothing yet but keeps the focus */
 
 a { color: inherit; }
 
 :focus-visible { outline: none; box-shadow: var(--focus); }
+/* Form controls draw the same ring as an outline. Many screen rules reset a field's box-shadow (its resting look), and that
+   removed the ring from keyboard focus; none of them touch the outline. A control with a focus style of its own and a more
+   specific rule keeps that style. */
+:is(input, select, textarea):focus-visible { outline: 3px solid var(--focus-color); outline-offset: 0; box-shadow: none; }
 
 /* An icon and its label sit on one line. */
 .btn { display: inline-flex; align-items: center; gap: 0.3rem; }
@@ -35,10 +43,13 @@ a { color: inherit; }
 
 .btn-primary, button[type="submit"] {
   background: var(--accent);
-  color: #2a2416;
+  color: var(--on-accent);
 }
 
 .btn-primary:hover, button[type="submit"]:hover { background: var(--accent-strong); }
+/* Light: --accent-strong is a dark amber, and the button's dark text on it measured 2.87:1 (WCAG 1.4.3 asks 4.5). A hovered primary button
+   darkens its own colour a little instead and keeps the text readable; the dark theme's lighter hover colour already passes. */
+:root:not([data-theme="dark"]) :is(.btn-primary, button[type="submit"]):hover { background: color-mix(in srgb, var(--accent) 86%, var(--on-accent)); }
 
 .btn-secondary, button.ghost {
   background: var(--bg-elevated);
@@ -53,8 +64,8 @@ a { color: inherit; }
 }
 
 .icon-button {
-  width: 28px;
-  height: 28px;
+  width: 1.75rem;
+  height: 1.75rem;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -74,6 +85,14 @@ a { color: inherit; }
 /* An error under a field, outside its label, so the label's name stays the field's name. */
 .field-error-block { display: block; margin: calc(var(--space-3) * -0.7) 0 var(--space-3); }
 .field-hint, .hint, .meta { color: var(--text-muted); font-size: 0.85rem; }
+/* The common field states (PFI-089): the need beside the label, the read-only look, the error under the field. */
+.field-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.field-state { color: var(--text-muted); font-size: 0.78rem; font-weight: 500; }
+.field.is-required .field-state { color: var(--text-secondary); }
+.field.is-recommended .field-state { color: var(--accent-strong); }
+.field.is-readonly :is(input, textarea, select) { background-color: var(--bg-muted); color: var(--text-secondary); }
+.field.is-invalid :is(input, textarea, select) { border-color: var(--danger); }
+.field-error { color: var(--danger); font-size: 0.85rem; }
 
 input, select, textarea {
   width: 100%;
@@ -86,10 +105,13 @@ input, select, textarea {
 
 textarea { resize: vertical; }
 
-select {
-  background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%), linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
-  background-position: calc(100% - 16px) 55%, calc(100% - 11px) 55%;
-  background-size: 5px 5px, 5px 5px;
+/* One arrow (PR-13): the browser's own is turned off where this one is drawn. A list box (multiple, size) keeps its native look. */
+select:where(:not([multiple]):not([size])) {
+  appearance: none;
+  /* One chevron, a single stroke (two gradient halves read as two marks, CA-17); a neutral grey that holds in both themes. */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none' stroke='%238a8a8a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5'/%3E%3C/svg%3E");
+  background-position: calc(100% - 12px) 50%;
+  background-size: 12px 8px;
   background-repeat: no-repeat;
   padding-right: 1.8rem;
 }
@@ -104,7 +126,20 @@ select {
   box-shadow: var(--shadow-md);
 }
 
-.dialog::backdrop { background: rgba(22, 27, 34, 0.38); }
+.dialog::backdrop { background: var(--scrim); }
+
+/* Desktop dialogs: a size class sets the width; the window sets the height. The head stays in view and the body scrolls,
+   so a long form never pushes its actions off a low window. Phones are presented by sheet.css instead. */
+@media (min-width: 641px) {
+  .dialog[data-size="md"] { width: min(var(--dialog-md), calc(100vw - 2rem)); }
+  .dialog[data-size="lg"] { width: min(var(--dialog-lg), calc(100vw - 2rem)); }
+  .dialog[data-size="full"] { width: calc(100vw - 2rem); height: calc(100dvh - 2rem); }
+  .dialog { max-height: calc(100dvh - 2rem); }
+  .dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .dialog > .dialog-head { flex: none; }
+  .dialog > .dialog-body { flex: 1 1 auto; min-height: 0; overflow: auto; align-content: start; }
+  .dialog-body > .dialog-actions:last-child { position: sticky; bottom: calc(var(--space-4) * -1); margin-bottom: calc(var(--space-4) * -1); padding: var(--space-2) 0 var(--space-4); background: var(--bg-elevated); }
+}
 
 .dialog-head, .dialog-body { padding: var(--space-4); }
 
@@ -148,7 +183,7 @@ select {
 }
 
 .badge-accent { background: var(--accent-soft); color: var(--accent-strong); }
-.badge-preview { background: var(--warning-soft); color: #7a5b12; }
+.badge-preview { background: var(--warning-soft); color: var(--accent-strong); }
 
 .tabs {
   display: flex;
@@ -229,7 +264,7 @@ select {
   height: 40px;
   border-radius: 12px;
   background: var(--accent);
-  color: var(--text);
+  color: var(--on-accent);
   font-size: 1.35rem;
   font-weight: 700;
 }
@@ -277,12 +312,12 @@ select {
   gap: 1.1rem;
   padding: 2rem;
   border-radius: 20px;
-  box-shadow: 0 12px 32px rgba(138, 100, 18, 0.1);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow-colour) 10%, transparent);
 }
 .gate-panel .card h1 { margin: 0; font-size: 1.75rem; }
 .gate-panel .card label { display: grid; gap: 0.5rem; color: var(--text-secondary); font-size: 0.8rem; font-weight: 500; }
-.gate-panel .card input { height: 46px; padding: 0 0.9rem; box-shadow: none; font-size: 0.95rem; color: var(--text); }
-.gate-panel .card button[type="submit"] { height: 48px; border-radius: var(--radius-md); font-size: 0.95rem; font-weight: 700; color: var(--text); }
+.gate-panel .card input { min-height: 46px; padding: 0 0.9rem; box-shadow: none; font-size: 0.95rem; color: var(--text); }
+.gate-panel .card button[type="submit"] { min-height: 48px; border-radius: var(--radius-md); font-size: 0.95rem; font-weight: 700; color: var(--on-accent); }
 .gate-panel .card .btn, .gate-panel .card button:not([type="submit"]) { width: 100%; justify-content: center; }
 
 .gate-panel .hint { margin: 0; }
@@ -300,7 +335,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 .row-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
 .btn-danger { background: var(--danger); color: var(--bg-elevated); }
-.btn-danger:hover { background: color-mix(in srgb, var(--danger) 85%, black); }
+.btn-danger:hover { background: var(--danger-hover); }
 
 .confirm-body { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 
@@ -335,7 +370,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 .conflict-actions { display: flex; gap: var(--space-2); justify-content: flex-end; margin-top: var(--space-2); }
 
 .provider-buttons { display: grid; gap: var(--space-2); }
-.provider-buttons button { height: 44px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text); font-weight: 500; }
+.provider-buttons button { min-height: 44px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text); font-weight: 500; }
 .provider-buttons button:hover { background: var(--bg); }
 
 .gate-headline h2, .pillar { word-break: keep-all; }
@@ -346,15 +381,22 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; box-shado
 .login-check .hint { word-break: keep-all; display: block; margin-top: 0.15rem; font-weight: 400; }
 .last-used { margin-left: 0.5rem; padding: 0.05rem 0.45rem; border-radius: var(--radius-sm); background: var(--bg-muted); color: var(--text-secondary); font-size: 0.7rem; font-weight: 500; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* A skip link (X2-03: to the page's work; QA1-E2E-005: to a conversation's message box): the first Tab stop of its region,
+   out of sight until the keyboard is on it, then at the region's top left over everything. */
+.skip-link { position: fixed; top: var(--space-2); left: var(--space-2); z-index: 10000; padding: var(--space-2) var(--space-3); background: var(--bg-elevated); color: var(--text); border: 2px solid var(--accent-text); border-radius: var(--radius-sm); font: inherit; text-decoration: none; white-space: nowrap; }
+.skip-link:not(:focus) { clip-path: inset(50%); pointer-events: none; }
+/* What a select shows but has not saved yet (X2-08): said next to it in words. Empty, it takes no room. */
+.chosen-select-note { font-size: 0.85rem; color: var(--text-muted); margin-inline-start: var(--space-2); }
+.chosen-select-note:empty { margin: 0; }
 
-button.secondary { height: 28px; padding: 0 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 0.75rem; }
+button.secondary { min-height: 28px; padding: 0 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 0.75rem; }
 button.secondary:hover { background: var(--bg); }
-button.secondary.danger-outline { height: 36px; color: #b4452f; font-size: 0.8rem; }
-.provider-buttons button.secondary { height: 44px; padding: 0 1rem; border-radius: var(--radius-md); border-color: var(--border-strong); color: var(--text); font-size: inherit; font-weight: 500; }
+button.secondary.danger-outline { min-height: 36px; color: var(--danger); font-size: 0.8rem; }
+.provider-buttons button.secondary { min-height: 44px; padding: 0 1rem; border-radius: var(--radius-md); border-color: var(--border-strong); color: var(--text); font-size: inherit; font-weight: 500; }
 
 /* Photo crop (frame 5.6): a dark stage with a round window, so what is kept is what the circle shows. */
 .crop-frame { background: var(--text); border-radius: 8px; }
-.crop-frame::after { content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(31, 27, 18, 0.55); border: 2px solid var(--accent); pointer-events: none; }
+.crop-frame::after { content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px var(--scrim-strong); border: 2px solid var(--accent); pointer-events: none; }
 
 /* A small text action under a comment or a row (edit, delete, reply). Quiet until pointed at. */
 .link-button {
@@ -377,10 +419,10 @@ button.secondary.danger-outline { height: 36px; color: #b4452f; font-size: 0.8re
 
 /* Row actions menu (ActionMenu): the overflow button, its menu on a desktop, and the destructive row. */
 .action-menu { position: relative; display: inline-flex; }
-.action-menu-panel { position: absolute; right: 0; top: calc(100% + 4px); /* placed `fixed` by ActionMenu once measured */ z-index: 20; min-width: 12rem; display: grid; padding: var(--space-1); border: 1px solid var(--border-strong, var(--border)); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-md, 0 4px 16px rgb(0 0 0 / .18)); }
+.action-menu-panel { position: absolute; right: 0; top: calc(100% + 4px); /* placed `fixed` by ActionMenu once measured */ z-index: 20; min-width: 12rem; display: grid; padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-md); }
 .action-menu-item { display: block; width: 100%; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); white-space: nowrap; }
 .action-menu-item:hover:not(:disabled), .action-menu-item:focus-visible { background: var(--bg-muted); }
-.action-menu-item.danger { color: var(--danger, #8d3535); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-sm) var(--radius-sm); margin-top: var(--space-1); padding-top: var(--space-2); }
+.action-menu-item.danger { color: var(--danger); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius-sm) var(--radius-sm); margin-top: var(--space-1); padding-top: var(--space-2); }
 .action-menu-item:disabled { opacity: .55; }
 
 /* The kept-draft line on the create-ticket form and the result line of "Create another". */
@@ -394,6 +436,48 @@ button.secondary.danger-outline { height: 36px; color: #b4452f; font-size: 0.8re
 
 .copy-fallback { display: grid; gap: 6px; margin-top: 8px; }
 .copy-fallback textarea { width: 100%; font: inherit; resize: vertical; }
+.access-ended { max-width: 640px; margin: var(--space-4) auto; padding: var(--space-4); display: grid; gap: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); }
+.access-ended h2 { margin: 0; font-size: 1.05rem; }
+.access-ended p { margin: 0; }
+.access-ended-text { display: grid; gap: var(--space-2); }
+.access-ended-text label { display: grid; gap: var(--space-1); font-weight: 600; }
+.access-ended-text textarea { width: 100%; font: inherit; font-weight: 400; resize: vertical; background: var(--bg); color: var(--text); }
+.access-ended-text > button { justify-self: start; }
 .insecure-context { max-width: 640px; margin: 10vh auto; padding: 0 20px; line-height: 1.6; }
 .insecure-context h1 { font-size: 1.5rem; }
 .insecure-context h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+
+/* Forced colors drop a box-shadow, and the focus ring is one: without this a link or a button has no focus indicator there
+   at all (found by the a11y pass). An outline in the system's highlight colour is kept. */
+@media (forced-colors: active) {
+  :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+}
+
+/* Forced colors drop a drawn background: the browser's own arrow comes back so a select still looks like one. */
+@media (forced-colors: active) {
+  select:where(:not([multiple]):not([size])) {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+/* A select or input with its short label beside it on one line (PR-05: the role a new person is given). */
+.inline-field { display: inline-flex; align-items: center; gap: var(--space-2); }
+.inline-field > span { font-size: .85rem; color: var(--text-secondary); white-space: nowrap; }
+.permissions-add { display: grid; justify-items: start; gap: var(--space-2); margin-top: var(--space-3); }
+
+/* A coarse pointer (a phone, a tablet) needs targets of at least 24 x 24 CSS px (WCAG 2.5.8). A floor, at no specificity, so a
+   control that is bigger keeps its size and a desktop's density is not touched; a link inside a line of text is inline, where
+   a minimum height does not apply (and the criterion exempts it). */
+/* A link that stands alone (not inside a line of text) is a box, so a coarse pointer's minimum applies to it. */
+.standalone-link { display: inline-block; }
+
+@media (pointer: coarse) {
+  :where(button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], summary) { min-block-size: 24px; min-inline-size: 24px; }
+  :where(a[href], select, textarea, input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"])) { min-block-size: 24px; }
+}
+
+/* A hint that names keys (Ctrl+Enter, Esc, Shift+Enter) is left out where there is no keyboard: a touch screen that cannot hover. */
+@media (pointer: coarse) and (hover: none) {
+  .keyboard-hint { display: none !important; }
+}

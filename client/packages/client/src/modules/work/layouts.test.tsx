@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScopeDataset, ScopedTicket } from '@penfii/contracts'
-import { fixtureBoard, fixtureStates, fixtureTicket as ticket } from './testFixtures'
+import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
   getProjectBoard: vi.fn(), getSpace: vi.fn(), getProjectLabels: vi.fn(), getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(),
@@ -33,6 +33,7 @@ function scoped(partial: Partial<ScopedTicket>): ScopedTicket {
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow())
   api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [] }], channels: [{ id: 'c1', name: 'general', projectId: 'p', conversationId: 'c1', unreadCount: 0, visibility: 'PUBLIC', teamId: null }], dms: [] })
   api.getProjectLabels.mockResolvedValue([])
   api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'John Park' }])
@@ -131,7 +132,7 @@ describe('Work in a Project: one dataset, two layouts', () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard(tickets))
     mount('/w/w/projects/p/work?layout=list&d=1&group=CATEGORY', projectWork)
     await screen.findByLabelText('Open PFI-001')
-    const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)
     expect(headings.join(' ')).toContain('Not started')
     expect(headings.join(' ')).toContain('In progress')
     expect(screen.getAllByText('In Progress').length).toBeGreaterThan(0)
@@ -148,6 +149,19 @@ describe('Work in a Project: one dataset, two layouts', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('canceled predecessor')
   })
 
+  it('shows a State the strict Workflow does not lead to as disabled, with the reason (PR-16, M43)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard(tickets))
+    api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow({ mode: 'CONTROLLED', transitions: [{ id: 't1', name: 'Start', fromStatusId: 's-todo', toStatusId: 's-doing', typeIds: null, hierarchyKinds: null, rules: [] }] }))
+    mount('/w/w/projects/p/work?layout=list', projectWork)
+    const row = (await screen.findByLabelText('Open PFI-001')).closest('li') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Todo' }))
+    const menu = await screen.findByRole('group', { name: 'Change state of PFI-001' })
+    const done = within(menu).getByRole('button', { name: /^Done/ })
+    await waitFor(() => expect((done as HTMLButtonElement).disabled).toBe(true))
+    expect(done.textContent).toContain('No transition leads here from Todo')
+    expect((within(menu).getByRole('button', { name: 'In Progress' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('moves a row up in the shared order from the List', async () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', key: 'PFI-001', title: 'One' }), ticket({ id: 'b', key: 'PFI-002', title: 'Two' })]))
     api.moveTicket.mockResolvedValue({})
@@ -155,6 +169,14 @@ describe('Work in a Project: one dataset, two layouts', () => {
     await screen.findByLabelText('Open PFI-002')
     fireEvent.click(screen.getByRole('button', { name: 'Move PFI-002 up' }))
     await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('b', { beforeId: 'a' }, expect.any(String)))
+  })
+
+  it('names the Move to top button on the page, not only with a lone ⤒ (PR-31)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', key: 'PFI-001', title: 'One' }), ticket({ id: 'b', key: 'PFI-002', title: 'Two' })]))
+    mount('/w/w/projects/p/work?layout=list&d=1&group=NONE&subtasks=0', projectWork)
+    await screen.findByLabelText('Open PFI-002')
+    const top = screen.getByRole('button', { name: 'Move PFI-002 to top' })
+    expect(top.textContent).toContain('To top')
   })
 
   it('hides the reorder buttons when the View is not in the shared order', async () => {
@@ -185,7 +207,7 @@ describe('Work in a Team or the Workspace: a Table, never a Board', () => {
     expect(screen.queryByRole('group', { name: 'Layout' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Board' })).toBeNull()
     expect(document.querySelector('.board')).toBeNull()
-    const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent ?? '')
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent ?? '')
     expect(headings.some((text) => text.startsWith('Not started'))).toBe(true)
     expect(headings.some((text) => text.startsWith('In progress'))).toBe(true)
     expect(screen.getByText('Review')).toBeTruthy()
@@ -260,7 +282,7 @@ describe('bulk changes from a Table', () => {
         { ticketId: 'c', key: 'PFI-003', ok: true, code: null, message: null },
       ],
     })
-    api.getProjectWorkflow.mockResolvedValue({ projectId: 'p', version: 1, states: fixtureStates })
+    api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow())
     mount('/w/w/projects/p/work?layout=table', projectWork)
     const table = await screen.findByRole('table')
     expect(screen.queryByRole('region', { name: 'Bulk change' })).toBeNull()
@@ -281,6 +303,21 @@ describe('bulk changes from a Table', () => {
     expect((within(table).getByLabelText('Select PFI-001') as HTMLInputElement).checked).toBe(false)
   })
 
+  it('disables a State none of the chosen Tickets can move to (PR-16, M43)', async () => {
+    const tickets = [ticket({ id: 'a', key: 'PFI-001', title: 'One' }), ticket({ id: 'b', key: 'PFI-002', title: 'Two', statusId: 's-doing' })]
+    api.getProjectBoard.mockResolvedValue(fixtureBoard(tickets))
+    api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow({ mode: 'CONTROLLED', transitions: [{ id: 't1', name: 'Start', fromStatusId: 's-todo', toStatusId: 's-doing', typeIds: null, hierarchyKinds: null, rules: [] }] }))
+    mount('/w/w/projects/p/work?layout=table', projectWork)
+    const table = await screen.findByRole('table')
+    fireEvent.click(within(table).getByLabelText('Select all'))
+    const bar = await screen.findByRole('region', { name: 'Bulk change' })
+    fireEvent.change(within(bar).getByLabelText('Change'), { target: { value: 'STATUS' } })
+    const done = await within(bar).findByRole('option', { name: 'Done — None of the chosen tickets can move to this state' })
+    expect((done as HTMLOptionElement).disabled).toBe(true)
+    // One of them can move to In Progress: it stays a choice, and the result names any that could not.
+    expect((within(bar).getByRole('option', { name: 'In Progress' }) as HTMLOptionElement).disabled).toBe(false)
+  })
+
   it('offers State, label, Sprint and Milestone only for Tickets of one Project', async () => {
     const dataset: ScopeDataset = {
       projects: [project('pa', 'Alpha'), project('pb', 'Beta')], truncated: false,
@@ -296,6 +333,9 @@ describe('bulk changes from a Table', () => {
     expect((within(bar).getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(within(bar).getByLabelText('Change'), { target: { value: 'PRIORITY' } })
     expect(within(bar).queryByText(/one project/i)).toBeNull()
+    // Nothing is chosen for the person: "No priority" is a change too.
+    expect((within(bar).getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(within(bar).getByLabelText('Value'), { target: { value: 'HIGH' } })
     expect((within(bar).getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(false)
   })
 })
@@ -337,5 +377,27 @@ describe('reordering in a hierarchical List', () => {
     expect(screen.queryByRole('button', { name: 'Move PFI-001 up' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Move PFI-003 up' }))
     await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('k2', { beforeId: 'k1' }, expect.any(String)))
+  })
+})
+
+describe('the place in Work is kept for the session (PR-28, M46)', () => {
+  afterEach(() => sessionStorage.clear())
+
+  it('opens the Project tab with the search and layout left there, without an open panel, and not for another Project', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', key: 'PFI-001', title: 'Login bug' }), ticket({ id: 'b', key: 'PFI-002', title: 'Docs' })]))
+    const first = mount('/w/w/projects/p/work?layout=table&d=1&q=login&panel=ticket%3Aa', projectWork)
+    await screen.findByRole('table')
+    await waitFor(() => expect(sessionStorage.getItem('penfii.work.query.p')).toBe('layout=table&d=1&q=login'))
+    first.unmount()
+    // The Work tab link has no query: the one of this session comes back, and the panel stays closed.
+    mount('/w/w/projects/p/work', projectWork)
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/w/w/projects/p/work?layout=table&d=1&q=login'))
+    expect(await screen.findByText('Login bug')).toBeTruthy()
+    expect(screen.queryByText('Docs')).toBeNull()
+    cleanup()
+    sessionStorage.setItem('penfii.work.query.other', 'q=zzz')
+    mount('/w/w/projects/p/work?layout=table', projectWork)
+    await screen.findByRole('table')
+    expect(screen.getByTestId('where').textContent).toBe('/w/w/projects/p/work?layout=table')
   })
 })

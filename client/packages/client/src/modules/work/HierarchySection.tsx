@@ -1,3 +1,4 @@
+import { ChosenSelect } from '../../design/ChosenSelect'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
@@ -98,11 +99,12 @@ export function HierarchySection({
       {wantsParent && canEdit ? (
         <label className="parent-picker">
           <span className="prop-label">{t('work.field.parent')}</span>
-          <select
+          <ChosenSelect
             aria-label={t('work.parent.change')}
             value={ticket.parentId ?? ''}
             disabled={busy}
-            onChange={(event) => onSave({ parentId: event.target.value || null })}
+            holdChosen
+            onChoose={(parentId) => onSave({ parentId: parentId || null })}
           >
             {kind === 'TASK' ? <option value="">{t('work.parent.none')}</option> : null}
             {ticket.parent && !parents.some((item) => item.id === ticket.parentId) ? (
@@ -111,7 +113,7 @@ export function HierarchySection({
             {parents.map((item) => (
               <option key={item.id} value={item.id}>{item.key} · {item.title}</option>
             ))}
-          </select>
+          </ChosenSelect>
           {parents.length === 0 && !ticket.parent ? <small className="field-hint">{t('work.parent.noneAvailable')}</small> : null}
           {kind === 'SUBTASK' ? <small className="field-hint">{t('work.parent.subtaskRequired')}</small> : null}
         </label>
@@ -123,7 +125,7 @@ export function HierarchySection({
             <h4>{t(`work.children.title.${kind as 'EPIC' | 'TASK'}`)}</h4>
             {summary.total > 0 ? (
               <span className="children-progress" title={t('work.children.hiddenNote')}>
-                <span className="progress-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent(summary)}>
+                <span className="progress-bar" role="progressbar" aria-label={t('work.children.progress', { done: String(summary.done), total: String(summary.total) })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent(summary)}>
                   <span style={{ width: `${String(progressPercent(summary))}%` }} />
                 </span>
                 {t('work.children.progress', { done: String(summary.done), total: String(summary.total) })}

@@ -6,6 +6,7 @@ import { Popover } from '../work/Popover'
 import { useSession } from '../identity'
 import { queries } from '../../queries'
 import { useStartDm } from '../../search/DirectoryResults'
+import { PlugIcon } from '../../design/icons'
 
 /** The name on a message. Opening it shows the person's profile card and can start a direct message.
  * An integration actor is only a name: there is no profile and no direct message. */
@@ -20,9 +21,10 @@ export function AuthorCard({
   name: string
   authorKind?: 'HUMAN' | 'INTEGRATION'
 }) {
-  if (!workspaceId || authorKind === 'INTEGRATION') return <strong>{name}</strong>
+  if (authorKind === 'INTEGRATION') return <><strong>{name}</strong> <IntegrationMark /></>
+  if (!workspaceId) return <strong>{name}</strong>
   return (
-    <Popover label={name} className="author-link">
+    <Popover label={name} className="author-link" clearOf=".composer">
       {(close) => <AuthorBody workspaceId={workspaceId} userId={userId} name={name} onClose={close} />}
     </Popover>
   )
@@ -59,7 +61,7 @@ function AuthorBody({
         </span>
       </div>
       {person && person.teams.length > 0 ? (
-        <ul className="plain-list">
+        <ul className="plain-list person-teams">
           {person.teams.map((team) => (
             <li key={team.id}>
               <Link to={`/w/${workspaceId}/directory/teams/${team.id}`} onClick={onClose}>{team.name}</Link>
@@ -76,4 +78,15 @@ function AuthorBody({
       </div>
     </div>
   )
+}
+
+/** Says that a webhook wrote this, not a person: its name is whatever whoever made the webhook typed (M50). */
+export function IntegrationMark() {
+  const { t } = useI18n()
+  return <span className="integration-mark" title={t('message.integrationHint')}>{t('message.integration')}</span>
+}
+
+/** A webhook's picture: never a person's initials, so a webhook named after someone does not look like them. */
+export function IntegrationAvatar() {
+  return <span className="avatar integration-avatar" aria-hidden="true"><PlugIcon /></span>
 }

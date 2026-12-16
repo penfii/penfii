@@ -273,6 +273,7 @@ pub async fn set_milestones(
             ticket_id,
             ticket_revision_no: ticket.revision_no,
             change_kind: "ticket.milestones_changed".into(),
+            write_id: None,
         });
     }
     let mut value = load_live_ticket(&mut tx, ticket_id, false).await?;

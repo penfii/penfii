@@ -1,14 +1,19 @@
-import type { DocContent } from '@penfii/contracts'
+import type { DocContent, DocVisibility } from '@penfii/contracts'
 
 /** One unsaved new document per person and workspace. It never goes to the server. */
-const PREFIX = 'penfii.doc.newDraft.v1'
+export const NEW_DOC_DRAFT_PREFIX = 'penfii.doc.newDraft.v1'
+const PREFIX = NEW_DOC_DRAFT_PREFIX
 
-export type NewDocDraft = {
-  title: string
-  content: DocContent
-}
+/**
+ * Where the draft was started: the Project and parent page of that moment, and how that parent was shared (PFI-078 #9).
+ * Checked again when the draft is resumed. A draft from before the sharing was kept has no `parentVisibility`.
+ */
+export type NewDocContext = { projectId: string | null; parentId: string | null; parentVisibility?: DocVisibility }
 
-const EMPTY_BLOCKS: unknown[] = [{ type: 'paragraph', props: {}, content: [], children: [] }]
+type DraftMetadata = { title: string; context?: NewDocContext }
+
+type NewDocDraft = DraftMetadata & { v: 2; markdown: string; savedAt: number }
+type LegacyDraft = DraftMetadata & { v: 1; content: DocContent }
 
 export function newDocDraftKey(userId: string, workspaceId: string): string {
   return `${PREFIX}:${userId}:${workspaceId}`
@@ -22,59 +27,60 @@ function storage(): Storage | null {
   }
 }
 
-/** Drops image and file blocks. A page does not exist yet, so a file cannot be attached. */
-export function draftContent(content: DocContent): DocContent {
-  const blocks = content.blocks.filter((block) => {
-    const type = typeof block === 'object' && block !== null ? (block as { type?: unknown }).type : undefined
-    return type !== 'image' && type !== 'file' && type !== 'video' && type !== 'audio'
-  })
-  return { schema: 'penfii.doc', version: 1, blocks: blocks.length > 0 ? blocks : EMPTY_BLOCKS }
-}
-
-export function isBlankDraft(draft: NewDocDraft): boolean {
-  if (draft.title.trim().length > 0) return false
-  return draft.content.blocks.every((block) => {
-    if (typeof block !== 'object' || block === null) return false
-    const { type, content, children } = block as { type?: unknown; content?: unknown; children?: unknown }
-    const noText = content === undefined || (Array.isArray(content) && content.every((item) => {
-      if (!item || typeof item !== 'object') return item === ''
-      const inline = item as { type?: unknown; text?: unknown }
-      return inline.type === 'text' && inline.text === ''
-    }))
-    return type === 'paragraph' && noText && (children === undefined || (Array.isArray(children) && children.length === 0))
-  })
-}
-
-export function readNewDocDraft(userId: string, workspaceId: string): NewDocDraft | null {
-  const store = storage()
-  if (!store) return null
+export function readNewDocDraft(userId: string, workspaceId: string): NewDocDraft | LegacyDraft | null {
   try {
-    const raw = store.getItem(newDocDraftKey(userId, workspaceId))
+    const raw = storage()?.getItem(newDocDraftKey(userId, workspaceId))
     if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<NewDocDraft>
-    if (!parsed.content || parsed.content.schema !== 'penfii.doc' || !Array.isArray(parsed.content.blocks)) return null
-    return { title: typeof parsed.title === 'string' ? parsed.title : '', content: draftContent(parsed.content) }
+    const parsed = JSON.parse(raw) as Partial<NewDocDraft & { content: DocContent }>
+    const context = parsed.context && typeof parsed.context === 'object'
+      ? {
+          projectId: typeof parsed.context.projectId === 'string' ? parsed.context.projectId : null,
+          parentId: typeof parsed.context.parentId === 'string' ? parsed.context.parentId : null,
+          ...(typeof parsed.context.parentVisibility === 'string' ? { parentVisibility: parsed.context.parentVisibility } : {}),
+        }
+      : undefined
+    const meta = { title: typeof parsed.title === 'string' ? parsed.title : '', ...(context ? { context } : {}) }
+    if (parsed.v === 2 && typeof parsed.markdown === 'string' && typeof parsed.savedAt === 'number') {
+      return { ...meta, v: 2, markdown: parsed.markdown, savedAt: parsed.savedAt }
+    }
+    if (parsed.content?.schema === 'penfii.doc' && Array.isArray(parsed.content.blocks)) {
+      return { ...meta, v: 1, content: parsed.content }
+    }
+    return null
   } catch {
     return null
   }
 }
 
-/** Writes the one draft, or removes it when there is nothing to keep. Returns whether storage accepted the write. */
-export function writeNewDocDraft(userId: string, workspaceId: string, draft: NewDocDraft): boolean {
+/** Writes the exact source. An empty, untitled draft has nothing to keep. */
+export function writeNewDocDraft(userId: string, workspaceId: string, draft: DraftMetadata & { markdown: string }): boolean {
   const store = storage()
   if (!store) return false
   const key = newDocDraftKey(userId, workspaceId)
   try {
-    const kept = { title: draft.title, content: draftContent(draft.content) }
-    if (isBlankDraft(kept)) {
-      store.removeItem(key)
-      return true
-    }
-    store.setItem(key, JSON.stringify(kept))
+    if (!draft.title.trim() && draft.markdown === '') store.removeItem(key)
+    else store.setItem(key, JSON.stringify({ ...draft, v: 2, savedAt: Date.now() }))
     return true
   } catch {
     return false
   }
+}
+
+/** A readable fallback while the original block draft stays intact on disk. */
+export function legacyDraftText(content: DocContent): string {
+  function extract(value: unknown): string {
+    if (Array.isArray(value)) return value.map(extract).join('')
+    if (!value || typeof value !== 'object') return typeof value === 'string' ? value : ''
+    const item = value as {
+      text?: string; content?: unknown; children?: unknown[]; rows?: { cells?: unknown[] }[];
+      props?: { caption?: string; name?: string }
+    }
+    if (typeof item.text === 'string') return item.text
+    const rows = Array.isArray(item.rows) ? item.rows.map((row) => row?.cells?.map(extract).join(' | ') ?? '').join('\n') : ''
+    const children = Array.isArray(item.children) ? item.children.map(extract).join('\n') : ''
+    return [extract(item.content) || rows || item.props?.caption || item.props?.name, children].filter(Boolean).join('\n')
+  }
+  return content.blocks.map(extract).join('\n')
 }
 
 export function clearNewDocDraft(userId: string, workspaceId: string): void {

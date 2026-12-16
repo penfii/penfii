@@ -2,13 +2,13 @@ import { StrictMode } from 'react'
 import { useNavigate } from 'react-router'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ownDraft, writeOwnDraft } from '../../app/tabDrafts'
 import { fixtureBoard, fixtureTicket as ticket } from './testFixtures'
-import { DRAFT_TTL_MS, readTicketDraft, restorable, ticketDraftKey, writeTicketDraft, type TicketDraft } from './ticketDraft'
-import { textToDocContent } from './ticketDescriptionContent'
+import { DRAFT_TTL_MS, discardTicketDraft, findOtherTicketDraft, readTicketDraft, restorable, takeTicketDraft, ticketDraftKey, writeTicketDraft, type TicketDraft } from './ticketDraft'
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), getProjectBoard: vi.fn(), getFavorites: vi.fn(), getLater: vi.fn(), getProjectPins: vi.fn(), getSpace: vi.fn(), getTicket: vi.fn(), getTicketChildren: vi.fn(), getProjectLabels: vi.fn(),
-  getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(), getProjectViews: vi.fn(), getProjectPlanning: vi.fn(), createTicket: vi.fn(), createFile: vi.fn(), deleteFile: vi.fn(),
+  getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(), getProjectViews: vi.fn(), getProjectPlanning: vi.fn(), createTicket: vi.fn(), convertMarkdown: vi.fn(), createFile: vi.fn(), deleteFile: vi.fn(),
 }))
 const transfers = vi.hoisted(() => ({ putFile: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
@@ -29,12 +29,13 @@ function mount(route = CREATE) {
 }
 
 const draft = (patch: Partial<TicketDraft> = {}): TicketDraft => ({
-  title: 'Kept title', description: textToDocContent('Kept body'), kind: 'TASK', parentId: null, channelId: null, assigneeId: null, priority: 'HIGH', dueOn: null, typeId: null,
+  title: 'Kept title', descriptionMd: 'Kept body', kind: 'TASK', parentId: null, channelId: null, assigneeId: null, priority: 'HIGH', dueOn: null, typeId: null,
   labelIds: [], estimate: '', hadAttachments: false, updatedAt: Date.now() - 60_000, ...patch,
 })
 
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
   URL.createObjectURL = vi.fn(() => 'blob:preview')
@@ -55,16 +56,96 @@ beforeEach(() => {
   api.deleteFile.mockResolvedValue(undefined)
   transfers.putFile.mockImplementation(() => ({ done: Promise.resolve({ state: 'AVAILABLE', mime: 'text/plain' }), abort: vi.fn() }))
 })
-afterEach(() => { act(() => dismissNotice()); cleanup() })
+// A form removed by cleanup says "Ticket draft kept" from a timer (its unmount). Let that timer run and then take the notice
+// away, or it shows in the next test (PFI-121, found with --sequence.shuffle): a 0 ms timer queued after it runs after it.
+afterEach(async () => {
+  cleanup()
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+  act(() => dismissNotice())
+})
 
-// The form loads the description editor (BlockNote) lazily; the first import in a test worker can be slow on a slow
-// file system, so it is loaded here, outside the steps under test (as the Ticket panel's tests do).
 beforeAll(async () => {
-  await import('./TicketDescriptionEditor')
+  await import('../markdown-editor/MarkdownEditor')
 }, 60_000)
 
 /** The description's editable area, named like the textarea it replaced. */
-const description = () => screen.findByRole('textbox', { name: 'Description' })
+const description = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Description' })
+
+/** Makes the next calls come from another tab: a tab keeps its id in sessionStorage. */
+const asTab = (id: string) => sessionStorage.setItem('penfii.tab.id', id)
+
+// PR-M6: the form's draft is per tab, like the Doc edit draft (M52). Two tabs writing the same form keep two drafts: one tab's
+// write never replaces the other tab's text, and a new tab is offered a closed tab's draft, never given it over its own.
+describe('a draft per tab', () => {
+  it('keeps one draft in each tab: a write in one never replaces the other', () => {
+    asTab('tab-a')
+    writeTicketDraft(KEY, draft({ title: 'AAA' }))
+    asTab('tab-b')
+    expect(readTicketDraft(KEY)).toBeNull()
+    writeTicketDraft(KEY, draft({ title: 'BBB' }))
+    asTab('tab-a')
+    expect(readTicketDraft(KEY)?.title).toBe('AAA')
+    asTab('tab-b')
+    expect(readTicketDraft(KEY)?.title).toBe('BBB')
+  })
+
+  it('offers a draft of another tab, which that tab keeps until this one takes or discards it', async () => {
+    asTab('tab-a')
+    writeTicketDraft(KEY, draft({ title: 'AAA' }))
+    asTab('tab-b')
+    const offered = await findOtherTicketDraft(KEY)
+    expect(offered?.draft.title).toBe('AAA')
+    expect(offered?.tab).toBe('tab-a')
+    expect(readTicketDraft(KEY)).toBeNull()
+    takeTicketDraft(KEY, 'tab-a')
+    expect(readTicketDraft(KEY)?.title).toBe('AAA')
+    asTab('tab-a')
+    expect(readTicketDraft(KEY)).toBeNull()
+    asTab('tab-b')
+    discardTicketDraft(KEY, 'tab-b')
+    expect(readTicketDraft(KEY)).toBeNull()
+  })
+
+  it('opens empty in a new tab and offers the other tab\'s draft: Continue takes it, and typing first hides the offer without erasing it', async () => {
+    asTab('tab-a')
+    writeTicketDraft(KEY, draft({ title: 'AAA' }))
+    asTab('tab-b')
+    mount()
+    const title = (await screen.findByLabelText('Title *')) as HTMLInputElement
+    expect(title.value).toBe('')
+    const offer = await screen.findByText(/A draft from another window is kept/)
+    expect(offer.textContent).toContain('AAA')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue that draft' }))
+    await waitFor(() => expect((screen.getByLabelText('Title *') as HTMLInputElement).value).toBe('AAA'))
+    expect(screen.queryByText(/A draft from another window is kept/)).toBeNull()
+    expect(readTicketDraft(KEY)?.title).toBe('AAA')
+  })
+
+  it('does not put the other tab\'s draft over what was typed first', async () => {
+    asTab('tab-a')
+    writeTicketDraft(KEY, draft({ title: 'AAA' }))
+    asTab('tab-b')
+    mount()
+    const title = (await screen.findByLabelText('Title *')) as HTMLInputElement
+    fireEvent.change(title, { target: { value: 'BBB' } })
+    await waitFor(() => expect(screen.queryByText(/A draft from another window is kept/)).toBeNull())
+    expect((screen.getByLabelText('Title *') as HTMLInputElement).value).toBe('BBB')
+    asTab('tab-a')
+    expect(readTicketDraft(KEY)?.title).toBe('AAA')
+  })
+
+  it('discards the offered draft only when asked', async () => {
+    asTab('tab-a')
+    writeTicketDraft(KEY, draft({ title: 'AAA' }))
+    asTab('tab-b')
+    mount()
+    await screen.findByText(/A draft from another window is kept/)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard that draft' }))
+    await waitFor(() => expect(screen.queryByText(/A draft from another window is kept/)).toBeNull())
+    asTab('tab-a')
+    expect(readTicketDraft(KEY)).toBeNull()
+  })
+})
 
 describe('the draft store', () => {
   it('keeps a draft per person, Workspace, Project and origin', () => {
@@ -80,13 +161,13 @@ describe('the draft store', () => {
     expect(readTicketDraft(KEY, now)?.title).toBe('Kept title')
     writeTicketDraft(KEY, draft({ updatedAt: now - DRAFT_TTL_MS - 1000 }))
     expect(readTicketDraft(KEY, now)).toBeNull()
-    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(ownDraft(KEY)).toBeNull()
   })
 
   it('ignores damaged data', () => {
-    localStorage.setItem(KEY, '{nope')
+    writeOwnDraft(KEY, '{nope')
     expect(readTicketDraft(KEY)).toBeNull()
-    localStorage.setItem(KEY, JSON.stringify({ title: 'x' }))
+    writeOwnDraft(KEY, JSON.stringify({ title: 'x' }))
     expect(readTicketDraft(KEY)).toBeNull()
   })
 
@@ -109,7 +190,7 @@ describe('the create form keeps what was typed', () => {
     fireEvent.keyDown(screen.getByLabelText('Title *'), { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Create ticket' })).toBeNull())
     expect(screen.queryByText('Ticket draft kept')).toBeNull()
-    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(ownDraft(KEY)).toBeNull()
   })
 
   it('closes without asking when nothing is attached, keeps the text, and Reopen brings it back with a way to discard it', async () => {
@@ -120,7 +201,7 @@ describe('the create form keeps what was typed', () => {
     fireEvent.keyDown(title, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Create ticket' })).toBeNull())
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}')).toMatchObject({ title: 'Half written', priority: 'HIGH', hadAttachments: false })
+    expect(JSON.parse(ownDraft(KEY) ?? '{}')).toMatchObject({ title: 'Half written', priority: 'HIGH', hadAttachments: false })
     const notice = screen.getByText('Ticket draft kept')
     expect(notice).toBeTruthy()
     fireEvent.click(within(notice.closest('[role]') as HTMLElement).getByRole('button', { name: 'Reopen' }))
@@ -134,10 +215,10 @@ describe('the create form keeps what was typed', () => {
     const dialog = await screen.findByRole('dialog')
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Keep writing' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Keep writing' }))
-    expect(localStorage.getItem(KEY)).not.toBeNull()
+    expect(ownDraft(KEY)).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard' }))
-    await waitFor(() => expect(localStorage.getItem(KEY)).toBeNull())
+    await waitFor(() => expect(ownDraft(KEY)).toBeNull())
     expect((screen.getByLabelText('Title *') as HTMLInputElement).value).toBe('')
     expect(within(screen.getByRole('complementary', { name: 'Create ticket' })).queryByRole('status')).toBeNull()
   })
@@ -162,7 +243,7 @@ describe('the create form keeps what was typed', () => {
     mount()
     expect(((await screen.findByLabelText('Title *')) as HTMLInputElement).value).toBe('')
     expect(within(screen.getByRole('complementary', { name: 'Create ticket' })).queryByRole('status')).toBeNull()
-    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(ownDraft(KEY)).toBeNull()
   })
 
   it('removes the draft when the ticket is created', async () => {
@@ -172,10 +253,10 @@ describe('the create form keeps what was typed', () => {
     await screen.findByLabelText('Title *')
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createTicket).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(localStorage.getItem(KEY)).toBeNull())
+    await waitFor(() => expect(ownDraft(KEY)).toBeNull())
     // The server's own message is never added to the failure text elsewhere; success leaves nothing behind.
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Create ticket' })).toBeNull())
-    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(ownDraft(KEY)).toBeNull()
   })
 
   it('keeps the draft when creating fails, without showing the server message', async () => {
@@ -187,7 +268,7 @@ describe('the create form keeps what was typed', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     const alert = await screen.findByText(/Could not create the ticket/)
     expect(alert.textContent).not.toContain('title is invalid')
-    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').title).toBe('Keep me'))
+    await waitFor(() => expect(JSON.parse(ownDraft(KEY) ?? '{}').title).toBe('Keep me'))
   })
 })
 
@@ -216,7 +297,7 @@ describe('closing with files attached', () => {
     fireEvent.click(within(screen.getByRole('complementary', { name: 'Create ticket' })).getAllByRole('button', { name: 'Close' })[0])
     fireEvent.click(within(await screen.findByRole('dialog')).getByText('Close', { selector: 'button.btn' }))
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Create ticket' })).toBeNull())
-    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}')).toMatchObject({ title: 'With a file', hadAttachments: true })
+    expect(JSON.parse(ownDraft(KEY) ?? '{}')).toMatchObject({ title: 'With a file', hadAttachments: true })
     expect(screen.getByText('Ticket draft kept. Attachments were not kept.')).toBeTruthy()
     // The files go with the form, as before.
     await waitFor(() => expect(api.deleteFile).toHaveBeenCalledWith('f1'))
@@ -250,7 +331,7 @@ describe('the panel going away by itself', () => {
     fireEvent.click(screen.getByRole('button', { name: 'elsewhere' }))
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Create ticket' })).toBeNull())
     expect(await screen.findByText('Ticket draft kept')).toBeTruthy()
-    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').title).toBe('Left by a link')
+    expect(JSON.parse(ownDraft(KEY) ?? '{}').title).toBe('Left by a link')
   })
 
   it('under React\'s development double mount, a restored draft gets no notice and keeps saving edits', async () => {
@@ -262,59 +343,61 @@ describe('the panel going away by itself', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
     expect(screen.queryByText('Ticket draft kept')).toBeNull()
     fireEvent.change(title, { target: { value: 'Edited after restore' } })
-    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').title).toBe('Edited after restore'))
+    await waitFor(() => expect(JSON.parse(ownDraft(KEY) ?? '{}').title).toBe('Edited after restore'))
   })
 })
 
 describe('the description keeps its formatting', () => {
-  const text = (value: string, styles: Record<string, boolean> = {}) => ({ type: 'text', text: value, styles })
-  const formatted = {
-    schema: 'penfii.doc' as const,
-    version: 1 as const,
-    blocks: [
-      { id: 'b1', type: 'heading', props: { level: 2 }, content: [text('Steps')], children: [] },
-      { id: 'b2', type: 'bulletListItem', props: {}, content: [text('Open '), text('settings', { bold: true })], children: [] },
-      { id: 'b3', type: 'checkListItem', props: { checked: true }, content: [text('Done')], children: [] },
-    ],
-  }
+  const formatted = '## Steps\n\n- Open **settings**\n- [x] Done  \n'
   const created = () => ticket({ id: 'new', key: 'PFI-009', title: 'Kept title' })
-  const sentDescription = () => (api.createTicket.mock.calls[0][1] as { description?: { blocks: Array<{ type: string; content: unknown[] }> } }).description
+  const sentDescription = () => (api.createTicket.mock.calls[0][1] as { descriptionMd: string }).descriptionMd
 
-  it('restores a formatted draft as it was written and creates the Ticket with that formatting', async () => {
-    writeTicketDraft(KEY, draft({ description: formatted }))
+  it('restores a Markdown draft, previews it, and creates with the exact source', async () => {
+    writeTicketDraft(KEY, draft({ descriptionMd: formatted }))
     api.createTicket.mockResolvedValue(created())
     mount()
-    const editor = await description()
-    expect(editor.querySelector('h2')?.textContent).toBe('Steps')
-    expect(editor.querySelector('strong')?.textContent).toBe('settings')
+    expect((await description()).value).toBe(formatted)
+    fireEvent.click(screen.getByRole('tab', { name: 'Preview' }))
+    expect(await screen.findByRole('heading', { name: 'Steps' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Write' }))
+    expect((await description()).value).toBe(formatted)
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createTicket).toHaveBeenCalledTimes(1))
-    const sent = sentDescription()
-    expect(sent).toMatchObject({ schema: 'penfii.doc', version: 1 })
-    expect(sent?.blocks.map((block) => block.type)).toEqual(['heading', 'bulletListItem', 'checkListItem'])
-    expect(sent?.blocks[1].content).toEqual([text('Open '), text('settings', { bold: true })])
+    expect(sentDescription()).toBe(formatted)
   })
 
-  it('keeps the formatted description in the draft, with its plain text beside it for an older build', async () => {
-    writeTicketDraft(KEY, draft({ description: formatted }))
+  it('keeps the Markdown description in the v2 draft with its metadata', async () => {
+    writeTicketDraft(KEY, draft({ descriptionMd: formatted }))
     mount()
     fireEvent.change(await screen.findByLabelText('Title *'), { target: { value: 'Edited' } })
-    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').title).toBe('Edited'))
-    const stored = JSON.parse(localStorage.getItem(KEY) ?? '{}') as { description: unknown; descriptionDoc: { blocks: Array<{ type: string }> } }
-    expect(stored.description).toBe('Steps\nOpen settings\nDone')
-    expect(stored.descriptionDoc.blocks.map((block) => block.type)).toEqual(['heading', 'bulletListItem', 'checkListItem'])
+    await waitFor(() => expect(JSON.parse(ownDraft(KEY) ?? '{}')).toMatchObject({ v: 2, markdown: formatted, title: 'Edited', savedAt: expect.any(String) }))
   })
 
-  it('opens a draft kept before descriptions had formatting as one paragraph per line', async () => {
-    const { description: _text, ...rest } = draft()
-    localStorage.setItem(KEY, JSON.stringify({ ...rest, description: 'line one\nline two' }))
+  it('converts a legacy description through the server and keeps the same draft key', async () => {
+    const descriptionDoc = { schema: 'penfii.doc', version: 1, blocks: [] }
+    writeOwnDraft(KEY, JSON.stringify({ ...draft(), description: 'fallback', descriptionDoc }))
+    api.convertMarkdown.mockResolvedValue({ markdown: formatted })
     api.createTicket.mockResolvedValue(created())
-    mount()
+    renderWithProviders(<StrictMode><DetailPanelHost /></StrictMode>, { route: CREATE, path: '/w/:workspaceId/projects/:projectId/work' })
     const editor = await description()
-    expect([...editor.querySelectorAll('p')].map((node) => node.textContent)).toEqual(['line one', 'line two'])
+    await waitFor(() => expect(editor.value).toBe(formatted))
+    expect(api.convertMarkdown).toHaveBeenCalledTimes(1)
+    expect(api.convertMarkdown).toHaveBeenCalledWith('doc_v1', descriptionDoc, 'conversation', expect.any(AbortSignal))
+    expect(JSON.parse(ownDraft(KEY) ?? '{}')).toMatchObject({ v: 2, markdown: formatted, title: 'Kept title' })
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createTicket).toHaveBeenCalledTimes(1))
-    expect(sentDescription()).toEqual(textToDocContent('line one\nline two'))
+    expect(sentDescription()).toBe(formatted)
+  })
+
+  it('shows the literal fallback when conversion fails and preserves the legacy draft', async () => {
+    const legacy = JSON.stringify({ ...draft(), description: 'line one\nline two', descriptionDoc: { schema: 'penfii.doc', version: 1, blocks: [] } })
+    writeOwnDraft(KEY, legacy)
+    api.convertMarkdown.mockRejectedValue(new Error('offline'))
+    mount()
+    expect((await description()).value).toBe('line one\nline two')
+    await screen.findByText(/The saved draft could not be converted/)
+    expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(ownDraft(KEY)).toBe(legacy)
   })
 
   it('starts from the chat message\'s text and remembers the message', async () => {
@@ -322,25 +405,25 @@ describe('the description keeps its formatting', () => {
     api.createTicket.mockResolvedValue(created())
     mount(`${CREATE}&newFromConv=c1&newFromMsg=m1&newFromRoot=m1`)
     expect(((await screen.findByLabelText('Title *')) as HTMLInputElement).value).toBe('From chat')
-    expect([...(await description()).querySelectorAll('p')].map((node) => node.textContent)).toEqual(['From chat', 'second line'])
+    expect((await description()).value).toBe('From chat\nsecond line')
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createTicket).toHaveBeenCalledTimes(1))
-    expect(api.createTicket.mock.calls[0][1]).toMatchObject({ description: textToDocContent('From chat\nsecond line'), originMessageId: 'm1' })
+    expect(api.createTicket.mock.calls[0][1]).toMatchObject({ descriptionMd: 'From chat\nsecond line', originMessageId: 'm1' })
     sessionStorage.clear()
   })
 
-  it('sends no description when it is left empty', async () => {
+  it('sends empty Markdown when the description is left empty', async () => {
     api.createTicket.mockResolvedValue(created())
     mount()
     fireEvent.change(await screen.findByLabelText('Title *'), { target: { value: 'No body' } })
     await description()
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createTicket).toHaveBeenCalledTimes(1))
-    expect(sentDescription()).toBeUndefined()
+    expect(sentDescription()).toBe('')
   })
 
   it('creates once on Ctrl+Enter in the description; Esc there only leaves the editor, and closing keeps the draft', async () => {
-    writeTicketDraft(KEY, draft({ description: formatted }))
+    writeTicketDraft(KEY, draft({ descriptionMd: formatted }))
     api.createTicket.mockRejectedValue(new Error('offline'))
     mount()
     const editor = await description()
@@ -350,18 +433,17 @@ describe('the description keeps its formatting', () => {
     // As in the Ticket panel's editor, Esc in the text (no menu open) leaves the editor and never drops what was typed.
     fireEvent.keyDown(editor, { key: 'Escape' })
     expect(screen.getByRole('complementary', { name: 'Create ticket' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    // The create form's dismiss button says where it goes (X2-05): not "Cancel edit", which is the editors' word.
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Create ticket' })).toBeNull())
     expect(await screen.findByText('Ticket draft kept')).toBeTruthy()
-    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').descriptionDoc.blocks[0].type).toBe('heading')
+    expect(JSON.parse(ownDraft(KEY) ?? '{}').markdown).toBe(formatted)
   })
 
   it('creates nothing when a form inside the description is submitted (the editor\'s link box)', async () => {
     api.createTicket.mockResolvedValue(created())
     mount()
     fireEvent.change(await screen.findByLabelText('Title *'), { target: { value: 'Not yet' } })
-    // BlockNote's link box is a <form> of its own whose submit handler does not stop the event: React carries it on to
-    // every form handler above it. Its place in the editor is stood in for by a form put there directly.
     const inner = document.createElement('form')
     ;(await description()).closest('.create-description')!.append(inner)
     // The submit handler reaches the API call synchronously, so both checks are made right after the event: no wait
@@ -376,21 +458,65 @@ describe('the description keeps its formatting', () => {
   })
 
   it('starts the description over after Discard and after Create another', async () => {
-    writeTicketDraft(KEY, draft({ description: formatted }))
+    writeTicketDraft(KEY, draft({ descriptionMd: formatted }))
     api.createTicket.mockResolvedValue(created())
     mount()
-    expect((await description()).querySelector('h2')).not.toBeNull()
+    expect((await description()).value).toBe(formatted)
     fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard' }))
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Description' }).querySelector('h2')).toBeNull())
+    await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Description' }).value).toBe(''))
     cleanup()
-    writeTicketDraft(KEY, draft({ description: formatted }))
+    writeTicketDraft(KEY, draft({ descriptionMd: formatted }))
     mount()
-    expect((await description()).querySelector('h2')).not.toBeNull()
+    expect((await description()).value).toBe(formatted)
     fireEvent.click(screen.getByLabelText('Create another'))
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     expect(await screen.findByText(/PFI-009/)).toBeTruthy()
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Description' }).textContent).toBe(''))
-    expect(localStorage.getItem(KEY)).toBeNull()
+    await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Description' }).value).toBe(''))
+    expect(ownDraft(KEY)).toBeNull()
+  })
+
+  it('does not call the emptied title an error before the next Create is tried (PR-08)', async () => {
+    writeTicketDraft(KEY, draft({ title: 'First one' }))
+    api.createTicket.mockResolvedValue(created())
+    mount()
+    await description()
+    fireEvent.click(screen.getByLabelText('Create another'))
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText(/PFI-009/)).toBeTruthy()
+    const title = screen.getByRole<HTMLInputElement>('textbox', { name: /Title/ })
+    await waitFor(() => expect(title.value).toBe(''))
+    // Choosing the kind of the next one leaves the title: nothing was tried yet.
+    fireEvent.blur(title)
+    fireEvent.click(screen.getByRole('radio', { name: /Epic/ }))
+    expect(screen.queryByText('Enter a title.')).toBeNull()
+    expect(title.getAttribute('aria-invalid')).toBe('false')
+    // Create is not offered without a title; trying it from the keyboard says why.
+    expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(title, { key: 'Enter', ctrlKey: true })
+    expect(await screen.findByText('Enter a title.')).toBeTruthy()
+  })
+
+  it('asks for the parent right under the kind, and finds it by key or title (PR-09)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([
+      ticket({ id: 'a', key: 'PFI-001', title: 'Login flow', hierarchyKind: 'TASK', channelId: null }),
+      ticket({ id: 'b', key: 'PFI-002', title: 'Export CSV', hierarchyKind: 'TASK', channelId: null }),
+    ]))
+    mount()
+    await description()
+    fireEvent.click(screen.getByRole('radio', { name: 'Subtask' }))
+    const parent = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Parent' })
+    // Not folded away under More properties: a subtask cannot be made without it.
+    expect(parent.closest('details')).toBeNull()
+    expect(screen.getByRole('radiogroup').compareDocumentPosition(parent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a parent' }), { target: { value: 'csv' } })
+    expect(within(parent).queryByRole('option', { name: /PFI-001/ })).toBeNull()
+    fireEvent.change(parent, { target: { value: 'b' } })
+    expect(parent.value).toBe('b')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a parent' }), { target: { value: 'login' } })
+    // The chosen one stays chosen while another search shows.
+    expect(parent.value).toBe('b')
+    expect(within(parent).getByRole('option', { name: /PFI-001/ })).toBeTruthy()
   })
 })
+

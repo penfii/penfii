@@ -13,17 +13,22 @@ import { BulkBar } from './BulkBar'
 import { PhoneBulk } from './PhoneBulk'
 import { ListLayout, type ListReorder } from './ListLayout'
 import { moveErrorKey } from './moveErrors'
+import { useTransitionFlow } from './transition'
 import { useProjectLive } from './live'
 import { useTicketPanel } from './panelParam'
 import { refreshTicket } from './refresh'
 import { TableLayout } from './TableLayout'
+import { MirrorRows } from './MirrorRows'
 import { placementForStep } from './boardMoves'
 import { useWorkView, type WorkTarget } from './useWorkView'
+import { useWorkFullScreen } from './useWorkFullScreen'
 import { ViewBar } from './ViewBar'
 import { WorkflowButton, WorkflowUiProvider } from './workflowUi'
 import { buildSections, siblingIds, tableColumns, workTicketsFromBoard, type Section, type WorkTicket } from './viewModel'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useCompactWidth } from './useCompactWidth'
+import { useScrollMemory } from './useScrollMemory'
+import { refreshOwn } from './ownWrites'
 
 /**
  * Work: one Ticket dataset shown as a Board, a List or a Table, from wherever the person is. A
@@ -78,7 +83,9 @@ function useTableMode(view: ViewState, wide: boolean) {
 
 function ProjectWork({ target, view, message, setMessage }: { target: Extract<WorkTarget, { kind: 'PROJECT' }>; view: ViewState; message: string; setMessage: (message: string) => void }) {
   const { layout, mobile, compactRows, rowFields } = useTableMode(view, false)
+  const scrollMemory = useScrollMemory('work')
   const { t } = useI18n()
+  const full = useWorkFullScreen(layout === 'TABLE' && !mobile, view.loaded)
   const { projectId, workspaceId } = target
   const queryClient = useQueryClient()
   const board = useQuery({ ...queries.projectBoard(projectId), refetchOnWindowFocus: true })
@@ -89,6 +96,8 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   const space = useQuery(queries.space(workspaceId))
   useProjectLive(projectId)
   const { selectedId, open, openCreate } = useTicketPanel()
+  const flow = useTransitionFlow()
+  const stateNameOf = (stateId: string | undefined) => board.data?.states.find((state) => state.id === stateId)?.name ?? ''
 
   const projectName = space.data?.projects.find((project) => project.id === projectId)?.name ?? ''
   const channels = useMemo(() => (space.data?.channels ?? []).filter((channel) => channel.projectId === projectId), [space.data, projectId])
@@ -131,9 +140,10 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
     setMessage('')
     setBusy((items) => new Set(items).add(ticket.id))
     try {
-      await api.changeTicketStatus(ticket.id, { expectedRevision: ticket.revisionNo, statusId: stateId }, newIdempotencyKey())
-    } catch (cause) {
-      setMessage(t(moveErrorKey(cause)))
+      const outcome = await flow.run({ id: ticket.id, key: ticket.key, title: ticket.title, projectId: ticket.projectId }, stateNameOf(stateId), (extra) =>
+        api.changeTicketStatus(ticket.id, { expectedRevision: ticket.revisionNo, statusId: stateId, ...extra }, newIdempotencyKey()),
+      )
+      if (!outcome.ok && !outcome.cancelled) setMessage(t(moveErrorKey(outcome.cause)))
     } finally {
       setBusy((items) => {
         const next = new Set(items)
@@ -149,9 +159,10 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
     setMessage('')
     setBusy((items) => new Set(items).add(ticket.id))
     try {
-      await api.moveTicket(ticket.id, placement, newIdempotencyKey())
-    } catch (cause) {
-      setMessage(t(moveErrorKey(cause)))
+      const outcome = await flow.run({ id: ticket.id, key: ticket.key, title: ticket.title, projectId: ticket.projectId }, stateNameOf(placement.statusId), (extra) =>
+        api.moveTicket(ticket.id, { ...placement, ...extra }, newIdempotencyKey()),
+      )
+      if (!outcome.ok && !outcome.cancelled) setMessage(t(moveErrorKey(outcome.cause)))
     } finally {
       setBusy((items) => {
         const next = new Set(items)
@@ -188,12 +199,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   }
 
   function refresh() {
-    void Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectPlanning(projectId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.all.ticket }),
-    ])
+    void refreshOwn(queryClient, [queryKeys.projectBoard(projectId), queryKeys.projectPlanning(projectId), queryKeys.projectArchive(projectId), queryKeys.all.ticket])
   }
 
   function afterBulk(result: BulkResult | null) {
@@ -212,6 +218,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
 
   return (
     <WorkflowUiProvider projectId={projectId} canManage={data.canManageWorkflow}>
+      {flow.dialog}
       <ViewBar
         workspaceId={workspaceId}
         target="PROJECT"
@@ -247,6 +254,11 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
         {shown !== total ? <small className="field-hint">{t('view.filter.result', { shown: String(shown), total: String(total) })}</small> : null}
         {data.canEdit && layout !== 'BOARD' ? <Button type="button" variant="secondary" onClick={() => openCreate({ projectId })}>{t('work.addTicket')}</Button> : null}
         <Button type="button" variant="ghost" aria-pressed={showArchive} onClick={() => setShowArchive((on) => !on)}>{t('archive.open')}</Button>
+        {layout === 'TABLE' && !mobile ? (
+          <button ref={full.toggle} type="button" className="btn btn-ghost" aria-pressed={full.on} aria-keyshortcuts={full.on ? 'Escape' : undefined} onClick={() => full.set(!full.on)}>
+            {t('work.fullScreen')}
+          </button>
+        ) : null}
         {mobile && layout === 'TABLE' && data.canEdit && total > 0 ? <Button type="button" variant="secondary" aria-pressed={selecting} onClick={() => { setSelecting((on) => !on); setSelection(new Set()); setBulkResult(null) }}>{t('bulk.select')}</Button> : null}
       </div>
       {showArchive ? <ArchivedTickets projectId={projectId} onOpen={(id) => open(id)} onClose={() => setShowArchive(false)} /> : null}
@@ -256,9 +268,9 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
         <>
           {message ? <p className="board-error" role="alert">{message}</p> : null}
           {layout === 'TABLE' && !mobile && (chosen.length > 0 || bulkResult) ? <BulkBar workspaceId={workspaceId} selected={chosen} result={bulkResult} names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))} onClear={() => { setSelection(new Set()); setBulkResult(null) }} onResult={afterBulk} canArchive={() => data.canManageWorkflow} scope={t('bulk.lifecycle.scopeTable')} onRefresh={afterUndo} /> : null}
-          {total === 0 ? <p className="board-empty">{t('work.board.empty')}</p> : null}
+          {total === 0 && !data.columns.some((column) => (column.mirrors?.length ?? 0) > 0) ? <p className="board-empty">{t('work.board.empty')}</p> : null}
           {total > 0 && sections.length === 0 ? <p className="board-empty">{t('work.list.noMatch')}</p> : null}
-          <div className="work-scroll">
+          <div className="work-scroll" ref={scrollMemory}>
             {compactRows ? (
               <ListLayout
                 sections={sections}
@@ -296,6 +308,13 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
                 onState={(ticket, stateId) => void changeState(ticket, stateId)}
               />
             )}
+            <MirrorRows
+              board={data}
+              onOpen={(id) => {
+                setMessage('')
+                open(id)
+              }}
+            />
           </div>
           {selecting && mobile && layout === 'TABLE' ? <PhoneBulk workspaceId={workspaceId} selected={chosen} result={bulkResult} names={new Map(tickets.map((ticket) => [ticket.id, { key: ticket.key, title: ticket.title }]))} onAll={() => setSelection((current) => (current.size >= shown ? new Set() : new Set(sections.flatMap((section) => section.tickets).map((ticket) => ticket.id))))} onDone={() => { setSelecting(false); setSelection(new Set()); setBulkResult(null) }} onResult={afterBulk} canArchive={() => data.canManageWorkflow} onRefresh={afterUndo} /> : null}
         </>
@@ -347,9 +366,12 @@ function WideWork({
   title?: string
 }) {
   const { layout, mobile, compactRows, rowFields } = useTableMode(view, true)
+  const scrollMemory = useScrollMemory('work-wide')
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const { selectedId, open } = useTicketPanel()
+  const flow = useTransitionFlow()
+  const stateNameOf = (_stateId: string | undefined) => ''
   const scope = target.kind === 'TEAM' ? ({ kind: 'TEAM', teamId: target.teamId } as const) : ({ kind: 'WORKSPACE' } as const)
   // Choosing Projects in the filter also narrows the request, because a scope over the cap is cut on the server.
   const narrowed = [...view.definition.filter.projectIds].sort()
@@ -394,9 +416,10 @@ function WideWork({
     setMessage('')
     setBusy((items) => new Set(items).add(ticket.id))
     try {
-      await api.changeTicketStatus(ticket.id, { expectedRevision: ticket.revisionNo, statusId: stateId }, newIdempotencyKey())
-    } catch (cause) {
-      setMessage(t(moveErrorKey(cause)))
+      const outcome = await flow.run({ id: ticket.id, key: ticket.key, title: ticket.title, projectId: ticket.projectId }, stateNameOf(stateId), (extra) =>
+        api.changeTicketStatus(ticket.id, { expectedRevision: ticket.revisionNo, statusId: stateId, ...extra }, newIdempotencyKey()),
+      )
+      if (!outcome.ok && !outcome.cancelled) setMessage(t(moveErrorKey(outcome.cause)))
     } finally {
       setBusy((items) => {
         const next = new Set(items)
@@ -414,7 +437,7 @@ function WideWork({
 
   const chosen = tickets.filter((ticket) => selection.has(ticket.id))
   function refreshWide() {
-    void Promise.all([queryClient.invalidateQueries({ queryKey: queryKeys.all.scopeDataset }), queryClient.invalidateQueries({ queryKey: queryKeys.all.ticket })])
+    void refreshOwn(queryClient, [queryKeys.all.scopeDataset, queryKeys.all.ticket])
   }
   function afterWideBulk(result: BulkResult | null) {
     setBulkResult(result)
@@ -430,6 +453,7 @@ function WideWork({
 
   return (
     <>
+      {flow.dialog}
       <ViewBar
         workspaceId={target.workspaceId}
         target={target.kind}
@@ -484,7 +508,7 @@ function WideWork({
       ) : null}
       {tickets.length === 0 ? <p className="board-empty">{t('work.wide.empty')}</p> : null}
       {tickets.length > 0 && sections.length === 0 ? <p className="board-empty">{t('work.list.noMatch')}</p> : null}
-      <div className="work-scroll">
+      <div className="work-scroll" ref={scrollMemory}>
         {compactRows ? (
           <ListLayout
             sections={sections as Section[]}

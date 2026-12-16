@@ -1,0 +1,35 @@
+.automation-page { background: var(--bg); }
+.automation-builder, .automation-list { display: grid; gap: var(--space-4); max-width: 72rem; padding: var(--space-6); box-sizing: border-box; }
+@container (max-width: 40rem) { .automation-builder, .automation-list { padding: var(--space-4); } }
+.automation-builder-head, .automation-list-head, .automation-group-head, .automation-action-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.automation-list-head { justify-content: space-between; }
+.automation-filters, .automation-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
+.automation-facts { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0; }
+.automation-facts dt { color: var(--muted, inherit); }
+.automation-sentence { margin: 0; padding: 0.75rem 1rem; border-radius: 0.5rem; background: var(--bg-muted); }
+.automation-step-body, .automation-params { display: grid; gap: 0.75rem; }
+.automation-branch, .automation-group, .automation-action, .automation-leaf, .automation-rule { border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.75rem; display: grid; gap: 0.5rem; }
+.automation-leaf { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); align-items: end; }
+/* The value and "or a variable" are cells of the row like the other fields: they line up with them, the variable after the value (or on the next line when the row is narrow), not stacked in one cell. */
+.automation-value { display: contents; }
+.automation-group-body { display: grid; gap: 0.5rem; }
+.automation-rules, .automation-actions ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.automation-rule-main, .automation-rule-actions, .automation-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.automation-variable-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; align-items: start; }
+.automation-options { display: flex; flex-wrap: wrap; gap: 0.75rem; border: 0; padding: 0; }
+.automation-builder-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.75rem 0; background: var(--bg, inherit); }
+.automation-banner, .automation-problems { padding: 0.75rem 1rem; border-radius: 0.5rem; border: 1px solid var(--danger); }
+.automation-problems { margin: 0; list-style: none; display: grid; gap: 0.25rem; }
+.automation-preview ol { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.5rem; }
+.automation-preview-fields { margin: 0.25rem 0 0; display: grid; grid-template-columns: auto 1fr; gap: 0.125rem 0.75rem; }
+.automation-preview-fields dt { color: var(--text-muted); }
+.automation-preview-fields dd { margin: 0; overflow-wrap: anywhere; }
+
+.automation-preview-plain { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.automation-markdown-field .short-markdown-field { flex: 1 1 auto; min-width: 0; }
+.automation-example-box { padding: 0.5rem 0.75rem; border-radius: var(--radius-md); background: var(--bg-muted); overflow-wrap: anywhere; }
+/* Where the examples come from and which values are ids (PFI-118): one note a line, a long id wraps on a narrow screen. */
+.automation-example-box > small { display: block; }
+.automation-example-box > small + small { margin-top: var(--space-1); }
+/* The picker sits under the text (the v2 design): beside it, a long option name squeezes the text into a few characters on a phone. */
+.automation-markdown-field .automation-variable-field { grid-template-columns: minmax(0, 1fr); }

@@ -1,4 +1,27 @@
 import type {
+  AutomationManualRuns,
+  AutomationTemplates,
+  AutomationOwnerCandidate,
+  CreateFromTemplateRequest,
+  AutomationExampleEvent,
+  AutomationPreview,
+  AutomationRunDetail,
+  AutomationRunList,
+  AutomationRuleDetail,
+  AutomationRuleSummary,
+  AutomationRunsAccepted,
+  AutomationValidation,
+  AutomationVersionInfo,
+  CreateAutomationRuleRequest,
+  RunAutomationRuleRequest,
+  UpdateAutomationRuleRequest,
+  CopyInclude,
+  CopyTicketResult,
+  TicketMirror,
+  MoveTicketInput,
+  MoveTicketResult,
+  TicketFieldSettings,
+  TicketWatchers,
   AdminRecovery,
   OffboardingImpact,
   ChannelWithoutManager,
@@ -37,13 +60,14 @@ import type {
   WebhookCreated,
   WebhookList,
   TicketReference,
+  DocBackrefPage,
   DocAccessRole,
   DocComment,
-  DocContent,
   DocNode,
   DocPage,
   DocParticipant,
   DocTemplate,
+  DocTemplateDetail,
   DocVersion,
   DocVersionSummary,
   DocVisibility,
@@ -68,6 +92,15 @@ import type {
   LaterItem,
   LaterState,
   ProjectPins,
+  DocActivityItem,
+  DocProjectConflict,
+  DocActivityKind,
+  DocFeedPage,
+  DocHome,
+  DocMovePlan,
+  DocMovePreview,
+  DocRecentItem,
+  DocRecentKind,
   SavedKind,
   ScopeDataset,
   ScopeLens,
@@ -107,6 +140,7 @@ import type {
   InvitationCreated,
   InvitationLinkProblem,
   ManualUnreadRequest,
+  MarkdownConversion,
   Me,
   Message,
   WorkspacePerson,
@@ -176,6 +210,62 @@ export type OAuthGrant = { id: string; clientName: string; clientId: string; sco
 export type McpPolicyInput = { mcpEnabled: boolean; allowWrite: boolean; allowDestructive: boolean; allowAdministrative: boolean }
 export type McpPolicy = McpPolicyInput & { workspaceId: string; isDefault: boolean; updatedAt: string | null }
 
+/** Where a status change goes when several transitions lead to the target, and what it asks for (PFI-064). */
+export type TransitionExtra = {
+  transitionId?: string
+  inputs?: Record<string, unknown>
+  reason?: string
+  comment?: string
+}
+
+export type WorkflowMode = 'FLEXIBLE' | 'CONTROLLED'
+export type WorkflowRule =
+  | { kind: 'ROLE'; atLeast: 'EDITOR' | 'ADMIN' }
+  | { kind: 'USERS'; userIds: string[] }
+  | { kind: 'ASSIGNEE' }
+  | { kind: 'CREATOR' }
+  | { kind: 'REQUESTER' }
+  | { kind: 'INPUT'; fields: string[]; reason?: boolean; comment?: boolean }
+  | { kind: 'FIELD'; field: string; op: string; value?: unknown }
+  | { kind: 'WAS_IN_STATE'; statusId: string; negate?: boolean }
+  | { kind: 'CHILDREN_FINISHED' }
+  | { kind: 'NO_OPEN_BLOCKERS' }
+export type WorkflowTransition = {
+  id: string
+  name: string
+  fromStatusId: string | null
+  toStatusId: string
+  typeIds: string[] | null
+  hierarchyKinds: string[] | null
+  rules: WorkflowRule[]
+}
+/** What an admin edits: a transition without an `id` is new. */
+export type WorkflowDraftTransition = Omit<WorkflowTransition, 'id'> & { id?: string }
+export type WorkflowDraftBody = { mode: WorkflowMode; transitions: WorkflowDraftTransition[] }
+export type WorkflowDefinition = {
+  projectId: string
+  version: number
+  mode: WorkflowMode
+  states: WorkflowState[]
+  transitions: WorkflowTransition[]
+  canManage: boolean
+  draft: { baseVersion: number; body: WorkflowDraftBody; updatedAt: string } | null
+}
+export type WorkflowIssue = { code: string; message: string; transitionIndex: number | null; ruleIndex: number | null }
+export type WorkflowWarning = { code: string; message: string; details: Record<string, unknown> }
+export type WorkflowValidation = {
+  version: number
+  valid: boolean
+  errors: WorkflowIssue[]
+  warnings: WorkflowWarning[]
+  impact: {
+    added: number
+    removed: number
+    changed: number
+    states: Array<{ id: string; name: string; tickets: number; pathsOutBefore: number; pathsOutAfter: number }>
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -238,6 +328,19 @@ const inFlight = new Set<AbortController>()
  *   queryFn: ({ signal }) => withSignal(signal, () => api.getTicket(id))
  */
 let nextSignal: AbortSignal | undefined
+
+/**
+ * Who learns of the writes this page sends. With an observer, every write (any method but GET) carries a random mark,
+ * `X-Penfii-Write-Id`; the server puts it on the realtime frames of the change the write caused that it sends to this
+ * session, so the page can tell its own echo (modules/work/ownWrites.ts). `sent` is called as the request leaves, `settled` once it was answered or
+ * failed, before the caller's `await` resumes.
+ */
+export type WriteObserver = { sent(writeId: string): void; settled(writeId: string): void }
+let writeObserver: WriteObserver | null = null
+
+export function setWriteObserver(observer: WriteObserver | null): void {
+  writeObserver = observer
+}
 
 export function withSignal<T>(signal: AbortSignal | undefined, fn: () => T): T {
   nextSignal = signal
@@ -390,6 +493,9 @@ async function request(path: string, options: RequestOptions = {}): Promise<unkn
   if (method !== 'GET') headers.set('X-Penfii-Client', '1')
   if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey)
   if (Date.now() - lastUserInput > BACKGROUND_AFTER_MS) headers.set('X-Penfii-Background', '1')
+  const observer = method === 'GET' ? null : writeObserver
+  const writeId = observer ? crypto.randomUUID() : undefined
+  if (writeId) headers.set('X-Penfii-Write-Id', writeId)
 
   const epoch = authEpoch
   const controller = new AbortController()
@@ -397,10 +503,12 @@ async function request(path: string, options: RequestOptions = {}): Promise<unkn
   const given = options.signal ?? nextSignal
   nextSignal = undefined
   const signal = given ? AbortSignal.any([given, controller.signal]) : controller.signal
+  if (observer && writeId) observer.sent(writeId)
   try {
     return await send(path, options, method, headers, signal, epoch)
   } finally {
     inFlight.delete(controller)
+    if (observer && writeId) observer.settled(writeId)
   }
 }
 
@@ -601,6 +709,7 @@ function normalizeProject(payload: unknown): Project {
     // Older servers do not say: the Project then opens as it always did.
     participating: typeof payload.participating === 'boolean' ? payload.participating : undefined,
     canManage: typeof payload.canManage === 'boolean' ? payload.canManage : undefined,
+    canEdit: typeof payload.canEdit === 'boolean' ? payload.canEdit : undefined,
   }
 }
 
@@ -672,7 +781,7 @@ function normalizeMessage(payload: unknown): Message {
     authorKind: payload.authorKind === 'INTEGRATION' ? 'INTEGRATION' : 'HUMAN',
     version: typeof payload.version === 'number' ? payload.version : 0,
     deleted: payload.deleted === true,
-    body: payload.deleted === true ? null : ((payload.body as Message['body']) ?? null),
+    bodyMd: payload.deleted === true || typeof payload.bodyMd !== 'string' ? null : payload.bodyMd,
     createdAt: typeof payload.createdAt === 'string' ? payload.createdAt : '',
     editedAt: typeof payload.editedAt === 'string' ? payload.editedAt : null,
     replyCount: typeof payload.replyCount === 'number' ? payload.replyCount : 0,
@@ -752,8 +861,8 @@ function normalizeHistory(payload: unknown): MessageHistory {
     }
     return {
       version: item.version,
-      body: (item.body as Message['body']) ?? null,
-      editedAt: typeof item.editedAt === 'string' ? item.editedAt : null,
+      bodyMd: typeof item.bodyMd === 'string' ? item.bodyMd : '',
+      editedAt: typeof item.recordedAt === 'string' ? item.recordedAt : null,
     }
   })
   return { versions }
@@ -1091,6 +1200,49 @@ export function createPenfiiClient() {
     listProjectArchive(projectId: string, query: { q?: string; kind?: string; sort?: ArchiveSort; cursor?: string; limit?: number } = {}): Promise<ArchivePage> {
       return request(`/v1/projects/${projectId}/archive`, { query }) as Promise<ArchivePage>
     },
+    /** A copy of the Ticket in `targetProjectId`; `include` names what to carry besides title and text. */
+    copyTicket(ticketId: string, body: { targetProjectId: string; title?: string; include?: Partial<CopyInclude>; statusId?: string }, idempotencyKey: string): Promise<CopyTicketResult> {
+      return request(`/v1/tickets/${ticketId}/commands/copy`, { method: 'POST', body, idempotencyKey }) as Promise<CopyTicketResult>
+    },
+    /** Where the Ticket is also shown as a card on other Projects' Boards (only the placements the caller may see). */
+    async listTicketMirrors(ticketId: string): Promise<TicketMirror[]> {
+      return ((await request(`/v1/tickets/${ticketId}/mirrors`)) as { items: TicketMirror[] }).items
+    },
+    /** Shows the Ticket on another Project's Board; it is not copied and counts nothing there. */
+    addTicketMirror(ticketId: string, body: { projectId: string; statusId: string }, idempotencyKey: string): Promise<TicketMirror> {
+      return request(`/v1/tickets/${ticketId}/mirrors`, { method: 'POST', body, idempotencyKey }) as Promise<TicketMirror>
+    },
+    /** Puts a Mirror in another column of its own Board. Not a status change of the Ticket. */
+    placeTicketMirror(ticketId: string, mirrorId: string, body: { statusId?: string; placement?: { afterId?: string; beforeId?: string; position?: 'first' | 'last' }; expectedVersion?: number }, idempotencyKey: string): Promise<TicketMirror> {
+      return request(`/v1/tickets/${ticketId}/mirrors/${mirrorId}`, { method: 'PATCH', body, idempotencyKey }) as Promise<TicketMirror>
+    },
+    /** Takes one placement away; the Ticket stays. */
+    async removeTicketMirror(ticketId: string, mirrorId: string, idempotencyKey: string): Promise<void> {
+      await request(`/v1/tickets/${ticketId}/mirrors/${mirrorId}`, { method: 'DELETE', idempotencyKey })
+    },
+    /** Moves the Ticket to another Project; with `dryRun` it returns the plan (choices needed, links lost) and writes nothing. */
+    moveTicketToProject(ticketId: string, body: MoveTicketInput, idempotencyKey: string): Promise<MoveTicketResult> {
+      return request(`/v1/tickets/${ticketId}/commands/move-to-project`, { method: 'POST', body, idempotencyKey }) as Promise<MoveTicketResult>
+    },
+    /** A Ticket by its current or a previous key; `matchedBy` says which. */
+    getTicketByKey(workspaceId: string, key: string): Promise<{ ticket: Ticket; requestedKey: string; matchedBy: 'CURRENT' | 'PREVIOUS' }> {
+      return request(`/v1/workspaces/${workspaceId}/tickets/by-key/${encodeURIComponent(key)}`) as Promise<{ ticket: Ticket; requestedKey: string; matchedBy: 'CURRENT' | 'PREVIOUS' }>
+    },
+    getTicketWatchers(ticketId: string): Promise<TicketWatchers> {
+      return request(`/v1/tickets/${ticketId}/watchers`) as Promise<TicketWatchers>
+    },
+    addTicketWatcher(ticketId: string, userId: string): Promise<TicketWatchers> {
+      return request(`/v1/tickets/${ticketId}/watchers`, { method: 'POST', body: { userId } }) as Promise<TicketWatchers>
+    },
+    removeTicketWatcher(ticketId: string, userId: string): Promise<TicketWatchers> {
+      return request(`/v1/tickets/${ticketId}/watchers/${userId}`, { method: 'DELETE' }) as Promise<TicketWatchers>
+    },
+    getTicketFieldSettings(workspaceId: string): Promise<TicketFieldSettings> {
+      return request(`/v1/workspaces/${workspaceId}/ticket-field-settings`) as Promise<TicketFieldSettings>
+    },
+    putTicketFieldSettings(workspaceId: string, expectedVersion: number, groups: { key: string; fields: { key: string; visible: boolean }[] }[]): Promise<TicketFieldSettings> {
+      return request(`/v1/workspaces/${workspaceId}/ticket-field-settings`, { method: 'PUT', body: { expectedVersion, groups } }) as Promise<TicketFieldSettings>
+    },
     archiveTicket(ticketId: string): Promise<void> {
       return request(`/v1/tickets/${ticketId}/commands/archive`, { method: 'POST', body: {} }).then(() => undefined)
     },
@@ -1339,17 +1491,102 @@ export function createPenfiiClient() {
     createProjectLabel(projectId: string, body: { name: string; color?: string | null }): Promise<TicketLabel> {
       return request(`/v1/projects/${projectId}/labels`, { method: 'POST', body }) as Promise<TicketLabel>
     },
-    getProjectWorkflow(projectId: string): Promise<{ projectId: string; version: number; states: WorkflowState[] }> {
-      return request(`/v1/projects/${projectId}/workflow`) as Promise<{ projectId: string; version: number; states: WorkflowState[] }>
+    listAutomationRules(workspaceId: string, query: { projectId?: string; state?: string; q?: string } = {}): Promise<{ rules: AutomationRuleSummary[] }> {
+      return request(`/v1/workspaces/${workspaceId}/automation/rules`, { query }) as Promise<{ rules: AutomationRuleSummary[] }>
+    },
+    getAutomationRule(ruleId: string): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}`) as Promise<AutomationRuleDetail>
+    },
+    createAutomationRule(body: CreateAutomationRuleRequest): Promise<AutomationRuleDetail> {
+      return request('/v1/automation/rules', { method: 'POST', body }) as Promise<AutomationRuleDetail>
+    },
+    updateAutomationRule(ruleId: string, body: UpdateAutomationRuleRequest): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}`, { method: 'PATCH', body }) as Promise<AutomationRuleDetail>
+    },
+    deleteAutomationRule(ruleId: string): Promise<void> {
+      return request(`/v1/automation/rules/${ruleId}`, { method: 'DELETE' }).then(() => undefined)
+    },
+    validateAutomationRule(ruleId: string): Promise<AutomationValidation> {
+      return request(`/v1/automation/rules/${ruleId}/validate`, { method: 'POST', body: {} }) as Promise<AutomationValidation>
+    },
+    activateAutomationRule(ruleId: string, confirmScopeHash: string): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}/activate`, { method: 'POST', body: { confirmScopeHash } }) as Promise<AutomationRuleDetail>
+    },
+    deactivateAutomationRule(ruleId: string): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}/deactivate`, { method: 'POST', body: {} }) as Promise<AutomationRuleDetail>
+    },
+    enableAutomationRule(ruleId: string, confirmScopeHash: string): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}/enable`, { method: 'POST', body: { confirmScopeHash } }) as Promise<AutomationRuleDetail>
+    },
+    previewAutomationReapproval(ruleId: string): Promise<AutomationValidation> {
+      return request(`/v1/automation/rules/${ruleId}/reapproval`) as Promise<AutomationValidation>
+    },
+    reapproveAutomationRule(ruleId: string, confirmScopeHash: string): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}/reapprove`, { method: 'POST', body: { confirmScopeHash } }) as Promise<AutomationRuleDetail>
+    },
+    duplicateAutomationRule(ruleId: string): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}/duplicate`, { method: 'POST', body: {} }) as Promise<AutomationRuleDetail>
+    },
+    listAutomationRuleVersions(ruleId: string): Promise<{ versions: AutomationVersionInfo[] }> {
+      return request(`/v1/automation/rules/${ruleId}/versions`) as Promise<{ versions: AutomationVersionInfo[] }>
+    },
+    restoreAutomationRuleVersion(ruleId: string, versionNo: number): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/rules/${ruleId}/versions/${versionNo}/restore`, { method: 'POST', body: {} }) as Promise<AutomationRuleDetail>
+    },
+    listAutomationManualRules(projectId: string): Promise<AutomationManualRuns> {
+      return request(`/v1/projects/${projectId}/automation/manual-rules`) as Promise<AutomationManualRuns>
+    },
+    runAutomationRule(ruleId: string, body: RunAutomationRuleRequest): Promise<AutomationRunsAccepted> {
+      return request(`/v1/automation/rules/${ruleId}/run`, { method: 'POST', body }) as Promise<AutomationRunsAccepted>
+    },
+    listAutomationOwnerCandidates(workspaceId: string, query: { projectId?: string; q?: string } = {}): Promise<{ people: AutomationOwnerCandidate[] }> {
+      return request(`/v1/workspaces/${workspaceId}/automation/owner-candidates`, { query }) as Promise<{ people: AutomationOwnerCandidate[] }>
+    },
+    listAutomationTemplates(): Promise<AutomationTemplates> {
+      return request('/v1/automation/templates') as Promise<AutomationTemplates>
+    },
+    createAutomationRuleFromTemplate(templateId: string, body: CreateFromTemplateRequest): Promise<AutomationRuleDetail> {
+      return request(`/v1/automation/templates/${templateId}/create`, { method: 'POST', body }) as Promise<AutomationRuleDetail>
+    },
+    listAutomationRuns(ruleId: string, query: { state?: string; from?: string; to?: string; limit?: number } = {}): Promise<AutomationRunList> {
+      return request(`/v1/automation/rules/${ruleId}/runs`, { query }) as Promise<AutomationRunList>
+    },
+    listWorkspaceAutomationRuns(workspaceId: string, query: { ruleId?: string; state?: string; from?: string; to?: string; limit?: number } = {}): Promise<AutomationRunList> {
+      return request(`/v1/workspaces/${workspaceId}/automation/runs`, { query }) as Promise<AutomationRunList>
+    },
+    getAutomationRun(runId: string): Promise<AutomationRunDetail> {
+      return request(`/v1/automation/runs/${runId}`) as Promise<AutomationRunDetail>
+    },
+    retryAutomationRun(runId: string): Promise<AutomationRunDetail> {
+      return request(`/v1/automation/runs/${runId}/retry`, { method: 'POST', body: {} }) as Promise<AutomationRunDetail>
+    },
+    previewAutomationRule(ruleId: string, ticketId: string | null, exampleEvent?: AutomationExampleEvent | null): Promise<AutomationPreview> {
+      return request(`/v1/automation/rules/${ruleId}/preview`, { method: 'POST', body: { ticketId, exampleEvent: exampleEvent ?? null } }) as Promise<AutomationPreview>
+    },
+    getProjectWorkflow(projectId: string): Promise<WorkflowDefinition> {
+      return request(`/v1/projects/${projectId}/workflow`) as Promise<WorkflowDefinition>
+    },
+    saveWorkflowDraft(projectId: string, baseVersion: number, body: WorkflowDraftBody): Promise<{ baseVersion: number; updatedAt: string }> {
+      return request(`/v1/projects/${projectId}/workflow/draft`, { method: 'PUT', body: { baseVersion, ...body } }) as Promise<{ baseVersion: number; updatedAt: string }>
+    },
+    deleteWorkflowDraft(projectId: string): Promise<void> {
+      return request(`/v1/projects/${projectId}/workflow/draft`, { method: 'DELETE' }) as Promise<void>
+    },
+    validateWorkflow(projectId: string, body: WorkflowDraftBody): Promise<WorkflowValidation> {
+      return request(`/v1/projects/${projectId}/workflow/validate`, { method: 'POST', body }) as Promise<WorkflowValidation>
+    },
+    applyWorkflow(projectId: string, expectedWorkflowVersion: number, body: WorkflowDraftBody, acknowledgedWarnings: string[]): Promise<WorkflowDefinition> {
+      return request(`/v1/projects/${projectId}/workflow/apply`, { method: 'POST', body: { expectedWorkflowVersion, acknowledgedWarnings, ...body } }) as Promise<WorkflowDefinition>
     },
     createTicket(projectId: string, body: {
       title: string
-      description?: unknown
+      descriptionMd?: string
       hierarchyKind?: HierarchyKind
       parentId?: string | null
       channelId?: string | null
       statusId?: string | null
       assigneeId?: string | null
+      requesterId?: string
       priority?: string | null
       dueOn?: string | null
       labelIds?: string[]
@@ -1359,14 +1596,17 @@ export function createPenfiiClient() {
       fileIds?: string[]
       /** The chat message the Ticket is made from; the server derives its conversation and thread. */
       originMessageId?: string
+      /** The Doc (or Doc comment) the title, quote and link came from; the server checks the Project may receive it. */
+      derivedFrom?: { docId: string; commentId?: string }
     }, idempotencyKey: string): Promise<Ticket> {
       return request(`/v1/projects/${projectId}/tickets`, { method: 'POST', body, idempotencyKey }) as Promise<Ticket>
     },
     updateTicket(ticketId: string, body: {
       expectedRevision: number
       title?: string
-      description?: unknown
+      descriptionMd?: string
       assigneeId?: string | null
+      requesterId?: string
       priority?: string | null
       dueOn?: string | null
       labelIds?: string[]
@@ -1381,7 +1621,7 @@ export function createPenfiiClient() {
     },
     moveTicket(
       ticketId: string,
-      body: MovePlacement & { expectedRevision?: number; statusId?: string },
+      body: MovePlacement & { expectedRevision?: number; statusId?: string } & TransitionExtra,
       idempotencyKey: string,
     ): Promise<Ticket> {
       return request(`/v1/tickets/${ticketId}/commands/move`, { method: 'POST', body, idempotencyKey }) as Promise<Ticket>
@@ -1473,6 +1713,9 @@ export function createPenfiiClient() {
     ): Promise<Sprint> {
       return request(`/v1/projects/${projectId}/sprints`, { method: 'POST', body, idempotencyKey }) as Promise<Sprint>
     },
+    updateSprint(sprintId: string, body: { expectedVersion: number; goal?: string | null }): Promise<Sprint> {
+      return request(`/v1/sprints/${sprintId}`, { method: 'PATCH', body }) as Promise<Sprint>
+    },
     sprintCommand(sprintId: string, command: 'start' | 'complete' | 'cancel', expectedVersion: number, idempotencyKey: string, carryToSprintId?: string | null, archive?: SprintArchiveChoice): Promise<Sprint> {
       const complete = command === 'complete'
       const body = {
@@ -1514,6 +1757,10 @@ export function createPenfiiClient() {
     },
     getDrafts(workspaceId: string): Promise<DraftItem[]> {
       return request(`/v1/workspaces/${workspaceId}/drafts`) as Promise<DraftItem[]>
+    },
+    /** M53: the caller's own unsent text of a box whose conversation they may no longer open; null when there is none. */
+    getKeptDraftText(contextKind: string, contextId: string): Promise<string | null> {
+      return request('/v1/drafts/kept', { query: { contextKind, contextId } }).then((body) => (body as { text?: string } | null)?.text ?? null)
     },
     getDraft(contextKind: string, contextId: string): Promise<StoredDraft | null> {
       return request('/v1/drafts', { query: { contextKind, contextId } }).then((body) => (body ?? null) as StoredDraft | null)
@@ -1561,7 +1808,7 @@ export function createPenfiiClient() {
     /** With `idempotencyKey`, sending the same request again (an answer that was lost) answers the page it made. */
     createDoc(
       workspaceId: string,
-      body: { title: string; parentId?: string | null; projectId?: string | null; visibility: DocVisibility; scopeProjectId?: string | null; scopeTeamId?: string | null; participants?: Array<{ userId: string; role: DocAccessRole }>; templateId?: string; content?: DocContent },
+      body: { title: string; parentId?: string | null; projectId?: string | null; visibility: DocVisibility; scopeProjectId?: string | null; scopeTeamId?: string | null; participants?: Array<{ userId: string; role: DocAccessRole }>; templateId?: string; contentMd?: string },
       idempotencyKey?: string,
     ): Promise<DocPage> {
       return request(`/v1/workspaces/${workspaceId}/docs`, { method: 'POST', body, idempotencyKey }) as Promise<DocPage>
@@ -1572,7 +1819,7 @@ export function createPenfiiClient() {
     updateDoc(docId: string, body: { title?: string; projectId?: string | null; fullWidth?: boolean }): Promise<DocPage> {
       return request(`/v1/docs/${docId}`, { method: 'PATCH', body }) as Promise<DocPage>
     },
-    saveDoc(docId: string, body: { expectedRevisionNo: number; title: string; content: DocContent }): Promise<DocPage> {
+    saveDoc(docId: string, body: { expectedRevisionNo: number; title: string; contentMd: string }): Promise<DocPage> {
       return request(`/v1/docs/${docId}/content`, { method: 'PUT', body }) as Promise<DocPage>
     },
     createDocVersion(docId: string, expectedRevisionNo: number): Promise<DocVersionSummary> {
@@ -1584,8 +1831,44 @@ export function createPenfiiClient() {
     getDocVersion(docId: string, versionNo: number): Promise<DocVersion> {
       return request(`/v1/docs/${docId}/versions/${versionNo}`) as Promise<DocVersion>
     },
-    moveDoc(docId: string, body: { parentId: string | null; beforeId?: string | null }): Promise<void> {
-      return request(`/v1/docs/${docId}/move`, { method: 'POST', body }).then(() => undefined)
+    /** Restores a Version as a new revision of the page; the answer is the page and says which Version kept the page as it was. */
+    restoreDocVersion(docId: string, versionNo: number, expectedRevisionNo: number): Promise<DocPage & { restoredVersionNo: number; keptVersionNo: number | null }> {
+      return request(`/v1/docs/${docId}/versions/${versionNo}/restore`, { method: 'POST', body: { expectedRevisionNo } }) as Promise<DocPage & { restoredVersionNo: number; keptVersionNo: number | null }>
+    },
+    moveDoc(docId: string, body: { parentId: string | null; beforeId?: string | null; projectId?: string | null }): Promise<DocMovePlan | null> {
+      return (request(`/v1/docs/${docId}/move`, { method: 'POST', body }) as Promise<{ plan?: DocMovePlan }>).then((r) => r?.plan ?? null)
+    },
+    /** The same move run and rolled back: its plan, or the rule that would stop it. Nothing changes. */
+    previewMoveDoc(docId: string, body: { parentId: string | null; beforeId?: string | null; projectId?: string | null }): Promise<DocMovePreview> {
+      return request(`/v1/docs/${docId}/move-preview`, { method: 'POST', body }) as Promise<DocMovePreview>
+    },
+    getDocProjectConflicts(workspaceId: string): Promise<DocProjectConflict[]> {
+      return (request(`/v1/workspaces/${workspaceId}/docs/project-conflicts`) as Promise<{ items: DocProjectConflict[] }>).then((r) => r.items)
+    },
+    repairDocProjectConflict(docId: string, body: { parentId: string; action: 'ADOPT_PARENT_PROJECT' | 'DETACH' }): Promise<void> {
+      return request(`/v1/docs/${docId}/project-conflict-repair`, { method: 'POST', body }).then(() => undefined)
+    },
+    getDocHome(workspaceId: string, projectId?: string): Promise<DocHome> {
+      return request(`/v1/workspaces/${workspaceId}/docs/home`, { query: { projectId } }) as Promise<DocHome>
+    },
+    getDocRecent(workspaceId: string, query: { projectId?: string; kind?: DocRecentKind; cursor?: string; limit?: number } = {}): Promise<DocFeedPage<DocRecentItem>> {
+      return request(`/v1/workspaces/${workspaceId}/docs/recent`, { query }) as Promise<DocFeedPage<DocRecentItem>>
+    },
+    getDocActivity(workspaceId: string, query: { projectId?: string; kind?: DocActivityKind; cursor?: string; limit?: number } = {}): Promise<DocFeedPage<DocActivityItem>> {
+      return request(`/v1/workspaces/${workspaceId}/docs/activity`, { query }) as Promise<DocFeedPage<DocActivityItem>>
+    },
+    /** Notes that I opened the page (my own history; the page is not touched). */
+    recordDocView(docId: string): Promise<void> {
+      return request(`/v1/docs/${docId}/view`, { method: 'POST' }).then(() => undefined)
+    },
+    deleteDocView(docId: string): Promise<void> {
+      return request(`/v1/docs/${docId}/view`, { method: 'DELETE' }).then(() => undefined)
+    },
+    clearDocViews(workspaceId: string): Promise<void> {
+      return request(`/v1/workspaces/${workspaceId}/doc-views`, { method: 'DELETE' }).then(() => undefined)
+    },
+    moveProjectPin(projectId: string, pinId: string, beforePinId: string | null): Promise<ProjectPins> {
+      return request(`/v1/projects/${projectId}/pins/order`, { method: 'POST', body: { pinId, beforePinId } }) as Promise<ProjectPins>
     },
     deleteDoc(docId: string): Promise<void> {
       return request(`/v1/docs/${docId}`, { method: 'DELETE' }).then(() => undefined)
@@ -1602,11 +1885,11 @@ export function createPenfiiClient() {
     getDocComments(docId: string, cursor?: string): Promise<{ items: DocComment[]; nextCursor: string | null }> {
       return request(`/v1/docs/${docId}/comments`, { query: { cursor } }) as Promise<{ items: DocComment[]; nextCursor: string | null }>
     },
-    createDocComment(docId: string, body: unknown, fileIds: string[] = []): Promise<DocComment> {
-      return request(`/v1/docs/${docId}/comments`, { method: 'POST', body: fileIds.length > 0 ? { body, fileIds } : { body } }) as Promise<DocComment>
+    createDocComment(docId: string, bodyMd: string, fileIds: string[] = []): Promise<DocComment> {
+      return request(`/v1/docs/${docId}/comments`, { method: 'POST', body: fileIds.length > 0 ? { bodyMd, fileIds } : { bodyMd } }) as Promise<DocComment>
     },
-    editDocComment(docId: string, commentId: string, body: unknown): Promise<DocComment> {
-      return request(`/v1/docs/${docId}/comments/${commentId}`, { method: 'PATCH', body: { body } }) as Promise<DocComment>
+    editDocComment(docId: string, commentId: string, bodyMd: string, expectedVersion?: number, fileIds: string[] = []): Promise<DocComment> {
+      return request(`/v1/docs/${docId}/comments/${commentId}`, { method: 'PATCH', body: { bodyMd, expectedVersion, ...(fileIds.length ? { fileIds } : {}) } }) as Promise<DocComment>
     },
     deleteDocComment(docId: string, commentId: string): Promise<void> {
       return request(`/v1/docs/${docId}/comments/${commentId}`, { method: 'DELETE' }).then(() => undefined)
@@ -1614,8 +1897,15 @@ export function createPenfiiClient() {
     getDocTemplates(workspaceId: string): Promise<DocTemplate[]> {
       return request(`/v1/workspaces/${workspaceId}/doc-templates`) as Promise<DocTemplate[]>
     },
+    getDocTemplate(workspaceId: string, templateId: string, signal?: AbortSignal): Promise<DocTemplateDetail> {
+      return request(`/v1/workspaces/${workspaceId}/doc-templates/${templateId}`, { signal }) as Promise<DocTemplateDetail>
+    },
     createDocTemplate(workspaceId: string, name: string, fromDocId: string): Promise<DocTemplate> {
       return request(`/v1/workspaces/${workspaceId}/doc-templates`, { method: 'POST', body: { name, fromDocId } }) as Promise<DocTemplate>
+    },
+    /** Renames a template and/or replaces its content, from the version that was read (409 `version_conflict` otherwise). */
+    updateDocTemplate(workspaceId: string, templateId: string, body: { name?: string; contentMd?: string; expectedVersion: number }): Promise<DocTemplateDetail> {
+      return request(`/v1/workspaces/${workspaceId}/doc-templates/${templateId}`, { method: 'PATCH', body }) as Promise<DocTemplateDetail>
     },
     deleteDocTemplate(workspaceId: string, templateId: string): Promise<void> {
       return request(`/v1/workspaces/${workspaceId}/doc-templates/${templateId}`, { method: 'DELETE' }).then(() => undefined)
@@ -1623,14 +1913,21 @@ export function createPenfiiClient() {
     attachDocFile(docId: string, fileId: string): Promise<void> {
       return request(`/v1/docs/${docId}/files`, { method: 'POST', body: { fileId } }).then(() => undefined)
     },
+    convertMarkdown(from: 'doc_v1' | 'richtext_v1', value: unknown, context?: 'document' | 'conversation', signal?: AbortSignal): Promise<MarkdownConversion> {
+      return request('/v1/markdown/convert', { method: 'POST', body: { from, value, context }, signal }) as Promise<MarkdownConversion>
+    },
     resolveReferences(workspaceId: string, items: Array<{ kind: ReferenceKind; id: string }>): Promise<ResolvedReference[]> {
       return (request(`/v1/workspaces/${workspaceId}/references/resolve`, { method: 'POST', body: { items } }) as Promise<{ items: ResolvedReference[] }>).then((r) => r.items)
     },
     getTicketReferences(ticketId: string, cursor?: string): Promise<{ items: TicketReference[]; nextCursor: string | null }> {
       return request(`/v1/tickets/${ticketId}/references`, { query: { cursor, limit: 20 } }) as Promise<{ items: TicketReference[]; nextCursor: string | null }>
     },
-    getDocReferences(docId: string, cursor?: string): Promise<{ items: TicketReference[]; nextCursor: string | null }> {
-      return request(`/v1/docs/${docId}/references`, { query: { cursor, limit: 20 } }) as Promise<{ items: TicketReference[]; nextCursor: string | null }>
+    /** Whether text taken from this Doc (or one of its comments) may go into a Ticket of the Project. 404: not readable. */
+    docTicketSource(docId: string, projectId: string, commentId?: string): Promise<{ safe: boolean }> {
+      return request(`/v1/docs/${docId}/ticket-source`, { query: { projectId, commentId } }) as Promise<{ safe: boolean }>
+    },
+    getDocReferences(docId: string, kind: 'DOC' | 'TICKET', cursor?: string): Promise<DocBackrefPage> {
+      return request(`/v1/docs/${docId}/references`, { query: { kind, cursor, limit: 20 } }) as Promise<DocBackrefPage>
     },
     getFavoriteFolders(workspaceId: string): Promise<FavoriteFolder[]> {
       return (request(`/v1/workspaces/${workspaceId}/favorite-folders`) as Promise<{ items: FavoriteFolder[] }>).then((r) => r.items)
@@ -1724,7 +2021,7 @@ export function createPenfiiClient() {
     getProjectPins(projectId: string): Promise<ProjectPins> {
       return request(`/v1/projects/${projectId}/pins`) as Promise<ProjectPins>
     },
-    addProjectPin(projectId: string, body: { ticketId?: string; url?: string; title?: string | null }): Promise<ProjectPins> {
+    addProjectPin(projectId: string, body: { ticketId?: string; docId?: string; url?: string; title?: string | null }): Promise<ProjectPins> {
       return request(`/v1/projects/${projectId}/pins`, { method: 'POST', body }) as Promise<ProjectPins>
     },
     removePin(pinId: string): Promise<void> {
@@ -1740,23 +2037,23 @@ export function createPenfiiClient() {
     ): Promise<Milestone> {
       return request(`/v1/projects/${projectId}/milestones`, { method: 'POST', body, idempotencyKey }) as Promise<Milestone>
     },
-    updateMilestone(milestoneId: string, body: { expectedVersion: number; name?: string; state?: Milestone['state'] }): Promise<Milestone> {
+    updateMilestone(milestoneId: string, body: { expectedVersion: number; name?: string; description?: string | null; state?: Milestone['state'] }): Promise<Milestone> {
       return request(`/v1/milestones/${milestoneId}`, { method: 'PATCH', body }) as Promise<Milestone>
     },
     setTicketMilestones(ticketId: string, milestoneIds: string[], idempotencyKey: string): Promise<Ticket> {
       return request(`/v1/tickets/${ticketId}/commands/set-milestones`, { method: 'POST', body: { milestoneIds }, idempotencyKey }) as Promise<Ticket>
     },
-    changeTicketStatus(ticketId: string, body: { expectedRevision: number; statusId: string }, idempotencyKey: string): Promise<Ticket> {
+    changeTicketStatus(ticketId: string, body: { expectedRevision: number; statusId: string } & TransitionExtra, idempotencyKey: string): Promise<Ticket> {
       return request(`/v1/tickets/${ticketId}/commands/change-status`, { method: 'POST', body, idempotencyKey }) as Promise<Ticket>
     },
     getTicketComments(ticketId: string): Promise<TicketComment[]> {
       return request(`/v1/tickets/${ticketId}/comments`) as Promise<TicketComment[]>
     },
-    createTicketComment(ticketId: string, body: unknown, fileIds: string[] = []): Promise<TicketComment> {
-      return request(`/v1/tickets/${ticketId}/comments`, { method: 'POST', body: { body, fileIds } }) as Promise<TicketComment>
+    createTicketComment(ticketId: string, bodyMd: string, fileIds: string[] = [], idempotencyKey?: string): Promise<TicketComment> {
+      return request(`/v1/tickets/${ticketId}/comments`, { method: 'POST', body: { bodyMd, fileIds }, idempotencyKey }) as Promise<TicketComment>
     },
-    editTicketComment(ticketId: string, commentId: string, body: unknown): Promise<TicketComment> {
-      return request(`/v1/tickets/${ticketId}/comments/${commentId}`, { method: 'PATCH', body: { body } }) as Promise<TicketComment>
+    editTicketComment(ticketId: string, commentId: string, bodyMd: string, expectedVersion?: number, fileIds: string[] = []): Promise<TicketComment> {
+      return request(`/v1/tickets/${ticketId}/comments/${commentId}`, { method: 'PATCH', body: { bodyMd, expectedVersion, ...(fileIds.length ? { fileIds } : {}) } }) as Promise<TicketComment>
     },
     deleteTicketComment(ticketId: string, commentId: string): Promise<void> {
       return request(`/v1/tickets/${ticketId}/comments/${commentId}`, { method: 'DELETE' }).then(() => undefined)

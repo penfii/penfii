@@ -105,6 +105,46 @@ async fn change_seqs(
     seqs
 }
 
+/// Only a guard against a test that hangs: the waits below end on an answer, not on time.
+const HANG_GUARD_MS: u64 = 30_000;
+
+/// The change frames the server sends before it answers a ping sent now. The server answers pings
+/// only from its main loop, after the hello's replay and between whole events, so this is everything
+/// it had sent or was sending when the ping was read.
+async fn until_pong(
+    ws: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) -> Vec<i64> {
+    ws.send(WsMessage::Ping(vec![7].into())).await.unwrap();
+    let mut seqs = Vec::new();
+    loop {
+        let frame = next_frame(ws, HANG_GUARD_MS)
+            .await
+            .expect("the ping is answered");
+        match frame["type"].as_str() {
+            Some("conversation.change") => seqs.push(frame["changeSeq"].as_i64().unwrap()),
+            Some("pong") => return seqs,
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+}
+
+/// The next `n` change frames, however long the server takes.
+async fn changes(
+    ws: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    n: usize,
+) -> Vec<i64> {
+    let mut seqs = Vec::new();
+    while seqs.len() < n {
+        let frame = next_frame(ws, HANG_GUARD_MS)
+            .await
+            .expect("the change is sent");
+        if frame["type"] == "conversation.change" {
+            seqs.push(frame["changeSeq"].as_i64().unwrap());
+        }
+    }
+    seqs
+}
+
 async fn conversation(world: &World) -> (Uuid, i64) {
     let workspace_id = workspace(world, &format!("rt-{}", Uuid::new_v4())).await;
     let conversation_id = channel(world, workspace_id, "general", "PUBLIC").await;
@@ -140,16 +180,13 @@ async fn the_snapshot_cursor_replays_nothing_and_a_later_cursor_replays_only_the
 
     let mut at_head = open(&socket, &world.owner_cookie, conversation_id, head).await;
     assert!(
-        change_seqs(&mut at_head, 200).await.is_empty(),
+        until_pong(&mut at_head).await.is_empty(),
         "hello at lastChangeSeq does not replay history"
     );
-    at_head.send(WsMessage::Ping(vec![1].into())).await.unwrap();
-    let pong = next_frame(&mut at_head, 1000).await;
-    assert_eq!(pong.unwrap()["type"], "pong");
 
     let mut behind = open(&socket, &world.owner_cookie, conversation_id, head - 1).await;
     assert_eq!(
-        change_seqs(&mut behind, 1000).await,
+        until_pong(&mut behind).await,
         vec![head],
         "reconnect continues from the cursor and does not repeat earlier changes"
     );
@@ -163,9 +200,8 @@ async fn a_live_notice_published_early_still_delivers_the_earlier_change(pool: P
     let (conversation_id, head) = conversation(&world).await;
     let socket = Socket::start(&world).await;
     let mut ws = open(&socket, &world.owner_cookie, conversation_id, head).await;
-    assert!(change_seqs(&mut ws, 200).await.is_empty());
-    ws.send(WsMessage::Ping(vec![1].into())).await.unwrap();
-    assert_eq!(next_frame(&mut ws, 1000).await.unwrap()["type"], "pong");
+    // The hello is handled (nothing to replay) and the socket listens for live notices.
+    assert!(until_pong(&mut ws).await.is_empty());
 
     let (status, second) = send(
         &world,
@@ -207,6 +243,7 @@ async fn a_live_notice_published_early_still_delivers_the_earlier_change(pool: P
         .changes
         .send(ChangeNotice::Conversation {
             conversation_id,
+            workspace_id: world.workspace_id,
             change_seq: later,
             message_id: rows[1]["messageId"].as_str().unwrap().parse().unwrap(),
             message_version: 1,
@@ -214,15 +251,18 @@ async fn a_live_notice_published_early_still_delivers_the_earlier_change(pool: P
         })
         .unwrap();
     assert_eq!(
-        change_seqs(&mut ws, 1000).await,
+        changes(&mut ws, 2).await,
         vec![earlier, later],
         "the earlier committed change is delivered before the one that was published first"
     );
+    // That notice is handled whole: nothing more comes from it.
+    assert!(until_pong(&mut ws).await.is_empty());
 
     socket
         .changes
         .send(ChangeNotice::Conversation {
             conversation_id,
+            workspace_id: world.workspace_id,
             change_seq: earlier,
             message_id: rows[0]["messageId"].as_str().unwrap().parse().unwrap(),
             message_version: 1,
@@ -233,5 +273,69 @@ async fn a_live_notice_published_early_still_delivers_the_earlier_change(pool: P
         change_seqs(&mut ws, 250).await.is_empty(),
         "the caught-up change is not sent a second time"
     );
+    socket.stop();
+}
+
+/// How the server ended a socket: its close code, 1006 for a connection dropped without a close frame.
+async fn close_code(
+    ws: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) -> u16 {
+    loop {
+        match timeout(Duration::from_millis(HANG_GUARD_MS), ws.next())
+            .await
+            .expect("the socket ends")
+        {
+            None | Some(Err(_)) => return 1006,
+            Some(Ok(WsMessage::Close(frame))) => {
+                return frame.map(|f| u16::from(f.code)).unwrap_or(1005);
+            }
+            Some(Ok(_)) => continue,
+        }
+    }
+}
+
+/// A conversation the person lost (removed from a private channel) is a normal end, said in the socket: close code 4404.
+/// The browser then shows no refused handshake and no failed request, and does not try again (multi-user.spec.ts:647).
+/// A notice about someone's access that leaves them able to read keeps their socket open.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_conversation_the_person_lost_ends_with_close_code_4404(pool: PgPool) {
+    let world = World::new(pool).await;
+    let workspace_id = workspace(&world, &format!("rt-{}", Uuid::new_v4())).await;
+    let conversation_id = channel(&world, workspace_id, "secret", "PRIVATE").await;
+    let (member, cookie) = super::invite_member(&world, workspace_id, "MEMBER").await;
+    sqlx::query(
+        "INSERT INTO penfii.channel_members (channel_id, user_id, role) VALUES ($1, $2, 'MEMBER')",
+    )
+    .bind(conversation_id)
+    .bind(member)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let socket = Socket::start(&world).await;
+    let mut ws = open(&socket, &cookie, conversation_id, 0).await;
+    until_pong(&mut ws).await;
+
+    // Still a member: a notice about this person's access does not end the socket.
+    socket
+        .changes
+        .send(ChangeNotice::Access { user_id: member })
+        .unwrap();
+    until_pong(&mut ws).await;
+
+    sqlx::query("DELETE FROM penfii.channel_members WHERE channel_id=$1 AND user_id=$2")
+        .bind(conversation_id)
+        .bind(member)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    socket
+        .changes
+        .send(ChangeNotice::Access { user_id: member })
+        .unwrap();
+    assert_eq!(close_code(&mut ws).await, 4404);
+
+    // Connecting again is not refused with an HTTP 404 the browser would show: the socket opens and ends with 4404.
+    let mut again = open(&socket, &cookie, conversation_id, 0).await;
+    assert_eq!(close_code(&mut again).await, 4404);
     socket.stop();
 }

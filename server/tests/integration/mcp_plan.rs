@@ -33,7 +33,7 @@ async fn ticket(env: &Env, project_id: &str, title: &str) -> String {
         &format!("/v1/projects/{project_id}/tickets"),
         &env.owner_cookie,
         Some(&format!("k-ticket-{title}")),
-        Some(json!({"title": title, "description": null, "hierarchyKind": "TASK", "fileIds": []})),
+        Some(json!({"title": title, "hierarchyKind": "TASK", "fileIds": []})),
     )
     .await;
     assert_eq!(created.status, 201, "{}", created.body);
@@ -150,7 +150,12 @@ async fn sprint_lifecycle_matches_the_web_and_keeps_history(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(preview, web_preview.body);
+    // The route's answer, plus the paging the tool adds (`totals`, `nextCursor`).
+    let mut without_paging = preview.clone();
+    let paging = without_paging.as_object_mut().unwrap();
+    assert!(paging.remove("totals").is_some());
+    assert_eq!(paging.remove("nextCursor"), Some(Value::Null));
+    assert_eq!(without_paging, web_preview.body);
 
     let closed = mcp_ok(&env, &token, "sprint_complete",
         json!({"sprintId": sprint_id, "expectedVersion": started["version"], "archive": "NONE", "idempotencyKey": "close-1"})).await;
@@ -171,7 +176,15 @@ async fn sprint_lifecycle_matches_the_web_and_keeps_history(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(results, web_results.body);
+    // The tool's answer is the route's, plus the paging it adds (`total`, `nextCursor`).
+    let mut without_paging = results.clone();
+    let paging = without_paging.as_object_mut().unwrap();
+    assert_eq!(
+        paging.remove("total"),
+        Some(json!(web_results.body["results"].as_array().unwrap().len()))
+    );
+    assert_eq!(paging.remove("nextCursor"), Some(Value::Null));
+    assert_eq!(without_paging, web_results.body);
     let report = mcp_ok(
         &env,
         &token,
@@ -578,10 +591,8 @@ async fn the_web_board_leaves_descriptions_out_and_the_full_readers_keep_them(po
             &format!("/v1/projects/{project_id}/tickets"),
             &env.owner_cookie,
             Some(&format!("k-long-{n}")),
-            Some(
-                json!({"title": format!("long {n}"), "description": crate::common::doc(&text),
-                        "hierarchyKind": "TASK", "fileIds": []}),
-            ),
+            Some(json!({"title": format!("long {n}"), "descriptionMd": &text,
+                        "hierarchyKind": "TASK", "fileIds": []})),
         )
         .await;
         assert_eq!(created.status, 201, "{}", created.body);
@@ -606,7 +617,7 @@ async fn the_web_board_leaves_descriptions_out_and_the_full_readers_keep_them(po
         .collect();
     assert_eq!(listed.len(), 48);
     for ticket in &listed {
-        assert!(ticket.get("description").is_none(), "{ticket}");
+        assert!(ticket.get("descriptionMd").is_none(), "{ticket}");
         // What a card and a row need is still there.
         for field in [
             "id",
@@ -645,15 +656,15 @@ async fn the_web_board_leaves_descriptions_out_and_the_full_readers_keep_them(po
     let mut description_bytes = 0;
     for ticket in full_list {
         let id = ticket["id"].as_str().unwrap();
-        assert_eq!(ticket["description"], crate::common::doc(&expected[id]));
+        assert_eq!(ticket["descriptionMd"], expected[id].as_str());
         // Every other field equals the Board's.
         let mut without = ticket.clone();
         let description = without
             .as_object_mut()
             .unwrap()
-            .remove("description")
+            .remove("descriptionMd")
             .unwrap();
-        description_bytes += r#""description":,"#.len() + description.to_string().len();
+        description_bytes += r#""descriptionMd":,"#.len() + description.to_string().len();
         let on_board = listed.iter().find(|t| t["id"] == ticket["id"]).unwrap();
         assert_eq!(&&without, on_board);
     }
@@ -677,10 +688,7 @@ async fn the_web_board_leaves_descriptions_out_and_the_full_readers_keep_them(po
         None,
     )
     .await;
-    assert_eq!(
-        detail.body["description"],
-        crate::common::doc(&expected[one])
-    );
+    assert_eq!(detail.body["descriptionMd"], expected[one].as_str());
 
     // MCP board_get: whole Tickets, as before.
     let mcp_board = mcp_ok(
@@ -699,7 +707,7 @@ async fn the_web_board_leaves_descriptions_out_and_the_full_readers_keep_them(po
     assert_eq!(mcp_tickets.len(), 48);
     for ticket in mcp_tickets {
         let id = ticket["id"].as_str().unwrap();
-        assert_eq!(ticket["description"], crate::common::doc(&expected[id]));
+        assert_eq!(ticket["description"], expected[id].as_str());
     }
     // MCP ticket_list: the compact items, without a description, as before.
     let reader = token_for(&env, &env.owner_cookie, "workspace:read ticket:read").await;

@@ -7,7 +7,9 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::changes::{record_change, save_snapshot, snapshot_value, status_names};
-use super::tickets::{replace_labels, title_is_valid};
+use super::tickets::{
+    check_description_attachments, project_ticket, replace_labels, title_is_valid,
+};
 use super::{
     TICKET_COLUMNS, TICKET_FROM, TicketRow, attach_derived, attach_labels, attach_planned_end,
     ticket,
@@ -93,6 +95,12 @@ pub(super) async fn restore_blocker(
     snapshot: &Value,
     field: &str,
 ) -> Result<Option<&'static str>, CoreError> {
+    // Project-bound values of a revision from before a Move name things of another Project: never put them back.
+    if matches!(field, "type" | "labels" | "assignee")
+        && snapshot_uuid(snapshot, "projectId").is_some_and(|project| project != current.project_id)
+    {
+        return Ok(Some("field_not_restorable_after_move"));
+    }
     Ok(match field {
         "title" => {
             let valid = snapshot
@@ -186,7 +194,7 @@ pub(super) async fn live_ticket(
 
 struct RestoredValues {
     title: String,
-    description: Value,
+    description: String,
     assignee: Option<Uuid>,
     priority: Option<String>,
     due_on: Option<NaiveDate>,
@@ -215,9 +223,13 @@ fn restored_values(
         old.title.clone()
     };
     let description = if has("description") {
-        source.get("description").cloned().unwrap_or(Value::Null)
+        source
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
     } else {
-        old.description.clone()
+        old.description_md.clone()
     };
     let assignee = if has("assignee") {
         snapshot_uuid(source, "assigneeId")
@@ -299,7 +311,7 @@ pub async fn restore_ticket(
     require_ticket_editor(&mut tx, old.project_id, old.channel_id, actor_id).await?;
     attach_labels(&mut tx, &mut old).await?;
     let body = json!({"ticketId":ticket_id,"expectedRevision":expected_revision,"sourceRevision":input.source_revision,"fields":fields});
-    if let Some(replay) = platform::replay::<Ticket>(
+    if let Some(mut replay) = platform::replay::<Ticket>(
         &mut tx,
         old.workspace_id,
         actor_id,
@@ -309,6 +321,7 @@ pub async fn restore_ticket(
     )
     .await?
     {
+        project_ticket(&mut tx, actor_id, &mut replay).await?;
         tx.commit().await?;
         return Ok((replay, None));
     }
@@ -340,6 +353,7 @@ pub async fn restore_ticket(
     if changed.is_empty() {
         attach_derived(&mut tx, &mut old, actor_id).await?;
         platform::finish(&mut tx, old.workspace_id, actor_id, idem, 200, &old).await?;
+        project_ticket(&mut tx, actor_id, &mut old).await?;
         tx.commit().await?;
         return Ok((old, None));
     }
@@ -382,10 +396,16 @@ pub async fn restore_ticket(
         schedule,
     } = values;
     let has = |name: &str| changed.iter().any(|field| field == name);
-    let result = sqlx::query("UPDATE penfii.tickets SET title=$3,description=$4,assignee_id=$5,priority=$6,due_on=$7,ticket_type_id=$8,estimate_value=$9::text::numeric,estimate_unit=$10,revision_no=revision_no+1,updated_at=now() WHERE id=$1 AND revision_no=$2")
+    if has("description") {
+        check_description_attachments(&mut tx, old.id, &description).await?;
+    }
+    let result = sqlx::query("UPDATE penfii.tickets SET title=$3,description_md=$4,assignee_id=$5,priority=$6,due_on=$7,ticket_type_id=$8,estimate_value=$9::text::numeric,estimate_unit=$10,revision_no=revision_no+1,updated_at=now() WHERE id=$1 AND revision_no=$2")
         .bind(ticket_id).bind(expected_revision).bind(&title).bind(&description).bind(assignee).bind(&priority).bind(due_on).bind(type_id)
         .bind(estimate.as_ref().map(|e| e.value.clone())).bind(estimate.as_ref().map(|e| e.unit.clone()))
         .execute(&mut *tx).await?;
+    if result.rows_affected() == 1 {
+        crate::docs::backrefs::refresh_source(&mut tx, "TICKET", ticket_id).await?;
+    }
     if result.rows_affected() != 1 {
         return Err(CoreError::conflict(
             "version_conflict",
@@ -398,7 +418,7 @@ pub async fn restore_ticket(
     if has("schedule") {
         plan_fields::write_schedule(&mut tx, ticket_id, schedule.as_ref()).await?;
     }
-    let updated = live_ticket(&mut tx, ticket_id, actor_id).await?;
+    let mut updated = live_ticket(&mut tx, ticket_id, actor_id).await?;
     let command_id = Uuid::new_v4();
     let metadata = json!({"selected":fields,"applied":changed,"skipped":skipped});
     save_snapshot(
@@ -419,6 +439,7 @@ pub async fn restore_ticket(
     )
     .await?;
     platform::finish(&mut tx, old.workspace_id, actor_id, idem, 200, &updated).await?;
+    project_ticket(&mut tx, actor_id, &mut updated).await?;
     tx.commit().await?;
     Ok((
         updated,
@@ -428,6 +449,7 @@ pub async fn restore_ticket(
             ticket_id,
             ticket_revision_no: expected_revision + 1,
             change_kind: "ticket.restored".into(),
+            write_id: None,
         }),
     ))
 }

@@ -19,7 +19,13 @@ function Host() {
   )
 }
 
-afterEach(() => { cleanup(); closed.length = 0 })
+// A dialog removed while open gives focus back from a timer (Dialog's unmount). Let that timer run before the next test starts,
+// or it moves the next test's focus (PFI-121, found with --sequence.shuffle): a 0 ms timer queued after it runs after it.
+afterEach(async () => {
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  closed.length = 0
+})
 
 describe('Dialog mounted on demand', () => {
   it('is simply removed when its owner closes it', () => {
@@ -54,6 +60,25 @@ function Nested({ onOuterClose }: { onOuterClose: () => void }) {
   )
 }
 
+describe('a dialog that was never opened', () => {
+  it('leaves focus alone when it goes away (a frame swapped by a resize), though focus is on <body>', async () => {
+    const view = render(
+      <I18nProvider>
+        <main className="product-main"><h1>Page</h1></main>
+        <Dialog open={false} title="T" onClose={() => undefined}><p>body</p></Dialog>
+      </I18nProvider>,
+    )
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    view.rerender(
+      <I18nProvider>
+        <main className="product-main"><h1>Page</h1></main>
+      </I18nProvider>,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
 describe('a dialog opened from inside another', () => {
   it('closes alone: its close and Escape (cancel) do not close the dialog around it', () => {
     let outerClosed = 0
@@ -70,5 +95,34 @@ describe('a dialog opened from inside another', () => {
     const outer = screen.getByText('ask').closest('dialog') as HTMLDialogElement
     fireEvent(outer, new Event('cancel', { cancelable: true }))
     expect(outerClosed).toBe(1)
+  })
+})
+
+describe('Dialog initial focus', () => {
+  function Open({ children }: { children: React.ReactNode }) {
+    return (
+      <I18nProvider>
+        <Dialog open title="T" onClose={() => undefined}>{children}</Dialog>
+      </I18nProvider>
+    )
+  }
+  const active = () => document.activeElement as HTMLElement
+
+  it('focuses the element marked data-autofocus first', () => {
+    render(<Open><input aria-label="a" /><button type="button" data-autofocus>safe</button></Open>)
+    expect(active().textContent).toBe('safe')
+  })
+
+  it('focuses the first enabled form field, skipping disabled, readonly and hidden ones', () => {
+    render(<Open><button type="button">before</button><input aria-label="h" type="hidden" /><input aria-label="d" disabled /><input aria-label="r" readOnly /><select aria-label="s"><option>x</option></select><input aria-label="late" /></Open>)
+    expect(active().getAttribute('aria-label')).toBe('s')
+  })
+
+  it('without fields focuses the first focusable of the body, then the close button', () => {
+    const first = render(<Open><a href="#x">link</a><button type="button">b</button></Open>)
+    expect(active().textContent).toBe('link')
+    first.unmount()
+    render(<Open><p>text only</p></Open>)
+    expect(active().getAttribute('aria-label')).toMatch(/close|닫기/i)
   })
 })

@@ -1,19 +1,53 @@
-import type { RichTextDoc } from '@penfii/contracts'
 import { getAuthEpoch } from '@penfii/api-client'
 import { api } from '../../api'
-import { isBlankDoc } from '../../richtext'
 import { errorCode, errorDetails } from '../work/ticketModel'
 import { newInputSession } from './draftSession'
 
 const SAVE_DELAY_MS = 800
 
+/** A box with only white space holds no draft. */
+const isBlank = (text: string) => text.trim().length === 0
+
 export type DraftKind = 'CHANNEL_COMPOSE' | 'THREAD_COMPOSE' | 'DM_COMPOSE'
 
+/**
+ * What the box is told when another tab (or device) saved a newer Draft for it (QA1-E2E-004). An empty box, or one that
+ * already holds the same text, simply takes it. Otherwise nothing is lost without the person knowing:
+ *  - `replaced`: the box had not been typed in since its own text was saved, so it shows the newer Draft now, and `undo`
+ *    puts its own text back (as the newest Draft, which the other tab is then told about the same way);
+ *  - `kept`: the person is typing here, so the box keeps their text, and `use` takes the other Draft instead.
+ */
+export type DraftNotice =
+  | { kind: 'replaced'; undo: () => void }
+  | { kind: 'kept'; use: () => void }
+  /** The text here begins with text that was sent from another tab: `remove` takes exactly that part off. */
+  | { kind: 'sent'; sent: string; remove: () => void }
+
+/** What a tab says when it saved or ended a Draft, for its other tabs. */
+type DraftSignal = {
+  kind: DraftKind
+  contextId: string
+  generation: string
+  version: number
+  body: string | null
+  /** A session that began because the one it names was over (sent elsewhere) while text was still being typed on top of it. */
+  after?: string
+  /** On an end: the text that was sent (not merely cleared), so a tab that typed on after it can say so. */
+  sent?: string
+}
+
+const CHANNEL_NAME = 'penfii-drafts'
+
 export type DraftController = {
-  /** The compose box now holds `doc`. */
-  update: (doc: RichTextDoc) => void
+  /** The compose box now holds `text` (Markdown). */
+  update: (text: string) => void
   /** The box goes away (another conversation, the screen left): what is waiting to be saved is saved now. */
   dispose: () => void
+  /**
+   * The input session a message sent now comes from, for the send to end on the server in the same request
+   * (`expectedDraft`); null when nothing of it was ever asked of the server, so there is no Draft to end.
+   */
+  sendingSession: () => string | null
 }
 
 /**
@@ -22,7 +56,9 @@ export type DraftController = {
  *
  * A Draft belongs to an input session: the time from the box being empty to it being typed in and then sent or emptied.
  * Every save names its session (`generation`), and sending or emptying the box ends it (`closeDraft`, which needs no
- * answer to an earlier save). The server refuses a save of an ended or older session, so what is still on its way when the
+ * answer to an earlier save). Sending also names the session in the message itself (`sendingSession`), so the server ends it
+ * with the send: the box is emptied only after the answer, and a reload or a closed tab at that moment must not leave the
+ * Draft behind. The server refuses a save of an ended or older session, so what is still on its way when the
  * message is sent, or what another tab or a reloaded page sends late, cannot bring the Draft back. This controller also
  * sends one request at a time for its box, so its own saves arrive in the order they were made.
  *
@@ -36,7 +72,11 @@ export function createDraftController(options: {
   kind: DraftKind
   contextId: string
   /** The stored Draft is loaded into an empty box. */
-  fill: (body: RichTextDoc) => void
+  fill: (body: string) => void
+  /** Puts this text in the box, whatever it holds (a newer Draft from another tab, or the person's own text back). */
+  replace?: (body: string) => void
+  /** A newer Draft from elsewhere could not simply be taken (see `DraftNotice`); null when that no longer applies. */
+  notice?: (notice: DraftNotice | null) => void
 }): DraftController {
   const { kind, contextId } = options
   const epoch = getAuthEpoch()
@@ -48,7 +88,15 @@ export function createDraftController(options: {
   let last = ''
   /** A save of this session was asked for: a late one is possible, so ending the session must be told to the server. */
   let started = false
-  let latest: RichTextDoc | null = null
+  let latest: string | null = null
+  /** The sessions this box ended itself, by sending or emptying it: nothing of them, or that goes on from them, comes back here. */
+  const endedHere = new Set<string>()
+  /** The session this one goes on from after that was over elsewhere (a message sent in another tab). */
+  let continuesFrom: string | null = null
+  /** The person typed in this box since it last took a Draft: only then is a newer Draft a replacement to say so about. */
+  let typed = false
+  /** The session a send is ending (it named it with `sendingSession`): its end tells the other tabs what was sent. */
+  let sending: string | null = null
   let timer = 0
   let queue: Promise<unknown> = Promise.resolve()
 
@@ -59,9 +107,9 @@ export function createDraftController(options: {
   function save(forSession: string): Promise<void> {
     return (async () => {
       // The box moved on (the session ended, or another began) before this turn: nothing to do for this one.
-      if (session !== forSession || latest === null || isBlankDoc(latest)) return
+      if (session !== forSession || latest === null || isBlank(latest)) return
       const body = latest
-      const payload = { schemaVersion: 1 as const, body }
+      const payload = { schemaVersion: 2 as const, body }
       const send = (expectedVersion: number | undefined) => api.saveDraft({ contextKind: kind, contextId, generation: forSession, expectedVersion, payload })
       try {
         let saved
@@ -74,12 +122,14 @@ export function createDraftController(options: {
         }
         if (session === forSession) {
           version = saved.version
-          last = JSON.stringify(body)
+          last = body
+          tell({ kind, contextId, generation: forSession, version: saved.version, body, ...(continuesFrom ? { after: continuesFrom } : {}) })
         }
       } catch (cause) {
         if (errorCode(cause) === 'draft_closed' && session === forSession && !disposed) {
           // Ended elsewhere (another tab sent it, it was discarded in Drafts) or older than a session started elsewhere,
           // while the person is still typing here: this text is theirs now, so it starts a session of its own.
+          continuesFrom = forSession
           session = newInputSession()
           version = null
           last = ''
@@ -103,10 +153,16 @@ export function createDraftController(options: {
     }, SAVE_DELAY_MS)
   }
 
-  function end() {
+  function end(text?: string) {
     window.clearTimeout(timer)
     timer = 0
     const ended = session
+    // Sent, not just cleared: only then is the text said to have been sent.
+    const sent = ended !== null && sending === ended && text !== undefined && !isBlank(text) ? text : undefined
+    sending = null
+    if (ended !== null) endedHere.add(ended)
+    continuesFrom = null
+    typed = false
     const askedFor = started
     session = null
     version = null
@@ -114,11 +170,152 @@ export function createDraftController(options: {
     started = false
     // Nothing was ever asked of the server for this session: nothing can arrive late, so there is nothing to end there.
     if (ended === null || !askedFor) return
+    tell({ kind, contextId, generation: ended, version: Number.MAX_SAFE_INTEGER, body: null, ...(sent ? { sent } : {}) })
     // At once, not behind a save that is still on its way: the server makes the order of the two irrelevant.
     void api.closeDraft(kind, contextId, ended).catch(() => {
       // Best effort: a Draft that could not be ended is replaced by the next session's save.
     })
   }
+
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(CHANNEL_NAME)
+  function tell(signal: DraftSignal) {
+    try {
+      channel?.postMessage(signal)
+    } catch {
+      // A tab that cannot be told looks again when it gets the focus.
+    }
+  }
+
+  /** Is `generation`/`otherVersion` newer than what this box goes on from? Sessions are time-ordered (UUIDv7). */
+  function isNewer(generation: string, otherVersion: number): boolean {
+    if (session === null) return true
+    if (generation !== session) return generation > session
+    return version === null || otherVersion > version
+  }
+
+  /** Another tab or device saved (`body`) or ended (`body` null) a Draft of this box. */
+  function heard(signal: DraftSignal) {
+    if (disposed || signal.kind !== kind || signal.contextId !== contextId) return
+    const local = latest ?? ''
+    const untouched = local === last
+    if (signal.body === null) {
+      // Ended there (sent, or emptied): the same text left here untouched would be sent twice. Typing here is kept.
+      if (signal.generation === session && untouched && !isBlank(local)) {
+        window.clearTimeout(timer)
+        timer = 0
+        session = null
+        version = null
+        last = ''
+        started = false
+        latest = ''
+        options.replace?.('')
+      } else if (signal.generation === session && !isBlank(local)) {
+        // Sent there while text was typed on top of it here: that text is this tab's own, and goes on as a Draft of its own. A
+        // session that was sent is never continued (it would put the sent text back into the tab that sent it, F1).
+        window.clearTimeout(timer)
+        continuesFrom = signal.generation
+        session = newInputSession()
+        version = null
+        last = ''
+        started = true
+        schedule()
+        // Its text begins with what was sent: sent as it stands, that would be said twice. Said, with the one action that takes it off.
+        const sentText = signal.sent
+        if (sentText && local.startsWith(sentText) && local.length > sentText.length) {
+          options.notice?.({
+            kind: 'sent',
+            sent: sentText,
+            remove: () => {
+              options.notice?.(null)
+              const current = latest ?? ''
+              // Only that part, and only while the text still begins with it.
+              if (!current.startsWith(sentText)) return
+              const rest = current.slice(sentText.length)
+              latest = rest
+              options.replace?.(rest)
+              if (isBlank(rest)) {
+                if (session !== null) end()
+              } else {
+                typed = true
+                schedule()
+              }
+            },
+          })
+        }
+      }
+      return
+    }
+    // What this box sent or emptied, and what goes on from it, does not come back into it (F1).
+    if (endedHere.has(signal.generation) || (signal.after !== undefined && endedHere.has(signal.after))) return
+    if (!isNewer(signal.generation, signal.version)) return
+    const body = signal.body
+    const adopt = () => {
+      window.clearTimeout(timer)
+      timer = 0
+      typed = false
+      continuesFrom = null
+      session = signal.generation
+      version = signal.version
+      last = body
+      latest = body
+      started = true
+    }
+    // The same session going on in another tab (the person continued there) is the same Draft: it is simply taken, but only
+    // when what it says holds what this box shows. Two tabs that each went on from one base differ, and the one that is
+    // taken over is told (PR-M1, M63).
+    // A box that only ever showed the Draft (nothing typed here) has no text of its own to put back: it takes the newer one (S4).
+    if (isBlank(local) || local === body || (untouched && !typed) || (untouched && signal.generation === session && body.includes(local))) {
+      adopt()
+      if (local !== body) options.replace?.(body)
+      options.notice?.(null)
+      return
+    }
+    if (untouched) {
+      const mine = local
+      adopt()
+      options.replace?.(body)
+      options.notice?.({
+        kind: 'replaced',
+        undo: () => {
+          options.notice?.(null)
+          // A session of its own, newer than the one it replaced: the other tab is then told the same way, and its text
+          // stays one click away there too.
+          window.clearTimeout(timer)
+          timer = 0
+          session = null
+          version = null
+          last = ''
+          started = false
+          options.replace?.(mine)
+        },
+      })
+      return
+    }
+    options.notice?.({
+      kind: 'kept',
+      use: () => {
+        adopt()
+        options.replace?.(body)
+        options.notice?.(null)
+      },
+    })
+  }
+
+  const onMessage = (event: MessageEvent<DraftSignal>) => heard(event.data)
+  channel?.addEventListener('message', onMessage)
+  /** Back to this tab: another device may have saved since. */
+  async function look() {
+    if (disposed || document.visibilityState === 'hidden') return
+    try {
+      const stored = await api.getDraft(kind, contextId)
+      if (stored) heard({ kind, contextId, generation: stored.generation, version: stored.version, body: stored.payload.body })
+    } catch {
+      // Not reachable now: the next look tries again.
+    }
+  }
+  const onFocus = () => void look()
+  window.addEventListener('focus', onFocus)
+  document.addEventListener('visibilitychange', onFocus)
 
   // Load the stored Draft into an empty box.
   void (async () => {
@@ -127,7 +324,7 @@ export function createDraftController(options: {
       if (!stored || disposed || session !== null) return
       session = stored.generation
       version = stored.version
-      last = JSON.stringify(stored.payload.body)
+      last = stored.payload.body
       started = true
       options.fill(stored.payload.body)
     } catch {
@@ -136,16 +333,20 @@ export function createDraftController(options: {
   })()
 
   return {
-    update(doc) {
+    update(text) {
       if (disposed) return
-      latest = doc
-      if (isBlankDoc(doc)) {
+      const before = latest
+      latest = text
+      // Typed in again: a send that was asked for did not end this session (it failed), so a later clear is not a send.
+      if (!isBlank(text)) sending = null
+      if (isBlank(text)) {
         // A loaded Draft is not blank, so this is a box that was emptied (sent, or cleared by hand).
-        if (session !== null) end()
+        if (session !== null) end(before ?? undefined)
         return
       }
       if (session === null) session = newInputSession()
-      if (JSON.stringify(doc) === last) {
+      if (text !== last) typed = true
+      if (text === last) {
         window.clearTimeout(timer)
         timer = 0
         return
@@ -155,7 +356,7 @@ export function createDraftController(options: {
     dispose() {
       if (disposed) return
       // What is waiting for the delay is saved now, unless the session of the person it belongs to is over.
-      const pending = timer !== 0 && session !== null && latest !== null && !isBlankDoc(latest)
+      const pending = timer !== 0 && session !== null && latest !== null && !isBlank(latest)
       window.clearTimeout(timer)
       timer = 0
       if (pending && epoch === getAuthEpoch()) {
@@ -164,6 +365,15 @@ export function createDraftController(options: {
         enqueue(() => save(forSession))
       }
       disposed = true
+      channel?.removeEventListener('message', onMessage)
+      // After the save above was asked for: its answer still tells the other tabs.
+      void queue.then(() => channel?.close())
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
+    },
+    sendingSession() {
+      if (started && session !== null) sending = session
+      return started ? session : null
     },
   }
 }

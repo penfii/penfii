@@ -16,7 +16,6 @@ use crate::access;
 use crate::error::CoreError;
 use crate::paging;
 use crate::visibility;
-use crate::work_history::description_text;
 
 /// The kinds one Filter type stands for. `watching` is no longer shown as a type; it is kept so an
 /// old `?filter=watching` call still works, and `thread.reply` belongs to `replies` only.
@@ -101,6 +100,9 @@ pub struct InboxItem {
     pub subject: Value,
     pub params: Value,
     pub link: Value,
+    /// For a message or a file shared in one: where it was written (L23).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<penfii_contracts::MessagePlace>,
 }
 
 #[derive(Debug, Serialize)]
@@ -298,7 +300,7 @@ pub async fn list(
     {
         next_cursor = Some(paging::encode_cursor_hex(at, id));
     }
-    let items = decorate(&mut conn, actor, collected).await?;
+    let items = decorate(&mut conn, actor, workspace_id, collected).await?;
     let (unread_count, unread_capped) = unread(&mut conn, actor, workspace_id).await?;
     Ok(InboxPage {
         items,
@@ -351,9 +353,13 @@ pub async fn unread_count(
 async fn decorate(
     conn: &mut PgConnection,
     actor: Uuid,
+    workspace_id: Uuid,
     rows: Vec<Row_>,
 ) -> Result<Vec<InboxItem>, CoreError> {
     let mut out = Vec::new();
+    // L23: message bodies by item, made into named excerpts once the whole page is known.
+    let mut bodies: Vec<(usize, String)> = Vec::new();
+    let mut message_body: Option<String> = None;
     for row in rows {
         let Some((kind, id)) = subject_of(&row.decision) else {
             continue;
@@ -374,18 +380,21 @@ async fn decorate(
                 })
                 .transpose()?,
             "MESSAGE" => {
-                sqlx::query("SELECT body FROM penfii.messages WHERE id=$1 AND deleted_at IS NULL")
-                    .bind(id)
-                    .fetch_optional(&mut *conn)
-                    .await?
-                    .map(|r| -> Result<_, sqlx::Error> {
-                        Ok({
-                            let text = description_text(&r.try_get::<Value, _>("body")?);
-                            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                            flat.chars().take(120).collect()
-                        })
-                    })
-                    .transpose()?
+                let row = sqlx::query("SELECT body_md, version FROM penfii.messages WHERE id=$1 AND deleted_at IS NULL")
+                    .bind(id).fetch_optional(&mut *conn).await?;
+                if let Some(row) = row {
+                    let body = crate::restricted::viewer_text(
+                        conn,
+                        actor,
+                        crate::restricted::Body::new("message", id, row.try_get("version")?),
+                        &row.try_get::<String, _>("body_md")?,
+                    )
+                    .await?;
+                    message_body = Some(body);
+                    Some(String::new())
+                } else {
+                    None
+                }
             }
             "PROJECT" => {
                 sqlx::query_scalar("SELECT name FROM penfii.projects WHERE id=$1")
@@ -414,11 +423,15 @@ async fn decorate(
         // Skipped where the subject is gone since the visibility check.
         let Some(title) = title else { continue };
         let actor_value = match row.decision.get("actorId").and_then(Value::as_str).and_then(|s| Uuid::parse_str(s).ok()) {
-            Some(user) => sqlx::query("SELECT id, display_name FROM penfii.users WHERE id=$1")
+            // `kind` is `INTEGRATION` for a webhook, whose name is chosen by whoever made it (M50).
+            Some(user) => sqlx::query("SELECT id, display_name, kind FROM penfii.users WHERE id=$1")
                 .bind(user)
                 .fetch_optional(&mut *conn)
                 .await?
-                .map(|r| -> Result<_, sqlx::Error> { Ok(json!({"id": r.try_get::<Uuid, _>("id")?, "name": r.try_get::<String, _>("display_name")?})) }).transpose()?,
+                .map(|r| -> Result<_, sqlx::Error> {
+                    Ok(json!({"id": r.try_get::<Uuid, _>("id")?, "name": r.try_get::<String, _>("display_name")?, "kind": r.try_get::<String, _>("kind")?}))
+                })
+                .transpose()?,
             None => None,
         };
         let link = match kind.as_str() {
@@ -460,8 +473,10 @@ async fn decorate(
             map.remove("subject");
             map.remove("actorId");
         }
-        let _ = actor;
         let archived_at = (row.state == "ARCHIVED").then(|| row.sort_at_or_archived());
+        if let Some(body) = message_body.take() {
+            bodies.push((out.len(), body));
+        }
         out.push(InboxItem {
             id: row.id,
             kind: row.kind,
@@ -474,7 +489,40 @@ async fn decorate(
             subject: json!({"kind": kind, "id": id, "title": title}),
             params,
             link,
+            place: None,
         });
+    }
+    let texts: Vec<&str> = bodies.iter().map(|(_, b)| b.as_str()).collect();
+    let labels = crate::message_view::Labels::for_bodies(conn, actor, workspace_id, &texts).await?;
+    for (index, body) in &bodies {
+        out[*index].subject["title"] = json!(labels.excerpt(body, 120));
+    }
+    let conversation_of = |item: &InboxItem| {
+        item.link
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .and_then(|c| Uuid::parse_str(c).ok())
+    };
+    let conversations: Vec<Uuid> = out.iter().filter_map(conversation_of).collect();
+    let places = crate::message_view::conversation_places(conn, actor, &conversations).await?;
+    for item in &mut out {
+        if let Some(conversation) = conversation_of(item) {
+            let thread = item.link.get("threadRootId").is_some_and(|t| !t.is_null());
+            item.place = crate::message_view::place(&places, conversation, thread);
+            if item.place.is_none() {
+                // A conversation the person may not read (left since): the row neither names it nor leads into it.
+                // A message link without a conversation opens nothing; reading the row still works.
+                for value in [&mut item.link, &mut item.params] {
+                    if let Some(map) = value.as_object_mut() {
+                        for key in ["conversationId", "messageId", "threadRootId"] {
+                            if map.contains_key(key) {
+                                map.insert(key.into(), Value::Null);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(out)
 }

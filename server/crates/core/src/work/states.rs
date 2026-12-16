@@ -75,10 +75,22 @@ pub async fn create_state(
     expected_version: i64,
     input: StateInput,
 ) -> Result<(i64, WorkflowState), CoreError> {
-    let name = input.name.trim();
-    if name.is_empty() || name.len() > 80 {
-        return Err(CoreError::validation("state name must be 1..80 characters"));
-    }
+    create_state_keyed(pool, actor_id, project_id, expected_version, input, None).await
+}
+
+/// [`create_state`] with an optional idempotency key: a retry returns the state that was made (and the version it
+/// made), also though the workflow version has moved on since; the same key with another request is
+/// `idempotency_conflict`. The receipt is written in the state's transaction.
+pub async fn create_state_keyed(
+    pool: &PgPool,
+    actor_id: Uuid,
+    project_id: Uuid,
+    expected_version: i64,
+    input: StateInput,
+    idempotency_key: Option<&str>,
+) -> Result<(i64, WorkflowState), CoreError> {
+    let name = crate::planning::short_name(&input.name, "state")?;
+    let name = name.as_str();
     if !matches!(
         input.category.as_str(),
         "NOT_STARTED" | "IN_PROGRESS" | "DONE" | "CANCELED"
@@ -90,6 +102,27 @@ pub async fn create_state(
     }
     let mut tx = pool.begin().await?;
     require_project_admin(&mut tx, project_id, actor_id).await?;
+    let workspace: Uuid =
+        sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+    if let Some(key) = idempotency_key
+        && let Some(done) = crate::platform::replay::<(i64, WorkflowState)>(
+            &mut tx,
+            workspace,
+            actor_id,
+            key,
+            "workflow.create_state",
+            &json!({"projectId": project_id, "expectedVersion": expected_version, "name": name,
+                    "category": input.category, "position": input.position, "isInitial": input.is_initial}),
+        )
+        .await?
+    {
+        tx.commit().await?;
+        return Ok(done);
+    }
     let current: i64 =
         sqlx::query_scalar("SELECT version FROM penfii.workflows WHERE project_id=$1 FOR UPDATE")
             .bind(project_id)
@@ -115,8 +148,7 @@ pub async fn create_state(
     .bind(project_id)
     .fetch_one(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok((
+    let made = (
         version,
         WorkflowState {
             id,
@@ -127,7 +159,12 @@ pub async fn create_state(
             is_initial: input.is_initial,
             wip_limit: None,
         },
-    ))
+    );
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(&mut tx, workspace, actor_id, key, 201, &made).await?;
+    }
+    tx.commit().await?;
+    Ok(made)
 }
 
 pub async fn update_state(
@@ -138,11 +175,11 @@ pub async fn update_state(
     expected_version: i64,
     update: StateUpdate,
 ) -> Result<(i64, WorkflowState), CoreError> {
-    if let Some(name) = update.name.as_deref()
-        && (name.trim().is_empty() || name.trim().len() > 80)
-    {
-        return Err(CoreError::validation("state name must be 1..80 characters"));
-    }
+    let renamed = update
+        .name
+        .as_deref()
+        .map(|name| crate::planning::short_name(name, "state"))
+        .transpose()?;
     if update
         .category
         .as_deref()
@@ -182,10 +219,7 @@ pub async fn update_state(
         is_initial: row.try_get("is_initial")?,
         wip_limit: row.try_get("wip_limit")?,
     };
-    let name = update
-        .name
-        .map(|v| v.trim().to_owned())
-        .unwrap_or(old.name.clone());
+    let name = renamed.unwrap_or(old.name.clone());
     let category = update.category.unwrap_or(old.category.clone());
     let position = update.position.unwrap_or(old.position);
     let initial = update.is_initial.unwrap_or(old.is_initial);
@@ -331,12 +365,19 @@ pub async fn delete_state(
             serde_json::from_value(json!({"tickets":tickets})).unwrap_or_default(),
         ));
     }
-    sqlx::query(
-        "DELETE FROM penfii.workflow_transitions WHERE from_status_id=$1 OR to_status_id=$1",
+    super::mirror::relocate_placements(&mut tx, actor_id, project_id, state_id).await?;
+    let removed: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM penfii.workflow_transitions WHERE from_status_id=$1 OR to_status_id=$1 RETURNING id",
     )
     .bind(state_id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
+    if !removed.is_empty() {
+        // Automation marks the rules bound to these transitions in the same transaction.
+        super::automation_hooks::hooks()
+            .transitions_removed(&mut tx, project_id, &removed)
+            .await?;
+    }
     sqlx::query("UPDATE penfii.workflow_statuses SET retired_at=now(),wip_limit=NULL WHERE project_id=$1 AND id=$2")
         .bind(project_id)
         .bind(state_id)

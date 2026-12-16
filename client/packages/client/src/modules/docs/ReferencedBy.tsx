@@ -19,19 +19,6 @@ export function ReferencedBy({ ticketId, workspaceId }: { ticketId: string; work
   )
 }
 
-/** Docs that reference this Doc. Tickets and chat are not sources. */
-export function DocReferencedBy({ docId, workspaceId }: { docId: string; workspaceId: string }) {
-  return (
-    <ReferenceList
-      workspaceId={workspaceId}
-      labelKey="docs.incoming.title"
-      emptyKey="docs.incoming.empty"
-      queryKey={queryKeys.docReferences(docId)}
-      queryFn={(cursor) => api.getDocReferences(docId, cursor)}
-    />
-  )
-}
-
 function ReferenceList({
   workspaceId,
   labelKey,
@@ -40,8 +27,8 @@ function ReferenceList({
   queryFn,
 }: {
   workspaceId: string
-  labelKey: 'docs.refs.title' | 'docs.incoming.title'
-  emptyKey: 'docs.refs.empty' | 'docs.incoming.empty'
+  labelKey: 'docs.refs.title'
+  emptyKey: 'docs.refs.empty'
   queryKey: readonly unknown[]
   queryFn: (cursor?: string) => Promise<{ items: Array<{ sourceKind: string; sourceId: string; title: string; context: { parentTitlePath?: string[] }; updatedAt: string }>; nextCursor: string | null }>
 }) {

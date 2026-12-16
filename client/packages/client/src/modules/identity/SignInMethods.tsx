@@ -7,6 +7,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { useReauth } from './reauth'
 import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
+import { formatDate } from '../../format'
 
 /** Account → sign-in methods and sessions. Every change goes through the one reauth dialog. */
 export function SignInMethods() {
@@ -78,7 +79,7 @@ export function SignInMethods() {
           <li key={session.id} className={session.current ? 'is-current' : undefined}>
             <span className="row-text">
               <b>{session.deviceLabel ?? t('sessions.unknownDevice')}</b>
-              <small>{new Date(session.lastSeenAt ?? session.createdAt).toLocaleString(locale)}</small>
+              <small>{formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, new Date(session.lastSeenAt ?? session.createdAt))}</small>
             </span>
             {session.longLived ? <span className="current-badge">{t('sessions.longLived')}</span> : null}
             {session.current ? <span className="current-badge">{t('sessions.current')}</span> : null}

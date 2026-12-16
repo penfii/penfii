@@ -102,7 +102,7 @@ async fn open_board_after(
     }
 }
 
-async fn open_user(live: &Live, cookie: &str) -> Ws {
+pub(super) async fn open_user(live: &Live, cookie: &str) -> Ws {
     let mut ws = connect(live, cookie, "/v1/ws/user").await;
     let ready = next_frame(&mut ws).await.expect("user.ready");
     assert_eq!(ready["type"], "user.ready", "{ready}");
@@ -116,6 +116,18 @@ pub(super) async fn next_frame(ws: &mut Ws) -> Option<Value> {
             Ok(WsMessage::Text(text)) => return Some(serde_json::from_str(&text).unwrap()),
             Ok(WsMessage::Ping(payload)) => ws.send(WsMessage::Pong(payload)).await.unwrap(),
             Ok(WsMessage::Close(_)) | Err(_) => return None,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// The close code of the socket's end (frames before it are skipped); `None` when it ended without one or not in time.
+async fn next_close_code(ws: &mut Ws) -> Option<u16> {
+    loop {
+        match timeout(Duration::from_secs(10), ws.next()).await.ok()?? {
+            Ok(WsMessage::Close(Some(frame))) => return Some(frame.code.into()),
+            Ok(WsMessage::Close(None)) | Err(_) => return None,
+            Ok(WsMessage::Ping(payload)) => ws.send(WsMessage::Pong(payload)).await.unwrap(),
             Ok(_) => {}
         }
     }
@@ -484,6 +496,7 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
             ticket_id: Uuid::new_v4(),
             ticket_revision_no: 1,
             change_kind: "ticket.updated".into(),
+            write_id: None,
         })
         .unwrap();
     live.changes
@@ -493,6 +506,7 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
             ticket_id: s.open.parse().unwrap(),
             ticket_revision_no: 1,
             change_kind: "ticket.updated".into(),
+            write_id: None,
         })
         .unwrap();
     assert_eq!(
@@ -500,11 +514,44 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
         ("ticket.updated".into(), s.open.clone())
     );
 
-    // Access lost: the socket closes.
+    // A change of this person's access that leaves them the Project: the Board is read again and the socket stays.
     live.changes
         .send(ChangeNotice::Access { user_id: viewer_id })
         .unwrap();
-    assert!(next_frame(&mut ws).await.is_none());
+    let frame = next_frame(&mut ws).await.expect("a frame");
+    assert_eq!(frame["type"], "project.resync_required", "{frame}");
+    assert_eq!(frame["projectId"], s.project.as_str(), "{frame}");
+    live.changes
+        .send(ChangeNotice::Ticket {
+            project_id: s.project.parse().unwrap(),
+            change_seq: 1003,
+            ticket_id: s.open.parse().unwrap(),
+            ticket_revision_no: 1,
+            change_kind: "ticket.updated".into(),
+            write_id: None,
+        })
+        .unwrap();
+    assert_eq!(
+        next_change(&mut ws).await,
+        ("ticket.updated".into(), s.open.clone()),
+        "the socket is still open"
+    );
+
+    // Access lost (the role taken away): the socket closes.
+    let (status, body, _) = call(
+        &live.app,
+        "DELETE",
+        &format!("/v1/projects/{}/grants/{viewer_id}", s.project),
+        Some(&world.owner_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // Ended with "gone" (4404), which the browser takes as a normal end: it does not try again, and the screens that
+    // show what the person may no longer read are told at once, not after three refused attempts.
+    assert_eq!(next_close_code(&mut ws).await, Some(4404));
+    grant(world, &s.project, viewer_id, "VIEWER").await;
 
     // Falling behind: a burst larger than the buffer, sent without yielding.
     let mut ws = open_board(&live, &s.viewer, &s.project).await;
@@ -516,6 +563,7 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
                 ticket_id: s.open.parse().unwrap(),
                 ticket_revision_no: 1,
                 change_kind: "ticket.updated".into(),
+                write_id: None,
             })
             .unwrap();
     }
@@ -529,6 +577,25 @@ async fn a_board_socket_ends_when_access_is_lost_and_asks_for_a_resync_when_it_f
         seen_resync,
         "the socket asks the client to read the board again, then closes"
     );
+    live.stop();
+}
+
+/// A socket that ends because the person's access changed says so with a closing handshake: a dropped connection is what a
+/// browser reports as an error (Firefox: CLOSE_ABNORMAL), and the page then counts a problem where nothing went wrong. The
+/// page opens the socket again and reads what it may see now.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_user_socket_ends_with_a_closing_handshake_when_the_persons_access_changes(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let live = Live::start(world, 8).await;
+    let mut ws = open_user(&live, &world.owner_cookie).await;
+    live.changes
+        .send(ChangeNotice::Access {
+            user_id: world.owner_id,
+        })
+        .unwrap();
+    assert_eq!(next_close_code(&mut ws).await, Some(1000));
     live.stop();
 }
 
@@ -564,6 +631,7 @@ async fn the_user_socket_carries_only_the_persons_own_notices(pool: PgPool) {
         live.changes
             .send(ChangeNotice::Project {
                 project_id: Uuid::new_v4(),
+                write_id: None,
             })
             .unwrap();
     }
@@ -579,6 +647,239 @@ async fn the_user_socket_carries_only_the_persons_own_notices(pool: PgPool) {
         .unwrap();
     assert!(next_frame(&mut ws).await.is_none());
     live.stop();
+}
+
+/// A message in a conversation the person counts unread messages of reaches their user socket as one "unread.changed"
+/// (many messages within a moment, one frame); a message in a conversation they have no part in reaches it not at all.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_message_in_a_conversation_the_person_is_in_tells_their_user_socket_to_count_again(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let live = Live::start(world, 64).await;
+    let ws_id = world.workspace_id;
+    let (writer_id, writer) = super::invite_member(world, ws_id, "ADMIN").await;
+    let owner = world.owner_cookie.clone();
+    let post = |cookie: String, conversation: String, text: &'static str| {
+        let app = live.app.clone();
+        async move {
+            let (status, body, _) = call(
+                &app,
+                "POST",
+                &format!("/v1/conversations/{conversation}/messages"),
+                Some(&cookie),
+                Some(&Uuid::new_v4().to_string()),
+                Some(json!({"bodyMd": text})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+    };
+    let make = |cookie: String, name: &'static str| {
+        let app = live.app.clone();
+        async move {
+            let (status, body, _) = call(
+                &app,
+                "POST",
+                &format!("/v1/workspaces/{ws_id}/channels"),
+                Some(&cookie),
+                None,
+                Some(json!({"name": name, "visibility": "PRIVATE", "teamId": null, "projectId": null})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            body["id"].as_str().unwrap().to_owned()
+        }
+    };
+    // The writer's own private channel: the owner has no part in it. The owner's channel: the writer is added to it.
+    let hers = make(writer.clone(), "hers-only").await;
+    let ours = make(owner.clone(), "ours").await;
+    let (status, body, _) = call(
+        &live.app,
+        "PUT",
+        &format!("/v1/channels/{ours}/members/{writer_id}"),
+        Some(&owner),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    // Adding a member tells that person's sockets (a Space notice for them, not for the owner); read it from the owner's.
+    let mut ws = open_user(&live, &owner).await;
+
+    post(writer.clone(), hers, "nobody here").await;
+    // The sentinel is the owner's own notice: the first frame is it, and nothing follows (the writer's message is none of the owner's).
+    live.changes
+        .send(ChangeNotice::Space {
+            user_id: world.owner_id,
+        })
+        .unwrap();
+    assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "space.changed");
+    assert!(
+        next_frame_for(&mut ws, Duration::from_millis(2500))
+            .await
+            .is_none(),
+        "no unread frame for a conversation the owner is not in"
+    );
+
+    // Two messages in the owner's channel within a moment: one frame.
+    post(writer.clone(), ours.clone(), "first").await;
+    post(writer.clone(), ours.clone(), "second").await;
+    let frame = next_frame_for(&mut ws, Duration::from_millis(5000))
+        .await
+        .expect("an unread frame");
+    assert_eq!(frame["type"], "unread.changed", "{frame}");
+    assert_eq!(
+        frame.as_object().unwrap().len(),
+        2,
+        "version and type only, nothing about the conversation: {frame}"
+    );
+    assert!(
+        next_frame_for(&mut ws, Duration::from_millis(2500))
+            .await
+            .is_none(),
+        "one frame for both messages"
+    );
+    live.stop();
+}
+
+/// F2 (step 19): a burst over the window's capacity must not hide a change. More than 256 different conversations change
+/// at once; the person is in none of the ones named, so asking cannot say yes, and the socket still tells the screen to
+/// count again, because it can no longer say which conversations changed.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_burst_over_the_window_capacity_still_tells_the_socket_to_count_again(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let live = Live::start(world, 1024).await;
+    let owner = world.owner_cookie.clone();
+    let mut ws = open_user(&live, &owner).await;
+    for n in 0..300_i64 {
+        live.changes
+            .send(ChangeNotice::Conversation {
+                conversation_id: Uuid::new_v4(),
+                workspace_id: world.workspace_id,
+                change_seq: n + 1,
+                message_id: Uuid::new_v4(),
+                message_version: 1,
+                change_kind: "message.created".to_string(),
+            })
+            .unwrap();
+    }
+    let frame = next_frame_for(&mut ws, Duration::from_millis(5000))
+        .await
+        .expect("an unread frame for a burst whose conversations were not all kept");
+    assert_eq!(frame["type"], "unread.changed", "{frame}");
+    live.stop();
+}
+
+/// F1 (step 19): a notice of another Workspace is dropped in memory. The conversation named is the owner's own, so
+/// asking would say yes: only the Workspace tells it is none of this socket's.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_notice_of_another_workspace_makes_no_count_for_the_socket(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let live = Live::start(world, 64).await;
+    let owner = world.owner_cookie.clone();
+    let (status, ours, _) = call(
+        &live.app,
+        "POST",
+        &format!("/v1/workspaces/{}/channels", world.workspace_id),
+        Some(&owner),
+        None,
+        Some(
+            json!({"name": "ours-f1", "visibility": "PRIVATE", "teamId": null, "projectId": null}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ours}");
+    let conversation_id: Uuid = ours["id"].as_str().unwrap().parse().unwrap();
+    let mut ws = open_user(&live, &owner).await;
+    let notice = |workspace_id: Uuid| ChangeNotice::Conversation {
+        conversation_id,
+        workspace_id,
+        change_seq: 1,
+        message_id: Uuid::new_v4(),
+        message_version: 1,
+        change_kind: "message.created".to_string(),
+    };
+    live.changes.send(notice(Uuid::new_v4())).unwrap();
+    assert!(
+        next_frame_for(&mut ws, Duration::from_millis(2500))
+            .await
+            .is_none(),
+        "a notice of a Workspace the person is not in is not even looked at"
+    );
+    live.changes.send(notice(world.workspace_id)).unwrap();
+    let frame = next_frame_for(&mut ws, Duration::from_millis(5000))
+        .await
+        .expect("the same notice of their own Workspace counts");
+    assert_eq!(frame["type"], "unread.changed", "{frame}");
+    live.stop();
+}
+
+/// Step 22: the web route announces the notices core returns for a person added to a Team (the MCP tool is tested in
+/// `mcp_org`): an Access and a Space notice for the added person after the commit; a role change inside the Team tells nobody.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn adding_a_team_member_through_the_route_tells_the_person_s_open_screens(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let live = Live::start(world, 64).await;
+    let ws_id = world.workspace_id;
+    let (member_id, _member) = super::invite_member(world, ws_id, "MEMBER").await;
+    let owner = world.owner_cookie.clone();
+    let (status, team, _) = call(
+        &live.app,
+        "POST",
+        &format!("/v1/workspaces/{ws_id}/teams"),
+        Some(&owner),
+        None,
+        Some(json!({"name": "route-notify", "members": [{"userId": world.owner_id, "role": "MANAGER"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap();
+    let mut realtime = live.changes.subscribe();
+    let put = |role: &'static str| {
+        let (app, owner) = (live.app.clone(), owner.clone());
+        let path = format!("/v1/workspaces/{ws_id}/teams/{team_id}/members/{member_id}");
+        async move {
+            let (status, body, _) = call(
+                &app,
+                "PUT",
+                &path,
+                Some(&owner),
+                None,
+                Some(json!({"role": role})),
+            )
+            .await;
+            assert!(status.is_success(), "{status} {body}");
+        }
+    };
+    put("MEMBER").await;
+    let mut told = Vec::new();
+    while let Ok(notice) = realtime.try_recv() {
+        told.push(notice);
+    }
+    assert!(
+        told.iter()
+            .any(|n| matches!(n, ChangeNotice::Access { user_id } if *user_id == member_id)),
+        "{told:?}"
+    );
+    assert!(
+        told.iter()
+            .any(|n| matches!(n, ChangeNotice::Space { user_id } if *user_id == member_id)),
+        "{told:?}"
+    );
+    put("MANAGER").await;
+    assert!(
+        realtime.try_recv().is_err(),
+        "a role change inside the Team tells nobody"
+    );
+    live.stop();
+}
+
+async fn next_frame_for(ws: &mut Ws, limit: Duration) -> Option<Value> {
+    match timeout(limit, ws.next()).await {
+        Ok(Some(Ok(WsMessage::Text(text)))) => serde_json::from_str(text.as_ref()).ok(),
+        _ => None,
+    }
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -866,5 +1167,467 @@ async fn losing_the_project_through_its_team_tells_the_teams_people(pool: PgPool
         )
         .await;
     }
+    live.stop();
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_source_change_reaches_the_board_that_shows_it_as_a_mirror(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let owner = world.owner_cookie.clone();
+    let (a, _) = new_project(world, world.workspace_id, "mrs").await;
+    let (b, b_flow) = new_project(world, world.workspace_id, "mrt").await;
+    let (c, _) = new_project(world, world.workspace_id, "mro").await;
+    let id = ticket(world, &a, "mr-1", json!({"title":"Shared"})).await;
+    let initial = b_flow["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["isInitial"] == true)
+        .unwrap()["id"]
+        .clone();
+    let (status, value) = quiet(
+        world,
+        &owner,
+        &format!("/v1/tickets/{id}/mirrors"),
+        "mr-add",
+        json!({"projectId": b, "statusId": initial}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    let live = Live::start(world, 64).await;
+    let mut shown = open_board(&live, &owner, &b).await;
+    let mut other = open_board(&live, &owner, &c).await;
+    let (status, value) = act(
+        &live,
+        &owner,
+        &format!("/v1/tickets/{id}/commands/archive"),
+        "mr-archive",
+        json!({}),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {value}");
+    // The Board with the card reads again; a Board without one hears nothing.
+    until_resync(&mut shown).await;
+    assert!(next_frame_within(&mut other).await.is_none());
+    // Trashing it (it leaves the Board) is told as well.
+    let (status, value) = act(
+        &live,
+        &owner,
+        &format!("/v1/tickets/{id}/commands/unarchive"),
+        "mr-unarchive",
+        json!({}),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {value}");
+    until_resync(&mut shown).await;
+    let (status, value) = act(
+        &live,
+        &owner,
+        &format!("/v1/tickets/{id}/commands/trash"),
+        "mr-trash",
+        json!({}),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {value}");
+    until_resync(&mut shown).await;
+    live.stop();
+}
+
+async fn next_frame_within(ws: &mut Ws) -> Option<Value> {
+    match timeout(Duration::from_millis(700), ws.next()).await {
+        Ok(Some(Ok(WsMessage::Text(text)))) => serde_json::from_str(text.as_ref()).ok(),
+        _ => None,
+    }
+}
+
+/// fix2 step 1 (mirrors): a ticket that left this Project for one the viewer cannot read, and is then mirrored back,
+/// is not announced again on replay. The viewer saw it leave (`ticket.moved_out`); its later Mirror rows in this
+/// Project's feed name the ticket and its revision, which only someone who may read the source may learn.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_ticket_that_moved_away_and_was_mirrored_back_is_replayed_only_to_who_may_read_it(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let s = setup(world, "mrb").await;
+    let owner = world.owner_cookie.clone();
+    let (closed, _) = new_project(world, world.workspace_id, "mrb-closed").await;
+    let live = Live::start(world, 64).await;
+    let (ws, _, ready) = open_board_after(&live, &s.viewer, &s.project, 0).await;
+    let seen = ready["headSeq"].as_i64().unwrap();
+    drop(ws);
+    let (_, detail, _) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/tickets/{}", s.open),
+        Some(&owner),
+        None,
+        None,
+    )
+    .await;
+    let (status, body) = quiet(
+        world,
+        &owner,
+        &format!("/v1/tickets/{}/commands/move-to-project", s.open),
+        "mrb-move",
+        json!({"targetProjectId": closed, "expectedRevision": detail["revisionNo"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let initial = s.workflow["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|st| st["isInitial"] == true)
+        .unwrap()["id"]
+        .clone();
+    let (status, body) = quiet(
+        world,
+        &owner,
+        &format!("/v1/tickets/{}/mirrors", s.open),
+        "mrb-mirror",
+        json!({"projectId": s.project, "statusId": initial}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The viewer is told the ticket left, and nothing after that.
+    let (_ws, frames, _) = open_board_after(&live, &s.viewer, &s.project, seen).await;
+    let kinds: Vec<_> = frames
+        .iter()
+        .map(|f| f["changeKind"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert_eq!(kinds, vec!["ticket.moved_out".to_owned()], "{frames:?}");
+    // The owner, who reads the new Project, hears the Mirror too.
+    let (_ws, frames, _) = open_board_after(&live, &owner, &s.project, seen).await;
+    assert!(frames.len() >= 2, "{frames:?}");
+    live.stop();
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_new_project_role_reaches_the_persons_open_board_and_user_socket(pool: PgPool) {
+    // A viewer of the target Project has its Board open; a Ticket of another Project is mirrored there. The card is not
+    // theirs until they may read the source. Giving them a role there is told live: their user socket closes (the
+    // client reads its Space again when it reconnects) and their open Board is told to read the Project again. Nobody
+    // else hears of it, and the frame names only the Project already open.
+    let world = &World::new(pool).await;
+    let owner = world.owner_cookie.clone();
+    let s = setup(world, "brg").await;
+    let viewer_id = user_id_of(world, "brg-viewer@penfii.test").await;
+    let (source, _) = new_project(world, world.workspace_id, "brgs").await;
+    let id = ticket(world, &source, "brg-1", json!({"title":"Shared"})).await;
+    let initial = s.workflow["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|state| state["isInitial"] == true)
+        .unwrap()["id"]
+        .clone();
+    let (status, value) = quiet(
+        world,
+        &owner,
+        &format!("/v1/tickets/{id}/mirrors"),
+        "brg-mirror",
+        json!({"projectId": s.project, "statusId": initial}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    let mirrors = |board: &Value| -> usize {
+        board["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|column| column["mirrors"].as_array().map_or(0, Vec::len))
+            .sum()
+    };
+    let (status, board, _) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/projects/{}/board", s.project),
+        Some(&s.viewer),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    assert_eq!(
+        mirrors(&board),
+        0,
+        "the source is not the viewer's to read yet"
+    );
+
+    let live = Live::start(world, 64).await;
+    let mut viewer_board = open_board(&live, &s.viewer, &s.project).await;
+    let mut viewer_user = open_user(&live, &s.viewer).await;
+    let mut owner_board = open_board(&live, &owner, &s.project).await;
+
+    let (status, body, _) = call(
+        &live.app,
+        "PUT",
+        &format!("/v1/projects/{source}/grants/{viewer_id}"),
+        Some(&owner),
+        None,
+        Some(json!({"role":"VIEWER"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let frame = next_frame(&mut viewer_board).await.expect("a frame");
+    assert_eq!(frame["type"], "project.resync_required", "{frame}");
+    assert_eq!(frame["projectId"], s.project.as_str(), "{frame}");
+    let user_frame = next_frame(&mut viewer_user).await;
+    assert!(
+        user_frame.is_none(),
+        "the user socket closes: {user_frame:?}"
+    );
+    // The owner's Board hears nothing of it: a change of the Project published afterwards is the next frame there.
+    live.changes
+        .send(ChangeNotice::Ticket {
+            project_id: s.project.parse().unwrap(),
+            change_seq: 1_000_000,
+            ticket_id: s.open.parse().unwrap(),
+            ticket_revision_no: 1,
+            change_kind: "ticket.updated".into(),
+            write_id: None,
+        })
+        .unwrap();
+    assert_eq!(
+        next_change(&mut owner_board).await,
+        ("ticket.updated".into(), s.open.clone())
+    );
+
+    // What the Board reads now shows the card.
+    let (status, board, _) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/projects/{}/board", s.project),
+        Some(&s.viewer),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    assert_eq!(mirrors(&board), 1, "{board}");
+    live.stop();
+}
+
+/// A command carrying the browser's mark of the write (`X-Penfii-Write-Id`).
+async fn marked(
+    live: &Live,
+    cookie: &str,
+    (method, path): (&str, &str),
+    key: Option<&str>,
+    mark: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut request = crate::common::request(method, path, Some(cookie), key, Some(body));
+    request
+        .headers_mut()
+        .insert("x-penfii-write-id", mark.parse().unwrap());
+    let (status, value, _) = crate::common::send(&live.app, request).await.parts();
+    (status, value)
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_write_s_mark_reaches_only_the_frames_of_the_change_it_caused(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let s = setup(world, "bwm").await;
+    let live = Live::start(world, 64).await;
+    let owner = world.owner_cookie.clone();
+    // The writer's own session sees its marks; another person's open Board gets every frame as if unmarked.
+    let mut ws = open_board(&live, &owner, &s.project).await;
+    let mut other = open_board(&live, &s.viewer, &s.project).await;
+
+    let sprints = format!("/v1/projects/{}/sprints", s.project);
+    let (status, sprint) = marked(
+        &live,
+        &owner,
+        ("POST", &sprints),
+        Some("bwm-s"),
+        "0b6c0c8e-6d3a-4f43-9a8e-2f0d2b1c6a11",
+        json!({"name":"S","startsOn":"2026-11-02","endsOn":"2026-11-13"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{sprint}");
+    let frame = until_resync(&mut ws).await;
+    assert_eq!(
+        frame["writeId"], "0b6c0c8e-6d3a-4f43-9a8e-2f0d2b1c6a11",
+        "{frame}"
+    );
+    assert_eq!(
+        until_resync(&mut other).await,
+        json!({"v":1,"type":"project.resync_required","projectId":s.project}),
+        "another person's Board: the frame of an unmarked write"
+    );
+
+    // The same kind of change without a mark: the frame is as it always was.
+    let sprint_path = format!("/v1/sprints/{}", sprint["id"].as_str().unwrap());
+    let (status, body, _) = call(
+        &live.app,
+        "PATCH",
+        &sprint_path,
+        Some(&owner),
+        None,
+        Some(json!({"expectedVersion":1,"name":"Renamed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let frame = until_resync(&mut ws).await;
+    assert_eq!(
+        frame,
+        json!({"v":1,"type":"project.resync_required","projectId":s.project}),
+        "an unmarked write"
+    );
+    until_resync(&mut other).await;
+
+    // Something that is not a mark is ignored, not passed on.
+    let (status, body) = marked(
+        &live,
+        &owner,
+        ("PATCH", &sprint_path),
+        None,
+        "not a mark",
+        json!({"expectedVersion":2,"name":"Again"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let frame = until_resync(&mut ws).await;
+    assert!(frame.get("writeId").is_none(), "{frame}");
+    until_resync(&mut other).await;
+
+    // A Ticket change names its write's mark too, beside its position in the feed.
+    let ticket_path = format!("/v1/tickets/{}", s.open);
+    let (status, body) = marked(
+        &live,
+        &owner,
+        ("PATCH", &ticket_path),
+        Some("bwm-t1"),
+        "w-ticket-1",
+        json!({"expectedRevision":1,"title":"Open, renamed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let frame = next_frame(&mut ws).await.expect("a ticket change");
+    assert_eq!(frame["type"], "project.ticket.change", "{frame}");
+    assert_eq!(frame["ticketId"], s.open.as_str(), "{frame}");
+    assert_eq!(frame["writeId"], "w-ticket-1", "{frame}");
+    assert!(frame["changeSeq"].is_i64(), "{frame}");
+    let mut unmarked = frame.clone();
+    unmarked.as_object_mut().unwrap().remove("writeId");
+    assert_eq!(
+        next_frame(&mut other).await.expect("a ticket change"),
+        unmarked,
+        "another person's Board: the frame without the mark"
+    );
+
+    let (status, body, _) = call(
+        &live.app,
+        "PATCH",
+        &ticket_path,
+        Some(&owner),
+        Some("bwm-t2"),
+        Some(json!({"expectedRevision":2,"title":"Open, once more"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let frame = next_frame(&mut ws).await.expect("a ticket change");
+    assert_eq!(frame["type"], "project.ticket.change", "{frame}");
+    assert!(frame.get("writeId").is_none(), "an unmarked write: {frame}");
+    live.stop();
+}
+
+/// A member who saw another person's mark cannot make that person's tab take their change for its own echo (and so
+/// skip reading it): a mark reaches only the session that sent it, and the same id sent from another session is not
+/// that mark.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_mark_reused_by_another_session_does_not_reach_the_session_that_made_it(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let s = setup(world, "bwr").await;
+    let live = Live::start(world, 64).await;
+    let victim = world.owner_cookie.clone();
+    // Another admin of the Project: they may change its Tickets and its plan.
+    let other_admin = "bwr-admin@penfii.test";
+    let attacker = viewer_cookie(world, world.workspace_id, other_admin).await;
+    grant(
+        world,
+        &s.project,
+        user_id_of(world, other_admin).await,
+        "ADMIN",
+    )
+    .await;
+    let mut victim_ws = open_board(&live, &victim, &s.project).await;
+    let mut attacker_ws = open_board(&live, &attacker, &s.project).await;
+    // The victim's second device: the same person, not the session that wrote.
+    let elsewhere = crate::common::sign_in(
+        &live.app,
+        crate::common::OWNER_EMAIL,
+        crate::common::OWNER_PASSWORD,
+    )
+    .await;
+    let mut elsewhere_ws = open_board(&live, &elsewhere, &s.project).await;
+    let ticket_path = format!("/v1/tickets/{}", s.open);
+
+    // The victim's own write: only the victim's session sees its mark.
+    let (status, body) = marked(
+        &live,
+        &victim,
+        ("PATCH", &ticket_path),
+        Some("bwr-1"),
+        "victim-mark",
+        json!({"expectedRevision":1,"title":"Mine"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mine = next_frame(&mut victim_ws).await.expect("a ticket change");
+    assert_eq!(mine["writeId"], "victim-mark", "{mine}");
+    for ws in [&mut attacker_ws, &mut elsewhere_ws] {
+        let frame = next_frame(ws).await.expect("a ticket change");
+        assert!(frame.get("writeId").is_none(), "{frame}");
+    }
+
+    // The attacker, who could have seen that mark, sends their own change with it.
+    let (status, body) = marked(
+        &live,
+        &attacker,
+        ("PATCH", &ticket_path),
+        Some("bwr-2"),
+        "victim-mark",
+        json!({"expectedRevision":2,"title":"Theirs"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let theirs = next_frame(&mut victim_ws).await.expect("a ticket change");
+    assert_eq!(theirs["type"], "project.ticket.change", "{theirs}");
+    assert!(
+        theirs.get("writeId").is_none(),
+        "the victim's tab must read the attacker's change: {theirs}"
+    );
+    let echo = next_frame(&mut attacker_ws).await.expect("a ticket change");
+    assert_eq!(
+        echo["writeId"], "victim-mark",
+        "the attacker's own echo: {echo}"
+    );
+    let frame = next_frame(&mut elsewhere_ws)
+        .await
+        .expect("a ticket change");
+    assert!(frame.get("writeId").is_none(), "{frame}");
+
+    // The same for a change announced as resync_required.
+    let (status, body) = marked(
+        &live,
+        &attacker,
+        ("POST", &format!("/v1/projects/{}/sprints", s.project)),
+        Some("bwr-3"),
+        "victim-mark",
+        json!({"name":"S","startsOn":"2026-11-02","endsOn":"2026-11-13"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        until_resync(&mut victim_ws).await,
+        json!({"v":1,"type":"project.resync_required","projectId":s.project}),
+    );
+    assert_eq!(
+        until_resync(&mut attacker_ws).await["writeId"],
+        "victim-mark"
+    );
     live.stop();
 }

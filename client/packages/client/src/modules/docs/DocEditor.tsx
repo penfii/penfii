@@ -1,142 +1,69 @@
-import './docEditor.css'
-import { useShortcutHelp } from '../help/ShortcutHelp'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { SuggestionMenuController, useCreateBlockNote } from '@blocknote/react'
-import type { DocContent } from '@penfii/contracts'
-import { api } from '../../api'
+import { useMemo } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useI18n } from '../../i18n/I18nProvider'
-import { useDocUploads } from './useDocUploads'
-import { insertFiles } from './docUploads'
-import { FileDropZone } from '../files/FileDropZone'
-import { DocContext, useDocReferenceResolver, type DocEditorContext } from './docContext'
-import { toBlocks, toContent } from './draftModel'
-import { ReferencePicker } from './ReferencePicker'
-import { docSchema, type DocReferenceKind } from './schema'
-import { BlockNoteSurface, blockNoteDictionary } from './BlockNoteSurface'
-import { slashMenuItems } from './suggestionItems'
-import { DocMentionMenu } from './DocMentionMenu'
+import { queries } from '../../queries'
+import { formatSize } from '../files/AttachmentList'
+import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
+import type { FileProvider, MarkdownEditorProps } from '../markdown-editor/types'
+import { DocMarkdown } from './DocMarkdown'
+import { pageFileProvider, useDocProviders } from './markdownProviders'
+import { showPlace } from './docPlace'
+import { scrollParent } from '../markdown-editor/scroll'
 
-/** What the page asks of the editor: the draft as DocContent, and whether it differs from the start. */
-export type EditorController = {
-  getContent: () => DocContent
-  isDirty: () => boolean
-}
-
-type Props = {
-  docId: string
-  projectId: string | null
+type Props = Pick<MarkdownEditorProps, 'value' | 'onChange' | 'onSubmit' | 'onCancel' | 'autoFocus' | 'disabled' | 'onUploadsChange' | 'conflict' | 'initialCaret' | 'invalidateOffers'> & {
   workspaceId: string
-  /** The document the editor starts from (saved content, or a Version being restored). */
-  content: DocContent
-  editable: boolean
-  /** Called with the controller when the editor is ready and with null when it goes away. */
-  onController?: (controller: EditorController | null) => void
-  onDirtyChange?: (dirty: boolean) => void
-  /** The current draft, including the first paint. A new document uses this to stay in the browser. */
-  onContentChange?: (content: DocContent) => void
-  /** A saved page can hold files. A new document cannot, until the first save creates it. */
-  files?: boolean
-  /** Puts the caret in the page when this editor is the writing surface. */
-  autoFocus?: boolean
-  open: DocEditorContext['open']
+  docId?: string
+  /** Why files cannot be added here (a template carries none). Without a `docId` the default is "after saving". */
+  noFiles?: string
+  label?: string
 }
 
 /**
- * The BlockNote editor of one page. It holds a draft in the browser: nothing is sent while the
- * person types, and the page reads the result with `getContent()` when they press Save. It starts
- * from `content` once; to start over from other content, mount it again with a new `key`.
+ * Shows the place being written in Preview. Code colouring, diagrams and pictures change the height of what is above it
+ * for a moment after it is drawn, so the place is put back while that settles, unless the reader has scrolled meanwhile.
  */
-export default function DocEditor({ docId, projectId, workspaceId, content, editable, onController, onDirtyChange, onContentChange, files = true, autoFocus = false, open }: Props) {
-  const { t, locale } = useI18n()
-  const openShortcutHelp = useShortcutHelp()
-  const resolver = useDocReferenceResolver(workspaceId)
-  const [picker, setPicker] = useState<{ kind: DocReferenceKind; insert: (id: string) => void } | null>(null)
+function keepPlace(panel: HTMLElement, source: string, caret: { offset: number; y: number }) {
+  const scroller = scrollParent(panel)
+  const put = () => {
+    showPlace(panel.querySelector('.md-body'), source, caret.offset, caret.y, scroller)
+    return scroller.scrollTop
+  }
+  let expected = put()
+  const observer = new ResizeObserver(() => {
+    if (Math.abs(scroller.scrollTop - expected) > 2 || panel.hidden) { observer.disconnect(); return }
+    expected = put()
+  })
+  const body = panel.querySelector('.md-body')
+  if (body) observer.observe(body)
+  setTimeout(() => observer.disconnect(), 1500)
+}
 
-  // The file is attached to the page at once: Save only accepts files that belong to the page.
-  const { uploads, extension: uploadsExtension, holder } = useDocUploads(workspaceId, (fileId) => api.attachDocFile(docId, fileId))
-  const editor = useCreateBlockNote(
-    {
-      schema: docSchema,
-      dictionary: blockNoteDictionary(locale),
-      initialContent: toBlocks(content) as any,
-      uploadFile: files ? uploads.uploadFile : undefined,
-      extensions: [uploadsExtension],
-    },
-    [docId, locale, uploads],
-  )
-  holder.current = editor
-  useEffect(() => {
-    if (!autoFocus || !editable) return
-    editor.focus()
-  }, [autoFocus, editable, editor])
-  const editorRef = useRef(editor)
-  editorRef.current = editor
-  const onContentChangeRef = useRef(onContentChange)
-  onContentChangeRef.current = onContentChange
-
-  // The draft is dirty once the document differs from how the editor first showed it.
-  const start = useRef<string | null>(null)
-  const dirty = useRef(false)
-  useEffect(() => {
-    start.current = JSON.stringify(editor.document)
-    dirty.current = false
-    const controller: EditorController = {
-      getContent: () => toContent(editor.document),
-      isDirty: () => dirty.current,
-    }
-    onController?.(controller)
-    onContentChangeRef.current?.(toContent(editor.document))
-    const stop = editor.onChange(() => {
-      const next = JSON.stringify(editor.document) !== start.current
-      if (next !== dirty.current) {
-        dirty.current = next
-        onDirtyChange?.(next)
-      }
-      onContentChangeRef.current?.(toContent(editor.document))
-    })
-    return () => {
-      stop?.()
-      onController?.(null)
-    }
-  }, [editor, onController, onDirtyChange])
-
-  const context = useMemo<DocEditorContext>(() => ({ workspaceId, resolver, open }), [workspaceId, resolver, open])
-
-  const slashItems = (query: string) => slashMenuItems(editor, query, { files, t, pickReference: (kind, insert) => setPicker({ kind, insert }) })
-
+export default function DocEditor({ workspaceId, docId, noFiles, label, ...props }: Props) {
+  const { t } = useI18n()
+  const providers = useDocProviders(workspaceId)
+  const info = useQuery(queries.serverInfo())
+  const limit = info.data?.limits.fileMaxBytes ?? null
+  const files = useMemo<FileProvider>(() => docId
+    ? pageFileProvider(workspaceId, docId, limit, (bytes) => t('composer.uploadTooLarge', { limit: formatSize(bytes) }), t('composer.uploadFailed'))
+    : { canAttach: { reason: noFiles ?? t('docs.draft.filesAfterSave') }, upload: () => Promise.reject(new Error(noFiles ?? t('docs.draft.filesAfterSave'))) },
+  [docId, workspaceId, limit, t, noFiles])
   return (
-    <DocContext.Provider value={context}>
-      <>
-        {editable ? (
-          <div className="doc-help-bar">
-            <span className="hint">{t('editor.helpBar')}</span>
-            <button type="button" className="btn btn-ghost" onClick={() => openShortcutHelp('editor')}>{t('shortcuts.open')}</button>
-          </div>
-        ) : null}
-        <div className="doc-editor" data-doc-editor data-editable={editable}>
-          <FileDropZone className="doc-drop" disabled={!editable || !files} onFiles={(dropped) => void insertFiles(editor, uploads, dropped)}>
-          <BlockNoteSurface editor={editor} editable={editable}>
-            {editable ? <SuggestionMenuController triggerCharacter="/" getItems={async (query) => slashItems(query)} /> : null}
-            {editable ? <DocMentionMenu editor={editor} workspaceId={workspaceId} /> : null}
-          </BlockNoteSurface>
-          </FileDropZone>
-        </div>
-      </>
-      {picker ? (
-        <ReferencePicker
-          kind={picker.kind}
-          workspaceId={workspaceId}
-          projectId={projectId}
-          onPick={(id) => {
-            picker.insert(id)
-            setPicker(null)
-          }}
-          onClose={() => {
-            setPicker(null)
-            editorRef.current.focus()
-          }}
-        />
-      ) : null}
-    </DocContext.Provider>
+    <div className="doc-markdown-editor" data-doc-editor>
+      <MarkdownEditor
+        {...props}
+        {...providers}
+        context="doc"
+        submit="mod-enter"
+        label={label ?? t('docs.body')}
+        rows={12}
+        grow
+        toolbar="full"
+        files={files}
+        renderPreview={(source, context) => <DocMarkdown workspaceId={workspaceId} source={source} context={context} />}
+        // Preview opens at the place being written, drawn where the caret was (CC-13).
+        onPreviewShown={(panel, caret) => keepPlace(panel, props.value, caret)}
+      />
+      <p className="hint doc-editor-hint keyboard-hint">{t('docs.edit.paragraphHint')}</p>
+    </div>
   )
 }

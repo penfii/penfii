@@ -3,10 +3,11 @@ POST	/v1/workspaces/{id}/docs	tool	doc_create
 GET	/v1/docs/{id}	tool	doc_get
 PATCH	/v1/docs/{id}	tool	doc_update
 DELETE	/v1/docs/{id}	tool	doc_delete
-PUT	/v1/docs/{id}/content	tool	doc_save
+PUT	/v1/docs/{id}/content	tool	doc_save doc_text_edit
 GET	/v1/docs/{id}/versions	tool	doc_version_list
 POST	/v1/docs/{id}/versions	tool	doc_version_create
-GET	/v1/docs/{id}/versions/{versionNo}	tool	doc_version_get (restore = doc_version_restore: get + save, as the web app does)
+GET	/v1/docs/{id}/versions/{versionNo}	tool	doc_version_get
+POST	/v1/docs/{id}/versions/{versionNo}/restore	tool	doc_version_restore
 POST	/v1/docs/{id}/move	tool	doc_move
 PUT	/v1/docs/{id}/visibility	tool	doc_set_visibility
 GET	/v1/docs/{id}/participants	tool	doc_participants
@@ -18,12 +19,24 @@ DELETE	/v1/docs/{id}/comments/{commentId}	tool	doc_comment_delete
 POST	/v1/docs/{id}/files	tool	doc_file_attach
 GET	/v1/workspaces/{id}/doc-templates	tool	doc_template_list
 POST	/v1/workspaces/{id}/doc-templates	tool	doc_template_create
+PATCH	/v1/workspaces/{id}/doc-templates/{templateId}	tool	doc_template_update
 DELETE	/v1/workspaces/{id}/doc-templates/{templateId}	tool	doc_template_delete
 POST	/v1/workspaces/{id}/references/resolve	tool	doc_resolve_references
 GET	/v1/tickets/{id}/references	tool	ticket_references_list
 GET	/v1/docs/{id}/references	tool	doc_references
-POST	/v1/docs/{id}/manager-recovery	web	RecentActor recover_doc_manager; see workspace_web_only
+POST	/v1/docs/{id}/manager-recovery	web	KEEP-security: gives an ownerless page a manager, a privilege grant that needs a recent sign-in (RecentActor); recovery_docs_without_manager lists the cases and workspace_web_only tells the person where to do it
 GET	/v1/workspaces/{id}/docs-without-manager	other	admin domain (orphaned-resource list)
-GET	/v1/docs/{id}/collab	excluded	WebSocket co-editing (Yjs) is not an MCP tool; edit with doc_save
-GET	/v1/ws/docs/{id}	excluded	WebSocket that tells an open page in the web app to read again; an agent reads a Doc with doc_get
-GET	/v1/workspaces/{id}/references/candidates	excluded	@ autocomplete while typing in the web app; search and ticket_list find Tickets and Docs
+GET	/v1/ws/docs/{id}	excluded	KEEP-technical: WebSocket that tells an open web page to read again; an agent reads a Doc with doc_get
+GET	/v1/workspaces/{id}/references/candidates	excluded	KEEP-technical (duplicate): @ autocomplete while typing in the web app; search and ticket_list return the same Tickets and Docs under the same visibility rules
+GET	/v1/workspaces/{id}/docs/project-conflicts	tool	doc_project_conflicts_list
+POST	/v1/docs/{id}/project-conflict-repair	tool	doc_project_conflict_repair
+GET	/v1/workspaces/{id}/docs/home	tool	doc_home
+GET	/v1/workspaces/{id}/docs/recent	tool	doc_recent_list (VIEWED rows come from the web app only; EDITED/COMMENTED from every interface)
+GET	/v1/workspaces/{id}/docs/activity	tool	doc_activity_list
+POST	/v1/docs/{id}/view	web	KEEP-technical: the beacon of an open web page (records an opening); an MCP read is not an opening, and the person's own history is read with doc_recent_list and removed with doc_views_forget
+DELETE	/v1/docs/{id}/view	tool	doc_views_forget (docId)
+DELETE	/v1/workspaces/{id}/doc-views	tool	doc_views_forget (without docId)
+POST	/v1/docs/{id}/move-preview	tool	doc_move_preview
+GET	/v1/workspaces/{id}/doc-templates/{templateId}	tool	doc_template_get
+POST	/v1/markdown/convert	web	KEEP-technical: the editor converts a legacy draft or pasted text to Markdown for its preview; tools take {format, value} (markdown, plain, richtext) directly, so there is nothing to convert first
+GET	/v1/docs/{id}/ticket-source	excluded	KEEP-technical (duplicate): ticket_create takes derivedFrom {docId, commentId} and the server runs the same check (docs::ticket_source::require_safe) before the Ticket is written, so a refused call answers audience_cannot_read; a separate pre-check adds nothing for an agent

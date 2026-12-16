@@ -1,0 +1,26 @@
+/* Layout vocabulary (docs/design/responsive-contract.md). Screens adapt to the room they are given: a component that can appear in
+   different widths is a container (`.cq`) and changes with `@container`, not with the window. Sizes are rem/ch tokens. */
+.cq { container-type: inline-size; }
+
+/* Cards, sections: as many columns as the room holds at --cell-min each; only real items are rendered. */
+.fluid-grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(var(--cell-min), 100%), 1fr)); align-items: start; }
+
+/* Two columns of fields once the container holds two cells, one below; `.span-all` takes the whole row. */
+.form-grid { display: grid; gap: var(--space-3) var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(var(--cell-min), 100%), 1fr)); align-items: start; }
+.form-grid > .span-all { grid-column: 1 / -1; }
+
+/* Reading and form columns keep a comfortable measure; wide content (tables, boards, code) does not use them. */
+.measure-prose { max-width: var(--measure-prose); }
+.measure-form { max-width: var(--measure-form); }
+
+/* The one scroll owner of a region: the parent gives it a bounded height (flex/grid, min-height: 0). */
+.page-scroll-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+/* Wide tables scroll inside their own box instead of widening the page. */
+.table-scroll { max-width: 100%; overflow-x: auto; }
+
+.stack { display: grid; gap: var(--space-3); align-content: start; }
+.cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+
+@media (pointer: coarse) {
+  .form-grid :is(input, select, textarea), .stack :is(input, select, textarea) { min-height: var(--control-h-coarse); font-size: 1rem; }
+}

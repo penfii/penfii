@@ -1,0 +1,13 @@
+# Added by client/apps/e2e/run.sh for E2E_STACK_PROFILE=tls: a TLS front for the disposable stack, with a certificate of a test CA
+# made for this one run. It is the web image's own Caddy in front of `web`, reached by the name penfii-e2e.test on the frontend
+# network (so the browser container, which joins that network, sees a real non-loopback https address).
+services:
+  tls:
+    image: ${E2E_PROJECT:?}-web:local
+    command: ["caddy", "run", "--config", "/etc/e2e-tls/Caddyfile", "--adapter", "caddyfile"]
+    depends_on: [web]
+    networks:
+      frontend:
+        aliases: [penfii-e2e.test]
+    volumes:
+      - ${E2E_TLS_DIR:?}:/etc/e2e-tls:ro

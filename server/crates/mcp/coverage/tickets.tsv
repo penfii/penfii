@@ -1,5 +1,5 @@
 GET	/v1/projects/{id}/tickets	tool	ticket_list
-POST	/v1/projects/{id}/tickets	tool	ticket_create
+POST	/v1/projects/{id}/tickets	tool	ticket_create (derivedFrom declares text taken from a Doc or Doc comment; the server refuses the call, as the web does, when the Project's readers could not read that Doc)
 GET	/v1/tickets/{id}	tool	ticket_get
 PATCH	/v1/tickets/{id}	tool	ticket_update
 GET	/v1/tickets/{id}/activity	tool	ticket_activity_list
@@ -7,11 +7,12 @@ GET	/v1/tickets/{id}/attachments	other	file domain (FEA-166)
 POST	/v1/tickets/{id}/attachments	other	file domain (FEA-166)
 DELETE	/v1/tickets/{id}/attachments/{attachmentId}	other	file domain (FEA-166)
 GET	/v1/tickets/{id}/children	tool	ticket_children_list
+GET	/v1/tickets/{id}/transitions	tool	ticket_transition_options
 POST	/v1/tickets/{id}/commands/archive	tool	ticket_archive
 POST	/v1/tickets/{id}/commands/assign-sprint	other	plan domain (FEA-167)
 POST	/v1/tickets/{id}/commands/change-status	tool	ticket_change_status
 POST	/v1/tickets/{id}/commands/move	tool	ticket_move
-POST	/v1/tickets/{id}/commands/purge	web	permanent delete needs a recent sign-in (RecentActor); Project > Trash in the web app
+POST	/v1/tickets/{id}/commands/purge	web	KEEP-security: permanent delete of a Ticket needs a recent sign-in (RecentActor); done in Project > Trash in the web app. Trash and restore are tools
 POST	/v1/tickets/{id}/commands/restore	tool	ticket_restore_revision
 POST	/v1/tickets/{id}/commands/restore-from-trash	tool	ticket_restore_from_trash
 POST	/v1/tickets/{id}/commands/set-milestones	other	plan domain (FEA-167)
@@ -31,3 +32,15 @@ GET	/v1/tickets/{id}/subscription	other	personal domain (FEA-170)
 PUT	/v1/tickets/{id}/subscription	other	personal domain (FEA-170)
 POST	/v1/workspaces/{id}/tickets/bulk	tool	ticket_bulk_update
 GET	/v1/workspaces/{id}/work	other	plan domain (FEA-168, Workspace work list)
+POST	/v1/tickets/{id}/commands/copy	tool	ticket_copy
+GET	/v1/tickets/{id}/watchers	tool	ticket_watchers_list
+POST	/v1/tickets/{id}/watchers	tool	ticket_watcher_add
+DELETE	/v1/tickets/{id}/watchers/{userId}	tool	ticket_watcher_remove
+GET	/v1/workspaces/{id}/ticket-field-settings	web	KEEP-ui: which Ticket fields the detail screen shows and in what order; display only (core/src/ticket_fields.rs): a hidden field is still in every Ticket the API and MCP return, still checked by the Workflow and used by Automation, so no tool result differs
+PUT	/v1/workspaces/{id}/ticket-field-settings	web	KEEP-ui: changes only how the web detail screen is laid out (display only, see the read route); it changes no Ticket data and no rule, and an owner or admin sets it in the web app
+POST	/v1/tickets/{id}/commands/move-to-project	tool	ticket_move_to_project
+GET	/v1/workspaces/{id}/tickets/by-key/{key}	tool	ticket_by_key
+GET	/v1/tickets/{id}/mirrors	tool	ticket_mirrors_list
+POST	/v1/tickets/{id}/mirrors	tool	ticket_mirror_add
+PATCH	/v1/tickets/{id}/mirrors/{mirror_id}	tool	ticket_mirror_place
+DELETE	/v1/tickets/{id}/mirrors/{mirror_id}	tool	ticket_mirror_remove

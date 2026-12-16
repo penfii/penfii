@@ -3,6 +3,7 @@ import { NavLink, useLocation } from 'react-router'
 import { Avatar, Button } from '../design/ui'
 import { useFloatingPanel, useOutsideDismiss } from '../design/useFloatingPanel'
 import type { FloatingOptions } from '../design/floatingPosition'
+import { isFullScreenAddress } from './fullScreen'
 import { useI18n } from '../i18n/I18nProvider'
 import { LogoutButton, useSession } from '../modules/identity'
 import { ContextSidebar } from './ContextSidebar'
@@ -12,7 +13,7 @@ import { useCreate, type CreateKind } from './create'
 import { HostSlot, type ShellSlots } from './stableSlots'
 import type { PaneControls } from './ResizeHandle'
 import { useUnread } from '../modules/attention/useUnread'
-import { IconSettings } from './icons'
+import { useOpenSettings } from './settings/useOpenSettings'
 import { NAV_AREAS, activeArea } from './navAreas'
 import { HelpDialog, StatusDialog, WorkspaceCreate, useActiveWorkspace, useSnooze } from './account'
 
@@ -43,6 +44,7 @@ export function WorkspaceShell({
   const session = useSession()
   const location = useLocation()
   const panel = new URLSearchParams(location.search).get('panel')
+  const full = isFullScreenAddress(location.pathname, location.search)
   const ticketOpen = Boolean(panel?.startsWith('ticket'))
   const threadOpen = location.pathname.includes('/t/')
   const navPane = usePaneWidth('nav', {
@@ -84,9 +86,10 @@ export function WorkspaceShell({
           panel?.startsWith('ticket') ? 'detail-ticket' : '',
           navCollapsed ? 'nav-collapsed' : '',
           navCollapsed && navRevealed ? 'nav-revealed' : '',
+          full ? 'is-full' : '',
         ].filter(Boolean).join(' ')}
         style={{
-          ['--nav-width' as string]: `${String(navPane.width)}px`,
+          ['--nav-width' as string]: full ? '0px' : `${String(navPane.width)}px`,
           ...(ticketOpen ? { ['--ticket-width' as string]: `${String(ticketPane.width)}px` } : {}),
         }}
       >
@@ -102,10 +105,6 @@ export function WorkspaceShell({
             </NavLink>
           ))}
           <div className="rail-spacer" />
-          <NavLink to={`/w/${workspaceId}/settings`} className={current === 'settings' ? 'rail-link active' : 'rail-link'} aria-current={current === 'settings' ? 'page' : undefined}>
-            <IconSettings />
-            {t('nav.settings')}
-          </NavLink>
           <UserMenu
             workspaceId={workspaceId}
             name={session.data?.displayName ?? ''}
@@ -228,16 +227,48 @@ function UserMenu({
     trigger.current?.focus()
   }
   const panel = useRef<HTMLDivElement>(null)
-  const { style } = useFloatingPanel(open, trigger, panel, () => railMenuPlacement('end'))
+  const { style, placed } = useFloatingPanel(open, trigger, panel, () => railMenuPlacement('end'))
   useOutsideDismiss(open, (reason) => {
     setOpen(false)
     if (reason === 'escape') trigger.current?.focus()
   }, [ref])
   const status = [statusEmoji, statusText].filter(Boolean).join(' ')
   const snooze = useSnooze()
+  const openSettings = useOpenSettings(workspaceId)
+  const menu = useRef<HTMLDivElement>(null)
+  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])]
+  // A menu (WAI-ARIA menu button): it opens on its first item, the arrow keys, Home and End move between items, Esc closes it
+  // and gives focus back to the button, and Tab leaves it closed.
+  const [openAt, setOpenAt] = useState<'first' | 'last'>('first')
+  // The panel is hidden until it is placed; focus can move into it from then on.
+  useEffect(() => {
+    if (!open || !placed) return
+    const list = items()
+    ;(openAt === 'last' ? list.at(-1) : list[0])?.focus()
+  }, [open, placed, openAt])
+  const onMenuKey = (event: React.KeyboardEvent) => {
+    const list = items()
+    const at = list.indexOf(document.activeElement as HTMLElement)
+    const go = (index: number) => {
+      event.preventDefault()
+      list[(index + list.length) % list.length]?.focus()
+    }
+    if (event.key === 'ArrowDown') go(at + 1)
+    else if (event.key === 'ArrowUp') go(at < 0 ? list.length - 1 : at - 1)
+    else if (event.key === 'Home') go(0)
+    else if (event.key === 'End') go(list.length - 1)
+    else if (event.key === 'Tab') setOpen(false)
+  }
   return (
     <div className="popover" ref={ref}>
-      <button ref={trigger} type="button" className="user-button" aria-label={name || t('account.title')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
+      <button ref={trigger} type="button" className="user-button" aria-label={name || t('account.title')} aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpenAt('first'); setOpen((current) => !current) }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+          event.preventDefault()
+          setOpenAt(event.key === 'ArrowUp' ? 'last' : 'first')
+          setOpen(true)
+        }}
+      >
         <Avatar name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} />
       </button>
       {open ? (
@@ -250,17 +281,19 @@ function UserMenu({
               {status ? <small className="hint">{status}</small> : null}
             </span>
           </div>
-          <button type="button" onClick={() => { setOpen(false); setStatusOpen(true) }}>{t('menu.status')}</button>
-          <NavLink to={`/w/${workspaceId}/settings`} onClick={() => setOpen(false)}>{t('menu.profile')}</NavLink>
-          <NavLink to={`/w/${workspaceId}/settings/account`} onClick={() => setOpen(false)}>{t('nav.settings')}</NavLink>
-          <button type="button" onClick={() => void snooze().then((saved) => saved && setOpen(false))}>{t('menu.dnd')}</button>
-          {workspaces.length > 1 ? workspaces.map((item) => (
-            <NavLink key={item.id} to={`/w/${item.id}`} onClick={() => setOpen(false)}>
-              {t('menu.switch')}: {item.name}
-            </NavLink>
-          )) : null}
-          <LogoutButton />
-          <button type="button" onClick={() => { setOpen(false); setHelp(true) }}>{t('help.open')}</button>
+          <div ref={menu} role="menu" aria-label={name || t('account.title')} className="user-menu-items" onKeyDown={onMenuKey}>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); setStatusOpen(true) }}>{t('menu.status')}</button>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); trigger.current?.focus(); openSettings('') }}>{t('menu.profile')}</button>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); trigger.current?.focus(); openSettings('/account') }}>{t('nav.settings')}</button>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => void snooze().then((saved) => saved && setOpen(false))}>{t('menu.dnd')}</button>
+            {workspaces.length > 1 ? workspaces.map((item) => (
+              <NavLink key={item.id} role="menuitem" tabIndex={-1} to={`/w/${item.id}`} onClick={() => setOpen(false)}>
+                {t('menu.switch')}: {item.name}
+              </NavLink>
+            )) : null}
+            <LogoutButton menuItem />
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); setHelp(true) }}>{t('help.open')}</button>
+          </div>
         </div>
       ) : null}
       <StatusDialog

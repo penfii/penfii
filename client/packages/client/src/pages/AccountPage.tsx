@@ -14,6 +14,7 @@ import { queries } from '../queries'
 import { ResponsiveShell } from '../shell/ResponsiveShell'
 import { LAST_WORKSPACE_KEY } from '../shell/account'
 import { ProfileSettings } from './ProfileSettings'
+import './settingsActions.css'
 
 export function SettingsPage() {
   const { pathname } = useLocation()
@@ -27,7 +28,7 @@ export function SettingsPage() {
   return <ProfileSettings workspaceId={workspaceId} />
 }
 
-function AppearanceSettings() {
+export function AppearanceSettings() {
   const { t } = useI18n()
   const [mode, setMode] = useState<ThemeMode>(readTheme)
   useEffect(() => applyTheme(mode), [mode])
@@ -66,7 +67,7 @@ function AppearanceSettings() {
 }
 
 /** The sign-in details, the sign-in methods and the signed-in devices (frame 5.2). */
-function AccountScreen() {
+export function AccountScreen() {
   const { t } = useI18n()
   return (
     <div className="page-scroll account-page">
@@ -164,10 +165,12 @@ function AccountForm() {
       <Field label={t('account.newPassword')} hint={`${t('password.rule')} ${t('account.newPasswordHint')}`}>
         <input type="password" autoComplete="new-password" minLength={15} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} />
       </Field>
-      {error ? <p className="form-error">{error}</p> : null}
-      {saved === 'saved' ? <p>{t('account.saved')}</p> : null}
-      {saved === 'passwordChanged' ? <p role="status">{t('account.passwordChanged')}</p> : null}
-      <button type="submit" disabled={busy}>{t('account.save')}</button>
+      <div className="settings-actions">
+        <button type="submit" disabled={busy}>{t('account.save')}</button>
+        {error ? <p className="form-error">{error}</p> : null}
+        {saved === 'saved' ? <p>{t('account.saved')}</p> : null}
+        {saved === 'passwordChanged' ? <p role="status">{t('account.passwordChanged')}</p> : null}
+      </div>
     </form>
     {/* Outside the form: the dialog has a form of its own, and a form inside a form does not submit. */}
     {dialog}

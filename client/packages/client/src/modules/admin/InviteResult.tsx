@@ -4,6 +4,7 @@ import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useClipboardCopy } from '../../ui/clipboard'
 import type { MessageKey } from '../../i18n/messages'
+import { formatDate } from '../../format'
 
 /** The text for each reason the server gives for no link; one that arrives without a reason gets the neutral one (use "New link"). */
 const NO_LINK_TEXT: Record<InvitationLinkProblem, MessageKey> = {
@@ -39,7 +40,7 @@ export function InviteResult({ invitation }: { invitation: InvitationCreated }) 
       <p className="hint">
         {t('admin.invite.target', { email: invitation.email, role: t(`admin.role.${invitation.role as 'OWNER' | 'ADMIN' | 'MEMBER'}`) })}
         {expires && !Number.isNaN(expires.getTime())
-          ? ` ${t('admin.invite.expires', { date: expires.toLocaleString(locale) })}`
+          ? ` ${t('admin.invite.expires', { date: formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, expires) })}`
           : ''}
       </p>
       <p className={invitation.emailStatus === 'FAILED' ? 'form-error' : 'hint'}>

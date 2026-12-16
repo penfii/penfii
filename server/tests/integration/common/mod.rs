@@ -7,6 +7,7 @@
 //! another test.
 
 pub mod smtp;
+pub mod write_fixtures;
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -74,6 +75,12 @@ pub const OWNER_PASSWORD: &str = "owner-test-passphrase";
 /// a few at a time.
 pub static MIGRATING: Semaphore = Semaphore::const_new(4);
 
+/// Every search test builds its own OpenSearch indices (a delete and about a dozen creates and alias changes). OpenSearch
+/// runs them one after the other on its single cluster-state queue, and with 30 tests starting together the last ones wait
+/// past the request timeout and fail as `search_unavailable`. Taking turns on the build keeps the queue short: the order is
+/// controlled, no timeout is stretched and nothing is retried.
+pub static SEARCH_INDEX_BUILD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Applies the real migrations to a fresh test database.
 pub async fn migrate(pool: &PgPool) {
     let _turn = MIGRATING
@@ -84,7 +91,12 @@ pub async fn migrate(pool: &PgPool) {
 }
 
 /// Migrates the test database and makes the first account, which owns the first Workspace ("W").
+/// The public URL every test router is given (invitation links) and the one absolute Doc links are counted against.
+pub const PUBLIC_ORIGIN: &str = "https://penfii.example.com";
+
 pub async fn setup(pool: &PgPool) -> BootstrapOutput {
+    // One value for the whole test process (the first call wins), as core-api sets it once at startup.
+    penfii_core::mdderive::configure_public_origin(Some(PUBLIC_ORIGIN));
     migrate(pool).await;
     identity::bootstrap(
         pool,
@@ -150,6 +162,31 @@ pub fn limits() -> Limits {
 /// A rich-text body with one paragraph.
 pub fn doc(text: &str) -> Value {
     json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]})
+}
+
+/// The Markdown of a legacy JSON text (a Doc or rich text), through the real converter: what a test that builds
+/// its text as JSON sends as `contentMd` / `bodyMd` / `descriptionMd`.
+pub fn md_doc(value: &Value, document: bool) -> Value {
+    use penfii_core::legacy_markdown::{
+        MarkdownContext, doc_v1_to_markdown, richtext_v1_to_markdown,
+    };
+    if value.is_null() || value.as_object().is_some_and(serde_json::Map::is_empty) {
+        return json!("");
+    }
+    if value.is_string() {
+        return value.clone();
+    }
+    let context = if document {
+        MarkdownContext::Document
+    } else {
+        MarkdownContext::Conversation
+    };
+    let converted = if value.get("blocks").is_some() {
+        doc_v1_to_markdown(value, context)
+    } else {
+        richtext_v1_to_markdown(value, context)
+    };
+    json!(converted.expect("a legacy test text converts").markdown)
 }
 
 pub struct Reply {
@@ -576,7 +613,7 @@ pub async fn clone_archived(
 }
 
 /// An S3 object store at `port` of this machine, with the settings the product reads.
-fn s3_store_at(port: u16) -> ObjectStore {
+pub fn s3_store_at(port: u16) -> ObjectStore {
     let env = std::collections::HashMap::from([
         ("PENFII_S3_ENDPOINT", format!("http://127.0.0.1:{port}")),
         ("PENFII_S3_BUCKET", "outage-test".to_owned()),
@@ -595,19 +632,6 @@ pub fn stopped_store() -> ObjectStore {
         .local_addr()
         .unwrap()
         .port();
-    s3_store_at(port)
-}
-
-/// An S3 object store whose server takes every connection and never answers, as a hung MinIO.
-pub async fn silent_store() -> ObjectStore {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((socket, _)) = listener.accept().await {
-            held.push(socket);
-        }
-    });
     s3_store_at(port)
 }
 

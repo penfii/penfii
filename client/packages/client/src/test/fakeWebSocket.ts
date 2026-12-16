@@ -47,6 +47,13 @@ export class FakeWebSocket extends EventTarget {
   drop(): void {
     this.close()
   }
+
+  /** The server ends the connection with a close code (4401 session over, 4404 the person may no longer open this). */
+  end(code: number): void {
+    if (this.readyState === FakeWebSocket.CLOSED) return
+    this.readyState = FakeWebSocket.CLOSED
+    this.onclose?.(Object.assign(new Event('close'), { code, reason: '', wasClean: true }) as CloseEvent)
+  }
 }
 
 export function installFakeWebSocket(): FakeWebSocket[] {

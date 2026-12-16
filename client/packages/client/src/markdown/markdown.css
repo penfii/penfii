@@ -1,0 +1,35 @@
+/* The shared Markdown reader. Tokens only; wide tables, code and diagrams scroll inside their own box. */
+.md-body { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
+.md-body[data-density='compact'] { line-height: 1.4; font-size: 0.9375rem; }
+.md-body > :first-child { margin-top: 0; }
+.md-body > :last-child { margin-bottom: 0; }
+.md-body p { margin: 0 0 0.6em; }
+.md-body[data-density='compact'] p { margin-bottom: 0.35em; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 { margin: 1.1em 0 0.4em; line-height: 1.25; }
+.md-body ul, .md-body ol { margin: 0.3em 0 0.6em; padding-inline-start: 1.4rem; }
+.md-body li > ul, .md-body li > ol { margin-block: 0.1em; }
+/* L10: a checklist starts at the text edge and each nested level steps in by the width of a box and its gap; before,
+   the item's -1.1rem margin left 5px a level. A plain bullet mixed into a checklist keeps its own indent. */
+.md-body ul.contains-task-list { padding-inline-start: 0; }
+.md-body li > ul.contains-task-list { padding-inline-start: 1.5rem; }
+.md-body li.task-list-item { list-style: none; }
+.md-body ul.contains-task-list > li:not(.task-list-item) { margin-inline-start: 1.4rem; }
+.md-body blockquote { margin: 0.4em 0; padding-inline-start: 0.75rem; border-inline-start: 3px solid var(--border-strong); color: var(--text-secondary); }
+.md-body hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
+.md-body :not(pre) > code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; padding: 0.1em 0.35em; border-radius: var(--radius-sm, 4px); background: var(--bg-sunken); }
+.md-body img { max-width: 100%; height: auto; }
+.md-scroll { max-width: 100%; overflow-x: auto; }
+.md-body table { border-collapse: collapse; width: max-content; min-width: 100%; }
+.md-body th, .md-body td { border: 1px solid var(--border); padding: 0.3em 0.6em; text-align: start; }
+.md-body th { background: var(--bg-sunken); }
+.md-diagram { margin: 0.5em 0; color: var(--text-muted); }
+.md-diagram img { max-width: 100%; height: auto; }
+.md-diagram-error { margin: 0.5em 0 0.25em; color: var(--danger); font-size: 0.875em; }
+.md-body .link-chip { display: inline-block; max-width: 100%; padding: 0 0.4em; border-radius: var(--radius-sm, 4px); background: var(--bg-sunken); color: var(--text); text-decoration: none; vertical-align: baseline; overflow-wrap: anywhere; }
+.md-body a.link-chip:hover { text-decoration: underline; }
+.md-body .link-chip.is-unavailable, .md-body .link-chip.is-restricted { color: var(--text-muted); }
+.md-body .link-chip-mark { color: var(--accent-strong); }
+.md-body .mention { color: var(--accent-strong); }
+.md-body a { color: var(--accent-strong); overflow-wrap: anywhere; }
+.md-body .md-file::before { content: '📎 '; }
+.md-body h1:target, .md-body h2:target, .md-body h3:target, .md-body h4:target, .md-body h5:target, .md-body h6:target { scroll-margin-top: var(--space-4, 1rem); }

@@ -5,7 +5,7 @@
 
 use base64::Engine;
 use penfii_core::files::ObjectStore;
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -82,8 +82,7 @@ async fn comment_deletes_are_irreversible_and_message_deletes_keep_history(pool:
         &format!("/v1/tickets/{tid}/comments"),
         &author_cookie,
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"body": {"type": "doc", "content": [{"type": "paragraph",
-                    "content": [{"type": "text", "text": "secret evidence"}]}]}, "fileIds": [file]})),
+        Some(json!({"bodyMd": "secret evidence", "fileIds": [file]})),
     )
     .await;
     assert!(posted.status.is_success(), "{:?}", posted.body);
@@ -106,15 +105,15 @@ async fn comment_deletes_are_irreversible_and_message_deletes_keep_history(pool:
     );
     let gone = mcp_ok(&env, &author, "ticket_comment_delete", args.clone()).await;
     assert_eq!(gone["attachmentsRemoved"], 1, "{gone}");
-    let (body, deleted): (Value, bool) = sqlx::query_as(
-        "SELECT body, deleted_at IS NOT NULL FROM penfii.ticket_comments WHERE id = $1",
+    let (body, deleted): (String, bool) = sqlx::query_as(
+        "SELECT body_md, deleted_at IS NOT NULL FROM penfii.ticket_comments WHERE id = $1",
     )
     .bind(Uuid::parse_str(&comment_id).unwrap())
     .fetch_one(&env.pool)
     .await
     .unwrap();
     assert!(deleted);
-    assert_eq!(body, json!({}), "the text is overwritten, not archived");
+    assert_eq!(body, "", "deleted comment text is cleared");
     let attached: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_attachments WHERE comment_id = $1")
             .bind(Uuid::parse_str(&comment_id).unwrap())
@@ -153,7 +152,7 @@ async fn comment_deletes_are_irreversible_and_message_deletes_keep_history(pool:
         &env,
         &author,
         "ticket_comment",
-        json!({"ticketId": tid, "body": "second"}),
+        json!({"ticketId": tid, "body": {"format": "plain", "value": "second"}}),
     )
     .await;
     let second_args = json!({"ticketId": tid, "commentId": second["id"]});
@@ -168,7 +167,7 @@ async fn comment_deletes_are_irreversible_and_message_deletes_keep_history(pool:
         &env,
         &owner,
         "doc_create",
-        json!({"workspaceId": ws, "title": "D", "markdown": "x"}),
+        json!({"workspaceId": ws, "title": "D", "content": {"format": "markdown", "value": "x"}}),
     )
     .await;
     let did = doc["id"].as_str().unwrap().to_string();
@@ -179,10 +178,7 @@ async fn comment_deletes_are_irreversible_and_message_deletes_keep_history(pool:
         &format!("/v1/docs/{did}/comments"),
         &author_cookie,
         None,
-        Some(
-            json!({"body": {"type": "doc", "content": [{"type": "paragraph",
-                    "content": [{"type": "text", "text": "doc evidence"}]}]}, "fileIds": [dfile]}),
-        ),
+        Some(json!({"bodyMd": "doc evidence", "fileIds": [dfile]})),
     )
     .await;
     assert!(dc.status.is_success(), "{:?}", dc.body);
@@ -221,14 +217,14 @@ async fn comment_deletes_are_irreversible_and_message_deletes_keep_history(pool:
         &env,
         &owner,
         "message_send",
-        json!({"conversationId": cid, "body": "keep this text"}),
+        json!({"conversationId": cid, "body": {"format": "plain", "value": "keep this text"}}),
     )
     .await;
     let mid = msg["id"].as_str().unwrap().to_string();
     // Write: allowed under the standard policy (destructive is off here).
     mcp_ok(&env, &owner, "message_delete", json!({"messageId": mid})).await;
     let kept: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM penfii.message_versions WHERE message_id = $1 AND body::text LIKE '%keep this text%'",
+        "SELECT count(*) FROM penfii.message_versions WHERE message_id = $1 AND body_md = 'keep this text'",
     )
     .bind(Uuid::parse_str(&mid).unwrap())
     .fetch_one(&env.pool)
@@ -275,7 +271,7 @@ async fn doc_access_changes_follow_core_manage_rights_and_report_what_widened(po
         &mia,
         "doc_create",
         json!({"workspaceId": ws, "title": "Private plans", "visibility": "RESTRICTED",
-               "participants": [{"userId": mia_id, "role": "MANAGER"}], "markdown": "launch date"}),
+               "participants": [{"userId": mia_id, "role": "MANAGER"}], "content": {"format": "markdown", "value": "launch date"}}),
     )
     .await;
     let did = doc["id"].as_str().unwrap().to_string();

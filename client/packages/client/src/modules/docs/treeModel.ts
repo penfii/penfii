@@ -1,4 +1,4 @@
-import type { DocNode } from '@penfii/contracts'
+import type { DocNode, Project } from '@penfii/contracts'
 
 export type TreeNode = DocNode & { children: TreeNode[] }
 
@@ -105,6 +105,22 @@ export function groupByProject(roots: readonly TreeNode[], projectOrder: readonl
   for (const id of extraIds) push(id, id, extra.get(id) ?? [])
   push('none', null, none)
   return groups
+}
+
+/** At most this many empty Projects are offered as drop targets while a Doc is dragged; the rest are behind "More projects". */
+export const EMPTY_DROP_LIMIT = 20
+
+/**
+ * The Projects a dragged Doc may be dropped into that have no group in the tree (no Doc the person sees): the person takes
+ * part in them (the server's rule for moving a Doc into a Project) and they are not archived. The newest come first; the
+ * Space has no activity time for a Project, so its creation stands in for it. `more` is true when some were left out.
+ */
+export function emptyDropProjects(projects: readonly Project[], groups: readonly DocGroup[], limit = EMPTY_DROP_LIMIT): { shown: Project[]; more: boolean } {
+  const grouped = new Set(groups.map((group) => group.projectId))
+  const candidates = projects
+    .filter((project) => project.participating !== false && !project.archivedAt && !grouped.has(project.id))
+    .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || a.name.localeCompare(b.name))
+  return { shown: candidates.slice(0, limit), more: candidates.length > limit }
 }
 
 export function forestHas(roots: readonly TreeNode[], id: string): boolean {

@@ -2,10 +2,9 @@
 
 use super::access::grant_user;
 use super::{
-    World, call, channel, get_as, make_ticket, new_project, post_as, user_id_of, viewer_cookie,
-    workspace,
+    World, call, channel, get_as, make_ticket, new_project, post_as, send, user_id_of,
+    viewer_cookie, workspace,
 };
-use crate::common::doc;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -27,10 +26,9 @@ pub(super) async fn member(world: &World, workspace_id: Uuid, tag: &str) -> (Uui
     (user_id_of(world, &email).await, cookie)
 }
 
+/// A Markdown body that mentions `user` and then says `text`.
 pub(super) fn mention_doc(user: Uuid, text: &str) -> Value {
-    json!({"type":"doc","content":[{"type":"paragraph","content":[
-        {"type":"mention","attrs":{"occurrenceId":Uuid::new_v4(),"kind":"USER","userId":user}},
-        {"type":"text","text":text}]}]})
+    json!(format!("[@](penfii:user/{user}){text}"))
 }
 
 pub(super) async fn send_doc(
@@ -47,7 +45,7 @@ pub(super) async fn send_doc(
         &format!("/v1/conversations/{conversation}/messages"),
         Some(cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"bodySchemaVersion":1,"body":body,"threadRootId":root,"replyToId":reply})),
+        Some(json!({"bodyMd":body,"threadRootId":root,"replyToId":reply})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
@@ -150,7 +148,7 @@ async fn inbox_reaches_the_right_people_once_for_messages_and_threads(pool: PgPo
         world,
         &m,
         general,
-        doc("답변"),
+        json!("답변"),
         Some(first_id),
         Some(first_id),
     )
@@ -183,7 +181,7 @@ async fn inbox_reaches_the_right_people_once_for_messages_and_threads(pool: PgPo
         &format!("/v1/messages/{first_id}"),
         Some(&o),
         Some("p62-ib-edit-1"),
-        Some(json!({"expectedVersion":1,"bodySchemaVersion":1,"body":mention_doc(n_id," + n")})),
+        Some(json!({"expectedVersion":1,"bodyMd":mention_doc(n_id," + n")})),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{edited}");
@@ -192,8 +190,15 @@ async fn inbox_reaches_the_right_people_once_for_messages_and_threads(pool: PgPo
         kinds(&inbox(world, &n, ws, "?filter=mentions").await),
         vec!["mention.user"]
     );
-    let (s, _, _) = call(&world.app, "PATCH", &format!("/v1/messages/{first_id}"), Some(&o), Some("p62-ib-edit-2"),
-        Some(json!({"expectedVersion":2,"bodySchemaVersion":1,"body":mention_doc(n_id," + n again")}))).await;
+    let (s, _, _) = call(
+        &world.app,
+        "PATCH",
+        &format!("/v1/messages/{first_id}"),
+        Some(&o),
+        Some("p62-ib-edit-2"),
+        Some(json!({"expectedVersion":2,"bodyMd":mention_doc(n_id," + n again")})),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     attention_now(ws, world).await;
     assert_eq!(
@@ -206,11 +211,11 @@ async fn inbox_reaches_the_right_people_once_for_messages_and_threads(pool: PgPo
     );
 
     // Threads: taking part follows the thread; an explicit unwatch is never undone by activity.
-    let root = send_doc(world, &o, general, doc("스레드 시작"), None, None).await;
+    let root = send_doc(world, &o, general, json!("스레드 시작"), None, None).await;
     let root_id: Uuid = root["id"].as_str().unwrap().parse().unwrap();
-    send_doc(world, &m, general, doc("m 답글"), Some(root_id), None).await;
+    send_doc(world, &m, general, json!("m 답글"), Some(root_id), None).await;
     attention_now(ws, world).await;
-    send_doc(world, &n, general, doc("n 답글"), Some(root_id), None).await;
+    send_doc(world, &n, general, json!("n 답글"), Some(root_id), None).await;
     attention_now(ws, world).await;
     let watch_page = thread_replies(world, &o, ws).await;
     assert_eq!(
@@ -237,8 +242,8 @@ async fn inbox_reaches_the_right_people_once_for_messages_and_threads(pool: PgPo
     };
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["watching"], false);
-    send_doc(world, &m, general, doc("m 또 답글"), Some(root_id), None).await;
-    send_doc(world, &n, general, doc("n 또 답글"), Some(root_id), None).await;
+    send_doc(world, &m, general, json!("m 또 답글"), Some(root_id), None).await;
+    send_doc(world, &n, general, json!("n 또 답글"), Some(root_id), None).await;
     attention_now(ws, world).await;
     let (_, status) = get_as(world, &m, &format!("/v1/messages/{root_id}/subscription")).await;
     assert_eq!(
@@ -263,7 +268,15 @@ async fn inbox_reaches_the_right_people_once_for_messages_and_threads(pool: PgPo
     .await;
     assert_eq!(s, StatusCode::OK);
     let before = thread_replies(world, &o, ws).await.len();
-    send_doc(world, &n, general, doc("muted reply"), Some(root_id), None).await;
+    send_doc(
+        world,
+        &n,
+        general,
+        json!("muted reply"),
+        Some(root_id),
+        None,
+    )
+    .await;
     send_doc(
         world,
         &n,
@@ -288,7 +301,7 @@ async fn inbox_reaches_the_right_people_once_for_messages_and_threads(pool: PgPo
         Some(json!({"level":"DIRECT_ONLY","dnd":{"enabled":false,"schedule":null,"snoozeUntil":null},"external":{},"expectedVersion":0}))).await;
     assert_eq!(s, StatusCode::OK, "{p}");
     let n_before = thread_replies(world, &n, ws).await.len();
-    send_doc(world, &o, general, doc("o again"), Some(root_id), None).await;
+    send_doc(world, &o, general, json!("o again"), Some(root_id), None).await;
     attention_now(ws, world).await;
     assert_eq!(thread_replies(world, &n, ws).await.len(), n_before + 1);
     let (s, stale, _) = call(&world.app, "PUT", "/v1/me/notification-preferences", Some(&n), None,
@@ -377,7 +390,7 @@ async fn inbox_items_can_be_read_snoozed_and_archived_and_hide_what_you_may_no_l
         &format!("/v1/tickets/{a_id}/comments"),
         Some(&o),
         None,
-        Some(json!({"body":doc("진행 상황 공유")})),
+        Some(json!({"bodyMd": "진행 상황 공유"})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{c}");
@@ -715,7 +728,7 @@ async fn watching_a_ticket_is_chosen_remembered_and_shown_in_my_work(pool: PgPoo
         &format!("/v1/tickets/{id}/comments"),
         Some(&m),
         None,
-        Some(json!({"body":doc("나도 한마디")})),
+        Some(json!({"bodyMd": "나도 한마디"})),
     )
     .await;
     attention_now(ws, world).await;
@@ -1136,4 +1149,818 @@ async fn several_types_are_one_union_and_a_type_names_its_kinds(pool: PgPool) {
             .all(|k| *k != "dependency.released")
     );
     assert!(penfii_core::inbox::kinds_for_filter("").unwrap().is_none());
+}
+
+/// CONTRACT 2.2 and 5.4 in chat: a Markdown person link notifies in a DM as in a Channel, only someone who can
+/// read the conversation, and nothing that only looks like a mention (plain `@name`, a link inside code) does;
+/// an autolink to a person is refused rather than stored as text that looks like a mention.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn chat_mentions_notify_in_dms_only_readers_and_only_real_person_links(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("qa-chat-mention-{}", Uuid::new_v4())).await;
+    let (m_id, m) = member(world, ws, "m").await;
+    let (n_id, n) = member(world, ws, "n").await;
+    let o = world.owner_cookie.clone();
+
+    // A DM: the other person is mentioned and told.
+    let (s, dm, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/dms"),
+        Some(&o),
+        None,
+        Some(json!({"userIds": [world.owner_id, m_id]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{dm}");
+    let dm: Uuid = dm["id"].as_str().unwrap().parse().unwrap();
+    send_doc(world, &o, dm, mention_doc(m_id, " in the DM"), None, None).await;
+
+    // A private Channel n is not in: the mention is stored, but n is not told about what n cannot read.
+    let private = channel(world, ws, "qa-chat-mention-private", "PRIVATE").await;
+    let hidden = send_doc(world, &o, private, mention_doc(n_id, " secret"), None, None).await;
+    assert_eq!(
+        hidden["bodyMd"],
+        format!("[@](penfii:user/{n_id}) secret"),
+        "{hidden}"
+    );
+
+    // Things that look like mentions but are text: plain @name, and a person link inside code.
+    let general = channel(world, ws, "general", "PUBLIC").await;
+    for cookie in [&m, &n] {
+        let (s, v, _) = call(
+            &world.app,
+            "POST",
+            &format!("/v1/channels/{general}/join"),
+            Some(cookie),
+            None,
+            None,
+        )
+        .await;
+        assert!(s.is_success(), "{v}");
+    }
+    let literal = format!("@n and `[@](penfii:user/{n_id})`\n\n```\n[@](penfii:user/{n_id})\n```");
+    let stored = send_doc(world, &o, general, json!(literal), None, None).await;
+    assert_eq!(
+        stored["bodyMd"], literal,
+        "code and plain text are stored as sent"
+    );
+    // An autolink is not a mention form and is refused (M18 F4), so nothing is stored.
+    let (s, refused, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/conversations/{general}/messages"),
+        Some(&o),
+        Some(&Uuid::new_v4().to_string()),
+        Some(json!({"bodyMd": format!("hi <penfii:user/{n_id}>")})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["code"], "reference_invalid");
+
+    attention_now(ws, world).await;
+    let mine = inbox(world, &m, ws, "").await;
+    assert_eq!(kinds(&mine), vec!["mention.user"], "{mine}");
+    assert_eq!(mine["items"][0]["subject"]["kind"], "MESSAGE");
+    let theirs = inbox(world, &n, ws, "").await;
+    assert!(
+        !kinds(&theirs).iter().any(|kind| kind == "mention.user"),
+        "{theirs}"
+    );
+}
+
+/// Reads the conversation (or the thread under `root`) as `cookie` through `seq`.
+pub(super) async fn read_through(world: &World, cookie: &str, path: &str, seq: i64) -> Value {
+    let (s, state, _) = call(&world.app, "GET", path, Some(cookie), None, None).await;
+    assert_eq!(s, StatusCode::OK, "{state}");
+    let (s, v, _) = call(
+        &world.app,
+        "POST",
+        path,
+        Some(cookie),
+        Some(&Uuid::new_v4().to_string()),
+        Some(json!({"generation": state["generation"], "readThroughSeq": seq, "scope": "auto", "observed": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v
+}
+
+/// The unread items of a person, as (kind, subject message id).
+async fn unread_items(world: &World, cookie: &str, ws: Uuid) -> Vec<(String, String)> {
+    inbox(world, cookie, ws, "?state=unread").await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["kind"].as_str().unwrap().to_owned(),
+                i["subject"]["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// M48: reading a DM or a thread reads the "new message" items of what was read, and nothing
+/// after it; a mention stays until it is opened.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn reading_a_dm_or_a_thread_reads_its_new_message_items_and_keeps_mentions(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("m48-{}", Uuid::new_v4())).await;
+    let (m_id, m) = member(world, ws, "m48").await;
+    let o = world.owner_cookie.clone();
+    let (s, dm, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/dms"),
+        Some(&o),
+        None,
+        Some(json!({"userIds": [world.owner_id, m_id]})),
+    )
+    .await;
+    assert!(s.is_success(), "{dm}");
+    let dm: Uuid = dm["id"].as_str().unwrap().parse().unwrap();
+    let first = send_doc(world, &o, dm, json!("one"), None, None).await;
+    let mention = send_doc(world, &o, dm, mention_doc(m_id, " two"), None, None).await;
+    let third = send_doc(world, &o, dm, json!("three"), None, None).await;
+    let last = send_doc(world, &o, dm, json!("four"), None, None).await;
+    attention_now(ws, world).await;
+    let before = unread_items(world, &m, ws).await;
+    // The message that mentions the member is a mention, not also a new-message item.
+    assert_eq!(
+        before.len(),
+        4,
+        "three dm.message items and one mention: {before:?}"
+    );
+
+    // Read through the third message: its items and those before it go, the mention and the fourth stay.
+    let read = read_through(
+        world,
+        &m,
+        &format!("/v1/conversations/{dm}/read"),
+        third["streamSeq"].as_i64().unwrap(),
+    )
+    .await;
+    assert_eq!(read["readThroughSeq"], third["streamSeq"]);
+    let after = unread_items(world, &m, ws).await;
+    let id = |v: &Value| v["id"].as_str().unwrap().to_owned();
+    assert!(
+        !after.contains(&("dm.message".into(), id(&first))),
+        "{after:?}"
+    );
+    assert!(
+        !after.contains(&("dm.message".into(), id(&third))),
+        "{after:?}"
+    );
+    assert!(
+        after.contains(&("mention.user".into(), id(&mention))),
+        "{after:?}"
+    );
+    assert!(
+        after.contains(&("dm.message".into(), id(&last))),
+        "{after:?}"
+    );
+    assert_eq!(after.len(), 2, "{after:?}");
+
+    // A thread the member started: replies there are read with the thread, not with the channel.
+    let general = channel(world, ws, "m48-general", "PUBLIC").await;
+    let (s, v, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{general}/join"),
+        Some(&m),
+        None,
+        None,
+    )
+    .await;
+    assert!(s.is_success(), "{v}");
+    let root = send_doc(world, &m, general, json!("root"), None, None).await;
+    let root_id: Uuid = id(&root).parse().unwrap();
+    let reply = send_doc(world, &o, general, json!("reply"), Some(root_id), None).await;
+    attention_now(ws, world).await;
+    let with_reply = unread_items(world, &m, ws).await;
+    assert!(
+        with_reply.contains(&("thread.reply".into(), id(&reply))),
+        "{with_reply:?}"
+    );
+    read_through(
+        world,
+        &m,
+        &format!("/v1/conversations/{general}/read"),
+        reply["streamSeq"].as_i64().unwrap(),
+    )
+    .await;
+    assert!(
+        unread_items(world, &m, ws)
+            .await
+            .contains(&("thread.reply".into(), id(&reply))),
+        "reading the channel does not read the thread"
+    );
+    read_through(
+        world,
+        &m,
+        &format!("/v1/threads/{root_id}/read"),
+        reply["streamSeq"].as_i64().unwrap(),
+    )
+    .await;
+    let end = unread_items(world, &m, ws).await;
+    assert!(
+        !end.contains(&("thread.reply".into(), id(&reply))),
+        "{end:?}"
+    );
+    assert_eq!(
+        end.len(),
+        2,
+        "the mention and the fourth DM message: {end:?}"
+    );
+}
+
+/// CA-07: items handled in one batch keep the order of what happened (newest first), instead of
+/// sharing the batch's time and coming out in the order of their random ids.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn items_of_one_batch_are_listed_in_the_order_the_messages_were_sent(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("ca07-{}", Uuid::new_v4())).await;
+    let (m_id, m) = member(world, ws, "ca07").await;
+    let o = world.owner_cookie.clone();
+    let (s, dm, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/dms"),
+        Some(&o),
+        None,
+        Some(json!({"userIds": [world.owner_id, m_id]})),
+    )
+    .await;
+    assert!(s.is_success(), "{dm}");
+    let dm: Uuid = dm["id"].as_str().unwrap().parse().unwrap();
+    let mut sent = Vec::new();
+    for n in 0..6 {
+        let message = send_doc(world, &o, dm, json!(format!("message {n}")), None, None).await;
+        sent.push(message["id"].as_str().unwrap().to_owned());
+    }
+    // One batch handles all six events.
+    attention_now(ws, world).await;
+    let listed: Vec<String> = unread_items(world, &m, ws)
+        .await
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    sent.reverse();
+    assert_eq!(listed, sent);
+}
+
+/// R1 set-up: a DM from the owner to a member, one message in it not yet handled by the Inbox.
+async fn dm_with_message(world: &World, tag: &str) -> (Uuid, Uuid, String, Uuid, Value) {
+    let ws = workspace(world, &format!("{tag}-{}", Uuid::new_v4())).await;
+    let (m_id, m) = member(world, ws, tag).await;
+    let (s, dm, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/dms"),
+        Some(&world.owner_cookie),
+        None,
+        Some(json!({"userIds": [world.owner_id, m_id]})),
+    )
+    .await;
+    assert!(s.is_success(), "{dm}");
+    let dm: Uuid = dm["id"].as_str().unwrap().parse().unwrap();
+    let message = send_doc(
+        world,
+        &world.owner_cookie,
+        dm,
+        json!("are you there"),
+        None,
+        None,
+    )
+    .await;
+    (ws, m_id, m, dm, message)
+}
+
+/// The state of the member's item for `message` (None: there is none).
+async fn item_state(world: &World, member: Uuid, message: &Value) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT state FROM penfii.inbox_items WHERE recipient_id = $1 AND logical_key = $2",
+    )
+    .bind(member)
+    .bind(format!("dm:{}:{member}", message["id"].as_str().unwrap()))
+    .fetch_optional(&world.pool)
+    .await
+    .unwrap()
+}
+
+/// Waits until another connection waits for an advisory lock: the order of the two transactions
+/// is then fixed (this is a state to reach, not a time to wait).
+async fn someone_waits_for_the_read_lock<T>(world: &World, other: &tokio::task::JoinHandle<T>) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND datname = current_database()",
+        )
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        // Done without ever waiting: it did not take the lock the transaction here holds.
+        assert!(
+            !other.is_finished(),
+            "the other side finished without waiting for the read lock"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The read lock as a read takes it (exclusive) and as a delivery takes it (shared).
+fn lock_sql(delivery: bool) -> &'static str {
+    if delivery {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('penfii.read:' || $1::text || ':' || $2::text, 0))"
+    } else {
+        "SELECT pg_advisory_xact_lock(hashtextextended('penfii.read:' || $1::text || ':' || $2::text, 0))"
+    }
+}
+
+/// R1: the person read the message before the Inbox handled it: the item is made read, not unread.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_new_message_already_read_when_it_is_delivered_is_a_read_item(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (ws, m_id, m, dm, message) = dm_with_message(world, "r1a").await;
+    read_through(
+        world,
+        &m,
+        &format!("/v1/conversations/{dm}/read"),
+        message["streamSeq"].as_i64().unwrap(),
+    )
+    .await;
+    attention_now(ws, world).await;
+    assert_eq!(
+        item_state(world, m_id, &message).await.as_deref(),
+        Some("READ")
+    );
+    assert!(unread_items(world, &m, ws).await.is_empty());
+}
+
+/// R1: the delivery comes while the read is being written (it holds the read's lock): it waits, and
+/// then sees the read.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_delivery_during_a_read_waits_for_it_and_makes_a_read_item(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (ws, m_id, m, dm, message) = dm_with_message(world, "r1b").await;
+    // The member's read row exists (the page asked for it), as before any real read.
+    let (s, v, _) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/conversations/{dm}/read"),
+        Some(&m),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // A read in progress: its lock, then its new position, not yet committed.
+    let mut read = world.pool.begin().await.unwrap();
+    sqlx::query(lock_sql(false))
+        .bind(m_id)
+        .bind(dm)
+        .execute(&mut *read)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE penfii.conversation_reads SET read_through_seq = $3 WHERE conversation_id = $1 AND user_id = $2")
+        .bind(dm)
+        .bind(m_id)
+        .bind(message["streamSeq"].as_i64().unwrap())
+        .execute(&mut *read)
+        .await
+        .unwrap();
+    let pool = world.pool.clone();
+    let delivery = tokio::spawn(async move {
+        let mut registry = penfii_core::consumers::registry(None, None);
+        registry.workspace = Some(ws);
+        registry.backoff_base_secs = 0;
+        registry.max_backoff_secs = 0;
+        penfii_core::events::run_until_idle(&pool, &registry)
+            .await
+            .unwrap();
+    });
+    someone_waits_for_the_read_lock(world, &delivery).await;
+    assert_eq!(
+        item_state(world, m_id, &message).await,
+        None,
+        "the delivery waits for the read"
+    );
+    read.commit().await.unwrap();
+    delivery.await.unwrap();
+    assert_eq!(
+        item_state(world, m_id, &message).await.as_deref(),
+        Some("READ")
+    );
+}
+
+/// R1: the read comes while the item is being delivered (the delivery holds the lock and has
+/// written the unread item): the read waits, and then reads the item.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_read_during_a_delivery_waits_for_it_and_reads_the_item(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (_ws, m_id, m, dm, message) = dm_with_message(world, "r1c").await;
+    let message_id: Uuid = message["id"].as_str().unwrap().parse().unwrap();
+    let event: Uuid = sqlx::query_scalar(
+        "SELECT event_id FROM penfii.domain_events WHERE target_id = $1 AND event_kind = 'message.created'",
+    )
+    .bind(message_id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let (s, state, _) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/conversations/{dm}/read"),
+        Some(&m),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{state}");
+
+    // A delivery in progress, as `notify::deliver` writes it: the lock, then the unread item.
+    let mut delivery = world.pool.begin().await.unwrap();
+    sqlx::query(lock_sql(true))
+        .bind(m_id)
+        .bind(dm)
+        .execute(&mut *delivery)
+        .await
+        .unwrap();
+    let key = format!("dm:{message_id}:{m_id}");
+    sqlx::query("INSERT INTO penfii.event_recipients(event_id, recipient_id, notification_kind, logical_key, decision) VALUES ($1,$2,'dm.message',$3,'{}'::jsonb)")
+        .bind(event)
+        .bind(m_id)
+        .bind(&key)
+        .execute(&mut *delivery)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO penfii.inbox_items(id, workspace_id, event_id, recipient_id, notification_kind, logical_key) SELECT $1, workspace_id, $2, $3, 'dm.message', $4 FROM penfii.domain_events WHERE event_id = $2")
+        .bind(Uuid::new_v4())
+        .bind(event)
+        .bind(m_id)
+        .bind(&key)
+        .execute(&mut *delivery)
+        .await
+        .unwrap();
+
+    let app = world.app.clone();
+    let path = format!("/v1/conversations/{dm}/read");
+    let seq = message["streamSeq"].as_i64().unwrap();
+    let generation = state["generation"].clone();
+    let cookie = m.clone();
+    let reading = tokio::spawn(async move {
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&cookie),
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"generation": generation, "readThroughSeq": seq, "scope": "auto", "observed": true})),
+        )
+        .await
+    });
+    someone_waits_for_the_read_lock(world, &reading).await;
+    delivery.commit().await.unwrap();
+    let (s, v, _) = reading.await.unwrap();
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        item_state(world, m_id, &message).await.as_deref(),
+        Some("READ")
+    );
+}
+
+/// R1: deliveries hold the read lock shared, so one that holds it for a person (a batch not yet
+/// committed) never makes another delivery wait.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn deliveries_do_not_wait_for_each_other_on_the_read_lock(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let (ws, m_id, _m, dm, message) = dm_with_message(world, "r1d").await;
+    let mut other = world.pool.begin().await.unwrap();
+    sqlx::query(lock_sql(true))
+        .bind(m_id)
+        .bind(dm)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    attention_now(ws, world).await;
+    assert_eq!(
+        item_state(world, m_id, &message).await.as_deref(),
+        Some("UNREAD")
+    );
+    other.rollback().await.unwrap();
+}
+
+/// L23: an Inbox row and a Saved row name the people a message mentions (only people of this
+/// Workspace) and say where it was written: a DM, a channel, a thread in a channel.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn inbox_and_saved_rows_name_the_people_mentioned_and_say_where(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("l23-{}", Uuid::new_v4())).await;
+    let (reader_id, reader) = member(world, ws, "reader").await;
+    let (named_id, _) = member(world, ws, "named").await;
+    let named_name: String =
+        sqlx::query_scalar("SELECT display_name FROM penfii.users WHERE id=$1")
+            .bind(named_id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    // Someone of another Workspace: never named here.
+    let elsewhere = workspace(world, &format!("l23-other-{}", Uuid::new_v4())).await;
+    let (outsider_id, _) = member(world, elsewhere, "outsider").await;
+    let owner = world.owner_cookie.clone();
+
+    let (s, dm, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/dms"),
+        Some(&owner),
+        None,
+        Some(json!({"userIds": [world.owner_id, reader_id]})),
+    )
+    .await;
+    assert!(s.is_success(), "{dm}");
+    let dm: Uuid = dm["id"].as_str().unwrap().parse().unwrap();
+    let in_dm = send_doc(
+        world,
+        &owner,
+        dm,
+        json!(format!(
+            "[@](penfii:user/{reader_id}) ask [@](penfii:user/{named_id}) and [@](penfii:user/{outsider_id})"
+        )),
+        None,
+        None,
+    )
+    .await;
+
+    let general = channel(world, ws, "l23-general", "PUBLIC").await;
+    let (s, _, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{general}/join"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert!(s.is_success());
+    let root = send_doc(world, &owner, general, json!("plan"), None, None).await;
+    let root_id: Uuid = root["id"].as_str().unwrap().parse().unwrap();
+    send_doc(
+        world,
+        &owner,
+        general,
+        mention_doc(reader_id, " in the thread"),
+        Some(root_id),
+        None,
+    )
+    .await;
+    send_doc(
+        world,
+        &owner,
+        general,
+        mention_doc(reader_id, " in the channel"),
+        None,
+        None,
+    )
+    .await;
+    attention_now(ws, world).await;
+
+    let page = inbox(world, &reader, ws, "").await;
+    let row = |text: &str| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["subject"]["title"].as_str().unwrap_or("").contains(text))
+            .cloned()
+            .unwrap_or_else(|| panic!("no row with {text}: {page}"))
+    };
+    let dm_row = row("ask");
+    let title = dm_row["subject"]["title"].as_str().unwrap();
+    assert!(title.contains(&format!("@{named_name}")), "{title}");
+    assert!(
+        title.ends_with("and @"),
+        "a person of another Workspace is not named: {title}"
+    );
+    assert_eq!(
+        dm_row["place"],
+        json!({"kind": "DM", "name": null, "thread": false})
+    );
+    assert_eq!(
+        row("in the thread")["place"],
+        json!({"kind": "CHANNEL", "name": "l23-general", "thread": true})
+    );
+    assert_eq!(
+        row("in the channel")["place"],
+        json!({"kind": "CHANNEL", "name": "l23-general", "thread": false})
+    );
+
+    // Saved for later: the same title and place.
+    let (s, later, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/later"),
+        Some(&reader),
+        None,
+        Some(json!({"kind": "MESSAGE", "targetId": in_dm["id"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{later}");
+    assert_eq!(later["title"].as_str().unwrap(), title);
+    assert_eq!(later["place"]["kind"], "DM");
+    let (_, list) = get_as(world, &reader, &format!("/v1/workspaces/{ws}/later")).await;
+    assert_eq!(list[0]["title"].as_str().unwrap(), title, "{list}");
+
+    // The DM list's preview of the last message names them the same way.
+    let (_, space) = get_as(world, &reader, &format!("/v1/workspaces/{ws}/space")).await;
+    let row = space["dms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == json!(dm))
+        .cloned()
+        .unwrap();
+    assert_eq!(row["lastMessagePreview"].as_str().unwrap(), title, "{row}");
+}
+
+/// The place on an Inbox row names only a conversation the person may read now, and the row does not lead into one they
+/// may not: a reminder of a file from a private channel, the file also on an open Ticket, after the person left the channel.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_inbox_row_never_names_or_opens_a_channel_the_person_has_left(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("l23-left-{}", Uuid::new_v4())).await;
+    let (m_id, m) = member(world, ws, "left").await;
+    let o = world.owner_cookie.clone();
+    let (project_id, _) = new_project(world, ws, "Open work").await;
+    grant_user(world, &project_id, m_id, "VIEWER").await;
+    let (_, ticket) = make_ticket(
+        world,
+        &project_id,
+        "l23left",
+        json!({"title":"Open ticket"}),
+    )
+    .await;
+    let ticket_id: Uuid = ticket["id"].as_str().unwrap().parse().unwrap();
+    let (status, created, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/channels"),
+        Some(&o),
+        None,
+        Some(json!({"name":"hush-room","visibility":"PRIVATE","teamId":null,"projectId":null})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let hush: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("/v1/channels/{hush}/members/{m_id}");
+    let (status, added, _) = call(&world.app, "PUT", &path, Some(&o), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let message: Uuid = send(world, &o, hush, "the plan", None, None).await.1["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let file_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,'plan.pdf',2048,'application/pdf','AVAILABLE',$4)")
+        .bind(file_id).bind(ws).bind(format!("l23/{file_id}")).bind(world.owner_id).execute(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO penfii.message_attachments(id,message_id,file_id) VALUES($1,$2,$3)")
+        .bind(Uuid::new_v4())
+        .bind(message)
+        .bind(file_id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO penfii.ticket_attachments(id,ticket_id,file_id,attached_by) VALUES($1,$2,$3,$4)")
+        .bind(Uuid::new_v4()).bind(ticket_id).bind(file_id).bind(world.owner_id).execute(&world.pool).await.unwrap();
+
+    // While in the channel, the person saves the file and its reminder comes: the row says where.
+    let (status, later, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/later"),
+        Some(&m),
+        None,
+        Some(json!({"kind":"FILE","targetId":file_id,"note":null})),
+    )
+    .await;
+    assert!(status.is_success(), "{later}");
+    let due = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+    let (status, reminder, _) = call(
+        &world.app,
+        "PUT",
+        &format!("/v1/later/{}/reminder", later["id"].as_str().unwrap()),
+        Some(&m),
+        None,
+        Some(json!({"dueAt":due,"timeZone":"Asia/Seoul"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reminder}");
+    assert_eq!(
+        penfii_core::reminders::fire_due(&world.pool, 50, Some(ws))
+            .await
+            .unwrap(),
+        1
+    );
+    attention_now(ws, world).await;
+    let row = |page: &Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["subject"]["kind"] == "FILE")
+            .cloned()
+            .expect("the reminder row")
+    };
+    let before = row(&inbox(world, &m, ws, "?filter=reminders").await);
+    assert_eq!(before["place"]["name"], "hush-room", "{before}");
+    assert_eq!(before["link"]["conversationId"], hush.to_string());
+
+    // Out of the channel: the file is still theirs to open through the Ticket, but the row names no channel and leads into none.
+    let (status, _, _) = call(&world.app, "DELETE", &path, Some(&o), None, None).await;
+    assert!(status.is_success());
+    let after = row(&inbox(world, &m, ws, "?filter=reminders").await);
+    assert!(after.get("place").is_none(), "{after}");
+    assert!(after["link"]["conversationId"].is_null(), "{after}");
+    assert!(after["link"]["messageId"].is_null(), "{after}");
+    assert!(
+        !after.to_string().contains("hush-room") && !after.to_string().contains(&hush.to_string()),
+        "{after}"
+    );
+}
+
+/// F3 (step 19): a preview names the people a message mentions only while they are active members. Saved shows the
+/// message with its mention named; once the person has left the Workspace the sigil stays and the name is gone.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_preview_names_only_active_members(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("s19-f3-{}", Uuid::new_v4())).await;
+    let (m_id, _m) = member(world, ws, "mentioned").await;
+    let o = world.owner_cookie.clone();
+    let general = channel(world, ws, "general", "PUBLIC").await;
+    let sent = send_doc(
+        world,
+        &o,
+        general,
+        mention_doc(m_id, " is on it"),
+        None,
+        None,
+    )
+    .await;
+    let (s, saved, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/later"),
+        Some(&o),
+        None,
+        Some(json!({"kind":"MESSAGE","targetId":sent["id"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+    let title = |list: &Value| list[0]["title"].as_str().unwrap_or("").to_owned();
+    let name: String = sqlx::query_scalar("SELECT display_name FROM penfii.users WHERE id=$1")
+        .bind(m_id)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    let list = |world: &World| {
+        let (app, o) = (world.app.clone(), world.owner_cookie.clone());
+        async move {
+            let (s, v, _) = call(
+                &app,
+                "GET",
+                &format!("/v1/workspaces/{ws}/later"),
+                Some(&o),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v
+        }
+    };
+    let first = list(world).await;
+    let before = title(&first);
+    assert!(
+        before.contains(&format!("@{name}")),
+        "an active member is named: {before}"
+    );
+
+    sqlx::query(
+        "UPDATE penfii.workspace_members SET state='INACTIVE' WHERE workspace_id=$1 AND user_id=$2",
+    )
+    .bind(ws)
+    .bind(m_id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let after = title(&list(world).await);
+    assert!(
+        !after.contains(&name),
+        "a member who left is not named: {after}"
+    );
+    assert!(after.contains("is on it"), "{after}");
 }

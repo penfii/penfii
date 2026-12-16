@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{self, Person, doc};
+use crate::common::{self, Person};
 
 struct Env {
     env: common::Env,
@@ -175,7 +175,7 @@ async fn an_admin_outside_the_channel_runs_its_people_but_cannot_read_or_join_it
             away,
             "POST",
             &format!("/v1/conversations/{channel}/messages"),
-            Some(json!({"body": doc("hi"), "bodySchemaVersion": 1, "threadRootId": null, "replyToId": null})),
+            Some(json!({"bodyMd": "hi", "threadRootId": null, "replyToId": null})),
         )
         .await;
     assert_eq!(posted, StatusCode::NOT_FOUND);
@@ -351,7 +351,7 @@ async fn the_admin_lists_the_private_channels_with_names_and_counts_only(pool: P
             &env.owner,
             "POST",
             &format!("/v1/conversations/{}/messages", env.private),
-            Some(json!({"body": doc("a secret"), "bodySchemaVersion": 1, "threadRootId": null, "replyToId": null})),
+            Some(json!({"bodyMd": "a secret", "threadRootId": null, "replyToId": null})),
         )
         .await;
     assert!(posted["id"].is_string());

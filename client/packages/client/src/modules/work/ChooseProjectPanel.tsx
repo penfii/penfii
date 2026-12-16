@@ -13,6 +13,8 @@ export function ChooseProjectPanel({ onChoose, onClose, pane }: { onChoose: (pro
   const { workspaceId = '' } = useParams()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const projects = (space.data?.projects ?? []).filter((project) => project.participating !== false)
+  // A viewer takes part in a Project but may not create in it: it is shown with the reason and cannot be chosen, never refused after the choice.
+  const creatable = projects.filter((project) => project.canEdit !== false)
   const [chosen, setChosen] = useState('')
   return (
     <aside className="detail-panel ticket-panel create-panel" aria-label={t('work.create.title')} onKeyDown={(event) => {
@@ -27,8 +29,8 @@ export function ChooseProjectPanel({ onChoose, onClose, pane }: { onChoose: (pro
       </div>
       <div className="create-body">
         {space.isPending ? <p className="hint" role="status">{t('work.panel.loading')}</p> : null}
-        {space.isSuccess && projects.length === 0 ? <p className="board-note" role="note">{t('work.create.pickProjectNone')}</p> : null}
-        {projects.length > 0 ? (
+        {space.isSuccess && creatable.length === 0 ? <p className="board-note" role="note">{projects.length > 0 ? t('work.create.pickProjectViewOnly') : t('work.create.pickProjectNone')}</p> : null}
+        {creatable.length > 0 ? (
           <form
             className="create-form"
             onSubmit={(event) => {
@@ -42,13 +44,16 @@ export function ChooseProjectPanel({ onChoose, onClose, pane }: { onChoose: (pro
               <select value={chosen} onChange={(event) => setChosen(event.target.value)} autoFocus>
                 <option value="">—</option>
                 {projects.map((project) => (
-                  <option key={project.id} value={project.id}>{project.name}</option>
+                  <option key={project.id} value={project.id} disabled={project.canEdit === false}>{project.canEdit === false ? t('work.create.viewOnlyProject', { name: project.name }) : project.name}</option>
                 ))}
               </select>
             </label>
             </div>
-            <div className="create-actions">
-              <Button type="submit" disabled={!chosen}>{t('work.create.pickProjectNext')}</Button>
+            {/* The same padded footer as the full form (L16). */}
+            <div className="create-footer">
+              <div className="create-actions">
+                <Button type="submit" disabled={!chosen}>{t('work.create.pickProjectNext')}</Button>
+              </div>
             </div>
           </form>
         ) : null}

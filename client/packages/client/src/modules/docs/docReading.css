@@ -1,0 +1,18 @@
+/* Keep prose at a reading measure while wide content can use the column. */
+.doc-page:not(.is-wide) { --doc-measure: 58rem; }
+.doc-page:not(.is-wide) .doc-content .md-body > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote),
+.doc-page:not(.is-wide) .doc-body > .doc-column > .doc-comments { max-width: var(--doc-measure); }
+
+/* Writing a page (CC-10, L12): the box grows with the text and the page scrolls, the text keeps the reading measure, and
+   the tabs and tools stay in reach under the top bar. The caret is never revealed under them. */
+.doc-page:not(.is-wide) .doc-markdown-editor { max-width: calc(var(--doc-measure) + 2 * var(--space-3) + 2 * var(--space-2)); }
+.doc-markdown-editor .md-top { position: sticky; top: var(--doc-topbar-h, 60px); z-index: 2; margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) 0; padding: var(--space-2); border-radius: 12px 12px 0 0; background: var(--bg-elevated); }
+.doc-markdown-editor .md-textarea { min-height: 18rem; }
+.page-scroll-body:has(.doc-markdown-editor) { scroll-padding-top: calc(var(--doc-topbar-h, 60px) + 6rem); }
+
+/* PFI-105: "Create ticket" for text selected in the page body. Fixed, so it never moves the text or takes the selection. */
+.doc-selection-toolbar { position: fixed; z-index: 30; display: flex; gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-md); }
+.doc-selection-toolbar button { border: 0; background: transparent; color: var(--text); font: inherit; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); cursor: pointer; min-height: 36px; }
+.doc-selection-toolbar button:hover, .doc-selection-toolbar button:focus-visible { background: var(--bg-muted); }
+@media (pointer: coarse) { .doc-selection-toolbar button { min-height: 44px; } }
+.doc-content:focus { outline: none; }

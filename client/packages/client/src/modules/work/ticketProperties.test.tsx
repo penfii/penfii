@@ -9,7 +9,7 @@ import type { ProjectContext } from './projectContext'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
 const ctx = { board: { states: [], canEdit: true, canManageWorkflow: false }, members: [], labels: [], types: [], sprints: [], milestones: [] } as unknown as ProjectContext
-const ticket = { id: 't', projectId: 'p', statusId: 's', labels: [], priority: 'NONE', assigneeId: null, dueOn: null } as unknown as Ticket
+const ticket = { id: 't', workspaceId: 'w', projectId: 'p', statusId: 's', labels: [], priority: 'NONE', assigneeId: null, dueOn: null } as unknown as Ticket
 
 function view(canEdit: boolean) {
   renderWithProviders(<TicketProperties ticket={ticket} ctx={ctx} canEdit={canEdit} busy={false} onSave={() => undefined} onStatus={() => undefined} />)
@@ -27,5 +27,16 @@ describe('Label creation is Collaborate', () => {
   it('is not offered to a reader', () => {
     view(false)
     expect(screen.queryByLabelText('New label name')).toBeNull()
+  })
+})
+
+// Found by looking at the pass's screenshots: the folded properties' summary printed an estimate as "[object Object]".
+describe('the summary of the folded properties', () => {
+  it('says an estimate as the number and its unit', () => {
+    const estimated = { ...ticket, hierarchyKind: 'TASK', estimate: { value: '5', unit: 'POINTS' } } as unknown as Ticket
+    renderWithProviders(<TicketProperties ticket={estimated} ctx={{ ...ctx, board: { ...ctx.board, estimateUnit: 'POINTS' } } as unknown as ProjectContext} canEdit busy={false} onSave={() => undefined} onStatus={() => undefined} />)
+    const toggle = screen.getByRole('button', { name: /More properties|All properties|properties/i })
+    expect(toggle.parentElement?.textContent ?? '').not.toContain('[object Object]')
+    expect(toggle.parentElement?.textContent ?? '').toContain('Estimate 5 pt')
   })
 })

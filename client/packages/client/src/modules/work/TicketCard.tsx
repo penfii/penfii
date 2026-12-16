@@ -1,4 +1,5 @@
 import { useState, type DragEvent, type KeyboardEvent } from 'react'
+import { LabelChip } from './LabelChip'
 import type { BoardTicket, WorkflowState } from '@penfii/contracts'
 import { Avatar } from '../../design/ui'
 import { Sheet, SheetRow } from '../../design/Sheet'
@@ -159,12 +160,17 @@ export function TicketCard({
             </span>
           ) : null}
           {showSprint && ticket.sprint ? <span className="sprint-chip" title={ticket.sprint.name}>{ticket.sprint.name}</span> : null}
-          {visibleLabels.map((label) => (
-            <span key={label.id} className="label-chip">{label.name}</span>
-          ))}
-          {ticket.labels.length > visibleLabels.length ? <span className="label-chip">+{ticket.labels.length - visibleLabels.length}</span> : null}
           {moving ? <span role="status">{t('work.card.moving')}</span> : null}
         </span>
+        {/* The labels stand together in their own row, not spread over the foot (PR-14). */}
+        {visibleLabels.length > 0 ? (
+          <span className="ticket-card-labels">
+            {visibleLabels.map((label) => (
+              <LabelChip key={label.id} label={label} />
+            ))}
+            {ticket.labels.length > visibleLabels.length ? <span className="label-chip">+{ticket.labels.length - visibleLabels.length}</span> : null}
+          </span>
+        ) : null}
       </button>
       <span className="card-tools">
       {mobile && moveChoices && onMoveTo && !moving ? (

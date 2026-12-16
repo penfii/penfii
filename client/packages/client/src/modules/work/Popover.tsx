@@ -16,10 +16,15 @@ export function Popover({
   align = 'start',
   wide = false,
   truncate = false,
+  float = false,
+  clearOf,
   className,
+  name,
   children,
 }: {
   label: string
+  /** The trigger's accessible name when the label alone does not say what it is (it must contain the label). */
+  name?: string
   /** Shown before the label; with `iconOnly` it replaces it visually and `label` stays the accessible name. */
   icon?: ReactNode
   iconOnly?: boolean
@@ -30,6 +35,11 @@ export function Popover({
   wide?: boolean
   /** The label stays on one line and ends in an ellipsis when its button has no more room (the button must be allowed to shrink). */
   truncate?: boolean
+  /** Laid out against the window wherever it is used, for a trigger that can sit in a row that clips or at the window's edge. */
+  float?: boolean
+  /** A selector for a bar at the foot of the column this sits in (the message composer): the panel stays clear of it, and
+   * opens above its button when the room below, down to that bar, is smaller than the room above. */
+  clearOf?: string
   children: (close: () => void) => ReactNode
 }) {
   const mobile = useIsMobile()
@@ -38,11 +48,20 @@ export function Popover({
   const button = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const [flip, setFlip] = useState(false)
+  const [above, setAbove] = useState(false)
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null)
   const close = useCallback(() => setOpen(false), [])
+  // A choice made in the panel closes it and removes the button that had the focus: the focus goes back to the trigger,
+  // as it does on Escape, instead of falling out of the page.
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    const closed = wasOpen.current && !open
+    wasOpen.current = open
+    if (closed && (document.activeElement === null || document.activeElement === document.body)) button.current?.focus()
+  }, [open])
   // In a row that scrolls (`data-pop-float`, the Board toolbar) the panel cannot hang below its button: the row would clip it.
   // It is laid out against the window instead and follows its button while the row scrolls or the window changes.
-  const floating = open && !mobile && ref.current?.closest('[data-pop-float]') != null
+  const floating = open && !mobile && (float || ref.current?.closest('[data-pop-float]') != null)
   // A panel that would leave the window on the right opens towards the left instead.
   useLayoutEffect(() => {
     if (!open || floating) {
@@ -83,8 +102,23 @@ export function Popover({
     const fit = () => {
       const { scrollTop } = box
       box.style.maxHeight = ''
+      const anchor = button.current?.getBoundingClientRect()
+      const bar = clearOf ? ref.current?.closest('.column, .thread-column')?.querySelector(clearOf)?.getBoundingClientRect() : undefined
+      // The lowest the panel may reach: the window's foot, or the top of the bar standing at the foot of the column.
+      const floor = bar && anchor && bar.top > anchor.bottom ? Math.min(window.innerHeight, bar.top) : window.innerHeight
+      if (anchor && !floating && clearOf) {
+        const natural = box.offsetHeight
+        const below = floor - anchor.bottom - 12
+        const over = anchor.top - 12
+        const up = natural > below && over > below
+        setAbove((now) => (now === up ? now : up))
+        const room = up ? over : below
+        if (natural > room) box.style.maxHeight = `${String(Math.max(96, room))}px`
+        box.scrollTop = scrollTop
+        return
+      }
       const top = box.getBoundingClientRect().top
-      const room = window.innerHeight - top - 8
+      const room = floor - top - 8
       if (box.offsetHeight > room) box.style.maxHeight = `${String(Math.max(96, room))}px`
       box.scrollTop = scrollTop
     }
@@ -97,7 +131,7 @@ export function Popover({
       observer?.disconnect()
       window.removeEventListener('resize', fit)
     }
-  }, [open, mobile, floating, place])
+  }, [open, mobile, floating, place, clearOf, above])
   const floatStyle: CSSProperties | undefined = floating ? { position: 'fixed', top: place?.top ?? 0, left: place?.left ?? 0, right: 'auto', visibility: place ? undefined : 'hidden' } : undefined
   useDismiss(open && !mobile, close, ref)
 
@@ -115,18 +149,18 @@ export function Popover({
 
   return (
     <div className="pop" ref={ref}>
-      <button ref={button} type="button" className={className ?? 'btn btn-secondary pop-trigger'} aria-haspopup="dialog" aria-expanded={open} aria-label={iconOnly ? label : undefined} title={iconOnly ? label : undefined} onClick={() => setOpen((value) => !value)}>
+      <button ref={button} type="button" className={className ?? 'btn btn-secondary pop-trigger'} aria-haspopup="dialog" aria-expanded={open} aria-label={name ?? (iconOnly ? label : undefined)} title={iconOnly ? label : undefined} onClick={() => setOpen((value) => !value)}>
         {icon}
         {iconOnly ? null : truncate ? <span className="pop-label" data-fit>{label}</span> : label}
         {badge}
       </button>
       {open && mobile ? (
-        <Sheet open title={label} onClose={() => { close(); button.current?.focus() }}>
+        <Sheet open title={name ?? label} onClose={() => { close(); button.current?.focus() }}>
           {children(close)}
         </Sheet>
       ) : null}
       {open && !mobile ? (
-        <div ref={panelRef} style={floatStyle} className={['pop-panel', !floating && (align === 'end' || flip) ? 'align-end' : '', wide ? 'wide' : ''].filter(Boolean).join(' ')} role="dialog" aria-label={label}>
+        <div ref={panelRef} style={floatStyle} className={['pop-panel', !floating && (align === 'end' || flip) ? 'align-end' : '', !floating && above ? 'above' : '', wide ? 'wide' : ''].filter(Boolean).join(' ')} role="dialog" aria-label={label}>
           {children(close)}
         </div>
       ) : null}

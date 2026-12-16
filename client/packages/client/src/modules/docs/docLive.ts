@@ -13,7 +13,7 @@ type Frame = { type?: string; docId?: string }
 
 /**
  * Keeps an open Doc page current. The server tells the socket of a page that it changed (a Save, the title, the
- * width, who may read it, a Version, the deletion) and nothing else: no content travels on it. The page is then read
+ * width, who may read it, a Version, a comment, the deletion) and nothing else: no content travels on it. The page is then read
  * again through the ordinary API, so what a person sees is always what that API says for them now, and a person who
  * lost the page learns it as the page's own 404.
  *
@@ -43,23 +43,30 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
     }
     running = true
     const before = queryClient.getQueryData<DocPage>(key)
+    const beforeUpdatedAt = queryClient.getQueryState(key)?.dataUpdatedAt
     try {
       await queryClient.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false })
       const after = queryClient.getQueryData<DocPage>(key)
       const state = queryClient.getQueryState(key)
+      // Query cancellation restores the old successful cache state. Schedule a new live read rather than treating that
+      // restored snapshot as the answer to this socket notice.
+      if (state?.status === 'success' && state.fetchStatus === 'idle' && state.dataUpdatedAt === beforeUpdatedAt) again = true
       if (state?.status === 'error' && isNotFound(state.error)) {
         // Deleted, or no longer readable by this person: the socket has nothing more to say.
         live.close()
         stopped = true
         return
       }
+      // A notice may be about a comment (written, edited or deleted by someone): the comments are read again as well, through
+      // their own query, which asks the same API as any other read.
+      if (state?.status === 'success') void queryClient.invalidateQueries({ queryKey: queryKeys.docComments(docId) })
       if (closedByGone && state?.status === 'success') {
         // The page is readable after all (a notice raced with a change that gave it back): follow it again.
         closedByGone = false
         live = connect()
       }
-      // The tree shows the title and who may read a page; History lists the Versions; references follow the content.
-      if (before && after && (before.revisionNo !== after.revisionNo || before.title !== after.title || before.visibility !== after.visibility || before.latestVersionNo !== after.latestVersionNo)) {
+      // The tree shows the title, the place (Project and parent) and who may read a page; History lists the Versions; references follow the content.
+      if (before && after && (before.revisionNo !== after.revisionNo || before.title !== after.title || before.visibility !== after.visibility || before.projectId !== after.projectId || before.parentId !== after.parentId || before.latestVersionNo !== after.latestVersionNo)) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) })
         void queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) })
         void queryClient.invalidateQueries({ queryKey: queryKeys.all.docReferences })

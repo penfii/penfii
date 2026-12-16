@@ -332,3 +332,71 @@ fn the_comparison_notices_a_difference() {
     });
     assert!(found, "a renamed property went unnoticed");
 }
+
+/// Request bodies: a struct `XRequest` the server reads and the schema `X` (or `XRequest`) that documents it must
+/// name the same fields (SI-14: `CreateProject` lacked `ticketPrefix`, which the server demands for some names).
+/// Only the names: whether a field may be left out is the server's validation, which the schema describes in words.
+fn request_field_problems(openapi: &Value) -> (usize, Vec<String>) {
+    let schemas = openapi["components"]["schemas"].as_object().unwrap();
+    let structs = rust_structs();
+    let mut compared = 0;
+    let mut problems = Vec::new();
+    for (rust_name, rust) in &structs {
+        let Some(base) = rust_name.strip_suffix("Request") else {
+            continue;
+        };
+        // A struct already compared by name in the test above is left to it.
+        if schemas.contains_key(rust_name.as_str()) || rust.flattens {
+            continue;
+        }
+        let Some(schema) = schemas.get(base) else {
+            continue;
+        };
+        compared += 1;
+        let documented: BTreeSet<&str> = schema["properties"]
+            .as_object()
+            .map(|p| p.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        let read: BTreeSet<&str> = rust.fields.iter().map(|f| f.name.as_str()).collect();
+        for missing in read.difference(&documented) {
+            problems.push(format!(
+                "{base}.{missing}: the server reads it ({rust_name}), openapi.json does not describe it"
+            ));
+        }
+        for extra in documented.difference(&read) {
+            problems.push(format!(
+                "{base}.{extra}: openapi.json describes it, the server ({rust_name}) does not read it"
+            ));
+        }
+    }
+    (compared, problems)
+}
+
+#[test]
+fn request_bodies_name_the_fields_the_server_reads() {
+    let openapi: Value = serde_json::from_str(OPENAPI).unwrap();
+    let (compared, problems) = request_field_problems(&openapi);
+    assert!(
+        compared >= 8,
+        "only {compared} request schemas were matched to a Rust struct; has the parser stopped seeing them?"
+    );
+    assert!(
+        problems.is_empty(),
+        "openapi.json and the request structs disagree:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn the_request_comparison_notices_a_missing_field() {
+    let mut openapi: Value = serde_json::from_str(OPENAPI).unwrap();
+    openapi["components"]["schemas"]["CreateTeam"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("name");
+    let (_, problems) = request_field_problems(&openapi);
+    assert!(
+        problems.iter().any(|p| p.starts_with("CreateTeam.name:")),
+        "{problems:?}"
+    );
+}

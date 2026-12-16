@@ -159,7 +159,7 @@ export function AccessDialog({
       </fieldset>
       {error ? <p className="board-error" role="alert">{error}</p> : null}
       <div className="dialog-actions">
-        <Button variant="ghost" onClick={onClose}>{t('docs.cancel')}</Button>
+        <Button variant="ghost" onClick={onClose}>{t('docs.dismiss')}</Button>
         {manage ? <Button onClick={() => saving.mutate()} disabled={busy}>{t('docs.access.save')}</Button> : null}
       </div>
     </Dialog>

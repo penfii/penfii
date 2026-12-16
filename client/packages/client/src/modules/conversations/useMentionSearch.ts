@@ -3,7 +3,10 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { ConversationPeer } from '@penfii/contracts'
 import { api } from '../../api'
 import { queries } from '../../queries'
-import type { MentionCandidate } from '../../richtext'
+import { retryCancelledRead } from '../../queryRead'
+
+/** A person the `@` menu of a conversation can offer. */
+export type MentionCandidate = { id: string; name: string; detail?: string; member: boolean }
 
 /** Who `@` may offer in a conversation: a channel (its members first, then the rest of the workspace) or a DM (the people in it). */
 export type MentionScope = { kind: 'channel'; channelId: string } | { kind: 'dm'; peers: readonly ConversationPeer[] }
@@ -70,7 +73,7 @@ export function useMentionSearch(workspaceId: string, scope: MentionScope | null
           .sort((a, b) => a.rank - b.rank || byName(a.c, b.c))
           .map(({ c }) => c)
       }
-      const members = await queryClient.ensureQueryData(queries.channelMembers(current.channelId))
+      const members = await retryCancelledRead(() => queryClient.ensureQueryData(queries.channelMembers(current.channelId)))
       const memberIds = new Set(members.map((m) => m.userId))
       if (q === '') {
         // `@` alone: the people of this channel, nobody from outside it.
@@ -86,7 +89,7 @@ export function useMentionSearch(workspaceId: string, scope: MentionScope | null
         .filter((person) => person.id !== selfId)
         .flatMap((person) => {
           const rank = mentionRank(q, { name: person.displayName, username: person.username, email: person.email })
-          return rank === null ? [] : [{ rank, c: { id: person.id, name: person.displayName, detail: person.username ?? person.organizationName, member: memberIds.has(person.id) } satisfies MentionCandidate }]
+          return rank === null ? [] : [{ rank, c: { id: person.id, name: person.displayName, detail: person.username ?? undefined, member: memberIds.has(person.id) } satisfies MentionCandidate }]
         })
         .sort((a, b) => a.rank - b.rank || byName(a.c, b.c))
         .map(({ c }) => c)
@@ -104,7 +107,7 @@ export function useDirectoryMentionSearch(workspaceId: string): (query: string) 
   return useCallback(
     async (query: string): Promise<MentionCandidate[]> => {
       const found = await api.searchDirectory(workspaceId, { q: query, types: 'person', limit: 8 })
-      return found.results.flatMap((hit) => (hit.type === 'person' && hit.person ? [{ id: hit.person.id, name: hit.person.displayName, member: true }] : []))
+      return found.results.flatMap((hit) => (hit.type === 'person' && hit.person ? [{ id: hit.person.id, name: hit.person.displayName, detail: hit.person.username ?? undefined, member: true }] : []))
     },
     [workspaceId],
   )

@@ -1,8 +1,10 @@
-//! MCP operations: audit, webhooks (list only), trash, archive and orphaned-resource lists (FEA-171).
+//! MCP operations: audit, webhooks (list and revoke), trash, archive and orphaned-resource lists (FEA-171).
 //!
-//! Read-only on purpose. Creating, rotating or revoking a webhook, recovering a Project/Doc/Channel
-//! manager, permanently deleting a Ticket and changing the MCP policy all need a recent sign-in in
-//! the web app; they are in `web_only` and not exposed here.
+//! Read-only apart from `webhook_revoke`. Creating or rotating a webhook (the answer carries a secret),
+//! recovering a Project/Doc/Channel manager, permanently deleting a Ticket and changing the MCP policy
+//! all need a recent sign-in in the web app; they are in `web_only` and not exposed here.
+//! `webhook_revoke` is the one deliberate exception (`web_only::EXCEPTIONS`): it returns no secret, only
+//! stops a credential, and is Destructive, so a Workspace administrator has to allow it.
 
 use penfii_core::oauth::{Principal, RiskClass};
 use penfii_core::{admin, conversation, docs, project_access, ticket_lifecycle, webhooks};
@@ -31,6 +33,18 @@ fn schema_audit() -> Value {
         &["workspaceId"],
     )
 }
+const WEBHOOK: WorkspaceResolver = WorkspaceResolver::Query {
+    arg: "webhookId",
+    sql: "SELECT workspace_id FROM penfii.webhooks WHERE id = $1",
+};
+
+fn schema_webhook_id() -> Value {
+    object_schema(
+        json!({"webhookId": uuid_property("Webhook id from webhook_list.")}),
+        &["webhookId"],
+    )
+}
+
 fn schema_webhooks() -> Value {
     object_schema(
         json!({"channelId": uuid_property("Channel id from workspace_overview.")}),
@@ -98,10 +112,21 @@ pub static OPS: &[Operation] = &[
     ),
     Operation::new(
         Toolset::Admin,
+        "webhook.revoke",
+        "webhook_revoke",
+        "Revoke a channel webhook",
+        "Stop a channel webhook for good: posts to its address are refused from now on. The answer shows no secret. It cannot be undone (a new webhook is made in the web app, as creating and rotating are web-only: workspace_web_only). Only people who manage the channel's webhooks; a second call returns the webhook as it is. Destructive: a Workspace administrator has to allow it.",
+        &["conversation:write"],
+        RiskClass::Destructive,
+        WEBHOOK,
+        schema_webhook_id,
+    ),
+    Operation::new(
+        Toolset::Admin,
         "webhook.list",
         "webhook_list",
         "List a channel's webhooks",
-        "Webhooks of a channel: id, name, auth mode, acting user, revoked flag and dates. Never includes secrets or URLs with tokens. Creating, rotating and revoking webhooks is web-only (workspace_web_only). Read-only.",
+        "Webhooks of a channel: id, name, auth mode, acting user, revoked flag and dates. Never includes secrets or URLs with tokens. Creating and rotating webhooks is web-only (workspace_web_only); webhook_revoke stops one. Read-only.",
         ADMIN_R,
         RiskClass::Read,
         CHANNEL,
@@ -195,6 +220,11 @@ async fn run_admin(
             let mut value = to_value(&page)?;
             cap_arrays(&mut value, 50);
             Ok(done(value))
+        }
+        "webhook.revoke" => {
+            let webhook_id = uuid_arg(args, "webhookId")?;
+            let webhook = webhooks::revoke_webhook(pool, user, webhook_id).await?;
+            Ok(Done::about(to_value(&webhook)?, "webhook", webhook_id))
         }
         "webhook.list" => {
             let channel = uuid_arg(args, "channelId")?;

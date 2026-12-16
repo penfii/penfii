@@ -5,6 +5,11 @@
 //! ones a reader of the page can see into a [`ChangeNotice::Doc`], so one rule covers every writer. The notice
 //! carries no content and no names: the socket of an open page checks, for each person, that they may still read the
 //! page and tells their client to read it again; what is read is decided by the same API as any other read.
+//!
+//! A change of the participants also changes what the people added or removed may read anywhere else (the title of a
+//! reference to the page in a Ticket, a message or another page). Each of them gets a [`ChangeNotice::Space`] on their
+//! own socket, so their client asks for the titles it shows again (`CONTRACT.md` 4.6); it carries no page id. A change of
+//! the visibility (or its scope) may change it for anyone in the Workspace, so every active member is told the same way.
 
 use sqlx::PgPool;
 use tokio::sync::broadcast;
@@ -12,8 +17,8 @@ use tokio::sync::broadcast;
 use crate::events::{EventRow, ExternalConsumer, HandlerFuture};
 use crate::platform::ChangeNotice;
 
-/// The event kinds that change what an open page shows. Comments, references and moves are not among them: a page
-/// has its own live reading of comments, and the tree is not part of the page.
+/// The event kinds that change what an open page shows, its comments included (the client reads the page and its
+/// comments again). References and moves are not among them: the tree is not part of the page.
 const KINDS: &[&str] = &[
     "doc.updated",
     "doc.layout_changed",
@@ -21,6 +26,9 @@ const KINDS: &[&str] = &[
     "doc.participants_changed",
     "doc.version_created",
     "doc.deleted",
+    "doc.comment_created",
+    "doc.comment_edited",
+    "doc.comment_deleted",
 ];
 
 pub struct DocLiveConsumer {
@@ -43,13 +51,59 @@ impl ExternalConsumer for DocLiveConsumer {
     }
 
     /// Publishing twice is harmless (a client that is told twice reads once more), so a redelivered event needs no memory.
-    fn handle<'a>(&'a self, _pool: &'a PgPool, event: &'a EventRow) -> HandlerFuture<'a> {
+    fn handle<'a>(&'a self, pool: &'a PgPool, event: &'a EventRow) -> HandlerFuture<'a> {
         Box::pin(async move {
             // Every `doc.*` event targets its page. Nobody listening is not an error.
             let _ = self.changes.send(ChangeNotice::Doc {
                 page_id: event.target_id,
             });
+            if event.kind == "doc.participants_changed" {
+                for user_id in people(&event.facts, &["added", "removed"]) {
+                    let _ = self.changes.send(ChangeNotice::Space { user_id });
+                }
+            }
+            // Who may read the page changed for anyone in the Workspace: each active member is told once. The event is
+            // only recorded when the visibility or its scope really changed.
+            if event.kind == "doc.visibility_changed" {
+                let members: Vec<uuid::Uuid> = sqlx::query_scalar(
+                    "SELECT user_id FROM penfii.workspace_members WHERE workspace_id = $1 AND state = 'ACTIVE' ORDER BY user_id",
+                )
+                .bind(event.workspace_id)
+                .fetch_all(pool)
+                .await?;
+                for user_id in members {
+                    let _ = self.changes.send(ChangeNotice::Space { user_id });
+                }
+            }
             Ok(())
         })
+    }
+}
+
+/// The distinct person ids listed under `keys` in an event's facts.
+fn people(facts: &serde_json::Value, keys: &[&str]) -> Vec<uuid::Uuid> {
+    let mut out: Vec<uuid::Uuid> = keys
+        .iter()
+        .filter_map(|key| facts.get(*key).and_then(serde_json::Value::as_array))
+        .flatten()
+        .filter_map(|id| id.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::people;
+    use serde_json::json;
+
+    #[test]
+    fn the_people_added_and_removed_are_listed_once() {
+        let a = uuid::Uuid::from_u128(1);
+        let b = uuid::Uuid::from_u128(2);
+        let facts = json!({"added": [b, a], "removed": [a, "not an id"], "other": [uuid::Uuid::from_u128(3)]});
+        assert_eq!(people(&facts, &["added", "removed"]), vec![a, b]);
+        assert!(people(&json!({}), &["added"]).is_empty());
     }
 }

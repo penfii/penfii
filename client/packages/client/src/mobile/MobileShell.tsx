@@ -6,7 +6,7 @@ import { TabBar } from './TabBar'
 import { RootBar } from './RootBar'
 import { useChromeCollapse, useKeyboardViewport } from './useChrome'
 import { ResumeBand, SearchRoot, SettingsRoot, searchRootFrom } from './RootScreens'
-import { pushTarget, resolveScreen, rootPath } from './routes'
+import { pushTarget, resolveScreen, rootPath, showsPageOnPhone } from './routes'
 import { useScreenTitle } from './useScreenTitle'
 import { useDemotedHeadings } from './useDemotedHeadings'
 import { useLeaveOverlay, useTrackTrail } from '../shell/overlayTrail'
@@ -18,9 +18,8 @@ import type { ShellSection } from '../shell/WorkspaceShell'
 import './mobile.css'
 
 /**
- * The phone shell. The bottom tabs are the Global Nav and show on roots only. A tab's root is its
- * context list on a full screen; choosing an item pushes the content as another full screen with a
- * top bar (back, title). The desktop shell is untouched and is used above the phone width.
+ * The phone shell. The bottom tabs are the Global Nav and show on roots only. Choosing an item
+ * pushes the content as another full screen with a top bar (back, title).
  */
 export function MobileShell({ section, workspaceId, slots }: { section: ShellSection; workspaceId: string; slots: ShellSlots }) {
   const { t } = useI18n()
@@ -33,6 +32,8 @@ export function MobileShell({ section, workspaceId, slots }: { section: ShellSec
   const sectionLabel = t(NAV_AREAS.find((item) => item.id === area)?.label ?? 'nav.home')
   const title = useScreenTitle(workspaceId, screen.title, sectionLabel)
   const main = useRef<HTMLElement>(null)
+  const pageShown = showsPageOnPhone(screen)
+  const Wrapper = pageShown ? 'div' : 'main'
   useDemotedHeadings(main)
   const { collapsed, onScroll } = useChromeCollapse(location.pathname + location.search)
   const keyboard = useKeyboardViewport()
@@ -40,7 +41,7 @@ export function MobileShell({ section, workspaceId, slots }: { section: ShellSec
   const leave = useLeaveOverlay()
   // A Thread is a detail of its channel: its bar says so and Back closes it (the channel's own bar is below it).
   const threadBase = /^(.*)\/t\/[^/]+$/.exec(location.pathname)?.[1] ?? null
-  // Home is its own start screen; every other root is the context list of the tab.
+  // Docs shows its home with a foldable tree. Other roots show either Home or a context list.
   const showList = root && area !== 'home'
 
   /**
@@ -50,7 +51,7 @@ export function MobileShell({ section, workspaceId, slots }: { section: ShellSec
   function onListClick(event: MouseEvent<HTMLElement>) {
     if (!root || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     const link = (event.target as HTMLElement).closest('a[href]')
-    if (!(link instanceof HTMLAnchorElement) || link.target === '_blank' || link.hasAttribute('download')) return
+    if (!(link instanceof HTMLAnchorElement) || slots.page.contains(link) || link.target === '_blank' || link.hasAttribute('download')) return
     const url = new URL(link.href, window.location.href)
     if (url.origin !== window.location.origin) return
     const target = pushTarget(workspaceId, section, { pathname: url.pathname, search: url.search })
@@ -77,7 +78,8 @@ export function MobileShell({ section, workspaceId, slots }: { section: ShellSec
             onBack={area === 'search' ? () => leave(searchRootFrom(workspaceId, location.search)) : undefined}
           />
         )}
-        <main ref={main} className="mobile-main" onClickCapture={onListClick} onScrollCapture={onScroll}>
+        {/* The page, when it is shown, is the main landmark itself; a screen without it has this one. */}
+        <Wrapper ref={main as never} id={pageShown ? undefined : 'main'} className="mobile-main" onClickCapture={onListClick} onScrollCapture={onScroll}>
           {showList && area === 'search' ? (
             <SearchRoot workspaceId={workspaceId} />
           ) : showList && area === 'settings' ? (
@@ -85,12 +87,11 @@ export function MobileShell({ section, workspaceId, slots }: { section: ShellSec
           ) : showList ? (
             <>
               {area === 'chat' ? <ResumeBand workspaceId={workspaceId} /> : null}
-              <ContextSidebar workspaceId={workspaceId} section={area} />
+              <ContextSidebar workspaceId={workspaceId} section={area} openBrowseByDefault={area !== 'docs'} />
             </>
-          ) : (
-            <HostSlot host={slots.page} />
-          )}
-        </main>
+          ) : null}
+          {pageShown ? <HostSlot host={slots.page} /> : null}
+        </Wrapper>
         <HostSlot host={slots.detail} />
         {root ? <TabBar workspaceId={workspaceId} active={area} /> : null}
       </div>

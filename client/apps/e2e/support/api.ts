@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { expect, request as playwrightRequest, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { passwordFor } from './accounts'
 
 const HEADERS = { 'x-penfii-client': '1' }
@@ -36,6 +36,26 @@ export class Api {
     await this.call('POST', '/v1/session/login', { email, password: passwordFor(email) })
   }
 
+  /**
+   * A person made for one test, who has never written to anyone: a member of the Workspace, invited by this (owner) account
+   * and joined through the invitation. Their password is the one `passwordFor` gives an address it does not know. Use it
+   * where a test needs "somebody else" whose screens hold nothing another spec may have left (a DM from Alpha to Bravo, say).
+   */
+  async newPerson(workspaceId: string, label: string): Promise<{ email: string; name: string }> {
+    const tag = randomUUID().slice(0, 8)
+    const person = { email: `e2e-${label}-${tag}@example.test`, name: `E2E ${label} ${tag}` }
+    const { inviteToken } = await this.call<{ inviteToken: string }>('POST', `/v1/workspaces/${workspaceId}/invitations`, { email: person.email, role: 'MEMBER' })
+    // Accepting signs the person in; in a request context of its own, so this one stays the owner's.
+    const own = await playwrightRequest.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080', ignoreHTTPSErrors: true })
+    try {
+      const accepted = await own.post('/v1/invitations/accept', { headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data: { token: inviteToken, displayName: person.name, password: passwordFor(person.email) } })
+      expect(accepted.ok(), await accepted.text()).toBe(true)
+    } finally {
+      await own.dispose()
+    }
+    return person
+  }
+
   async workspaceId(): Promise<string> {
     const list = await this.call<Array<{ id: string }>>('GET', '/v1/workspaces')
     expect(list.length).toBeGreaterThan(0)
@@ -56,15 +76,15 @@ export class Api {
     throw new Error('unreachable')
   }
 
-  async createTicket(projectId: string, title: string, description?: unknown): Promise<{ id: string; key: string; revisionNo: number; statusId: string }> {
-    return this.call('POST', `/v1/projects/${projectId}/tickets`, { title, ...(description === undefined ? {} : { description }) })
+  async createTicket(projectId: string, title: string, descriptionMd?: string): Promise<{ id: string; key: string; revisionNo: number; statusId: string }> {
+    return this.call('POST', `/v1/projects/${projectId}/tickets`, { title, descriptionMd })
   }
 
-  async updateTicket(ticketId: string, expectedRevision: number, description: unknown): Promise<{ revisionNo: number; description: unknown }> {
-    return this.call('PATCH', `/v1/tickets/${ticketId}`, { expectedRevision, description })
+  async updateTicket(ticketId: string, expectedRevision: number, descriptionMd: string): Promise<{ revisionNo: number; descriptionMd: string }> {
+    return this.call('PATCH', `/v1/tickets/${ticketId}`, { expectedRevision, descriptionMd })
   }
 
-  async ticket(ticketId: string): Promise<{ revisionNo: number; description: unknown }> {
+  async ticket(ticketId: string): Promise<{ revisionNo: number; descriptionMd: string }> {
     return this.call('GET', `/v1/tickets/${ticketId}`)
   }
 
@@ -102,15 +122,15 @@ export class Api {
     return this.call('PUT', `/v1/channels/${channelId}/members/${userId}`, {})
   }
 
-  async messages(conversationId: string): Promise<{ items?: Array<{ body: Json | null }> } & Json> {
+  async messages(conversationId: string): Promise<{ items?: Array<{ bodyMd: string | null }> } & Json> {
     return this.call('GET', `/v1/conversations/${conversationId}/messages`)
   }
 
-  async createDoc(workspaceId: string, title: string): Promise<{ id: string; revisionNo: number }> {
-    return this.call('POST', `/v1/workspaces/${workspaceId}/docs`, { title, visibility: 'WORKSPACE' })
+  async createDoc(workspaceId: string, title: string, visibility: 'WORKSPACE' | 'RESTRICTED' = 'WORKSPACE'): Promise<{ id: string; revisionNo: number }> {
+    return this.call('POST', `/v1/workspaces/${workspaceId}/docs`, { title, visibility })
   }
 
-  async doc(docId: string): Promise<{ title: string; revisionNo: number; content: unknown }> {
+  async doc(docId: string): Promise<{ title: string; revisionNo: number; contentMd: string }> {
     return this.call('GET', `/v1/docs/${docId}`)
   }
 

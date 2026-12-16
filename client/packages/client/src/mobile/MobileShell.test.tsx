@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Link, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +25,7 @@ vi.mock('../shell/ContextSidebar', () => ({
       <Link to="/w/w/inbox?box=mentions">Mentions</Link>
       <Link to="/w/w/directory">Organization</Link>
       <Link to="/w/w/directory/members">Members</Link>
+      {section === 'docs' ? <Link to="/w/w/docs?doc=d1">Release notes</Link> : null}
     </aside>
   ),
 }))
@@ -32,6 +34,7 @@ vi.mock('../modules/attention/useUserSocket', () => ({ useUserSocket: () => unde
 vi.mock('../modules/attention/CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('../modules/help/ShortcutHelp', () => ({ ShortcutHelpProvider: ({ children }: { children: unknown }) => children }))
 
+import { completeUserSessionClear } from '../app/userBoundary'
 import { ResponsiveShell } from '../shell/ResponsiveShell'
 import { renderWithProviders } from '../test/renderWithProviders'
 import { PHONE, setViewport } from '../test/viewport'
@@ -58,6 +61,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  // "logs out" holds every read (the query cache is offline) until a 3 s timer lets them go: without this the next test's
+  // reads wait for that timer, and a press that needs them misses it (PFI-121, found with --sequence.shuffle).
+  completeUserSessionClear(new QueryClient())
 })
 
 describe('MobileShell roots and pushes', () => {
@@ -98,13 +104,18 @@ describe('MobileShell roots and pushes', () => {
     expect(await screen.findByText('content')).toBeTruthy()
   })
 
-  it('keeps the document list as the root until a document is chosen, and names the document', async () => {
+  it('shows Docs home alongside the tree and opens documents on their own screen', async () => {
     mount('/w/w/docs', 'docs')
     expect(await screen.findByText(/context list: docs/)).toBeTruthy()
-    cleanup()
-    mount('/w/w/docs?doc=d1', 'docs')
     expect(await screen.findByText('content')).toBeTruthy()
+    expect(screen.getByRole('navigation', { name: 'Main menu' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('link', { name: 'Release notes' }))
     expect(await screen.findByRole('heading', { name: 'Release notes' })).toBeTruthy()
+    expect(screen.queryByText(/context list: docs/)).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Main menu' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Docs' }))
+    expect(await screen.findByText(/context list: docs/)).toBeTruthy()
+    expect(screen.getByText('content')).toBeTruthy()
   })
 
   it('shows the search field on the search root and pushes the results when a query is typed', async () => {
@@ -146,6 +157,19 @@ describe('MobileShell workspace and account', () => {
     for (const name of ['Set a status', 'Quiet for 1 hour', 'Switch workspace', 'About', 'Sign out']) {
       expect(screen.getByRole('button', { name: new RegExp(name) }), name).toBeTruthy()
     }
+  })
+
+  it('turns Do Not Disturb on when it is pressed before the preferences have arrived (the press is not lost)', async () => {
+    const waiting: Array<(value: unknown) => void> = []
+    api.getNotificationPreferences.mockImplementation(() => new Promise((resolve) => { waiting.push(resolve) }))
+    mount('/w/w/settings', 'settings')
+    const quiet = await screen.findByRole('button', { name: /Quiet for 1 hour/ })
+    fireEvent.click(quiet)
+    expect(api.saveNotificationPreferences).not.toHaveBeenCalled()
+    expect(waiting.length, 'the preferences have been asked for and not answered yet').toBeGreaterThan(0)
+    for (const answer of waiting.splice(0)) answer({ level: 'ALL', dnd: { enabled: false, snoozeUntil: null }, external: {}, version: 5 })
+    await waitFor(() => expect(api.saveNotificationPreferences).toHaveBeenCalledTimes(1))
+    expect((api.saveNotificationPreferences.mock.calls[0][0] as { expectedVersion: number }).expectedVersion).toBe(5)
   })
 
   it('turns Do Not Disturb on for an hour', async () => {

@@ -950,7 +950,7 @@ async fn history_recorded_before_command_ids_keeps_its_client(pool: PgPool) {
         &format!("/v1/tickets/{id}/comments"),
         &env.owner_cookie,
         None,
-        Some(json!({"body": crate::common::doc("by hand")})),
+        Some(json!({"bodyMd": "by hand"})),
     )
     .await;
     assert!(comment.status.is_success(), "{:?}", comment.body);

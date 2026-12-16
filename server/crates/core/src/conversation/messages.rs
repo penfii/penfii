@@ -12,25 +12,26 @@ use sqlx::{PgConnection, PgPool};
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
+use crate::Outcome;
 use crate::access::{self, ConvAccess};
 use crate::error::CoreError;
 use crate::files;
 use crate::limits::Limits;
 use crate::platform::{self, ChangeNotice};
-use crate::{
-    Outcome,
-    conversation::richtext::{self, ParsedMention, RichTextError},
-};
+use crate::restricted::{self, Body};
 
 pub struct SendMessage {
     pub actor_id: Uuid,
     pub conversation_id: Uuid,
     pub idempotency_key: String,
-    pub body_schema_version: i16,
-    pub body: Value,
+    /// Markdown, stored exactly as sent (`mdbody`).
+    pub body: String,
     pub thread_root_id: Option<Uuid>,
     pub reply_to_id: Option<Uuid>,
     pub file_ids: Vec<Uuid>,
+    /// The Draft input session the message was typed in (`drafts`): it ends with the send, in the same transaction, so a
+    /// reload or a closed tab right after sending cannot bring the text back.
+    pub draft_generation: Option<Uuid>,
     pub raw: Value,
 }
 
@@ -39,7 +40,7 @@ pub struct EditMessage {
     pub message_id: Uuid,
     pub idempotency_key: String,
     pub expected_version: i64,
-    pub body: Value,
+    pub body: String,
     pub raw: Value,
 }
 
@@ -67,8 +68,7 @@ struct MessageRow {
     thread_root_id: Option<Uuid>,
     reply_to_id: Option<Uuid>,
     version: i64,
-    body_schema_version: i16,
-    body: Value,
+    body_md: String,
     created_at: DateTime<Utc>,
     edited_at: Option<DateTime<Utc>>,
     deleted_at: Option<DateTime<Utc>>,
@@ -86,7 +86,7 @@ struct LockedConv {
     workspace_id: Uuid,
 }
 
-const MESSAGE_COLUMNS: &str = "id, conversation_id, stream_seq, author_id, thread_root_id, reply_to_id, version, body_schema_version, body, created_at, edited_at, deleted_at";
+const MESSAGE_COLUMNS: &str = "id, conversation_id, stream_seq, author_id, thread_root_id, reply_to_id, version, body_md, created_at, edited_at, deleted_at";
 
 /// One page of root messages, newest first. Without a cursor it is the newest page; `before_seq` pages
 /// toward older messages and `after_seq` toward newer ones (the page right after that seq). Only one
@@ -138,7 +138,10 @@ pub async fn list_messages(
     if after_seq.is_some() {
         rows.reverse();
     }
-    let messages = map_messages(&mut tx, rows).await?;
+    let mut messages = map_messages(&mut tx, rows).await?;
+    for message in &mut messages {
+        project_message(&mut tx, user_id, message).await?;
+    }
     tx.commit().await?;
     Ok(messages)
 }
@@ -191,7 +194,10 @@ pub async fn list_thread(
     if before_seq.is_some() {
         rows.reverse();
     }
-    let messages = map_messages(&mut tx, rows).await?;
+    let mut messages = map_messages(&mut tx, rows).await?;
+    for message in &mut messages {
+        project_message(&mut tx, user_id, message).await?;
+    }
     tx.commit().await?;
     Ok(messages)
 }
@@ -251,12 +257,8 @@ pub async fn send_message(
     limits: &Limits,
     cmd: SendMessage,
 ) -> Result<Outcome<Message>, CoreError> {
-    prepare_body(limits, cmd.body_schema_version, &cmd.body)?;
-    let mentions = richtext::validate(&cmd.body, false).map_err(map_rich)?;
-    if cmd.file_ids.is_empty() && richtext::is_blank(&cmd.body) {
-        return Err(CoreError::validation("message body is empty"));
-    }
     let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
     let locked = lock_conversation(&mut tx, cmd.conversation_id).await?;
     let access = access::require_read(&mut tx, cmd.actor_id, cmd.conversation_id).await?;
     access.require_writable()?;
@@ -265,7 +267,8 @@ pub async fn send_message(
     }
     let actor = platform::actor_key(cmd.actor_id);
     let digest = platform::fingerprint("message.send", &cmd.raw);
-    if let Some(outcome) = platform::replay_outcome::<Message>(
+    crate::platform::step_guard(&mut tx).await?;
+    if let Some(mut outcome) = platform::replay_outcome::<Message>(
         &mut tx,
         locked.workspace_id,
         &actor,
@@ -275,9 +278,21 @@ pub async fn send_message(
     )
     .await?
     {
+        project_message(&mut tx, cmd.actor_id, &mut outcome.value).await?;
         tx.commit().await?;
         return Ok(outcome);
     }
+    let body = restricted::restore(&mut tx, cmd.actor_id, None, &cmd.body).await?;
+    let checked = check_message_body(limits, &body, !cmd.file_ids.is_empty())?;
+    files::validate_markdown_uploads(
+        &mut tx,
+        cmd.actor_id,
+        locked.workspace_id,
+        &checked.derived.file_links,
+        &cmd.file_ids,
+    )
+    .await?;
+    let mentions = parsed_mentions(&checked);
     validate_targets(
         &mut tx,
         cmd.conversation_id,
@@ -285,15 +300,15 @@ pub async fn send_message(
         cmd.reply_to_id,
     )
     .await?;
-    let (message, change_seq) = persist_created_message(
+    let (mut message, change_seq) = persist_created_message(
         &mut tx,
         limits,
         CreatedMessage {
             workspace_id: locked.workspace_id,
             conversation_id: cmd.conversation_id,
-            author_id: cmd.actor_id,
-            body_schema_version: cmd.body_schema_version,
-            body: cmd.body,
+            // Inside an automation run the message is written by the logical actor.
+            author_id: crate::origin::recorded_actor(cmd.actor_id).1,
+            body: checked.text,
             thread_root_id: cmd.thread_root_id,
             reply_to_id: cmd.reply_to_id,
             mentions,
@@ -314,13 +329,32 @@ pub async fn send_message(
         &body,
     )
     .await?;
+    if let Some(generation) = cmd.draft_generation {
+        // The box this was typed in: a thread's own box, or the conversation's (named by its kind, as `drafts` stores it).
+        let (kind, context_id) = match cmd.thread_root_id {
+            Some(root) => ("THREAD_COMPOSE", root),
+            None if access.kind == "DM" => ("DM_COMPOSE", cmd.conversation_id),
+            None => ("CHANNEL_COMPOSE", cmd.conversation_id),
+        };
+        crate::drafts::end_session(
+            &mut tx,
+            cmd.actor_id,
+            locked.workspace_id,
+            kind,
+            context_id,
+            generation,
+        )
+        .await?;
+    }
     let message_id = message.id;
+    project_message(&mut tx, cmd.actor_id, &mut message).await?;
     tx.commit().await?;
     Ok(Outcome {
         http_status: 201,
         value: message,
         changes: vec![ChangeNotice::Conversation {
             conversation_id: cmd.conversation_id,
+            workspace_id: locked.workspace_id,
             change_seq,
             message_id,
             message_version: 1,
@@ -334,11 +368,6 @@ pub async fn edit_message(
     limits: &Limits,
     cmd: EditMessage,
 ) -> Result<Outcome<Message>, CoreError> {
-    prepare_body(limits, 1, &cmd.body)?;
-    let mentions = richtext::validate(&cmd.body, false).map_err(map_rich)?;
-    if richtext::is_blank(&cmd.body) {
-        return Err(CoreError::validation("message body is empty"));
-    }
     let mut tx = pool.begin().await?;
     let Some(existing) = load_row(&mut tx, cmd.message_id).await? else {
         return Err(CoreError::NotFound);
@@ -352,7 +381,7 @@ pub async fn edit_message(
     }
     let actor = platform::actor_key(cmd.actor_id);
     let digest = platform::fingerprint("message.edit", &cmd.raw);
-    if let Some(outcome) = platform::replay_outcome::<Message>(
+    if let Some(mut outcome) = platform::replay_outcome::<Message>(
         &mut tx,
         locked.workspace_id,
         &actor,
@@ -362,6 +391,7 @@ pub async fn edit_message(
     )
     .await?
     {
+        project_message(&mut tx, cmd.actor_id, &mut outcome.value).await?;
         tx.commit().await?;
         return Ok(outcome);
     }
@@ -371,18 +401,40 @@ pub async fn edit_message(
             "deleted message cannot be edited",
         ));
     }
+    let body_id = Body::new("message", current.id, current.version);
     if current.version != cmd.expected_version {
-        return Err(version_conflict(&current));
+        // Release the provisional idempotency claim. If this is the first projection with
+        // hidden references, the instance key must survive the failed edit.
+        tx.rollback().await?;
+        let mut conn = pool.acquire().await?;
+        let content =
+            restricted::viewer_text(&mut conn, cmd.actor_id, body_id, &current.body_md).await?;
+        return Err(version_conflict(&current, &content));
     }
+    let body = restricted::restore(
+        &mut tx,
+        cmd.actor_id,
+        Some((body_id, &current.body_md)),
+        &cmd.body,
+    )
+    .await?;
+    let attachments: Vec<Uuid> =
+        sqlx::query_scalar("SELECT file_id FROM penfii.message_attachments WHERE message_id=$1")
+            .bind(current.id)
+            .fetch_all(&mut *tx)
+            .await?;
+    let checked = check_message_body(limits, &body, !attachments.is_empty())?;
+    crate::mdbody::require_attached(&checked.derived.file_links, &attachments)?;
+    let mentions = parsed_mentions(&checked);
     ensure_mention_users(&mut tx, &mentions).await?;
     archive_version(&mut tx, &current, cmd.actor_id).await?;
     sqlx::query(
         "UPDATE penfii.messages
-         SET body = $2, body_schema_version = 1, version = version + 1, edited_at = now()
+         SET body_md = $2, version = version + 1, edited_at = now()
          WHERE id = $1",
     )
     .bind(cmd.message_id)
-    .bind(&cmd.body)
+    .bind(&checked.text)
     .execute(&mut *tx)
     .await?;
     let previous: Vec<Uuid> = sqlx::query_scalar(
@@ -437,7 +489,7 @@ pub async fn edit_message(
         },
     )
     .await?;
-    let message = fetch_message(&mut tx, cmd.message_id).await?;
+    let mut message = fetch_message(&mut tx, cmd.message_id).await?;
     let body =
         serde_json::to_value(&message).map_err(|error| CoreError::Internal(error.to_string()))?;
     platform::complete(
@@ -449,12 +501,14 @@ pub async fn edit_message(
         &body,
     )
     .await?;
+    project_message(&mut tx, cmd.actor_id, &mut message).await?;
     tx.commit().await?;
     Ok(Outcome {
         http_status: 200,
         value: message,
         changes: vec![ChangeNotice::Conversation {
             conversation_id: current.conversation_id,
+            workspace_id: locked.workspace_id,
             change_seq,
             message_id: cmd.message_id,
             message_version: new_version,
@@ -480,7 +534,7 @@ pub async fn delete_message(
     }
     let actor = platform::actor_key(cmd.actor_id);
     let digest = platform::fingerprint("message.delete", &cmd.raw);
-    if let Some(outcome) = platform::replay_outcome::<Message>(
+    if let Some(mut outcome) = platform::replay_outcome::<Message>(
         &mut tx,
         locked.workspace_id,
         &actor,
@@ -490,6 +544,7 @@ pub async fn delete_message(
     )
     .await?
     {
+        project_message(&mut tx, cmd.actor_id, &mut outcome.value).await?;
         tx.commit().await?;
         return Ok(outcome);
     }
@@ -514,14 +569,12 @@ pub async fn delete_message(
         });
     }
     archive_version(&mut tx, &current, cmd.actor_id).await?;
-    let tombstone = json!({"type": "doc", "content": []});
     sqlx::query(
         "UPDATE penfii.messages
-         SET body = $2, body_schema_version = 1, version = version + 1, deleted_at = now()
+         SET body_md = '', version = version + 1, deleted_at = now()
          WHERE id = $1",
     )
     .bind(cmd.message_id)
-    .bind(&tombstone)
     .execute(&mut *tx)
     .await?;
     let change_seq = bump_change(&mut tx, current.conversation_id).await?;
@@ -568,6 +621,7 @@ pub async fn delete_message(
         value: message,
         changes: vec![ChangeNotice::Conversation {
             conversation_id: current.conversation_id,
+            workspace_id: locked.workspace_id,
             change_seq,
             message_id: cmd.message_id,
             message_version: new_version,
@@ -598,8 +652,8 @@ pub async fn message_history(
     if !allowed {
         return Err(CoreError::NotFound);
     }
-    let versions = sqlx::query_as::<_, VersionRow>(
-        "SELECT version, body_schema_version, body, changed_by, recorded_at
+    let mut versions = sqlx::query_as::<_, VersionRow>(
+        "SELECT version, body_md, changed_by, recorded_at
          FROM penfii.message_versions
          WHERE message_id = $1
          ORDER BY version ASC",
@@ -607,6 +661,15 @@ pub async fn message_history(
     .bind(message_id)
     .fetch_all(&mut *tx)
     .await?;
+    for version in &mut versions {
+        version.body_md = restricted::viewer_text(
+            &mut tx,
+            user_id,
+            Body::new("message_version", message_id, version.version),
+            &version.body_md,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(MessageHistory {
         message_id,
@@ -708,6 +771,7 @@ async fn set_reaction(
         .await?;
         changes.push(ChangeNotice::Conversation {
             conversation_id: current.conversation_id,
+            workspace_id: locked.workspace_id,
             change_seq,
             message_id: cmd.message_id,
             message_version: current.version,
@@ -739,12 +803,19 @@ async fn set_reaction(
     })
 }
 
+/// One mention of a person in a stored message: the row kept in `message_mentions`.
+#[derive(Debug)]
+pub struct ParsedMention {
+    pub occurrence_id: Uuid,
+    pub user_id: Uuid,
+}
+
 pub(crate) struct CreatedMessage {
     pub workspace_id: Uuid,
     pub conversation_id: Uuid,
     pub author_id: Uuid,
-    pub body_schema_version: i16,
-    pub body: Value,
+    /// Markdown that already passed `mdbody::check`.
+    pub body: String,
     pub thread_root_id: Option<Uuid>,
     pub reply_to_id: Option<Uuid>,
     pub mentions: Vec<ParsedMention>,
@@ -767,8 +838,8 @@ pub(crate) async fn persist_created_message(
     sqlx::query(
         "INSERT INTO penfii.messages
             (id, conversation_id, stream_seq, author_id, thread_root_id, reply_to_id,
-             version, body_schema_version, body)
-         VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8)",
+             version, body_md)
+         VALUES ($1, $2, $3, $4, $5, $6, 1, $7)",
     )
     .bind(message_id)
     .bind(msg.conversation_id)
@@ -776,7 +847,6 @@ pub(crate) async fn persist_created_message(
     .bind(msg.author_id)
     .bind(msg.thread_root_id)
     .bind(msg.reply_to_id)
-    .bind(msg.body_schema_version)
     .bind(&msg.body)
     .execute(&mut *conn)
     .await?;
@@ -826,42 +896,38 @@ pub(crate) async fn persist_created_message(
     Ok((message, change_seq))
 }
 
-pub(crate) fn prepare_body(
+/// The write contract of a message body: limit, blank rule (a message with files may be blank), internal links.
+pub(crate) fn check_message_body(
     limits: &Limits,
-    schema_version: i16,
-    body: &Value,
-) -> Result<(), CoreError> {
+    body: &str,
+    has_files: bool,
+) -> Result<crate::mdbody::Checked, CoreError> {
     let max = limits.message_body_max_bytes.ok_or_else(|| {
         CoreError::conflict(
             "message_limit_unconfigured",
             "message body limit is not configured",
         )
     })?;
-    if schema_version != 1 {
-        return Err(CoreError::validation("bodySchemaVersion must be 1"));
-    }
-    let bytes =
-        serde_json::to_vec(body).map_err(|error| CoreError::validation(error.to_string()))?;
-    let len = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    if len > max {
-        return Err(CoreError::validation(
-            "message body exceeds the configured maximum",
-        ));
-    }
-    Ok(())
+    crate::mdbody::check(
+        body,
+        crate::mdbody::Rules {
+            max_bytes: usize::try_from(max).unwrap_or(0),
+            allow_blank: has_files,
+        },
+    )
 }
 
-fn map_rich(error: RichTextError) -> CoreError {
-    match error {
-        RichTextError::MentionPolicy => CoreError::conflict(
-            "mention_policy_unconfigured",
-            "mention policy is not configured",
-        ),
-        RichTextError::Empty => CoreError::validation("message body is empty"),
-        RichTextError::Invalid(reason) => {
-            CoreError::validation(format!("message body is invalid: {reason}"))
-        }
-    }
+/// The user links of a checked body, as the rows `message_mentions` keeps.
+pub(crate) fn parsed_mentions(checked: &crate::mdbody::Checked) -> Vec<ParsedMention> {
+    checked
+        .derived
+        .mentions
+        .iter()
+        .map(|mention| ParsedMention {
+            occurrence_id: Uuid::new_v4(),
+            user_id: mention.user_id,
+        })
+        .collect()
 }
 
 fn can_delete(access: &ConvAccess, author_id: Uuid, actor_id: Uuid) -> bool {
@@ -871,15 +937,15 @@ fn can_delete(access: &ConvAccess, author_id: Uuid, actor_id: Uuid) -> bool {
     access.kind == "CHANNEL" && access.channel_role.as_deref() == Some("MANAGER")
 }
 
-fn version_conflict(row: &MessageRow) -> CoreError {
+fn version_conflict(row: &MessageRow, content: &str) -> CoreError {
     let mut extra = Map::new();
     extra.insert("version".into(), json!(row.version));
     let body = if row.deleted_at.is_some() {
         Value::Null
     } else {
-        row.body.clone()
+        json!(content)
     };
-    extra.insert("body".into(), body);
+    extra.insert("bodyMd".into(), body);
     CoreError::conflict_extra("version_conflict", "version conflict", extra)
 }
 
@@ -1086,13 +1152,12 @@ async fn archive_version(
 ) -> Result<(), CoreError> {
     sqlx::query(
         "INSERT INTO penfii.message_versions
-            (message_id, version, body_schema_version, body, changed_by)
-         VALUES ($1, $2, $3, $4, $5)",
+            (message_id, version, body_md, changed_by)
+         VALUES ($1, $2, $3, $4)",
     )
     .bind(row.id)
     .bind(row.version)
-    .bind(row.body_schema_version)
-    .bind(&row.body)
+    .bind(&row.body_md)
     .bind(actor_id)
     .execute(&mut *conn)
     .await?;
@@ -1127,6 +1192,23 @@ async fn fetch_message(conn: &mut PgConnection, id: Uuid) -> Result<Message, Cor
         .into_iter()
         .next()
         .ok_or(CoreError::NotFound)
+}
+
+async fn project_message(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    message: &mut Message,
+) -> Result<(), CoreError> {
+    if let Some(body) = &mut message.body_md {
+        *body = restricted::viewer_text(
+            conn,
+            actor,
+            Body::new("message", message.id, message.version),
+            body,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn map_messages(
@@ -1264,8 +1346,7 @@ fn to_message(
         thread_root_id: row.thread_root_id,
         reply_to_id: row.reply_to_id,
         version: row.version,
-        body_schema_version: row.body_schema_version,
-        body: if deleted { None } else { Some(row.body) },
+        body_md: if deleted { None } else { Some(row.body_md) },
         deleted,
         created_at: row.created_at,
         edited_at: row.edited_at,
@@ -1302,8 +1383,7 @@ async fn channel_auditor(
 #[derive(sqlx::FromRow)]
 struct VersionRow {
     version: i64,
-    body_schema_version: i16,
-    body: Value,
+    body_md: String,
     changed_by: Uuid,
     recorded_at: DateTime<Utc>,
 }
@@ -1311,8 +1391,7 @@ struct VersionRow {
 fn version_from(row: VersionRow) -> MessageVersion {
     MessageVersion {
         version: row.version,
-        body_schema_version: row.body_schema_version,
-        body: row.body,
+        body_md: row.body_md,
         changed_by: row.changed_by,
         recorded_at: row.recorded_at,
     }

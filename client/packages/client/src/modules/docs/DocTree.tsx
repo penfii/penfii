@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { DocNode } from '@penfii/contracts'
-import { Button, Dialog, Select } from '../../design/ui'
 import { queries } from '../../queries'
 import { DeleteDocDialog, type Deleted } from './DeleteDocDialog'
+import { MoveDocDialog } from './MoveDocDialog'
 import { NewDocDialog } from './NewDocDialog'
 import './knowledge.css'
-import type { ShareScope } from './ShareScopePicker'
+import { startScope, type ShareScope } from './ShareScopePicker'
 import { useI18n } from '../../i18n/I18nProvider'
-import { ancestorIds, buildTree, canMoveUnder, expandAll, findInForest, flatten, forestHas, groupByProject, matchingDocs } from './treeModel'
+import { ancestorIds, buildTree, emptyDropProjects, expandAll, findInForest, flatten, forestHas, groupByProject, matchingDocs, type TreeNode } from './treeModel'
 import { ruleCode, useDocTree, useDocTreeCommands } from './useDocs'
+import { useMoveDoc, type MoveHow } from './useMoveDoc'
+import { useSession } from '../identity/useSession'
 import { CloseIcon } from '../../design/icons'
 import { FavoriteButton } from '../personal/SavedButtons'
 
@@ -45,6 +47,25 @@ function FavoriteDocs({ workspaceId, projectId, nodes, selectedId, onSelect }: {
   )
 }
 
+const expandedKey = (workspaceId: string, projectId?: string | null) => `penfii.docTree.expanded.${workspaceId}.${projectId ?? 'all'}`
+
+function readExpanded(workspaceId: string, projectId?: string | null): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(expandedKey(workspaceId, projectId)) ?? '[]')
+    return new Set(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writeExpanded(workspaceId: string, projectId: string | null | undefined, ids: ReadonlySet<string>) {
+  try {
+    sessionStorage.setItem(expandedKey(workspaceId, projectId), JSON.stringify([...ids]))
+  } catch {
+    // Storage full or blocked: the tree still works, it only forgets.
+  }
+}
+
 function readCollapsedGroups(workspaceId: string): Set<string> {
   try {
     const raw = localStorage.getItem(`penfii.docGroups.collapsed.${workspaceId}`)
@@ -56,11 +77,50 @@ function readCollapsedGroups(workspaceId: string): Set<string> {
 }
 
 /**
- * The page tree. Keyboard: arrows move and open/close, Enter opens a page, F2 renames, Delete asks to
+ * The page tree, as a disclosure list for navigation: each page is a link (Enter opens it), a parent has an expand button, F2 renames, Delete asks to
  * delete. Dragging a page onto another moves it under that page; the same move is available from the
  * row's menu for people who do not drag. A move that would put a page under itself is refused by the
  * server and said so here.
  */
+const TREE_HELP_KEY = 'penfii.docs.treeHelp.seen'
+
+function treeHelpSeen(userId: string | undefined): boolean {
+  try {
+    return userId !== undefined && localStorage.getItem(`${TREE_HELP_KEY}:${userId}`) === '1'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * How the all-Docs tree is organised (M32): a page holds sub-pages, and there are no folders apart from that. It is
+ * part of the empty state; once there are pages it is shown until the person dismisses it, once per person.
+ */
+function TreeHelp({ empty }: { empty: boolean }) {
+  const { t } = useI18n()
+  const userId = useSession().data?.id
+  const [seen, setSeen] = useState(() => treeHelpSeen(userId))
+  useEffect(() => setSeen(treeHelpSeen(userId)), [userId])
+  if (!empty && (seen || userId === undefined)) return null
+  return (
+    <div className="doc-tree-help" role="note" aria-label={t('docs.tree.help.title')}>
+      <p>{t('docs.tree.help.body')}</p>
+      {empty ? null : (
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => {
+            try { localStorage.setItem(`${TREE_HELP_KEY}:${userId}`, '1') } catch { /* private window: shown again next time */ }
+            setSeen(true)
+          }}
+        >
+          {t('docs.tree.help.dismiss')}
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function DocTree({
   workspaceId,
   projectId,
@@ -82,6 +142,7 @@ export function DocTree({
   const { t } = useI18n()
   const tree = useDocTree(workspaceId, projectId)
   const commands = useDocTreeCommands(workspaceId)
+  const move = useMoveDoc(workspaceId)
   const nodes = useMemo<DocNode[]>(() => tree.data ?? [], [tree.data])
   const [query, setQuery] = useState('')
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => readCollapsedGroups(workspaceId))
@@ -91,11 +152,13 @@ export function DocTree({
   const searching = query.trim().length > 0
   // A page that was just created or opened from elsewhere may be out of sight in a long list.
   useEffect(() => {
-    if (selectedId) document.querySelector('[role="treeitem"][aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
+    if (selectedId) document.querySelector('.doc-tree a[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' })
   }, [selectedId, tree.data])
   // The page being looked at (a new one, say) may not match the search: say so and let the person choose to clear it; the search is never cleared for them.
   const hiddenOpen = searching && selectedId ? nodes.find((node) => node.id === selectedId && !shown.some((item) => item.id === node.id)) : undefined
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  // The pages opened in the tree stay open when the tree comes back (another screen, a reload of the tab) (PR-24).
+  const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(workspaceId, projectId))
+  useEffect(() => { writeExpanded(workspaceId, projectId, expanded) }, [workspaceId, projectId, expanded])
   const [renaming, setRenaming] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
   const [confirm, setConfirm] = useState<DocNode | null>(null)
@@ -104,8 +167,9 @@ export function DocTree({
   const [focusAfter, setFocusAfter] = useState<string | null>(null)
   const newRef = useRef<HTMLButtonElement>(null)
   const [moving, setMoving] = useState<DocNode | null>(null)
-  const [moveTarget, setMoveTarget] = useState<string>('')
   const [dropOn, setDropOn] = useState<string | null>(null)
+  // The Doc being dragged: while it is, the empty Projects it may go into are shown as drop targets.
+  const [dragging, setDragging] = useState<DocNode | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   // A new page asks for its title first: `parent` is where it will go.
@@ -131,6 +195,10 @@ export function DocTree({
     ]
     return groupByProject(roots, order)
   }, [projectId, roots, space.data])
+  const emptyDrop = useMemo(
+    () => (groups && dragging ? emptyDropProjects(space.data?.projects ?? [], groups) : null),
+    [dragging, groups, space.data],
+  )
   const rows = useMemo(() => {
     if (!groups) return flatten(roots, expanded)
     const openIds = searching ? expandAll(roots) : expanded
@@ -154,12 +222,12 @@ export function DocTree({
     else setMessage(t('docs.tree.error'))
   }
 
-  async function addPage(title: string, scope: ShareScope) {
+  async function addPage(title: string, scope: ShareScope, placeProjectId: string | null) {
     if (!creating) return
     const { parentId } = creating
     setMessage(null)
     try {
-      const page = await commands.create.mutateAsync({ title, parentId, projectId: projectId ?? null, visibility: scope.visibility, scopeProjectId: scope.projectId, scopeTeamId: scope.teamId })
+      const page = await commands.create.mutateAsync({ title, parentId, projectId: parentId ? null : placeProjectId, visibility: scope.visibility, scopeProjectId: scope.projectId, scopeTeamId: scope.teamId })
       if (parentId) setExpanded((current) => new Set(current).add(parentId))
       setCreating(null)
       onSelect(page.id, { edit: true })
@@ -171,11 +239,10 @@ export function DocTree({
     }
   }
 
-  async function moveTo(id: string, parentId: string | null) {
+  async function moveTo(id: string, parentId: string | null, project?: string | null, how: MoveHow = {}) {
     setMessage(null)
     try {
-      await commands.move.mutateAsync({ id, parentId })
-      if (parentId) setExpanded((current) => new Set(current).add(parentId))
+      if ((await move(nodes, id, parentId, project, how)) && parentId) setExpanded((current) => new Set(current).add(parentId))
     } catch (error) {
       explain(error)
     }
@@ -231,38 +298,7 @@ export function DocTree({
     const index = rows.findIndex((r) => r.node.id === (focused ?? selectedId))
     const row = rows[index] ?? rows[0]
     if (!row) return
-    const focusAt = (i: number) => {
-      const target = rows[Math.max(0, Math.min(rows.length - 1, i))]
-      if (target) {
-        setFocused(target.node.id)
-        document.getElementById(`doc-row-${target.node.id}`)?.focus()
-      }
-    }
     switch (event.key) {
-      case 'ArrowDown':
-        event.preventDefault()
-        focusAt(index + 1)
-        break
-      case 'ArrowUp':
-        event.preventDefault()
-        focusAt(index - 1)
-        break
-      case 'ArrowRight':
-        if (row.hasChildren && !row.expanded) {
-          event.preventDefault()
-          setExpanded((c) => new Set(c).add(row.node.id))
-        }
-        break
-      case 'ArrowLeft':
-        if (row.expanded) {
-          event.preventDefault()
-          setExpanded((c) => {
-            const next = new Set(c)
-            next.delete(row.node.id)
-            return next
-          })
-        }
-        break
       case 'F2':
         event.preventDefault()
         if (!row.node.rights.edit) break
@@ -280,6 +316,146 @@ export function DocTree({
   if (tree.isPending) return <p className="hint" role="status">{t('loading')}</p>
   if (tree.isError) return <p className="board-error" role="alert">{t('docs.tree.loadError')}</p>
 
+  /** The pages whose children are shown: all of them while searching a grouped list, else the ones that were opened. */
+  const openIds = groups && searching ? expandAll(roots) : expanded
+  /** The address of a page, for a click that opens it somewhere else (a new tab) and for the keyboard's Enter on the link. */
+  const docHref = (id: string) => (projectId ? `/w/${workspaceId}/projects/${projectId}/docs?doc=${id}` : `/w/${workspaceId}/docs?doc=${id}`)
+
+  /** One page's row: the expand button, the link, the favourite and the actions beside it. */
+  function renderRow(node: TreeNode, depth: number, hasChildren: boolean, open: boolean, childListId: string) {
+    const selected = node.id === selectedId
+    return (
+      <div
+        className={['doc-tree-row', selected ? 'is-selected' : '', dropOn === node.id ? 'is-drop' : ''].filter(Boolean).join(' ')}
+        style={{ paddingLeft: 4 + Math.min(depth, 3) * 14 }}
+        draggable={renaming !== node.id && node.rights.edit}
+        onDragStart={(event) => {
+          event.dataTransfer.setData('text/x-penfii-doc', node.id)
+          // After the drag has started: changing the list inside dragstart can cancel the drag in some browsers.
+          window.setTimeout(() => setDragging(node), 0)
+        }}
+        onDragEnd={() => {
+          setDragging(null)
+          setDropOn(null)
+        }}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes('text/x-penfii-doc')) {
+            event.preventDefault()
+            setDropOn(node.id)
+          }
+        }}
+        onDragLeave={() => setDropOn((current) => (current === node.id ? null : current))}
+        onDrop={(event) => {
+          event.preventDefault()
+          setDropOn(null)
+          setDragging(null)
+          const id = event.dataTransfer.getData('text/x-penfii-doc')
+          if (!id || id === node.id || !node.rights.edit) return
+          const dragged = nodes.find((n) => n.id === id)
+          // A page dropped on a page of another Project takes that Project (the server checks and applies it in one step).
+          void moveTo(id, node.id, dragged && dragged.projectId !== node.projectId ? node.projectId : undefined)
+        }}
+      >
+        {hasChildren ? (
+          <button
+            type="button"
+            aria-label={`${open ? t('docs.tree.collapse') : t('docs.tree.expand')}: ${node.title || t('docs.untitled')}`}
+            aria-expanded={open}
+            aria-controls={childListId}
+            onClick={() =>
+              setExpanded((current) => {
+                const next = new Set(current)
+                if (next.has(node.id)) next.delete(node.id)
+                else next.add(node.id)
+                return next
+              })
+            }
+          >
+            {open ? '▾' : '▸'}
+          </button>
+        ) : (
+          <span aria-hidden="true" style={{ width: 22 }} />
+        )}
+        {renaming === node.id ? (
+          <input
+            autoFocus
+            aria-label={t('docs.tree.rename')}
+            value={renameText}
+            onChange={(event) => setRenameText(event.target.value)}
+            onBlur={() => void commitRename(node.id)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Enter') void commitRename(node.id)
+              if (event.key === 'Escape') setRenaming(null)
+            }}
+          />
+        ) : (
+          <a
+            id={`doc-row-${node.id}`}
+            href={docHref(node.id)}
+            aria-current={selected ? 'page' : undefined}
+            // A link is draggable by itself; the row is what is dragged (to move the page), so the link is not.
+            draggable={false}
+            className="doc-tree-open"
+            title={node.title || t('docs.untitled')}
+            onFocus={() => setFocused(node.id)}
+            onClick={(event) => {
+              // A modified click (a new tab, a new window) is the browser's; a plain one opens the page here.
+              if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+              event.preventDefault()
+              onSelect(node.id)
+            }}
+            onDoubleClick={() => {
+              if (!node.rights.edit) return
+              setRenaming(node.id)
+              setRenameText(node.title)
+            }}
+          >
+            {node.visibility === 'RESTRICTED' ? <span aria-label={t('docs.restricted')} role="img">🔒 </span> : null}
+            {node.visibility === 'PROJECT' ? <span aria-label={t('docs.scope.project')} role="img">👥 </span> : null}
+            {node.title || t('docs.untitled')}
+          </a>
+        )}
+        <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={node.id} label={node.title || t('docs.untitled')} className="doc-tree-favorite" />
+        <span className="doc-tree-actions">
+          {node.rights.edit ? (
+            <>
+              <button type="button" aria-label={`${t('docs.tree.addChild')}: ${node.title || t('docs.untitled')}`} onClick={() => (onDraft ? onDraft(node.id) : setCreating({ parentId: node.id }))}>＋</button>
+              <button
+                type="button"
+                aria-label={`${t('docs.tree.move')}: ${node.title || t('docs.untitled')}`}
+                onClick={() => {
+                  setMoving(node)
+
+                }}
+              >
+                ⇄
+              </button>
+            </>
+          ) : null}
+          {node.rights.manage ? (
+            <button type="button" aria-label={`${t('docs.delete')}: ${node.title || t('docs.untitled')}`} onClick={() => askDelete(node)}><CloseIcon /></button>
+          ) : null}
+        </span>
+      </div>
+    )
+  }
+
+  /** Pages as list items; the children of an open page are a list inside its item (the disclosure pattern for navigation). */
+  function renderNodes(list: readonly TreeNode[], depth: number, open: ReadonlySet<string>): ReactNode[] {
+    return list.map((node) => {
+      const hasChildren = node.children.length > 0
+      const isOpen = hasChildren && open.has(node.id)
+      const childListId = `doc-children-${node.id}`
+      return (
+        <li key={node.id}>
+          {renderRow(node, depth, hasChildren, isOpen, childListId)}
+          {isOpen ? <ul id={childListId}>{renderNodes(node.children, depth + 1, open)}</ul> : null}
+        </li>
+      )
+    })
+  }
+
   return (
     <div className="doc-tree-wrap">
       <button ref={newRef} type="button" className="nav-add" onClick={() => (onDraft ? onDraft(null) : setCreating({ parentId: null }))}>+ {t('docs.new')}</button>
@@ -293,22 +469,38 @@ export function DocTree({
       ) : null}
       <FavoriteDocs workspaceId={workspaceId} projectId={projectId ?? null} nodes={nodes} selectedId={selectedId} onSelect={onSelect} />
       {rows.length === 0 ? <p className="tree-empty">{t('docs.tree.empty')}</p> : null}
-      <ul className="doc-tree" role="tree" aria-label={t('nav.docs')} onKeyDown={onKeyDown}>
-        {(groups ?? [null]).flatMap((group) => {
-          const groupRows = group ? rows.filter((row) => forestHas(group.roots, row.node.id)) : rows
-          const project = group?.projectId ? space.data?.projects.find((item) => item.id === group.projectId) : undefined
-          const name = !group
-            ? ''
-            : group.projectId
-              ? (project?.name ?? group.projectId)
-              : t('docs.group.none')
-          const openGroup = !group || searching || !collapsedGroups.has(group.key)
-          const head = group ? (
-            <li key={`group-${group.key}`} role="none">
+      {projectId ? null : <TreeHelp empty={nodes.length === 0} />}
+      <nav aria-label={t('docs.tree.label')}>
+      <ul className="doc-tree" onKeyDown={onKeyDown}>
+        {groups ? groups.map((group) => {
+          const project = group.projectId ? space.data?.projects.find((item) => item.id === group.projectId) : undefined
+          const name = group.projectId ? (project?.name ?? group.projectId) : t('docs.group.none')
+          const openGroup = searching || !collapsedGroups.has(group.key)
+          const listId = `doc-group-list-${group.key}`
+          // A closed group still shows the page being looked at, so it is not lost from the list.
+          const shownSelected = !openGroup && selectedId && forestHas(group.roots, selectedId) ? findInForest(group.roots, selectedId) : undefined
+          return (
+            <li key={`group-${group.key}`}>
               <button
                 type="button"
-                className="doc-group"
+                className={dropOn === `group:${group.key}` ? 'doc-group is-drop' : 'doc-group'}
+                onDragOver={(event) => {
+                  if (event.dataTransfer.types.includes('text/x-penfii-doc')) {
+                    event.preventDefault()
+                    setDropOn(`group:${group.key}`)
+                  }
+                }}
+                onDragLeave={() => setDropOn((current) => (current === `group:${group.key}` ? null : current))}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  setDropOn(null)
+                  setDragging(null)
+                  const id = event.dataTransfer.getData('text/x-penfii-doc')
+                  // Dropped on a Project's heading: the page goes to that Project's top level.
+                  if (id) void moveTo(id, null, group.projectId)
+                }}
                 aria-expanded={openGroup}
+                aria-controls={listId}
                 onClick={() => setCollapsedGroups((current) => {
                   const next = new Set(current)
                   if (next.has(group.key)) next.delete(group.key)
@@ -321,112 +513,74 @@ export function DocTree({
                 {name}
                 <span className="doc-group-count">{group.count}</span>
               </button>
-            </li>
-          ) : null
-          return [head, ...groupRows.map(({ node, depth, hasChildren, expanded: open }) => {
-          const selected = node.id === selectedId
-          return (
-            <li key={node.id} role="none" style={{ paddingLeft: Math.min(depth, 3) * 14 }}>
-              <div
-                className={['doc-tree-row', selected ? 'is-selected' : '', dropOn === node.id ? 'is-drop' : ''].filter(Boolean).join(' ')}
-                draggable={renaming !== node.id && node.rights.edit}
-                onDragStart={(event) => event.dataTransfer.setData('text/x-penfii-doc', node.id)}
-                onDragOver={(event) => {
-                  if (event.dataTransfer.types.includes('text/x-penfii-doc')) {
-                    event.preventDefault()
-                    setDropOn(node.id)
-                  }
-                }}
-                onDragLeave={() => setDropOn((current) => (current === node.id ? null : current))}
-                onDrop={(event) => {
-                  event.preventDefault()
-                  setDropOn(null)
-                  const id = event.dataTransfer.getData('text/x-penfii-doc')
-                  if (id && id !== node.id && node.rights.edit) void moveTo(id, node.id)
-                }}
-              >
-                {hasChildren ? (
-                  <button
-                    type="button"
-                    aria-label={open ? t('docs.tree.collapse') : t('docs.tree.expand')}
-                    onClick={() =>
-                      setExpanded((current) => {
-                        const next = new Set(current)
-                        if (next.has(node.id)) next.delete(node.id)
-                        else next.add(node.id)
-                        return next
-                      })
-                    }
-                  >
-                    {open ? '▾' : '▸'}
-                  </button>
-                ) : (
-                  <span aria-hidden="true" style={{ width: 22 }} />
-                )}
-                {renaming === node.id ? (
-                  <input
-                    autoFocus
-                    aria-label={t('docs.tree.rename')}
-                    value={renameText}
-                    onChange={(event) => setRenameText(event.target.value)}
-                    onBlur={() => void commitRename(node.id)}
-                    onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing) return
-                      if (event.key === 'Enter') void commitRename(node.id)
-                      if (event.key === 'Escape') setRenaming(null)
-                    }}
-                  />
-                ) : (
-                  <button
-                    id={`doc-row-${node.id}`}
-                    type="button"
-                    role="treeitem"
-                    aria-selected={selected}
-                    aria-expanded={hasChildren ? open : undefined}
-                    aria-level={depth + 1}
-                    tabIndex={selected || (!selectedId && depth === 0 && node === rows[0]?.node) ? 0 : -1}
-                    className="doc-tree-open"
-                    onFocus={() => setFocused(node.id)}
-                    onClick={() => onSelect(node.id)}
-                    onDoubleClick={() => {
-                      if (!node.rights.edit) return
-                      setRenaming(node.id)
-                      setRenameText(node.title)
-                    }}
-                  >
-                    {node.visibility === 'RESTRICTED' ? <span aria-label={t('docs.restricted')} role="img">🔒 </span> : null}
-                    {node.visibility === 'PROJECT' ? <span aria-label={t('docs.scope.project')} role="img">👥 </span> : null}
-                    {node.title || t('docs.untitled')}
-                  </button>
-                )}
-                <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={node.id} label={node.title || t('docs.untitled')} className="doc-tree-favorite" />
-                <span className="doc-tree-actions">
-                  {node.rights.edit ? (
-                    <>
-                      <button type="button" aria-label={`${t('docs.tree.addChild')}: ${node.title || t('docs.untitled')}`} onClick={() => (onDraft ? onDraft(node.id) : setCreating({ parentId: node.id }))}>＋</button>
-                      <button
-                        type="button"
-                        aria-label={`${t('docs.tree.move')}: ${node.title || t('docs.untitled')}`}
-                        onClick={() => {
-                          setMoving(node)
-                          setMoveTarget(node.parentId ?? '')
-                        }}
-                      >
-                        ⇄
-                      </button>
-                    </>
-                  ) : null}
-                  {node.rights.manage ? (
-                    <button type="button" aria-label={`${t('docs.delete')}: ${node.title || t('docs.untitled')}`} onClick={() => askDelete(node)}><CloseIcon /></button>
-                  ) : null}
-                </span>
-              </div>
+              {openGroup || shownSelected ? (
+                <ul id={listId}>{openGroup ? renderNodes(group.roots, 0, openIds) : renderNodes([shownSelected!], 0, new Set())}</ul>
+              ) : null}
             </li>
           )
-        })]
-        })}
+        }) : renderNodes(roots, 0, openIds)}
+        {emptyDrop ? (
+          <>
+            {emptyDrop.shown.map((project) => (
+              <li key={`drop-${project.id}`}>
+                {/* Only a dragged Doc reaches these rows; the keyboard moves a Doc with the row's Move button. */}
+                <div
+                  aria-hidden="true"
+                  data-drop-project={project.id}
+                  className={dropOn === `empty:${project.id}` ? 'doc-group doc-drop-project is-drop' : 'doc-group doc-drop-project'}
+                  onDragOver={(event) => {
+                    if (event.dataTransfer.types.includes('text/x-penfii-doc')) {
+                      event.preventDefault()
+                      setDropOn(`empty:${project.id}`)
+                    }
+                  }}
+                  onDragLeave={() => setDropOn((current) => (current === `empty:${project.id}` ? null : current))}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    setDropOn(null)
+                    setDragging(null)
+                    const id = event.dataTransfer.getData('text/x-penfii-doc')
+                    // Dropped on an empty Project: the page goes to that Project's top level.
+                    if (id) void moveTo(id, null, project.id)
+                  }}
+                >
+                  {project.ticketPrefix ? <span className="doc-group-key">{project.ticketPrefix}</span> : null}
+                  {t('docs.tree.moveInto', { name: project.name })}
+                </div>
+              </li>
+            ))}
+            {emptyDrop.more ? (
+              <li key="drop-more">
+                <div
+                  aria-hidden="true"
+                  data-drop-project="more"
+                  className={dropOn === 'empty:more' ? 'doc-group doc-drop-project is-drop' : 'doc-group doc-drop-project'}
+                  onDragOver={(event) => {
+                    if (event.dataTransfer.types.includes('text/x-penfii-doc')) {
+                      event.preventDefault()
+                      setDropOn('empty:more')
+                    }
+                  }}
+                  onDragLeave={() => setDropOn((current) => (current === 'empty:more' ? null : current))}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    setDropOn(null)
+                    setDragging(null)
+                    const id = event.dataTransfer.getData('text/x-penfii-doc')
+                    const dropped = nodes.find((n) => n.id === id)
+                    // More Projects than the list holds: the Move dialog picks one (and the place in it).
+                    if (dropped) setMoving(dropped)
+                  }}
+                >
+                  {t('docs.tree.moreProjects')}
+                </div>
+              </li>
+            ) : null}
+          </>
+        ) : null}
       </ul>
-      <NewDocDialog open={creating !== null} workspaceId={workspaceId} suggestedProjectId={projectId ?? null} onCreate={addPage} onClose={() => setCreating(null)} />
+      </nav>
+      <NewDocDialog open={creating !== null} workspaceId={workspaceId} suggestedProjectId={startScope(projectId ?? null, nodes.find((node) => node.id === creating?.parentId)).projectId} place={{ projectId: creating?.parentId ? null : (projectId ?? null), underParent: Boolean(creating?.parentId) }} onCreate={addPage} onClose={() => setCreating(null)} />
       <DeleteDocDialog
         workspaceId={workspaceId}
         node={confirm}
@@ -439,31 +593,16 @@ export function DocTree({
         }}
         onDeleted={deleted}
       />
-      <Dialog open={moving !== null} title={t('docs.tree.move')} onClose={() => setMoving(null)} presentation="full">
-        <label className="field">
-          <span>{t('docs.tree.moveUnder')}</span>
-          <Select value={moveTarget} onChange={(event) => setMoveTarget(event.target.value)}>
-            <option value="">{t('docs.tree.top')}</option>
-            {nodes
-              .filter((n) => moving && n.id !== moving.id && canMoveUnder(nodes, moving.id, n.id))
-              .map((n) => (
-                <option key={n.id} value={n.id}>{n.title || t('docs.untitled')}</option>
-              ))}
-          </Select>
-        </label>
-        <div className="dialog-actions">
-          <Button variant="ghost" onClick={() => setMoving(null)}>{t('docs.cancel')}</Button>
-          <Button
-            onClick={() => {
-              const target = moving
-              setMoving(null)
-              if (target) void moveTo(target.id, moveTarget || null)
-            }}
-          >
-            {t('docs.tree.move')}
-          </Button>
-        </div>
-      </Dialog>
+      <MoveDocDialog
+        workspaceId={workspaceId}
+        node={moving}
+        nodes={nodes}
+        onClose={() => setMoving(null)}
+        onMove={(id, request) => {
+          setMoving(null)
+          void moveTo(id, request.parentId, request.projectId, { rescope: request.rescope === true, announce: true })
+        }}
+      />
     </div>
   )
 }

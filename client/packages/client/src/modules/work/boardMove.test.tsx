@@ -2,12 +2,12 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 import { refreshTicketChanges } from './refresh'
-import { fixtureBoard, fixtureTicket as ticket } from './testFixtures'
+import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
   getProjectBoard: vi.fn(), getFavorites: vi.fn(), getLater: vi.fn(), getProjectPins: vi.fn(), getSpace: vi.fn(), getProjectLabels: vi.fn(),
   getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(), moveTicket: vi.fn(), getProjectViews: vi.fn(), getProjectPlanning: vi.fn(),
-  assignSprint: vi.fn(),
+  assignSprint: vi.fn(), getProjectWorkflow: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
 
@@ -45,10 +45,40 @@ beforeEach(() => {
   api.getProjectPins.mockResolvedValue({ canManage: true, pins: [] })
   api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [], milestones: [] })
   api.getProjectBoard.mockImplementation(() => Promise.resolve(fixtureBoard(tickets)))
+  api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow())
 })
 afterEach(cleanup)
 
 describe('moving a card on the Board', () => {
+  it('steps a top-level card down past the next one, as it is shown, and shows the order the server keeps (SI, fix1)', async () => {
+    const three = [ticket({ id: 'a', key: 'PFI-001', title: 'One' }), ticket({ id: 'b', key: 'PFI-002', title: 'Two', updatedAt: '2026-10-20T00:00:00Z' }), ticket({ id: 'c', key: 'PFI-003', title: 'Three' })]
+    let order = three
+    api.getProjectBoard.mockImplementation(() => Promise.resolve(fixtureBoard(order)))
+    api.moveTicket.mockImplementation(() => {
+      order = [three[0]!, three[2]!, three[1]!]
+      return Promise.resolve({ revisionNo: 2 })
+    })
+    mount()
+    const todo = await screen.findByRole('region', { name: 'Todo' })
+    // The column is the shared order of GET /board, whatever was updated last.
+    await waitFor(() => expect(within(todo).getAllByRole('button', { name: /^Open PFI-/ }).map((card) => card.getAttribute('aria-label'))).toEqual(['Open PFI-001', 'Open PFI-002', 'Open PFI-003']))
+    fireEvent.keyDown(within(todo).getByRole('button', { name: 'Open PFI-002' }), { key: 'ArrowDown', altKey: true })
+    await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('b', { afterId: 'c' }, expect.any(String)))
+    await waitFor(() => expect(api.getProjectBoard.mock.calls.length).toBeGreaterThan(1))
+    await waitFor(() => expect(within(todo).getAllByRole('button', { name: /^Open PFI-/ }).map((card) => card.getAttribute('aria-label'))).toEqual(['Open PFI-001', 'Open PFI-003', 'Open PFI-002']))
+  })
+
+  it('does not move a card to a State the strict Workflow does not lead to, and says why (PR-16, M43)', async () => {
+    api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow({ mode: 'CONTROLLED', transitions: [{ id: 't1', name: 'Finish', fromStatusId: 's-todo', toStatusId: 's-done', typeIds: null, hierarchyKinds: null, rules: [] }] }))
+    const { client } = mount()
+    await screen.findByText('API login')
+    await waitFor(() => expect(client.getQueryData(['project-workflow', 'p'])).toBeTruthy())
+    await moveRight()
+    expect((await screen.findByRole('alert')).textContent).toContain('No transition leads here from Todo')
+    expect(inColumn('Todo')).toBe(true)
+    expect(api.moveTicket).not.toHaveBeenCalled()
+  })
+
   it('shows the card in its new column at once and keeps it there when a read that started earlier comes back', async () => {
     let answer: (value: unknown) => void = () => undefined
     api.moveTicket.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
@@ -101,5 +131,32 @@ describe('moving a card on the Board', () => {
     await waitFor(() => expect(api.moveTicket).toHaveBeenCalled())
     await waitFor(() => expect(api.getProjectBoard.mock.calls.length).toBeGreaterThan(1))
     expect(inColumn('In Progress')).toBe(true)
+  })
+
+  it('asks for what the transition needs, keeps the card in its column meanwhile, sends it, and puts the card back on Cancel', async () => {
+    api.moveTicket
+      .mockRejectedValueOnce(new ApiError(422, 'transition_input_required', 'needs input', { missing: [{ field: 'priority', rule: 'INPUT' }], reasonRequired: false, commentRequired: false }))
+      .mockResolvedValueOnce({ ...tickets[0], statusId: 's-doing', revisionNo: 2 })
+    mount()
+    await screen.findByText('API login')
+    await moveRight()
+    const priority = await screen.findByLabelText('Priority')
+    expect(inColumn('In Progress')).toBe(true)
+    api.getProjectBoard.mockImplementation(() => Promise.resolve(fixtureBoard([{ ...tickets[0]!, statusId: 's-doing', revisionNo: 2 }])))
+    fireEvent.change(priority, { target: { value: 'HIGH' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    await waitFor(() => expect(api.moveTicket).toHaveBeenCalledTimes(2))
+    expect(api.moveTicket.mock.calls[1]![1]).toMatchObject({ statusId: 's-doing', inputs: { priority: 'HIGH' } })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(inColumn('In Progress')).toBe(true)
+
+    api.moveTicket.mockReset()
+    api.moveTicket.mockRejectedValueOnce(new ApiError(422, 'transition_input_required', 'needs input', { missing: [{ field: 'priority', rule: 'INPUT' }] }))
+    await moveRight()
+    await screen.findByLabelText('Priority')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(inColumn('In Progress')).toBe(true))
+    expect(api.moveTicket).toHaveBeenCalledTimes(1)
   })
 })

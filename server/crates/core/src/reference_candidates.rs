@@ -136,13 +136,38 @@ async fn tickets(
                 context: Some(row.try_get("project_name")?),
                 status: Some(row.try_get("status_name")?),
                 restricted: false,
+                updated_at: None,
             })
         })
         .collect::<Result<_, sqlx::Error>>()?;
     Ok((candidates, more))
 }
 
-/// Live Doc pages, titles that start with what was typed first.
+/// `DOC_READABLE` for the page aliased `page` with its participant row `part`, so a page's parent is shown only to
+/// a reader who may read the parent itself.
+fn doc_readable_as(page: &str, part: &str) -> String {
+    let text = visibility::DOC_READABLE
+        .replace("pp.user_id", &format!("{part}.user_id"))
+        .replace("p.visibility", &format!("{page}.visibility"))
+        .replace("p.scope_project_id", &format!("{page}.scope_project_id"))
+        .replace("p.scope_team_id", &format!("{page}.scope_team_id"));
+    // No column of the outer page may be left: a word `p` or `pp` before a dot.
+    debug_assert!(!names_outer_page(&text), "{text}");
+    text
+}
+
+fn names_outer_page(text: &str) -> bool {
+    text.match_indices('.').any(|(dot, _)| {
+        let word = text[..dot]
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        word == "p" || word == "pp"
+    })
+}
+
+/// Live Doc pages, titles that start with what was typed first. A page's place is its Project when the writer may open
+/// that Project, else its parent page when the writer may read it, else nothing; `updatedAt` tells same-titled pages apart.
 async fn docs(
     conn: &mut PgConnection,
     actor: Uuid,
@@ -153,16 +178,25 @@ async fn docs(
     let pattern = contains_pattern(q);
     let prefix = format!("{}%", &pattern[1..pattern.len() - 1]);
     let rows = sqlx::query(&format!(
-        "SELECT p.id, p.title, p.visibility
+        "SELECT p.id, p.title, p.visibility, p.updated_at, place_project.name AS project_name, parent.title AS parent_title
          FROM penfii.doc_pages p
          JOIN penfii.workspace_members wm
            ON wm.workspace_id = p.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
          LEFT JOIN penfii.doc_page_participants pp ON pp.page_id = p.id AND pp.user_id = $2
+         LEFT JOIN penfii.projects place_project
+           ON place_project.id = p.project_id AND penfii.in_share_scope(place_project.id, NULL, $2)
+         LEFT JOIN LATERAL (
+             SELECT up.title
+             FROM penfii.doc_pages up
+             LEFT JOIN penfii.doc_page_participants upp ON upp.page_id = up.id AND upp.user_id = $2
+             WHERE up.id = p.parent_id AND up.deleted_at IS NULL AND {parent_readable}
+         ) parent ON true
          WHERE p.workspace_id = $1 AND p.deleted_at IS NULL
            AND p.title ILIKE $3 ESCAPE '\\' AND {doc_readable}
          ORDER BY CASE WHEN p.title ILIKE $4 ESCAPE '\\' THEN 0 ELSE 1 END, p.updated_at DESC, p.id
          LIMIT $5",
         doc_readable = visibility::DOC_READABLE,
+        parent_readable = doc_readable_as("up", "upp"),
     ))
     .bind(workspace_id)
     .bind(actor)
@@ -182,10 +216,13 @@ async fn docs(
                 id: row.try_get("id")?,
                 title: row.try_get("title")?,
                 key: None,
-                // A Workspace-readable page can be in a Project the writer has not joined.
-                context: None,
+                // A Workspace-readable page can be in a Project the writer has not joined: then the parent, or nothing.
+                context: row
+                    .try_get::<Option<String>, _>("project_name")?
+                    .or(row.try_get::<Option<String>, _>("parent_title")?),
                 status: None,
                 restricted: visibility == "RESTRICTED",
+                updated_at: Some(row.try_get("updated_at")?),
             })
         })
         .collect::<Result<_, sqlx::Error>>()?;
@@ -194,7 +231,18 @@ async fn docs(
 
 #[cfg(test)]
 mod tests {
-    use super::contains_pattern;
+    use super::{contains_pattern, doc_readable_as, names_outer_page};
+
+    #[test]
+    fn a_parent_is_read_with_its_own_rule_not_the_childs() {
+        assert!(names_outer_page(crate::visibility::DOC_READABLE));
+        let text = doc_readable_as("up", "upp");
+        assert!(!names_outer_page(&text), "{text}");
+        assert!(
+            text.contains("upp.user_id") && text.contains("up.scope_team_id"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn like_wildcards_are_matched_literally() {

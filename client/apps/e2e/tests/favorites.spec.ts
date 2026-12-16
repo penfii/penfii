@@ -29,8 +29,6 @@ async function as(email: string): Promise<{ request: APIRequestContext; id: stri
 
 const star = (scope: Page | Locator, name: string | RegExp) => scope.getByRole('button', { name: typeof name === 'string' ? `Add ${name} to Favorites` : name })
 const starred = (scope: Page | Locator, name: string) => scope.getByRole('button', { name: `Remove ${name} from Favorites` })
-const page1 = (text: string) => ({ schema: 'penfii.doc', version: 1, blocks: [{ id: randomUUID(), type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }] })
-
 async function favorites(request: APIRequestContext, workspaceId: string): Promise<Array<{ kind: string; targetId: string; folderId?: string | null; title: string | null }>> {
   return call(request, 'GET', `/v1/workspaces/${workspaceId}/favorites`)
 }
@@ -103,7 +101,8 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     await expect(tabs.getByRole("button", { name: `View one ${tag}`, exact: true, pressed: true })).toBeVisible()
     await page.goBack()
     await links.nth(1).click()
-    await expect(page).toHaveURL(new RegExp(`panel=ticket:${ticket.id}`))
+    // The address may spell the panel's value encoded (`ticket%3A<id>`); what it names is the same.
+    await expect.poll(() => new URL(page.url()).searchParams.get('panel')).toBe(`ticket:${ticket.id}`)
     await expect(page.locator('.ticket-panel').getByText(`Fav ticket ${tag}`).first()).toBeVisible()
 
     // Remove from Saved, undo once, remove again; a reload shows what the server kept.
@@ -165,6 +164,7 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     // Remove from the row menu in Favorites; a reload agrees.
     await page.goto(`/w/${ws}/chat`)
     const dmRow = shortcuts.locator('li', { hasText: b.name })
+    await dmRow.hover()
     await dmRow.getByRole('button', { name: 'Conversation menu' }).click()
     await page.getByRole('menuitemcheckbox', { name: /Remove from Favorites/ }).click()
     await expect(shortcuts.getByRole('link')).toHaveCount(2)
@@ -190,10 +190,10 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     await clearFavorites(b.request, ws)
     const tag = randomUUID().slice(0, 6)
     const project = await new Api(a.request).createProject(ws, `QA fav docs ${tag}`)
-    const open = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav open ${tag}`, visibility: 'WORKSPACE', content: page1('open') })
-    const inProject = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav project ${tag}`, visibility: 'WORKSPACE', projectId: project.id, content: page1('project') })
-    const shared = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav shared ${tag}`, visibility: 'RESTRICTED', participants: [{ userId: b.id, role: 'VIEWER' }], content: page1('shared') })
-    const closed = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav closed ${tag}`, visibility: 'RESTRICTED', content: page1('closed') })
+    const open = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav open ${tag}`, visibility: 'WORKSPACE', contentMd: 'open' })
+    const inProject = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav project ${tag}`, visibility: 'WORKSPACE', projectId: project.id, contentMd: 'project' })
+    const shared = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav shared ${tag}`, visibility: 'RESTRICTED', participants: [{ userId: b.id, role: 'VIEWER' }], contentMd: 'shared' })
+    const closed = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `Fav closed ${tag}`, visibility: 'RESTRICTED', contentMd: 'closed' })
     await logIn(page, accountA.email)
 
     // From the page itself, then the tree's Favorites lists it.
@@ -296,7 +296,7 @@ test.describe('Favorites of every kind (FEA-199)', () => {
       await call(a.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'PROJECT', targetId: project.id })
       ids.push(project.id)
     }
-    const doc = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `QA order doc ${tag}`, visibility: 'WORKSPACE', content: page1('x') })
+    const doc = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/docs`, { title: `QA order doc ${tag}`, visibility: 'WORKSPACE', contentMd: 'x' })
     await call(a.request, 'PUT', `/v1/workspaces/${ws}/favorites`, { kind: 'DOC', targetId: doc.id })
     const folder = await call<{ id: string }>(a.request, 'POST', `/v1/workspaces/${ws}/favorite-folders`, { name: `Daily ${tag}` })
     // Folder: two and four. Top level: one, three, the doc.

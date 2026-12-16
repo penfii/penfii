@@ -1,3 +1,5 @@
+import { ChosenSelect } from '../../design/ChosenSelect'
+import { useFocusStays } from '../../design/useFocusStays'
 import { activeTeams } from '../spaces/teamState'
 import { GearIcon } from '../../design/icons'
 import { Link } from 'react-router'
@@ -5,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { PermissionMember, ProjectPermissions, ProjectRole, WorkflowState } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button, EmptyState, Select } from '../../design/ui'
+import { Button, EmptyState, Select, useConfirm } from '../../design/ui'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
@@ -15,6 +17,7 @@ import { TrashSection } from '../admin/TrashSection'
 import { PersonPicker } from '../spaces/PersonPicker'
 import { AddFromTeam } from './AddFromTeam'
 import { CalendarSection, EstimateUnitSection } from '../work/ProjectPlanSettings'
+import { ProjectAutomationCard } from '../automation/ProjectAutomationCard'
 import { WorkflowIcon, type OpenWorkflowIntent } from '../work/workflowUi'
 
 /** A link to the Project's settings, shown only to someone who administers the Project. */
@@ -40,6 +43,7 @@ export function ProjectSettings({ workspaceId, projectId }: { workspaceId: strin
     <div className="project-settings">
       <h2>{t('projectSettings.title')}</h2>
       <WorkflowCard workspaceId={workspaceId} projectId={projectId} states={board.data.states} />
+      <ProjectAutomationCard workspaceId={workspaceId} projectId={projectId} />
       <EstimateUnitSection projectId={projectId} unit={board.data.estimateUnit ?? 'NONE'} />
       <CalendarSection projectId={projectId} />
       <Permissions workspaceId={workspaceId} projectId={projectId} />
@@ -66,9 +70,14 @@ function WorkflowCard({ workspaceId, projectId, states }: { workspaceId: string;
           {ordered.map((state) => <li key={state.id} className={`state-chip category-${state.category.toLowerCase()}`}>{state.name}</li>)}
         </ul>
       </div>
-      <Link className="btn btn-secondary workflow-card-open" to={`/w/${workspaceId}/projects/${projectId}/work`} state={intent}>
-        {t('workflow.settings.open')} <span aria-hidden="true">→</span>
-      </Link>
+      <div className="workflow-card-links">
+        <Link className="btn btn-secondary workflow-card-open" to={`/w/${workspaceId}/projects/${projectId}/work`} state={intent}>
+          {t('workflow.settings.open')} <span aria-hidden="true">→</span>
+        </Link>
+        <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects/${projectId}/workflow`} state={{ returnTo: `/w/${workspaceId}/projects/${projectId}/settings` }}>
+          {t('wfe.open')} <span aria-hidden="true">→</span>
+        </Link>
+      </div>
     </section>
   )
 }
@@ -91,8 +100,16 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
   const permissions = useQuery(queries.projectPermissions(projectId))
   const space = useQuery(queries.space(workspaceId))
   const [error, setError] = useState('')
+  // A saved role can take away the checkbox that has the focus: the focus then stays in the row, on its role.
+  const permissionsTable = useFocusStays('tr', 'select')
+  // Starts at the least access: giving more is the admin's choice, made in the labelled select (PR-05).
   const [newRole, setNewRole] = useState<ProjectRole>('VIEWER')
   const [teamToLink, setTeamToLink] = useState('')
+  const { confirm, dialog: confirmDialog } = useConfirm()
+  // A change that takes access away from people says whom first (PR-21); one that gives or keeps access runs at once.
+  const removeAccess = async (body: string, change: () => Promise<void>) => {
+    if (await confirm({ title: t('permissions.loseAccess.title'), body, confirmLabel: t('permissions.loseAccess.confirm'), tone: 'danger' })) access.mutate(change)
+  }
   const changed = async () => {
     await queryClient.invalidateQueries({ queryKey: queryKeys.projectPermissions(projectId) })
     await queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
@@ -123,10 +140,11 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
 
   return (
     <section className="permissions" aria-labelledby="permissions-title">
+      {confirmDialog}
       <h3 id="permissions-title">{t('permissions.title')}</h3>
       <p>{t('permissions.lead')}</p>
       <p className="hint">{t('permissions.directOnly')}</p>
-      <table className="record-table permissions-table">
+      <table ref={permissionsTable} className="record-table permissions-table">
         <thead>
           <tr>
             <th>{t('permissions.member')}</th>
@@ -141,23 +159,24 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
             <tr key={member.userId}>
               <td>
                 {member.displayName}{' '}
-                <Button variant="ghost" disabled={access.isPending} aria-label={`${t('permissions.remove')} ${member.displayName}`} onClick={() => access.mutate(() => api.removeProjectGrant(projectId, member.userId))}>
+                <Button variant="ghost" disabled={access.isPending} aria-label={`${t('permissions.remove')} ${member.displayName}`} onClick={() => void removeAccess(t('permissions.loseAccess.member', { name: member.displayName }), () => api.removeProjectGrant(projectId, member.userId))}>
                   {t('permissions.remove')}
                 </Button>
               </td>
               <td>
-                <Select
+                <ChosenSelect
                   aria-label={`${member.displayName}: ${t('permissions.role')}`}
                   value={member.role}
                   disabled={access.isPending}
-                  onChange={(event) => {
-                    // Read now: the controlled value is put back before the request runs.
-                    const role = event.target.value as ProjectRole
-                    access.mutate(() => api.setProjectGrant(projectId, member.userId, role))
+                  holdChosen
+                  onChoose={(next) => {
+                    const role = next as ProjectRole
+                    // The promise ends the hold exactly when the save ends; the refusal is shown once the mutation is not pending (below).
+                    return access.mutateAsync(() => api.setProjectGrant(projectId, member.userId, role)).catch(() => undefined)
                   }}
                 >
                   {PROJECT_ROLES.map((role) => <option key={role} value={role}>{t(`permissions.role.${role}`)}</option>)}
-                </Select>
+                </ChosenSelect>
               </td>
               {data.capabilities.map((capability) => {
                 const key = capability === 'dependency_waiver' ? 'canWaiveDependencies' : 'canManagePins'
@@ -185,10 +204,14 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
           ))}
         </tbody>
       </table>
-      <div className="row-actions">
-        <Select aria-label={t('permissions.newRole')} value={newRole} onChange={(event) => setNewRole(event.target.value as ProjectRole)}>
-          {PROJECT_ROLES.map((role) => <option key={role} value={role}>{t(`permissions.role.${role}`)}</option>)}
-        </Select>
+      {/* The role first, then the person it goes to, one under the other (PR-05). */}
+      <div className="permissions-add">
+        <label className="inline-field">
+          <span>{t('permissions.newRole')}</span>
+          <Select value={newRole} onChange={(event) => setNewRole(event.target.value as ProjectRole)}>
+            {PROJECT_ROLES.map((role) => <option key={role} value={role}>{t(`permissions.role.${role}`)}</option>)}
+          </Select>
+        </label>
         <PersonPicker
           workspaceId={workspaceId}
           taken={new Set(data.members.map((member) => member.userId))}
@@ -196,7 +219,7 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
           onPick={(person) => access.mutate(() => api.setProjectGrant(projectId, person.id, newRole))}
         />
       </div>
-      {error ? <p className="board-error" role="alert">{error}</p> : null}
+      {error && !access.isPending ? <p className="board-error" role="alert">{error}</p> : null}
       <AddFromTeam projectId={projectId} workspaceTeams={activeTeams(space.data?.teams ?? [])} data={data} busy={access.isPending} run={(change) => access.mutate(change)} />
       <h4>{t('permissions.teams')}</h4>
       <p className="hint">{t('permissions.teamsHint')}</p>
@@ -205,19 +228,24 @@ function Permissions({ workspaceId, projectId }: { workspaceId: string; projectI
         {data.teams.map((team) => (
           <li key={team.teamId} className="row-actions">
             <span>{team.name}{team.archivedAt ? ` (${t('teams.archivedTag')})` : ''} · {t('permissions.members', { count: String(team.memberCount) })}</span>
-            <Select
+            <ChosenSelect
               aria-label={`${team.name}: ${t('permissions.teamRole')}`}
               value={team.role ?? ''}
               disabled={access.isPending}
-              onChange={(event) => {
-                const role = event.target.value === '' ? null : (event.target.value as ProjectRole)
-                access.mutate(() => api.setProjectTeamRole(projectId, team.teamId, role))
+              onChoose={(next) => {
+                const role = next === '' ? null : (next as ProjectRole)
+                if (role === null && team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: String(team.memberCount) }), () => api.setProjectTeamRole(projectId, team.teamId, null))
+                else access.mutate(() => api.setProjectTeamRole(projectId, team.teamId, role))
               }}
             >
               <option value="">{t('permissions.teamLinkedOnly')}</option>
               {PROJECT_ROLES.map((role) => <option key={role} value={role}>{t(`permissions.role.${role}`)}</option>)}
-            </Select>
-            <Button variant="ghost" disabled={access.isPending} aria-label={`${t('permissions.unlink')} ${team.name}`} onClick={() => access.mutate(() => api.unlinkProjectTeam(projectId, team.teamId))}>
+            </ChosenSelect>
+            <Button variant="ghost" disabled={access.isPending} aria-label={`${t('permissions.unlink')} ${team.name}`} onClick={() => {
+              const unlink = () => api.unlinkProjectTeam(projectId, team.teamId)
+              if (team.role !== null) void removeAccess(t('permissions.loseAccess.team', { name: team.name, count: String(team.memberCount) }), unlink)
+              else access.mutate(unlink)
+            }}>
               {t('permissions.unlink')}
             </Button>
           </li>

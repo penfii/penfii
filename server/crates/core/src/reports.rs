@@ -243,7 +243,10 @@ pub(crate) fn compute(input: &Input) -> Figures {
         };
         let window_start = assign.from.max(input.started_at);
         let window_end = assign.to.unwrap_or(end);
-        let removed = matches!(assign.reason.as_deref(), Some("REMOVED" | "REASSIGNED"));
+        let removed = matches!(
+            assign.reason.as_deref(),
+            Some("REMOVED" | "REASSIGNED" | "MOVED")
+        );
         let done_at_end = end_category.as_deref() == Some("DONE");
         let began = if done_at_end {
             done_since(revs, &input.history, window_end)
@@ -361,7 +364,9 @@ pub(crate) fn compute(input: &Input) -> Figures {
                 other_unit: other,
             });
         }
-        if let (Some(to), Some("REMOVED" | "REASSIGNED")) = (assign.to, assign.reason.as_deref()) {
+        if let (Some(to), Some("REMOVED" | "REASSIGNED" | "MOVED")) =
+            (assign.to, assign.reason.as_deref())
+        {
             let estimate = assign
                 .end_estimate
                 .clone()

@@ -43,7 +43,7 @@ describe('Leaving a private channel', () => {
   it('does nothing when the question is declined', async () => {
     const onLeft = mount()
     fireEvent.click(screen.getByRole('button', { name: 'Leave channel' }))
-    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Go back' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(api.leaveChannel).not.toHaveBeenCalled()
     expect(onLeft).not.toHaveBeenCalled()

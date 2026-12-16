@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-pub const MAPPING_VERSION: i32 = 2;
+pub const MAPPING_VERSION: i32 = 3;
 
 /// The version an index of `kind` is built to: the mapping's, plus how often that kind alone changed
 /// which objects it holds. Raising a kind's step rebuilds that kind once on start-up and no other.
@@ -89,6 +89,7 @@ pub fn mappings(kind: &str) -> Value {
         })),
         "ticket" => envelope(json!({
             "key": {"type": "keyword", "normalizer": "lc", "fields": {"raw": {"type": "text", "analyzer": "raw_token"}}},
+            "previousKeys": {"type": "keyword", "normalizer": "lc"},
             "title": text(), "description": text(), "comments": text(),
             "projectId": kw(), "channelId": kw(), "typeId": kw(), "statusId": kw(), "statusCategory": kw(),
             "priority": kw(), "assigneeId": kw(), "creatorId": kw(), "labelIds": kw(), "parentId": kw(),

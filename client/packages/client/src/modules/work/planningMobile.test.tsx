@@ -45,12 +45,12 @@ describe('Planning on a phone', () => {
     mount()
     expect(await screen.findByText('Sprint Two')).toBeTruthy()
     expect(screen.getByRole('tab', { name: 'Sprints' })).toBeTruthy()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Show tickets' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show report' })[0])
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('?sprintDetail=s1'))
     expect(screen.queryByText('Sprint Two')).toBeNull()
     expect(screen.getByText('Sprint One')).toBeTruthy()
     expect(screen.queryByRole('tab', { name: 'Milestones' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Show tickets' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show report' })).toBeNull()
   })
 
   it('opens straight into a Sprint from its address', async () => {
@@ -64,7 +64,7 @@ describe('Planning on a phone', () => {
     expect(await screen.findByText('Sprint One')).toBeTruthy()
     expect(screen.getByText('Sprint Two')).toBeTruthy()
     expect(screen.getByRole('tab', { name: 'Milestones' })).toBeTruthy()
-    expect(screen.getAllByRole('button', { name: 'Show tickets' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Show report' })).toHaveLength(2)
   })
 
   it('leaves the Sprint screen as soon as the Sprint is no longer one of the Project\'s', async () => {
@@ -84,8 +84,8 @@ describe('Planning on a desktop-sized window', () => {
   it('expands a Sprint inside the list and leaves the address alone', async () => {
     mount()
     expect(await screen.findByText('Sprint Two')).toBeTruthy()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Show tickets' })[0])
-    expect(await screen.findByRole('button', { name: 'Hide tickets' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show report' })[0])
+    expect(await screen.findByRole('button', { name: 'Hide report' })).toBeTruthy()
     expect(screen.getByText('Sprint Two')).toBeTruthy()
     expect(screen.getByTestId('where').textContent).toBe('')
     expect(screen.getByRole('tab', { name: 'Milestones' })).toBeTruthy()

@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { openLiveSocket, type LiveSocket } from '../../realtime/liveSocket'
+import { refreshProject } from './refresh'
 import { dropChanges, handleProjectFrame, helloFor, newSyncState, type SyncState } from './projectSync'
 
 /**
@@ -26,6 +27,9 @@ function connect(queryClient: QueryClient, projectId: string, entry: Entry): voi
     path: () => `/v1/ws/projects/${encodeURIComponent(projectId)}`,
     hello: () => helloFor(entry.state),
     probe: () => api.getProjectBoard(projectId),
+    // The server ended it because this person lost the Project (or the probe said so): what the screens and the open
+    // Tickets hold is read again, and they find out ("not found") instead of going on showing what they may no longer read.
+    onStop: () => { void refreshProject(queryClient, projectId) },
     onFrame: (data) => {
       try {
         handleProjectFrame(queryClient, projectId, entry.state, JSON.parse(data) as unknown)

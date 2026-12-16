@@ -1,3 +1,5 @@
+import type { SelectHTMLAttributes } from 'react'
+import { ChosenSelect } from '../../design/ChosenSelect'
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { BoardTicket, ProjectMember, Ticket, TicketLabel, TicketType } from '@penfii/contracts'
@@ -7,6 +9,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import type { ProjectContext } from './projectContext'
 import { PRIORITIES, isPriority } from './ticketModel'
+import { refreshOwn } from './ownWrites'
 
 /*
  * Field editors shared by the Create Ticket panel and the Ticket detail panel, so both read and
@@ -22,15 +25,39 @@ export function PropRow({ label, children }: { label: string; children: ReactNod
   )
 }
 
-export function PriorityField({ value, onChange, disabled }: { value: string | null; onChange: (value: string | null) => void; disabled: boolean }) {
+/**
+ * A field's select. In the ticket panel each choice is saved at once, so it is a ChosenSelect (X2-08: browsing with the
+ * arrow keys saves nothing until Enter or leaving it). In a form (`draft`), the form's own button saves, so it is a plain select.
+ */
+function FieldSelect({ draft, value, onChoose, ...rest }: Omit<SelectHTMLAttributes<HTMLSelectElement>, 'value' | 'onChange'> & { draft?: boolean; value: string; onChoose: (value: string) => void }) {
+  if (draft) return <select {...rest} value={value} onChange={(event) => onChoose(event.target.value)} />
+  // Each choice is saved at once and the panel disables the select while it runs: the chosen value stays shown (SEL-2).
+  return <ChosenSelect {...rest} value={value} holdChosen onChoose={onChoose} />
+}
+
+export function PriorityField({ value, onChange, disabled, draft }: { value: string | null; onChange: (value: string | null) => void; disabled: boolean; draft?: boolean }) {
   const { t } = useI18n()
   return (
-    <select aria-label={t('work.field.priority')} value={isPriority(value) ? value : ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)}>
+    <FieldSelect draft={draft} aria-label={t('work.field.priority')} value={isPriority(value) ? value : ''} onChoose={(next) => onChange(next || null)} disabled={disabled}>
       <option value="">{t('work.priority.none')}</option>
       {PRIORITIES.map((priority) => (
         <option key={priority} value={priority}>{t(`work.priority.${priority}`)}</option>
       ))}
-    </select>
+    </FieldSelect>
+  )
+}
+
+/** Who asked for the work. A person is always named (the creator until changed); it gives no access. */
+export function RequesterField({ value, fallbackName, members, onChange, disabled, describedBy, draft }: { value: string | null; fallbackName?: string | null; members: ProjectMember[]; onChange: (value: string) => void; disabled: boolean; describedBy?: string; draft?: boolean }) {
+  const { t } = useI18n()
+  const known = members.some((member) => member.userId === value)
+  return (
+    <FieldSelect draft={draft} aria-label={t('work.field.requester')} aria-describedby={describedBy} value={value ?? ''} onChoose={(next) => { if (next) onChange(next) }} disabled={disabled}>
+      {!known && value ? <option value={value}>{fallbackName ?? value}</option> : null}
+      {members.map((member) => (
+        <option key={member.userId} value={member.userId}>{member.displayName}</option>
+      ))}
+    </FieldSelect>
   )
 }
 
@@ -40,43 +67,46 @@ export function AssigneeField({
   members,
   onChange,
   disabled,
+  draft,
 }: {
   value: string | null
   fallbackName?: string | null
   members: ProjectMember[]
   onChange: (value: string | null) => void
   disabled: boolean
+  /** In a form that a button saves: a plain select. */
+  draft?: boolean
 }) {
   const { t } = useI18n()
   const known = members.some((member) => member.userId === value)
   return (
-    <select aria-label={t('work.field.assignee')} value={value ?? ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)}>
+    <FieldSelect draft={draft} aria-label={t('work.field.assignee')} value={value ?? ''} onChoose={(next) => onChange(next || null)} disabled={disabled}>
       <option value="">{t('work.assignee.none')}</option>
       {!known && value ? <option value={value}>{fallbackName ?? value}</option> : null}
       {members.map((member) => (
         <option key={member.userId} value={member.userId}>{member.displayName}</option>
       ))}
-    </select>
+    </FieldSelect>
   )
 }
 
-export function TypeField({ value, types, onChange, disabled }: { value: string | null; types: TicketType[]; onChange: (value: string | null) => void; disabled: boolean }) {
+export function TypeField({ value, types, onChange, disabled, draft }: { value: string | null; types: TicketType[]; onChange: (value: string | null) => void; disabled: boolean; draft?: boolean }) {
   const { t } = useI18n()
   return (
-    <select aria-label={t('work.field.type')} value={value ?? ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)}>
+    <FieldSelect draft={draft} aria-label={t('work.field.type')} value={value ?? ''} onChoose={(next) => onChange(next || null)} disabled={disabled}>
       <option value="">{t('work.type.none')}</option>
       {types.map((type) => (
         <option key={type.id} value={type.id}>{type.name}</option>
       ))}
-    </select>
+    </FieldSelect>
   )
 }
 
-export function DueDateField({ value, onChange, disabled }: { value: string | null; onChange: (value: string | null) => void; disabled: boolean }) {
+export function DueDateField({ value, onChange, disabled, describedBy }: { value: string | null; onChange: (value: string | null) => void; disabled: boolean; describedBy?: string }) {
   const { t } = useI18n()
   return (
     <div className="prop-inline">
-      <input type="date" aria-label={t('work.field.dueOn')} value={value ?? ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)} />
+      <input type="date" aria-label={t('work.field.dueOn')} aria-describedby={describedBy} value={value ?? ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)} />
       {value && !disabled ? <Button type="button" variant="ghost" onClick={() => onChange(null)}>{t('work.due.clear')}</Button> : null}
     </div>
   )
@@ -104,7 +134,7 @@ export function LabelField({
     mutationFn: (value: string) => api.createProjectLabel(projectId, { name: value }),
     onSuccess: async () => {
       setName('')
-      await queryClient.invalidateQueries({ queryKey: queryKeys.projectLabels(projectId) })
+      await refreshOwn(queryClient, [queryKeys.projectLabels(projectId)])
     },
   })
   const busy = create.isPending
@@ -170,14 +200,26 @@ export function ParentField({
   label: string
 }) {
   const { t } = useI18n()
-  return (
+  const [query, setQuery] = useState('')
+  // A long list is found by key or title (PR-09); the chosen parent stays in the list whatever is typed.
+  const words = query.trim().toLowerCase()
+  const shown = words ? options.filter((item) => item.id === value || `${item.key} ${item.title}`.toLowerCase().includes(words)) : options
+  const select = (
     <select aria-label={label} value={value ?? ''} disabled={disabled} onChange={(event) => onChange(event.target.value || null)}>
       {allowNone || !value ? <option value="">{t('work.parent.none')}</option> : null}
       {fallback && !options.some((item) => item.id === fallback.id) ? <option value={fallback.id}>{fallback.key} · {fallback.title}</option> : null}
-      {options.map((item) => (
+      {shown.map((item) => (
         <option key={item.id} value={item.id}>{item.key} · {item.title}</option>
       ))}
     </select>
+  )
+  if (options.length < 2) return select
+  return (
+    <div className="parent-field">
+      <input type="search" aria-label={t('work.parent.find')} placeholder={t('work.parent.findPlaceholder')} value={query} disabled={disabled} onChange={(event) => setQuery(event.target.value)} />
+      {select}
+      {words && shown.every((item) => item.id === value) ? <small className="field-hint" role="status">{t('work.parent.noMatch')}</small> : null}
+    </div>
   )
 }
 
@@ -198,18 +240,19 @@ export function SprintField({
   const assignable = ticket.hierarchyKind === 'TASK'
   return (
     <div className="sprint-field">
-      <select
+      <ChosenSelect
         aria-label={t('work.field.sprint')}
         value={current?.id ?? ''}
         disabled={disabled || !assignable}
-        onChange={(event) => onChange(event.target.value || null)}
+        holdChosen
+        onChoose={(next) => onChange(next || null)}
       >
         <option value="">{t('work.sprint.none')}</option>
         {current && !open.some((sprint) => sprint.id === current.id) ? <option value={current.id}>{current.name}</option> : null}
         {open.map((sprint) => (
           <option key={sprint.id} value={sprint.id}>{sprint.name}</option>
         ))}
-      </select>
+      </ChosenSelect>
       {open.length === 0 && !current && assignable ? <small className="field-hint">{t('work.sprint.noneYet')}</small> : null}
       {ticket.hierarchyKind === 'SUBTASK' ? <small className="field-hint">{t('work.sprint.inherited')}</small> : null}
       {ticket.hierarchyKind === 'EPIC' ? <small className="field-hint">{t('work.sprint.epic')}</small> : null}

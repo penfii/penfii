@@ -34,7 +34,7 @@ test.describe('PFI-021: signing out', () => {
       }
       document.addEventListener('click', () => log.push('click'), true)
     })
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'Sign out' }).click()
     await ended
     // The things that make the screens read again: the tab coming back and getting focus.
     await page.evaluate(() => {

@@ -6,6 +6,7 @@ import { Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queryKeys } from '../../queryKeys'
+import { refreshOwn } from './ownWrites'
 
 /** "Archive" / "Unarchive" on a Ticket, shown to the Project admin. */
 export function ArchiveTicketButton({ ticketId, ticketKey, projectId, archived }: { ticketId: string; ticketKey: string; projectId: string; archived: boolean }) {
@@ -21,11 +22,7 @@ export function ArchiveTicketButton({ ticketId, ticketKey, projectId, archived }
     setError(null)
     try {
       await (archived ? api.unarchiveTicket(ticketId) : api.archiveTicket(ticketId))
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.ticket(ticketId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) }),
-      ])
+      await refreshOwn(queryClient, [queryKeys.ticket(ticketId), queryKeys.projectBoard(projectId), queryKeys.projectArchive(projectId)])
     } catch (cause) {
       const code = isApiError(cause) ? cause.code : ''
       setError(code === 'open_children' ? 'archive.error.open_children' : code === 'ticket_trashed' ? 'archive.error.ticket_trashed' : 'archive.error.generic')

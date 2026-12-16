@@ -11,6 +11,7 @@ import { LoginPage } from './LoginPage'
 import { I18nProvider } from '../i18n/I18nProvider'
 import { peekReturn, rememberReturn } from '../app/returnTo'
 import { queryKeys } from '../queryKeys'
+import { adoptUser, completeUserSessionClear, holdUserReads } from '../app/userBoundary'
 
 const dana = { id: 'u-dana', email: 'dana@example.com', displayName: 'Dana' }
 const unauthenticated = () => new ApiError(401, 'unauthenticated', 'unauthenticated')
@@ -64,6 +65,15 @@ describe('the sign-in page when a session may already exist (FEA-195)', () => {
     // Back does not return to the sign-in page: it was replaced.
     await act(async () => { await router.navigate(-1) })
     expect(router.state.location.pathname).toBe('/start')
+  })
+
+  // The a11y re-measure (axe, region): the form and its text were not in any landmark.
+  it('is one main landmark that holds the form', async () => {
+    api.me.mockRejectedValue(unauthenticated())
+    mount()
+    const main = await screen.findByRole('main')
+    expect(main.contains(form())).toBe(true)
+    expect(document.querySelectorAll('main, [role="main"]')).toHaveLength(1)
   })
 
   it('goes to the place that was remembered for this person, once', async () => {
@@ -175,5 +185,26 @@ describe('the sign-in page when a session may already exist (FEA-195)', () => {
     mount()
     expect(await screen.findByLabelText('Email')).toBeTruthy()
     expect(peekReturn()).toBe('/w/w1/docs')
+  })
+})
+
+describe('the sign-in page right after the person signed out in this tab (PFI-021)', () => {
+  it('shows the form without asking: a session the server has not ended yet does not take the person back in', async () => {
+    // The server still says the session is valid: the sign-out was given up on before it reached the server.
+    api.me.mockResolvedValue(dana)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    holdUserReads(client)
+    completeUserSessionClear(client)
+    const { router } = mount(['/login'], client)
+    expect(await screen.findByLabelText('Email')).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/login')
+    expect(api.me).not.toHaveBeenCalled()
+    cleanup()
+
+    // Once someone has signed in, the page asks again whenever it opens.
+    adoptUser(dana.id)
+    mount()
+    expect(await screen.findByText('home')).toBeTruthy()
+    expect(api.me).toHaveBeenCalledTimes(1)
   })
 })

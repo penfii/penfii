@@ -1,3 +1,4 @@
+import { ChosenSelect } from '../../design/ChosenSelect'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -15,6 +16,7 @@ import { isArchivedTeam } from '../spaces/teamState'
 import { notify } from '../../design/notices'
 import { useFavorite } from './SavedButtons'
 import { messageHref } from '../conversations/messageHref'
+import { placeLabel } from '../conversations/messagePlace'
 
 /** Where a saved shortcut leads. A kind this build does not know leads nowhere (no guessed link). */
 export function savedLink(workspaceId: string, ref: SavedRef): string | null {
@@ -242,10 +244,10 @@ function FavoriteRow({ workspaceId, item, first, last, archived, folders, onMove
         <strong>{title}</strong>
       )}
       <span className="saved-actions">
-        <select aria-label={t('saved.folders.moveTo', { title })} value={item.folderId ?? ''} onChange={(event) => onFolder(event.target.value)}>
+        <ChosenSelect aria-label={t('saved.folders.moveTo', { title })} value={item.folderId ?? ''} onChoose={onFolder}>
           <option value="">{t('saved.folders.top')}</option>
           {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
-        </select>
+        </ChosenSelect>
         <button type="button" className="icon-button" aria-label={t('saved.moveUp', { title })} disabled={first} onClick={() => onMove(-1)}>↑</button>
         <button type="button" className="icon-button" aria-label={t('saved.moveDown', { title })} disabled={last} onClick={() => onMove(1)}>↓</button>
         <button type="button" className="icon-button" aria-label={t('saved.favorite.removeTitle', { title })} disabled={favorite.pending} onClick={() => favorite.toggle()}><CloseIcon /></button>
@@ -300,7 +302,7 @@ function LaterList({ workspaceId, state }: { workspaceId: string; state: LaterSt
               ) : (
                 <strong>{t('saved.unavailable')}</strong>
               )}
-              {item.subtitle && item.available ? <small className="hint">{item.subtitle}</small> : null}
+              {item.subtitle && item.available ? <small className="hint">{[item.subtitle, placeLabel(item.place, t)].filter(Boolean).join(' · ')}</small> : null}
               {item.note ? <p className="hint">{item.note}</p> : null}
               {item.available ? <ReminderControl item={item} /> : null}
             </div>

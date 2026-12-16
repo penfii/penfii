@@ -131,8 +131,9 @@ async fn uploads_in_flight_share_a_memory_budget_and_the_budget_comes_back(pool:
         .unwrap()
         .to_string();
 
-    // The first holds the budget: its body is open and has sent half.
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(4);
+    // The first holds the budget: its body is open and has sent half. The channel holds one chunk, so room for the
+    // next one appears only once the server has taken the first, which it reads only after it holds the budget.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(1);
     let held = tokio::spawn({
         let app = rig.app.clone();
         let who = rig.env.owner.clone();
@@ -145,7 +146,7 @@ async fn uploads_in_flight_share_a_memory_budget_and_the_budget_comes_back(pool:
     tx.send(Ok(axum::body::Bytes::from(vec![1u8; 4096])))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    let rest = tx.reserve().await.unwrap();
 
     // The second finds the budget used, waits a moment and is told to come back.
     let (body, taken) = counted(8, 1024);
@@ -168,9 +169,7 @@ async fn uploads_in_flight_share_a_memory_budget_and_the_budget_comes_back(pool:
     );
 
     // The first finishes; the budget is free again and the second goes through.
-    tx.send(Ok(axum::body::Bytes::from(vec![1u8; 4096])))
-        .await
-        .unwrap();
+    rest.send(Ok(axum::body::Bytes::from(vec![1u8; 4096])));
     drop(tx);
     let done = held.await.unwrap();
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
@@ -349,7 +348,7 @@ async fn comments_and_descriptions_have_bounds_and_every_accepted_shape_still_pa
                 &env.owner,
                 "POST",
                 &format!("/v1/tickets/{ticket}/comments"),
-                Some(json!({"body": body})),
+                Some(json!({"bodyMd": crate::common::md_doc(&(body), false)})),
             )
             .await
         }
@@ -374,17 +373,20 @@ async fn comments_and_descriptions_have_bounds_and_every_accepted_shape_still_pa
             first = reply.body["id"].as_str().unwrap().to_string();
         }
     }
-    // Over the size, or nested without end: refused as a validation error.
-    let big = json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "a".repeat(600 * 1024)}]}]});
-    for (what, body) in [("too large", big.clone()), ("too deep", nested(200))] {
+    // Over the size (UTF-8 bytes of the Markdown), or with a NUL character: refused with the code of the rule.
+    let big = json!("a".repeat(600 * 1024));
+    for (what, body, code) in [
+        ("too large", big.clone(), "body_too_large"),
+        ("NUL character", json!("a\u{0}b"), "body_invalid_character"),
+    ] {
         let reply = comment(body).await;
         assert_eq!(
             reply.status,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "{what}: {}",
             reply.body
         );
-        assert_eq!(reply.body["code"], "validation");
+        assert_eq!(reply.body["code"], code);
     }
     // The same for an edit and for a description, on create and on update.
     let edit = env
@@ -392,34 +394,44 @@ async fn comments_and_descriptions_have_bounds_and_every_accepted_shape_still_pa
             &env.owner,
             "PATCH",
             &format!("/v1/tickets/{ticket}/comments/{first}"),
-            Some(json!({"body": big})),
+            Some(json!({"bodyMd": big})),
         )
         .await;
-    assert_eq!(edit.status, StatusCode::BAD_REQUEST, "{}", edit.body);
-    let long = json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "a".repeat(600 * 1024)}]}]});
+    assert_eq!(
+        edit.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        edit.body
+    );
+    let long = json!("a".repeat(600 * 1024));
     let created = env
         .call(
             &env.owner,
             "POST",
             &format!("/v1/projects/{project}/tickets"),
-            Some(json!({"title": "Long", "hierarchyKind": "TASK", "description": long})),
+            Some(json!({"title": "Long", "hierarchyKind": "TASK", "descriptionMd": long})),
         )
         .await;
-    assert_eq!(created.status, StatusCode::BAD_REQUEST, "{}", created.body);
+    assert_eq!(
+        created.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        created.body
+    );
     let ok = env
         .call(
             &env.owner,
             "POST",
             &format!("/v1/projects/{project}/tickets"),
-            Some(json!({"title": "Short", "hierarchyKind": "TASK", "description": doc("fine")})),
+            Some(json!({"title": "Short", "hierarchyKind": "TASK", "descriptionMd": "fine"})),
         )
         .await;
     assert_eq!(ok.status, StatusCode::CREATED, "{}", ok.body);
     // Data stored before the bound (a 600 KiB description) is still read.
     let id: Uuid = ticket.parse().unwrap();
-    sqlx::query("UPDATE penfii.tickets SET description = $2 WHERE id = $1")
+    sqlx::query("UPDATE penfii.tickets SET description_md = $2 WHERE id = $1")
         .bind(id)
-        .bind(&long)
+        .bind(long.as_str().unwrap())
         .execute(&pool)
         .await
         .unwrap();

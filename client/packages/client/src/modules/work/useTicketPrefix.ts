@@ -50,11 +50,15 @@ export function useTicketPrefix(workspaceId: string, name: string) {
     hint = t('work.prefix.manual')
   }
 
+  // Without a suggestion from the name nothing is filled in: the person must type one (PR-03).
+  const need: 'auto' | 'required' = trimmedName && check && check.suggestion === null ? 'required' : 'auto'
+
   return {
     value,
     touched,
     usable: Boolean(usable),
     hint,
+    need,
     edit(next: string) {
       setTouched(true)
       setValue(next.toUpperCase())

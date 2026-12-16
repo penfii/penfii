@@ -72,6 +72,34 @@ describe('Giving a private channel another manager', () => {
     await waitFor(() => expect((screen.getByRole('combobox', { name: 'Bob: Role' }) as HTMLSelectElement).value).toBe('MANAGER'))
   })
 
+  // X2-08: a closed select changes on the arrow keys; a role browsed past must not be given.
+  it('gives no role while the manager browses the role select with the arrow keys, and gives the one shown on Enter', async () => {
+    two()
+    api.setChannelMemberRole.mockResolvedValue(member('u2', 'Bob', 'MANAGER'))
+    mount(true, true)
+    const select = await screen.findByRole('combobox', { name: 'Bob: Role' })
+    fireEvent.keyDown(select, { key: 'ArrowUp' })
+    fireEvent.change(select, { target: { value: 'MANAGER' } })
+    expect(api.setChannelMemberRole).not.toHaveBeenCalled()
+    fireEvent.keyDown(select, { key: 'Enter' })
+    await waitFor(() => expect(api.setChannelMemberRole).toHaveBeenCalledTimes(1))
+    expect(api.setChannelMemberRole).toHaveBeenCalledWith('ch', 'u2', 'MANAGER')
+  })
+
+  // SEL-2: the role just chosen stays shown while it is saved; a refusal (the last manager) shows the saved one again.
+  it('keeps the chosen role shown while it is saved, and shows the saved one when the server refuses', async () => {
+    two()
+    let refuse: (cause: unknown) => void = () => {}
+    api.setChannelMemberRole.mockReturnValue(new Promise((_resolve, reject) => { refuse = reject }))
+    mount(true, true)
+    const select = (await screen.findByRole('combobox', { name: 'Bob: Role' })) as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'MANAGER' } })
+    await waitFor(() => expect(api.setChannelMemberRole).toHaveBeenCalledTimes(1))
+    expect(select.value).toBe('MANAGER')
+    refuse(new ApiError(409, 'last_manager', 'last'))
+    await waitFor(() => expect(select.value).toBe('MEMBER'))
+  })
+
   it('shows a plain member the roles as text, with nothing to change', async () => {
     two()
     mount(false, false)

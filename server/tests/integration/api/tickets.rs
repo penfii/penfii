@@ -127,7 +127,7 @@ async fn project_board_ticket_revision_activity_flow(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_parent}");
-    let (status, ticket, _) = call(&world.app,"POST",&format!("/v1/projects/{project_id}/tickets"),Some(&world.owner_cookie),Some("ticket-create-1"),Some(json!({"title":"P4 task","hierarchyKind":"TASK","statusId":initial,"labelIds":[label["id"]],"description":{"type":"doc","content":[]}}))).await;
+    let (status, ticket, _) = call(&world.app,"POST",&format!("/v1/projects/{project_id}/tickets"),Some(&world.owner_cookie),Some("ticket-create-1"),Some(json!({"title":"P4 task","hierarchyKind":"TASK","statusId":initial,"labelIds":[label["id"]],"descriptionMd": crate::common::md_doc(&json!({"type":"doc","content":[]}), false)}))).await;
     assert_eq!(status, StatusCode::CREATED, "{ticket}");
     assert_eq!(ticket["revisionNo"], 1);
     assert_eq!(ticket["labels"][0]["name"], "urgent");
@@ -276,7 +276,7 @@ async fn project_board_ticket_revision_activity_flow(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{replay}");
     assert_eq!(replay["revisionNo"], 3);
-    let (status, comment, _) = call(&world.app,"POST",&format!("/v1/tickets/{ticket_id}/comments"),Some(&world.owner_cookie),None,Some(json!({"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Looks good"}]}]}}))).await;
+    let (status, comment, _) = call(&world.app,"POST",&format!("/v1/tickets/{ticket_id}/comments"),Some(&world.owner_cookie),None,Some(json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Looks good"}]}]}), false)}))).await;
     assert_eq!(status, StatusCode::CREATED, "{comment}");
     let (status, revisions, _) = call(
         &world.app,
@@ -426,7 +426,7 @@ async fn project_board_ticket_revision_activity_flow(pool: PgPool) {
         &format!("/v1/tickets/{private_id}/comments"),
         Some(&viewer_cookie),
         None,
-        Some(json!({"body":{"type":"doc","content":[]}})),
+        Some(json!({"bodyMd": "a comment"})),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{hidden_comment_write}");
@@ -888,7 +888,7 @@ async fn child_visibility_follows_channel_access(pool: PgPool) {
         &format!("/v1/tickets/{secret_id}/comments"),
         Some(&world.owner_cookie),
         None,
-        Some(json!({"body":{"type":"doc","content":[]}})),
+        Some(json!({"bodyMd": "a comment"})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{comment}");
@@ -1089,7 +1089,7 @@ async fn activity_history_diff_and_restore(pool: PgPool) {
     )
     .await;
     assert_eq!(r3["assigneeName"], "Owner");
-    let r4 = patch(3, "a-p3", json!({"title":"로그인 실패 원인 조사","description":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"첫 줄"}]},{"type":"paragraph","content":[{"type":"text","text":"둘째 줄"}]}]}})).await;
+    let r4 = patch(3, "a-p3", json!({"title":"로그인 실패 원인 조사","descriptionMd": crate::common::md_doc(&json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"첫 줄"}]},{"type":"paragraph","content":[{"type":"text","text":"둘째 줄"}]}]}), false)})).await;
     assert_eq!(r4["revisionNo"], 4);
     let (status, moved, _) = call(
         &world.app,
@@ -1101,7 +1101,7 @@ async fn activity_history_diff_and_restore(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{moved}");
-    let (status, commented, _) = call(&world.app,"POST",&format!("/v1/tickets/{id}/comments"),Some(&world.owner_cookie),None,Some(json!({"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"확인했습니다"}]}]}}))).await;
+    let (status, commented, _) = call(&world.app,"POST",&format!("/v1/tickets/{id}/comments"),Some(&world.owner_cookie),None,Some(json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"확인했습니다"}]}]}), false)}))).await;
     assert_eq!(status, StatusCode::CREATED, "{commented}");
     assert_eq!(commented["authorName"], "Owner");
 
@@ -2650,8 +2650,8 @@ async fn a_scope_over_the_cap_keeps_the_most_recently_updated_tickets_and_says_s
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO penfii.tickets(id,workspace_id,project_id,project_sequence,public_key,title,hierarchy_kind,status_id,created_by,updated_at)
-         SELECT gen_random_uuid(),$1,$2,1000+g,'CAP-'||g,'Cap '||g,'TASK',$3,$4,now()-(g||' seconds')::interval FROM generate_series(1,1000) g",
+        "INSERT INTO penfii.tickets(id,workspace_id,project_id,project_sequence,public_key,title,hierarchy_kind,status_id,created_by,updated_at,description_md)
+         SELECT gen_random_uuid(),$1,$2,1000+g,'CAP-'||g,'Cap '||g,'TASK',$3,$4,now()-(g||' seconds')::interval, '' FROM generate_series(1,1000) g",
     )
     .bind(workspace_id).bind(pid).bind(status).bind(world.owner_id)
     .execute(&world.pool).await.unwrap();

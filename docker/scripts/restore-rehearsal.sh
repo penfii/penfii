@@ -553,6 +553,9 @@ cmd_restore() {
   rh run --rm --no-deps -T --entrypoint sh db-setup \
     -c 'admin-cli db-provision --owner-role "$PENFII_DB_OWNER_USER" --runtime-role "$PENFII_DB_RUNTIME_USER"'
   pg rh pg_restore -U penfii -d penfii --clean --if-exists --exit-on-error < "$dir/penfii.dump"
+  # A dump carries no planner statistics. Without them a Ticket read on a large restored database can run into the
+  # statement timeout until autovacuum has analyzed the tables, so analyze before anything reads the copy.
+  psql_in rh "ANALYZE" > /dev/null
   # Keep the baseline from before migrations and background workers can modify the restored database.
   report rh > "$state/report-restored.txt"
   object_references rh > "$state/object-references.txt"

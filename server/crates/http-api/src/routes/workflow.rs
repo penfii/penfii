@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_core::platform::ChangeNotice;
+use penfii_core::work::workflow_definition::{self as definition, DraftBody};
 use penfii_core::work::{self, StateInput, StateUpdate};
 use serde_json::json;
 use uuid::Uuid;
@@ -14,11 +15,21 @@ use crate::error::ApiError;
 use crate::extract::{Actor, Body, present_or_null};
 
 use axum::Router;
+use axum::routing::put;
 use axum::routing::{get, patch, post};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/projects/{id}/workflow", get(project_workflow))
+        .route(
+            "/v1/projects/{id}/workflow/draft",
+            put(save_workflow_draft).delete(delete_workflow_draft),
+        )
+        .route(
+            "/v1/projects/{id}/workflow/validate",
+            post(validate_workflow),
+        )
+        .route("/v1/projects/{id}/workflow/apply", post(apply_workflow))
         .route(
             "/v1/projects/{id}/workflow/states",
             post(create_workflow_state),
@@ -57,8 +68,82 @@ async fn project_workflow(
     Path(project_id): Path<Uuid>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    let (version, states) = work::workflow(&state.pool, project_id, user_id).await?;
-    Ok(Json(json!({"projectId":project_id,"version":version,"states":states})).into_response())
+    Ok(Json(definition::definition(&state.pool, project_id, user_id).await?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveDraftBody {
+    base_version: i64,
+    #[serde(flatten)]
+    draft: DraftBody,
+}
+
+async fn save_workflow_draft(
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Actor(actor_id): Actor,
+    Body(body): Body<SaveDraftBody>,
+) -> Result<Response, ApiError> {
+    let draft = definition::save_draft(
+        &state.pool,
+        actor_id,
+        project_id,
+        body.base_version,
+        body.draft,
+    )
+    .await?;
+    Ok(Json(draft).into_response())
+}
+
+async fn delete_workflow_draft(
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Actor(actor_id): Actor,
+) -> Result<Response, ApiError> {
+    definition::delete_draft(&state.pool, actor_id, project_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn validate_workflow(
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Actor(actor_id): Actor,
+    Body(body): Body<DraftBody>,
+) -> Result<Response, ApiError> {
+    Ok(Json(definition::validate(&state.pool, actor_id, project_id, body).await?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplyBody {
+    expected_workflow_version: i64,
+    #[serde(default)]
+    acknowledged_warnings: Vec<String>,
+    #[serde(flatten)]
+    draft: DraftBody,
+}
+
+async fn apply_workflow(
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Actor(actor_id): Actor,
+    Body(body): Body<ApplyBody>,
+) -> Result<Response, ApiError> {
+    let applied = definition::apply(
+        &state.pool,
+        actor_id,
+        project_id,
+        body.expected_workflow_version,
+        body.draft,
+        &body.acknowledged_warnings,
+    )
+    .await?;
+    state.publish([ChangeNotice::Project {
+        project_id,
+        write_id: None,
+    }]);
+    Ok(Json(applied).into_response())
 }
 
 async fn create_workflow_state(
@@ -80,7 +165,10 @@ async fn create_workflow_state(
         },
     )
     .await?;
-    state.publish([ChangeNotice::Project { project_id }]);
+    state.publish([ChangeNotice::Project {
+        project_id,
+        write_id: None,
+    }]);
     Ok((
         StatusCode::CREATED,
         Json(json!({"version":version,"state":state_row})),
@@ -109,7 +197,10 @@ async fn update_workflow_state(
         },
     )
     .await?;
-    state.publish([ChangeNotice::Project { project_id }]);
+    state.publish([ChangeNotice::Project {
+        project_id,
+        write_id: None,
+    }]);
     Ok(Json(json!({"version":version,"state":state_row})).into_response())
 }
 
@@ -133,6 +224,9 @@ async fn delete_workflow_state(
         query.expected_workflow_version,
     )
     .await?;
-    state.publish([ChangeNotice::Project { project_id }]);
+    state.publish([ChangeNotice::Project {
+        project_id,
+        write_id: None,
+    }]);
     Ok(Json(json!({"version":version})).into_response())
 }

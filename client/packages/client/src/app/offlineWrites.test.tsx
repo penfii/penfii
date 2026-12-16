@@ -49,3 +49,22 @@ describe('offline writes, on every shell', () => {
     expect(write).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('back online (SI-11)', () => {
+  it('says the connection is back, once, when a write was refused meanwhile; says nothing otherwise', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}', { status: 200 }))))
+    localStorage.setItem('penfii.locale', 'en-US')
+    const client = createPenfiiClient()
+    renderWithProviders(<OfflineWrites />)
+    setOnline(false)
+    setOnline(true)
+    expect(screen.getByRole('status').textContent).toBe('')
+    setOnline(false)
+    await client.logout().catch(() => undefined)
+    setOnline(true)
+    expect((await screen.findByRole('status')).textContent).toMatch(/You are connected again/)
+    setOnline(false)
+    setOnline(true)
+    expect(screen.getByRole('status').textContent).toBe('')
+  })
+})

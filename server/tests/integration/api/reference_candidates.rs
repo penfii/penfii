@@ -149,9 +149,9 @@ async fn candidates_are_the_readable_live_tickets_and_docs_only(pool: sqlx::PgPo
     let secret_ticket_id = Uuid::parse_str(hidden["id"].as_str().unwrap()).unwrap();
     sqlx::query(
         "INSERT INTO penfii.tickets
-           (id, workspace_id, project_id, public_key, project_sequence, title, hierarchy_kind, status_id, created_by, updated_at)
+           (id, workspace_id, project_id, public_key, project_sequence, title, hierarchy_kind, status_id, created_by, updated_at, description_md)
          SELECT gen_random_uuid(), workspace_id, project_id, 'HIDDEN-' || n, 10000 + n,
-                'Deploy hidden ' || n, hierarchy_kind, status_id, created_by, now() + interval '1 minute'
+                'Deploy hidden ' || n, hierarchy_kind, status_id, created_by, now() + interval '1 minute', ''
          FROM penfii.tickets CROSS JOIN generate_series(1, 256) n WHERE id = $1",
     )
     .bind(secret_ticket_id)
@@ -160,9 +160,9 @@ async fn candidates_are_the_readable_live_tickets_and_docs_only(pool: sqlx::PgPo
     .unwrap();
     sqlx::query(
         "INSERT INTO penfii.doc_pages
-           (id, workspace_id, title, visibility, content, content_schema_version, content_hash, created_by, updated_at)
+           (id, workspace_id, title, visibility, content, content_md, content_schema_version, content_hash, created_by, updated_at)
          SELECT gen_random_uuid(), workspace_id, 'Deploy private ' || n, visibility,
-                content, content_schema_version, content_hash, created_by, now() + interval '1 minute'
+                content, content_md, content_schema_version, content_hash, created_by, now() + interval '1 minute'
          FROM penfii.doc_pages CROSS JOIN generate_series(1, 256) n WHERE id = $1",
     )
     .bind(Uuid::parse_str(secret_doc["id"].as_str().unwrap()).unwrap())
@@ -203,32 +203,35 @@ async fn candidates_are_the_readable_live_tickets_and_docs_only(pool: sqlx::PgPo
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
-/// A Ticket or Doc picked from `@` is stored as a reference (kind and id), and it notifies nobody.
+/// A Ticket or Doc picked from `@` is stored as a reference link (kind and id), and it notifies nobody.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn a_message_reference_is_stored_and_mentions_nobody(pool: sqlx::PgPool) {
     let world = &World::new(pool).await;
     let ws = world.workspace_id;
     let room = channel(world, ws, "room", "PUBLIC").await;
-    let ticket = Uuid::new_v4();
-    let body = json!({"type": "doc", "content": [{"type": "paragraph", "content": [
-        {"type": "text", "text": "see "},
-        {"type": "reference", "attrs": {"kind": "TICKET", "id": ticket}}
-    ]}]});
+    let (project, _) = new_project(world, ws, "Refs").await;
+    let (status, made) = make_ticket(
+        world,
+        &project,
+        &Uuid::new_v4().to_string(),
+        json!({"title": "Referenced"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let ticket = made["id"].as_str().unwrap().to_owned();
     let (status, sent, _) = super::call(
         &world.app,
         "POST",
         &format!("/v1/conversations/{room}/messages"),
         Some(&world.owner_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(
-            json!({"bodySchemaVersion": 1, "body": body, "threadRootId": null, "replyToId": null}),
-        ),
+        Some(json!({"bodyMd": format!("see [#](penfii:ticket/{ticket})"), "threadRootId": null, "replyToId": null})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{sent}");
     assert_eq!(
-        sent["body"]["content"][0]["content"][1]["attrs"]["id"],
-        json!(ticket)
+        sent["bodyMd"],
+        json!(format!("see [#](penfii:ticket/{ticket})"))
     );
     let mentions: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.message_mentions WHERE message_id = $1")
@@ -237,17 +240,122 @@ async fn a_message_reference_is_stored_and_mentions_nobody(pool: sqlx::PgPool) {
             .await
             .unwrap();
     assert_eq!(mentions, 0);
-    // A title is never stored with it.
-    let (status, refused, _) = super::call(
+    // A title is never stored with it: the label of a reference link is rewritten to the neutral one.
+    let (status, titled, _) = super::call(
         &world.app,
         "POST",
         &format!("/v1/conversations/{room}/messages"),
         Some(&world.owner_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"bodySchemaVersion": 1, "body": {"type": "doc", "content": [{"type": "paragraph", "content": [
-            {"type": "reference", "attrs": {"kind": "TICKET", "id": ticket, "title": "copied"}}
-        ]}]}, "threadRootId": null, "replyToId": null})),
+        Some(json!({"bodyMd": format!("[copied](penfii:ticket/{ticket})"), "threadRootId": null, "replyToId": null})),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(status, StatusCode::CREATED, "{titled}");
+    assert_eq!(
+        titled["bodyMd"],
+        json!(format!("[#](penfii:ticket/{ticket})"))
+    );
+}
+
+/// A Doc in `@` says where it is, so same-titled Docs can be told apart, and says only what this reader may see:
+/// its Project when the reader may open it, else its parent page when the reader may read that, else nothing.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_doc_candidate_shows_only_the_place_the_reader_may_see(pool: sqlx::PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let (open_project, _) = new_project(world, ws, "Relaunch").await;
+    let (closed_project, _) = new_project(world, ws, "Board only").await;
+    let (member_id, member) = invite_member(world, ws, "MEMBER").await;
+    grant(world, &open_project, member_id, "VIEWER").await;
+    let owner = world.owner_cookie.clone();
+
+    make_doc(
+        world,
+        &owner,
+        ws,
+        "Weekly notes",
+        json!({"projectId": open_project}),
+    )
+    .await;
+    make_doc(
+        world,
+        &owner,
+        ws,
+        "Weekly notes",
+        json!({"projectId": closed_project}),
+    )
+    .await;
+    let shared_parent = make_doc(world, &owner, ws, "Handbook", json!({})).await;
+    make_doc(
+        world,
+        &owner,
+        ws,
+        "Weekly notes",
+        json!({"parentId": shared_parent["id"]}),
+    )
+    .await;
+    let hidden_parent = make_doc(
+        world,
+        &owner,
+        ws,
+        "Salary review",
+        json!({"visibility": "RESTRICTED", "participants": []}),
+    )
+    .await;
+    make_doc(
+        world,
+        &owner,
+        ws,
+        "Weekly notes",
+        json!({"parentId": hidden_parent["id"]}),
+    )
+    .await;
+
+    let (status, found) = get_as(
+        world,
+        &member,
+        &format!("/v1/workspaces/{ws}/references/candidates?q=weekly&kinds=doc&limit=8"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let docs = found["docs"].as_array().unwrap();
+    assert_eq!(docs.len(), 4, "{found}");
+    let mut places: Vec<Value> = docs.iter().map(|d| d["context"].clone()).collect();
+    places.sort_by_key(|v| v.to_string());
+    assert_eq!(
+        places,
+        vec![
+            json!("Handbook"),
+            json!("Relaunch"),
+            Value::Null,
+            Value::Null
+        ],
+        "{found}"
+    );
+    for doc in docs {
+        assert!(doc["updatedAt"].is_string(), "{doc}");
+    }
+    // Neither the closed Project nor the hidden parent is named, in any field.
+    let text = found.to_string();
+    assert!(
+        !text.contains("Board only") && !text.contains("Salary"),
+        "{text}"
+    );
+
+    // A Ticket has no date.
+    let (_, ticket) = make_ticket(
+        world,
+        &open_project,
+        &Uuid::new_v4().to_string(),
+        json!({"title": "Weekly sync"}),
+    )
+    .await;
+    assert!(ticket["id"].is_string(), "{ticket}");
+    let (_, tickets) = get_as(
+        world,
+        &member,
+        &format!("/v1/workspaces/{ws}/references/candidates?q=weekly&kinds=ticket"),
+    )
+    .await;
+    assert_eq!(tickets["tickets"][0]["updatedAt"], Value::Null, "{tickets}");
 }

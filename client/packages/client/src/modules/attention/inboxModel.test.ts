@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { InboxItem } from '@penfii/contracts'
-import { emptyKind, groupByDay, inboxSearch, parseInboxLocation, readState, toggleType } from './inboxModel'
+import { collapseConversations, emptyKind, groupByDay, inboxSearch, parseInboxLocation, readState, toggleType } from './inboxModel'
 
 const parse = (q: string) => parseInboxLocation(new URLSearchParams(q))
 
@@ -57,5 +57,23 @@ describe('grouping by day', () => {
     const items = [new Date(2026, 9, 24, 9), new Date(2026, 9, 24, 8), new Date(2026, 9, 23, 20), new Date(2026, 9, 1, 8)].map((d) => at(d.toISOString()))
     const groups = groupByDay(items, (i) => i.createdAt, now)
     expect(groups.map((g) => [g.day, g.items.length])).toEqual([['today', 2], ['yesterday', 1], ['date', 1]])
+  })
+})
+
+describe('one row per DM conversation (M48)', () => {
+  const item = (id: string, kind: string, conversationId: string, threadRootId: string | null = null) =>
+    ({ id, kind, state: 'UNREAD', link: { type: 'message', messageId: `m-${id}`, conversationId, threadRootId } }) as unknown as InboxItem
+  it('puts the new messages of a DM behind its newest one and keeps every other kind as it is', () => {
+    const { rows, behind } = collapseConversations([
+      item('a3', 'dm.message', 'dm-a'),
+      item('b1', 'dm.message', 'dm-b'),
+      item('a2', 'mention.user', 'dm-a'),
+      item('a1', 'dm.message', 'dm-a'),
+      item('a0', 'dm.message', 'dm-a'),
+      item('t1', 'dm.message', 'dm-a', 'root'),
+    ])
+    expect(rows.map((row) => row.id)).toEqual(['a3', 'b1', 'a2', 't1'])
+    expect(behind.get('a3')?.map((other) => other.id)).toEqual(['a1', 'a0'])
+    expect(behind.has('b1')).toBe(false)
   })
 })

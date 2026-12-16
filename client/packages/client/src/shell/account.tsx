@@ -37,9 +37,9 @@ export function useSnooze(): () => Promise<boolean> {
   const queryClient = useQueryClient()
   const prefs = useQuery(queries.notificationPreferences())
   return async () => {
-    const current = prefs.data
-    if (!current) return false
     try {
+      // Pressed before the preferences have arrived: wait for that read (the same request) instead of dropping the press.
+      const current = prefs.data ?? await queryClient.fetchQuery(queries.notificationPreferences())
       await api.saveNotificationPreferences({
         level: current.level,
         dnd: { ...current.dnd, enabled: true, snoozeUntil: new Date(Date.now() + 3_600_000).toISOString() },

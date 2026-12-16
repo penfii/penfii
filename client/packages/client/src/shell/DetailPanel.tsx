@@ -1,23 +1,40 @@
-import { useLayoutEffect, useRef } from 'react'
+import { findOpenerAgain, markOpener, type OpenerMark } from './openerAgain'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import type { Space } from '@penfii/contracts'
+import { queryKeys } from '../queryKeys'
 import type { Ticket } from '@penfii/contracts'
+import { isApiError } from '@penfii/api-client'
 import { useI18n } from '../i18n/I18nProvider'
+import { focusIsLost, focusMainRegion } from '../design/focusMain'
 import { notify } from '../design/notices'
-import { TicketPanel } from '../modules/work/TicketPanel'
-import { CreateTicketPanel } from '../modules/work/CreateTicketPanel'
 import type { PaneControls } from './ResizeHandle'
 import { ChooseProjectPanel } from '../modules/work/ChooseProjectPanel'
 import { announceTicket } from '../modules/work/fromChat'
 import { useLeaveOverlay } from './overlayTrail'
-import { CREATE_KEYS, chatSourceFromParams, createContextFromParams, isCreatePanel, ticketIdFromPanel } from '../modules/work/panelParam'
+import { CREATE_KEYS, chatSourceFromParams, createContextFromParams, docSourceFromParams, isCreatePanel, ticketIdFromPanel } from '../modules/work/panelParam'
+
+// The Ticket panels and everything they pull in (sections, dialogs, the editor) load when a panel is opened, not with the shell.
+const TicketPanel = lazy(async () => ({ default: (await import('../modules/work/TicketPanel')).TicketPanel }))
+const CreateTicketPanel = lazy(async () => ({ default: (await import('../modules/work/CreateTicketPanel')).CreateTicketPanel }))
+
+function PanelLoading() {
+  const { t } = useI18n()
+  return <aside className="detail-panel" aria-busy="true" aria-label={t('shell.detail.task')}><p className="tree-empty" role="status">{t('loading')}</p></aside>
+}
+
+/** Thrown before a notice that the person may not post (they are not in the channel). */
+class NotInChannel extends Error {}
 
 export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneControls; bindClose?: (close: () => void) => void }) {
   const { t } = useI18n()
-  const { workspaceId = '' } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
   const [params, setParams] = useSearchParams()
   const leaveTo = useLeaveOverlay()
+  const queryClient = useQueryClient()
+  const { workspaceId = '' } = useParams()
   // Close by going to the same page with these query keys; on a phone this steps back when it can (see overlayTrail).
   const leaveWith = (next: URLSearchParams) => leaveTo(location.pathname + (next.toString() ? `?${next.toString()}` : ''))
   const panel = params.get('panel')
@@ -26,6 +43,60 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
     bindClose?.(() => closeRef.current())
     return () => bindClose?.(() => {})
   }, [bindClose])
+  // A closed panel takes its focused control with it. The control that opened it (a card, a row, a link) gets the focus
+  // back if it is still there (KB-PANEL); a view that knows the panel's entry (timeline, calendar) may give it back itself;
+  // otherwise focus goes to the page's work region, not to the start of the document.
+  const wasOpen = useRef(Boolean(panel))
+  const opener = useRef<HTMLElement | null>(null)
+  // What the opener looks like, for the case that a live update replaces it while the panel is open.
+  const openerMark = useRef<OpenerMark | null>(null)
+  // Recorded once per opening, while the opener still has the focus: moving to another ticket inside the panel keeps it.
+  const recorded = useRef(false)
+  // The last control outside the panel that had the focus.
+  const lastOutside = useRef<Element | null>(null)
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && !event.target.closest('.detail-panel')) lastOutside.current = event.target
+    }
+    document.addEventListener('focusin', onFocusIn, true)
+    return () => document.removeEventListener('focusin', onFocusIn, true)
+  }, [])
+  useLayoutEffect(() => {
+    if (!panel) {
+      recorded.current = false
+      return
+    }
+    if (recorded.current) return
+    recorded.current = true
+    const active = document.activeElement
+    // A form that was already loaded takes the focus while it mounts, before this effect (a child's effects run first): then the
+    // control that had the focus is the last one outside the panel.
+    const inPanel = active instanceof HTMLElement && Boolean(active.closest('.detail-panel'))
+    const outside = inPanel ? lastOutside.current : active
+    opener.current = outside instanceof HTMLElement && outside !== document.body && !outside.closest('.detail-panel') ? outside : null
+    openerMark.current = opener.current ? markOpener(opener.current) : null
+  }, [panel])
+  useEffect(() => {
+    const closed = wasOpen.current && !panel
+    wasOpen.current = Boolean(panel)
+    if (!closed) return
+    const mark = openerMark.current
+    const original = opener.current
+    opener.current = null
+    openerMark.current = null
+    const timer = setTimeout(() => {
+      if (!focusIsLost()) return
+      const back = original?.isConnected ? original : mark ? findOpenerAgain(mark) : null
+      if (back?.isConnected) {
+        // The page behind keeps its scroll while the panel is open and after it closes (WebKit moved a scrolled reading area by about
+        // 50 px when the focus came back to it); only an opener that is out of the window is scrolled to.
+        back.focus({ preventScroll: true })
+        const box = back.getBoundingClientRect()
+        if (box.bottom < 0 || box.top > window.innerHeight) back.scrollIntoView({ block: 'nearest' })
+      } else focusMainRegion()
+    })
+    return () => clearTimeout(timer)
+  }, [panel])
   if (!panel) {
     closeRef.current = () => {}
     return null
@@ -65,7 +136,7 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
       notify({ message: t('work.create.created', { key: ticket.key }), action: { label, run: () => void navigate(ticketHref(ticket.id)) } })
     const created = source
       ? async (ticket: Ticket) => {
-          const postNotice = () => announceTicket(source, ticket, workspaceId, t('work.create.announced'))
+          const postNotice = () => announceTicket(source, ticket, t('work.create.announced'))
           const showNoticeFailure = () => notify({
             kind: 'error',
             message: t('work.create.announcementFailed'),
@@ -80,7 +151,10 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
             },
           })
           // The Ticket exists either way; when the thread cannot be told, the Ticket is shown instead.
+          // A channel the person has not joined cannot be written to: it is said at once, with no write that is refused.
+          const notJoined = queryClient.getQueryData<Space>(queryKeys.space(workspaceId))?.channels.some((channel) => channel.conversationId === source.conversationId && channel.joined === false)
           try {
+            if (notJoined) throw new NotInChannel()
             await postNotice()
             // Show the result: the thread now holds the message that links to the Ticket.
             const next = new URLSearchParams(params)
@@ -91,13 +165,19 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
             void navigate(`${base}/t/${source.threadRootId}${search ? `?${search}` : ''}`)
             // The conversation keeps its place; the new Ticket is one press away.
             announceCreated(ticket, t('work.create.openWork'))
-          } catch {
+          } catch (error) {
             openMade(ticket)
-            showNoticeFailure()
+            // A person who is not in the channel may not write to its thread: that is a rule, not a failure, and a retry would be refused again.
+            if (error instanceof NotInChannel || (isApiError(error) && (error.status === 403 || error.status === 404))) notify({ message: t('work.create.noThreadNotice', { key: ticket.key }), sticky: true })
+            else showNoticeFailure()
           }
         }
       : (ticket: Ticket) => {
-          if (createContext.parentId) {
+          if (createContext.docSource) {
+            // Made from a Doc: the person stays on the page they were reading, with the new Ticket one press away.
+            leave()
+            announceCreated(ticket, t('work.create.openWork'))
+          } else if (createContext.parentId) {
             // Back to the parent Ticket, with the new one a press away.
             leave()
             announceCreated(ticket, t('work.create.open'))
@@ -107,9 +187,9 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
           }
         }
     closeRef.current = leave
-    return <CreateTicketPanel context={createContext} onClose={leave} onCreated={(ticket) => void created(ticket)} onOpenTicket={openMade} pane={ticketPane} />
+    return <Suspense fallback={<PanelLoading />}><CreateTicketPanel context={createContext} onClose={leave} onCreated={(ticket) => void created(ticket)} onOpenTicket={openMade} pane={ticketPane} /></Suspense>
   }
-  const pendingSource = isCreatePanel(panel) ? chatSourceFromParams(params) : undefined
+  const pendingSource = isCreatePanel(panel) ? (chatSourceFromParams(params) ?? docSourceFromParams(params)) : undefined
   if (pendingSource) {
     const leave = () => {
       const next = new URLSearchParams(params)
@@ -134,6 +214,7 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
   if (ticketId) {
     closeRef.current = close
     return (
+      <Suspense fallback={<PanelLoading />}>
       <TicketPanel
         ticketId={ticketId}
         onClose={close}
@@ -144,6 +225,7 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
           setParams(nextParams)
         }}
       />
+      </Suspense>
     )
   }
 

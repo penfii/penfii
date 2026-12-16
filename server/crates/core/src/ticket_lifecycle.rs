@@ -66,6 +66,32 @@ pub(crate) async fn locked_ticket(
     })
 }
 
+/// Project admin, for a command on one Ticket. A person who is not an admin and may not read the Ticket (it belongs to
+/// a private channel they are not in) gets `not_found`, as a read of it does: the refusal must not tell them the Ticket
+/// exists. An admin keeps the Project-level power whatever the channel (see `archive_ticket`).
+async fn require_ticket_admin(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+    project_id: Uuid,
+    actor: Uuid,
+) -> Result<(), CoreError> {
+    match project_role::require_project_admin(conn, project_id, actor).await {
+        Err(CoreError::Forbidden(message)) => {
+            let channel: Option<Uuid> =
+                sqlx::query_scalar("SELECT channel_id FROM penfii.tickets WHERE id = $1")
+                    .bind(ticket_id)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if project_role::channel_allowed(conn, channel, actor).await? {
+                Err(CoreError::Forbidden(message))
+            } else {
+                Err(CoreError::NotFound)
+            }
+        }
+        other => other,
+    }
+}
+
 /// Moves a live Ticket to the trash. Project admin only. Children and other Tickets are not touched.
 /// The notice tells open boards of the Project to look again; publish it after this returns.
 pub async fn trash_ticket(
@@ -74,8 +100,10 @@ pub async fn trash_ticket(
     ticket_id: Uuid,
 ) -> Result<ChangeNotice, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(&mut tx, crate::platform::ChangeOf::Ticket(ticket_id))
+        .await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
-    project_role::require_project_admin(&mut tx, ticket.project_id, actor).await?;
+    require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if ticket.purged_at.is_some() {
         return Err(CoreError::NotFound);
     }
@@ -122,8 +150,10 @@ pub async fn restore_from_trash(
     ticket_id: Uuid,
 ) -> Result<ChangeNotice, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(&mut tx, crate::platform::ChangeOf::Ticket(ticket_id))
+        .await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
-    project_role::require_project_admin(&mut tx, ticket.project_id, actor).await?;
+    require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if ticket.purged_at.is_some() {
         return Err(CoreError::NotFound);
     }
@@ -269,8 +299,9 @@ pub async fn archive_ticket_checked(
     only_finished: bool,
 ) -> Result<(ArchiveOutcome, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
-    project_role::require_project_admin(&mut tx, ticket.project_id, actor).await?;
+    require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if only_finished
         && ticket.purged_at.is_none()
         && ticket.trashed_at.is_none()
@@ -310,7 +341,7 @@ pub async fn unarchive_ticket(
 ) -> Result<ChangeNotice, CoreError> {
     let mut tx = pool.begin().await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
-    project_role::require_project_admin(&mut tx, ticket.project_id, actor).await?;
+    require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if ticket.purged_at.is_some() {
         return Err(CoreError::NotFound);
     }
@@ -773,6 +804,28 @@ async fn purge_in_tx(
     ticket_id: Uuid,
     ticket: &TicketState,
 ) -> Result<(), CoreError> {
+    // Placements on other Projects' Boards go with the Ticket (a Mirror is never kept for erased work).
+    let revision: i64 = sqlx::query_scalar("SELECT revision_no FROM penfii.tickets WHERE id=$1")
+        .bind(ticket_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let channel: Option<Uuid> =
+        sqlx::query_scalar("SELECT channel_id FROM penfii.tickets WHERE id=$1")
+            .bind(ticket_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    crate::work::mirror::delete_for_purged(
+        tx,
+        actor,
+        &crate::work::mirror::SourceRef {
+            id: ticket_id,
+            workspace_id: ticket.workspace_id,
+            project_id: ticket.project_id,
+            channel_id: channel,
+            revision_no: revision,
+        },
+    )
+    .await?;
     scrub(tx, ticket_id, &ticket.key).await?;
     // Files are retired in this transaction. Their objects are removed after the commit, by the
     // storage consumer, so a slow store does not hold this transaction.
@@ -817,10 +870,12 @@ pub async fn purge_ticket(
     ticket_id: Uuid,
 ) -> Result<ChangeNotice, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(&mut tx, crate::platform::ChangeOf::Ticket(ticket_id))
+        .await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
     // Erasing is Project management: the Workspace role opens no Project, so a Workspace admin who is not
     // the Project's admin is refused (or, outside it, told it does not exist).
-    project_role::require_project_admin(&mut tx, ticket.project_id, actor).await?;
+    require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if ticket.purged_at.is_some() {
         return Err(CoreError::NotFound);
     }
@@ -894,6 +949,11 @@ pub async fn purge_expired(
     .await?;
     for ticket_id in due {
         let mut tx = pool.begin().await?;
+        crate::platform::permission_change_gate(
+            &mut tx,
+            crate::platform::ChangeOf::Ticket(ticket_id),
+        )
+        .await?;
         let ticket = match locked_ticket(&mut tx, ticket_id).await {
             Ok(ticket) => ticket,
             Err(CoreError::NotFound) => continue,
@@ -929,8 +989,9 @@ pub async fn purge_expired(
     Ok(sweep)
 }
 
-/// Runs [`purge_expired`] shortly after start (so a server that was down catches up) and then every
-/// hour. Every instance runs it; the row locks keep a Ticket from being purged twice.
+/// Runs [`purge_expired`] and the webhook receipt sweep ([`crate::webhooks::sweep_receipts`]) shortly after
+/// start (so a server that was down catches up) and then every hour. Every instance runs it; the row locks keep a
+/// Ticket from being purged twice, and deleting a receipt twice deletes nothing.
 pub fn spawn_trash_sweeper(
     pool: PgPool,
     store: Option<ObjectStore>,
@@ -955,6 +1016,17 @@ pub fn spawn_trash_sweeper(
                 Ok(_) => {}
                 Err(error) => tracing::warn!(?error, "trash sweep failed"),
             }
+            // Incoming webhook receipts are kept for a week (M30); a retry after that is a new delivery.
+            match crate::lifecycle::guarded(
+                "webhook receipt sweep",
+                crate::webhooks::sweep_receipts(&pool, crate::webhooks::RECEIPT_RETENTION_DAYS),
+            )
+            .await
+            {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "expired webhook receipts removed"),
+                Err(error) => tracing::warn!(?error, "webhook receipt sweep failed"),
+            }
             crate::lifecycle::pause(std::time::Duration::from_secs(3600)).await;
         }
     })
@@ -964,7 +1036,7 @@ async fn scrub(conn: &mut PgConnection, ticket_id: Uuid, key: &str) -> Result<()
     let marker: Value = json!({"purged": true, "key": key});
     sqlx::query(
         "UPDATE penfii.tickets
-         SET title = '[purged]', description = '{}'::jsonb, assignee_id = NULL, priority = NULL,
+         SET title = '[purged]', description_md = '', assignee_id = NULL, priority = NULL,
              due_on = NULL, purged_at = now(), updated_at = now()
          WHERE id = $1",
     )
@@ -976,7 +1048,7 @@ async fn scrub(conn: &mut PgConnection, ticket_id: Uuid, key: &str) -> Result<()
         .bind(&marker)
         .execute(&mut *conn)
         .await?;
-    sqlx::query("UPDATE penfii.ticket_comments SET body = '{}'::jsonb, deleted_at = COALESCE(deleted_at, now()) WHERE ticket_id = $1")
+    sqlx::query("UPDATE penfii.ticket_comments SET body_md = '', deleted_at = COALESCE(deleted_at, now()) WHERE ticket_id = $1")
         .bind(ticket_id)
         .execute(&mut *conn)
         .await?;
@@ -1006,6 +1078,7 @@ async fn scrub(conn: &mut PgConnection, ticket_id: Uuid, key: &str) -> Result<()
         "DELETE FROM penfii.reminders WHERE target_kind = 'TICKET' AND target_id = $1",
         "DELETE FROM penfii.later_items WHERE kind = 'TICKET' AND target_id = $1",
         "DELETE FROM penfii.doc_page_targets WHERE target_kind = 'TICKET' AND target_id = $1",
+        "DELETE FROM penfii.doc_backrefs WHERE source_kind = 'TICKET' AND source_id = $1",
     ] {
         sqlx::query(statement)
             .bind(ticket_id)

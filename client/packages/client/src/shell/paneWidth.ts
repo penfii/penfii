@@ -1,7 +1,9 @@
+import { OVERLAY_MAX_WIDTH, STACKED_MAX_WIDTH } from '../design/layout'
+
 export const RAIL_WIDTH = 76
 export const DETAIL_WIDTH = 320
-/** Matches the stylesheet breakpoint where the shell stacks and the thread overlays the chat. */
-export const STACKED_MAX_WIDTH = 960
+/** The stylesheet breakpoints where the shell stacks (thread overlays the chat) and where the Ticket panel overlays the page. */
+export { OVERLAY_MAX_WIDTH, STACKED_MAX_WIDTH }
 /**
  * Beside a thread the main chat column keeps at least this much (the stylesheet's `minmax(640px, 1fr)`). A thread too wide
  * for that scrolls the conversation sideways instead of squeezing the main column.
@@ -50,8 +52,6 @@ export const THREAD_FIT_MIN = 280
 export const TICKET_MIN = THREAD_MIN
 export const TICKET_DEFAULT = 480
 export const TICKET_WIDTH_KEY = 'penfii.ticketPanelWidth'
-/** Below this the Ticket panels overlay the page instead of taking a grid column. */
-export const OVERLAY_MAX_WIDTH = 1180
 
 /**
  * One sample of a horizontal drag. `delta` is already signed for the handle's edge.

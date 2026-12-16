@@ -3,8 +3,8 @@ import { isNotFound } from '@penfii/api-client'
 import { api } from '../../api'
 
 export function presentMessage(message: Message): Message {
-  if (!message.deleted || message.body == null) return message
-  return { ...message, body: null }
+  if (!message.deleted || message.bodyMd == null) return message
+  return { ...message, bodyMd: null }
 }
 
 export function sortBySeq(messages: readonly Message[]): Message[] {
@@ -69,10 +69,23 @@ export type OpenedTimeline = {
   anchorId: string | null
   /** A message was aimed at and cannot be opened (gone, never there, or not readable): the newest page is shown instead. */
   missing: boolean
+  /** M49: the first unread message, where the "new messages" line goes and the view opens; null when nothing is unread. */
+  firstUnreadId?: string | null
 }
 
-/** The first view of a conversation: around the aimed-at message when there is one, the newest page otherwise. */
-export async function openTimeline(conversationId: string, targetId: string | null): Promise<OpenedTimeline> {
+/** Where this person's unread messages start (M49): after their read position, or where they marked "unread from here". */
+export type UnreadStart = { fromSeq: number; manual: boolean; userId: string }
+
+/** The first message of `messages` that is unread for the person: their own do not count, except after "unread from here". */
+export function firstUnread(messages: readonly Message[], unread: UnreadStart): Message | null {
+  return messages.find((message) => message.streamSeq >= unread.fromSeq && !message.deleted && (unread.manual || message.authorId !== unread.userId)) ?? null
+}
+
+/**
+ * The first view of a conversation: around the aimed-at message when there is one (it wins); otherwise at the first unread
+ * message when there is one, and the newest page when everything is read.
+ */
+export async function openTimeline(conversationId: string, targetId: string | null, unread: UnreadStart | null = null): Promise<OpenedTimeline> {
   if (targetId) {
     let location: MessageLocation | null = null
     try {
@@ -82,8 +95,23 @@ export async function openTimeline(conversationId: string, targetId: string | nu
     }
     if (location) return { ...(await loadTimelineAround(conversationId, location)), missing: false }
   }
-  const page = await api.listMessages(conversationId, { limit: WINDOW })
-  return { messages: dedupeMessages(page), hasOlder: page.length >= WINDOW, hasNewer: false, anchorId: null, missing: targetId != null }
+  const page = dedupeMessages(await api.listMessages(conversationId, { limit: WINDOW }))
+  const newest: OpenedTimeline = { messages: page, hasOlder: page.length >= WINDOW, hasNewer: false, anchorId: null, missing: targetId != null }
+  if (!unread || targetId) return newest
+  const inPage = firstUnread(page, unread)
+  const oldest = page[0]
+  // The newest page reaches back to the read position: the first unread one, if any, is in it.
+  if (!oldest || oldest.streamSeq <= unread.fromSeq || !newest.hasOlder) return { ...newest, firstUnreadId: inPage?.id ?? null }
+  // More is unread than one page: the view opens at the first unread message with the page before it, and the newest
+  // messages are reached by scrolling or by "Jump to latest".
+  const [before, after] = await Promise.all([
+    api.listMessages(conversationId, { beforeSeq: unread.fromSeq, limit: WINDOW }),
+    api.listMessages(conversationId, { afterSeq: unread.fromSeq - 1, limit: WINDOW }),
+  ])
+  const around = dedupeMessages([...before, ...after])
+  const first = firstUnread(around, unread)
+  if (!first) return { ...newest, firstUnreadId: inPage?.id ?? null }
+  return { messages: around, hasOlder: before.length >= WINDOW, hasNewer: after.length >= WINDOW, anchorId: null, missing: false, firstUnreadId: first.id }
 }
 
 export type ThreadWindow = {

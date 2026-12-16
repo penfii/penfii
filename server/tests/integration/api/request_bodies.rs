@@ -217,21 +217,17 @@ async fn a_key_named_twice_in_one_object_is_refused_wherever_it_is(pool: PgPool)
     validation(
         &post(
             4,
-            r#"{"title": "x", "description": {"type": "doc", "content": [], "type": "paragraph"}}"#,
+            r#"{"title": "x", "descriptionMd": {"type": "doc", "content": [], "type": "paragraph"}}"#,
         )
         .await,
         "inside a free-form value",
     );
     validation(
-        &post(5, r#"{"title": "x", "description": {"type": "doc", "content": [{"a": 1}, {"b": 1, "b": 2}]}}"#).await,
+        &post(5, r#"{"title": "x", "descriptionMd": {"type": "doc", "content": [{"a": 1}, {"b": 1, "b": 2}]}}"#).await,
         "deep inside an array",
     );
     // Nothing was made by any of them; the same body without the repetition is taken.
-    let (status, ticket) = post(
-        6,
-        r#"{"title": "once", "description": {"type": "doc", "content": []}}"#,
-    )
-    .await;
+    let (status, ticket) = post(6, r#"{"title": "once", "descriptionMd": ""}"#).await;
     assert_eq!(status, StatusCode::CREATED, "{ticket}");
     let listed: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.tickets WHERE project_id = $1")
@@ -241,11 +237,7 @@ async fn a_key_named_twice_in_one_object_is_refused_wherever_it_is(pool: PgPool)
             .unwrap();
     assert_eq!(listed, 1);
     // The same key under two different objects is not a repeat.
-    let (status, ticket) = post(
-        7,
-        r#"{"title": "fine", "description": {"type": "doc", "content": [{"type": "paragraph"}]}}"#,
-    )
-    .await;
+    let (status, ticket) = post(7, r#"{"title": "fine", "descriptionMd": ""}"#).await;
     assert_eq!(status, StatusCode::CREATED, "{ticket}");
 }
 
@@ -267,16 +259,9 @@ async fn the_conversation_commands_that_keep_the_raw_body_refuse_a_repeated_key_
         channel["id"].as_str().unwrap()
     );
     let json_type = Some("application/json");
-    let body = |text: &str| {
-        format!(
-            r#"{{"bodySchemaVersion": 1, "body": {}, "threadRootId": null, "replyToId": null}}"#,
-            crate::common::doc(text)
-        )
-    };
-    let repeated = format!(
-        r#"{{"bodySchemaVersion": 1, "bodySchemaVersion": 1, "body": {}}}"#,
-        crate::common::doc("hi")
-    );
+    let body =
+        |text: &str| json!({"bodyMd": text, "threadRootId": null, "replyToId": null}).to_string();
+    let repeated = r#"{"bodyMd": "hi", "bodyMd": "hi"}"#.to_string();
     validation(
         &raw(world, "POST", &path, Some("twice-m1"), json_type, &repeated).await,
         "a repeated key",

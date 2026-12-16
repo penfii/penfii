@@ -37,6 +37,16 @@ export function centerMessage(scroller: HTMLElement, id: string): boolean {
   return true
 }
 
+/** Puts a message near the top of the list, the line above it in view (M49: the first unread message). */
+export function startAtMessage(scroller: HTMLElement, id: string): boolean {
+  const node = [...scroller.querySelectorAll<HTMLElement>('[data-message-id]')].find((item) => item.dataset.messageId === id)
+  if (!node) return false
+  const view = scroller.getBoundingClientRect()
+  const box = node.getBoundingClientRect()
+  scroller.scrollTop = Math.max(0, box.top - view.top + scroller.scrollTop - 48)
+  return true
+}
+
 /** Keeps a message list on the latest row only while the reader is already there. */
 export function useFollowScroll(scroller: HTMLElement | null, version: number, resetKey: string) {
   const atBottom = useRef(true)
@@ -46,16 +56,21 @@ export function useFollowScroll(scroller: HTMLElement | null, version: number, r
   const reset = useRef(resetKey)
   const [pending, setPending] = useState(0)
 
-  // The width the list had when the width watcher last looked (see below).
-  const knownWidth = useRef(0)
+  // The list geometry the ResizeObserver last looked at (see below).
+  const knownSize = useRef({ width: 0, height: 0, contentHeight: 0 })
 
   useLayoutEffect(() => {
     if (!scroller) return
-    knownWidth.current = scroller.clientWidth
+    knownSize.current = { width: scroller.clientWidth, height: scroller.clientHeight, contentHeight: scroller.scrollHeight }
     const onScroll = () => {
-      // A change of width re-wraps the lines and the browser may move the scroll position for it; that is not the reader
-      // leaving the bottom. The width watcher (which runs after this event) decides what to do about it.
-      if (scroller.clientWidth !== knownWidth.current) return
+      // A size change can wrap the messages or change the room left by the composer. The browser may adjust the
+      // scroll position before the ResizeObserver runs; that is not the reader leaving the bottom. The observer
+      // (which runs after this event) decides whether to re-anchor.
+      if (
+        scroller.clientWidth !== knownSize.current.width ||
+        scroller.clientHeight !== knownSize.current.height ||
+        scroller.scrollHeight !== knownSize.current.contentHeight
+      ) return
       const near = distanceFromBottom(scroller) <= NEAR_BOTTOM
       atBottom.current = near
       if (near) setPending(0)
@@ -64,17 +79,22 @@ export function useFollowScroll(scroller: HTMLElement | null, version: number, r
     return () => scroller.removeEventListener('scroll', onScroll)
   }, [scroller])
 
-  // A change of width (a thread opening beside the list, a pane being dragged) re-wraps the lines; a reader who was at the bottom stays there.
+  // A width change re-wraps the lines; a height change can come from the composer taking more room; and a message can
+  // grow after it has rendered (for example when its font finishes loading). Keep a reader who was at the bottom there.
   useLayoutEffect(() => {
     if (!scroller || typeof ResizeObserver === 'undefined') return
     const watcher = new ResizeObserver(() => {
-      if (scroller.clientWidth === knownWidth.current) return
-      knownWidth.current = scroller.clientWidth
+      const width = scroller.clientWidth
+      const height = scroller.clientHeight
+      const contentHeight = scroller.scrollHeight
+      if (width === knownSize.current.width && height === knownSize.current.height && contentHeight === knownSize.current.contentHeight) return
+      knownSize.current = { width, height, contentHeight }
       if (atBottom.current) scroller.scrollTop = scroller.scrollHeight
     })
     watcher.observe(scroller)
+    for (const child of scroller.children) watcher.observe(child)
     return () => watcher.disconnect()
-  }, [scroller])
+  }, [scroller, version])
 
   useLayoutEffect(() => {
     if (!scroller) return

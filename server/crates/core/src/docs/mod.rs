@@ -1,18 +1,19 @@
 //! Docs: pages in a tree, participants, templates, comments, references and attachments.
 //!
-//! PostgreSQL holds every fact here. `doc_pages.content` is written only by page creation and by the
-//! materializer (`materialize.rs`) and by Save (`history.rs`), which compares `revision_no`. Versions
+//! PostgreSQL holds every fact here. `doc_pages.content_md` is written only by page creation and by Save
+//! (`history.rs`), which compares `revision_no`. Versions
 //! (`doc_versions`) are written only by Create Version.
 //! Commands begin and commit their own transaction, write their events in it, and take a row lock
 //! on the page first so that, per page, event order equals commit order (section E).
 
-pub mod collab;
-pub mod content;
+pub mod backrefs;
 pub mod history;
+pub mod home;
 pub mod live;
-pub mod materialize;
+pub mod project_conflicts;
 pub mod recovery;
-pub mod yjs;
+pub mod ticket_source;
+mod write;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -22,10 +23,10 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::access;
-use crate::conversation::richtext;
 use crate::error::CoreError;
 use crate::events::{self, NewEvent};
 use crate::knowledge::KnowledgeConfig;
+use crate::restricted::{self, Body};
 use crate::visibility::{self, DocRights};
 
 const MAX_TITLE_CHARS: usize = 200;
@@ -42,7 +43,8 @@ pub struct NewPage {
     pub scope_team_id: Option<Uuid>,
     pub participants: Vec<(Uuid, String)>,
     pub template_id: Option<Uuid>,
-    pub content: Option<Value>,
+    /// Markdown.
+    pub content: Option<String>,
 }
 
 fn time(value: DateTime<Utc>) -> Value {
@@ -89,7 +91,7 @@ pub async fn readable(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<bool,
 }
 
 /// Locks the page row and returns its Workspace. A page the person cannot read is not found.
-async fn lock_readable(
+pub(super) async fn lock_readable(
     conn: &mut PgConnection,
     actor: Uuid,
     page_id: Uuid,
@@ -208,7 +210,7 @@ struct PageRow {
     scope_project_id: Option<Uuid>,
     scope_team_id: Option<Uuid>,
     position: i32,
-    content: Value,
+    content_md: String,
     revision_no: i64,
     materialized_at: DateTime<Utc>,
     updated_by: Option<Uuid>,
@@ -219,7 +221,7 @@ struct PageRow {
 
 async fn load_page(conn: &mut PgConnection, page_id: Uuid) -> Result<PageRow, CoreError> {
     let row = sqlx::query(
-        "SELECT id,workspace_id,project_id,parent_id,title,visibility,scope_project_id,scope_team_id,position,content,revision_no,
+        "SELECT id,workspace_id,project_id,parent_id,title,visibility,scope_project_id,scope_team_id,position,content_md,revision_no,
                 materialized_at,updated_by,updated_at,created_by,full_width
          FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
     )
@@ -237,7 +239,7 @@ async fn load_page(conn: &mut PgConnection, page_id: Uuid) -> Result<PageRow, Co
         scope_project_id: row.try_get("scope_project_id")?,
         scope_team_id: row.try_get("scope_team_id")?,
         position: row.try_get("position")?,
-        content: row.try_get("content")?,
+        content_md: row.try_get("content_md")?,
         revision_no: row.try_get("revision_no")?,
         materialized_at: row.try_get("materialized_at")?,
         updated_by: row.try_get("updated_by")?,
@@ -251,7 +253,6 @@ async fn page_json(
     conn: &mut PgConnection,
     actor: Uuid,
     page: PageRow,
-    live_editing: bool,
 ) -> Result<Value, CoreError> {
     let rights = rights_of(conn, actor, page.id).await?;
     let role: Option<String> = sqlx::query_scalar(
@@ -278,6 +279,13 @@ async fn page_json(
         Some(r) => !r.try_get::<bool, _>("same")?,
         None => true,
     };
+    let content = restricted::viewer_text(
+        conn,
+        actor,
+        Body::new("doc", page.id, page.revision_no),
+        &page.content_md,
+    )
+    .await?;
     Ok(json!({
         "id": page.id,
         "latestVersionNo": latest_version_no,
@@ -290,33 +298,26 @@ async fn page_json(
         "scopeProjectId": page.scope_project_id,
         "scopeTeamId": page.scope_team_id,
         "position": page.position,
-        "content": page.content,
+        "contentMd": content,
         "revisionNo": page.revision_no,
         "fullWidth": page.full_width,
         "materializedAt": time(page.materialized_at),
         "updatedAt": time(page.updated_at),
         "updatedBy": page.updated_by,
         "createdBy": page.created_by,
-        "liveEditing": live_editing,
         "myRole": role,
         "rights": {"edit": rights.edit, "manage": rights.manage},
     }))
 }
 
-/// `live_editing` says a co-editing room is open for the page; the caller (HTTP) knows that, Docs do not.
-pub async fn get(
-    pool: &PgPool,
-    actor: Uuid,
-    page_id: Uuid,
-    live_editing: bool,
-) -> Result<Value, CoreError> {
+pub async fn get(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, CoreError> {
     let mut conn = pool.acquire().await?;
     let rights = rights_of(&mut conn, actor, page_id).await?;
     if !rights.read {
         return Err(CoreError::NotFound);
     }
     let page = load_page(&mut conn, page_id).await?;
-    page_json(&mut conn, actor, page, live_editing).await
+    page_json(&mut conn, actor, page).await
 }
 
 pub async fn tree(
@@ -389,6 +390,30 @@ async fn next_position(
     .await?)
 }
 
+/// A key doc is pinned to the Project the page is in. When a page is deleted or leaves that Project its pin goes
+/// with it, in the same transaction; the list of pins checks again when it is read.
+pub(super) async fn drop_stale_doc_pins(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<(), CoreError> {
+    sqlx::query(
+        "DELETE FROM penfii.project_pins pp USING penfii.doc_pages d
+         WHERE pp.doc_id = d.id AND d.id = ANY($1)
+           AND (d.deleted_at IS NOT NULL OR d.project_id IS DISTINCT FROM pp.project_id)",
+    )
+    .bind(ids)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+fn project_mismatch() -> CoreError {
+    CoreError::rule(
+        "doc_project_mismatch",
+        "a page and its parent page belong to the same Project, or to none; link a page of another Project instead",
+    )
+}
+
 async fn check_project(
     conn: &mut PgConnection,
     workspace_id: Uuid,
@@ -445,15 +470,11 @@ async fn check_content_files_in(
     if files.is_empty() {
         return Ok(());
     }
-    let unusable = || {
-        CoreError::rule(
-            "doc_file_unusable",
-            "a picture in the Markdown names a file that cannot be used here: it does not exist, you cannot read it, or it is not attached to this page (attach it with doc_file_attach first)",
-        )
-    };
+    // The one code of every write that names a file (CONTRACT 3); `index` is the place of the file in the list.
+    let unusable = |at: usize| crate::mdbody::file_unusable(at as u32);
     let readable = visibility::files(conn, actor, files).await?;
-    if files.iter().any(|file| !readable.contains(file)) {
-        return Err(unusable());
+    if let Some(at) = files.iter().position(|file| !readable.contains(file)) {
+        return Err(unusable(at));
     }
     if let Some(page) = page_id {
         let attached: std::collections::HashSet<Uuid> = sqlx::query_scalar(
@@ -465,8 +486,8 @@ async fn check_content_files_in(
         .await?
         .into_iter()
         .collect();
-        if files.iter().any(|file| !attached.contains(file)) {
-            return Err(unusable());
+        if let Some(at) = files.iter().position(|file| !attached.contains(file)) {
+            return Err(unusable(at));
         }
     }
     Ok(())
@@ -526,23 +547,23 @@ pub async fn create_once(
                 .and_then(Value::as_str)
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or_else(|| CoreError::Internal("doc.create receipt without an id".into()))?;
-            let mut page = get(pool, actor, id, false).await?;
+            let mut page = get(pool, actor, id).await?;
             page["createdRevisionNo"] = made.get("revisionNo").cloned().unwrap_or(json!(1));
             return Ok(page);
         }
     }
     check_content_files_in(&mut tx, actor, None, markdown_files).await?;
-    check_project(&mut tx, workspace_id, input.project_id).await?;
-    if let Some(project) = input.project_id {
-        access::require_project_participant(&mut tx, project, actor).await?;
-    }
+    // One tree has one Project (or none): a sub-page takes its parent's. A different Project is refused.
+    let mut project_id = input.project_id;
     if let Some(parent) = input.parent_id {
-        let parent_workspace: Option<Uuid> = sqlx::query_scalar(
-            "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        let found: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT workspace_id, project_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
         )
         .bind(parent)
         .fetch_optional(&mut *tx)
         .await?;
+        let parent_workspace = found.map(|f| f.0);
+        let parent_project = found.and_then(|f| f.1);
         let rights = rights_of(&mut tx, actor, parent).await?;
         if parent_workspace != Some(workspace_id) || !rights.read {
             return Err(CoreError::rule(
@@ -556,10 +577,18 @@ pub async fn create_once(
                 "you cannot add pages under that page",
             ));
         }
+        if project_id.is_some() && project_id != parent_project {
+            return Err(project_mismatch());
+        }
+        project_id = parent_project;
+    }
+    check_project(&mut tx, workspace_id, project_id).await?;
+    if let Some(project) = project_id {
+        access::require_project_participant(&mut tx, project, actor).await?;
     }
     let raw_content = match (&input.template_id, input.content) {
-        (Some(template), _) => sqlx::query_scalar::<_, Value>(
-            "SELECT content FROM penfii.doc_templates WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL",
+        (Some(template), _) => sqlx::query_scalar::<_, String>(
+            "SELECT content_md FROM penfii.doc_templates WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL",
         )
         .bind(template)
         .bind(workspace_id)
@@ -567,11 +596,20 @@ pub async fn create_once(
         .await?
         .ok_or_else(|| CoreError::validation("unknown template"))?,
         (None, Some(content)) => content,
-        (None, None) => content::empty(),
+        (None, None) => String::new(),
     };
+    // A template's text goes through the same check as written text: a page cannot name what its creator cannot
+    // read, and no backreference is made to it.
+    let raw_content = restricted::restore(&mut tx, actor, None, &raw_content).await?;
     let max = usize::try_from(config.doc_max_content_bytes).unwrap_or(usize::MAX);
-    let (clean, found) = content::sanitize(&raw_content, max)
-        .map_err(|e| CoreError::rule("doc_content_invalid", e.0))?;
+    let checked = crate::mdbody::check(
+        &raw_content,
+        crate::mdbody::Rules {
+            max_bytes: max,
+            allow_blank: true,
+        },
+    )?;
+    let found = extracted_of(&checked.derived);
     let mut participants = clean_participants(&mut tx, workspace_id, &input.participants).await?;
     // The creator manages the page, whatever the list says.
     match participants.iter_mut().find(|(u, _)| *u == actor) {
@@ -590,18 +628,18 @@ pub async fn create_once(
     let id = Uuid::new_v4();
     let position = next_position(&mut tx, workspace_id, input.parent_id).await?;
     sqlx::query(
-        "INSERT INTO penfii.doc_pages(id,workspace_id,project_id,parent_id,title,visibility,scope_project_id,scope_team_id,position,content,content_schema_version,content_hash,updated_by,created_by)
-         VALUES($1,$2,$3,$4,$5,$6,$11,$12,$7,$8,1,$9,$10,$10)",
+        "INSERT INTO penfii.doc_pages(id,workspace_id,project_id,parent_id,title,visibility,scope_project_id,scope_team_id,position,content_md,content_hash,updated_by,created_by)
+         VALUES($1,$2,$3,$4,$5,$6,$11,$12,$7,$8,$9,$10,$10)",
     )
     .bind(id)
     .bind(workspace_id)
-    .bind(input.project_id)
+    .bind(project_id)
     .bind(input.parent_id)
     .bind(&title)
     .bind(&input.visibility)
     .bind(position)
-    .bind(&clean)
-    .bind(content::hash(&clean))
+    .bind(&checked.text)
+    .bind(crate::markdown_migration::sha256_hex(&checked.text))
     .bind(actor)
     .bind(scope.0)
     .bind(scope.1)
@@ -620,10 +658,13 @@ pub async fn create_once(
         let wanted: Vec<Uuid> = found.files.iter().copied().collect();
         let readable = visibility::files(&mut tx, actor, &wanted).await?;
         if wanted.iter().any(|f| !readable.contains(f)) {
-            return Err(CoreError::rule(
-                "doc_content_invalid",
-                "the content names a file you cannot use",
-            ));
+            let index = checked
+                .derived
+                .file_links
+                .iter()
+                .find(|(_, id)| !readable.contains(id))
+                .map_or(0, |(index, _)| *index);
+            return Err(crate::mdbody::file_unusable(index));
         }
     }
     replace_references(&mut tx, id, &found, None).await?;
@@ -641,7 +682,7 @@ pub async fn create_once(
     .await?;
     let page = load_page(&mut tx, id).await?;
     let created_revision = page.revision_no;
-    let mut value = page_json(&mut tx, actor, page, false).await?;
+    let mut value = page_json(&mut tx, actor, page).await?;
     if let Some(key) = idempotency_key {
         crate::platform::finish(
             &mut tx,
@@ -658,12 +699,39 @@ pub async fn create_once(
     Ok(value)
 }
 
+/// What a Markdown body names, as the derived rows of a page keep it (`doc_page_targets` kinds and `doc_page_files`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Extracted {
+    /// `(kind, id)` with the `doc_page_targets` kind names `TICKET`, `DOC`, `DATABASE_RECORD`, `USER`.
+    pub targets: BTreeSet<(String, Uuid)>,
+    /// Files named by file and image links.
+    pub files: BTreeSet<Uuid>,
+}
+
+/// The derived rows of a page's Markdown, in the shape `replace_references` stores.
+pub(crate) fn extracted_of(derived: &crate::mdderive::Derived) -> Extracted {
+    let mut found = Extracted::default();
+    for reference in &derived.refs {
+        let kind = match reference.kind {
+            crate::mdderive::RefKind::Ticket => "TICKET",
+            crate::mdderive::RefKind::Doc => "DOC",
+            crate::mdderive::RefKind::Record => "DATABASE_RECORD",
+        };
+        found.targets.insert((kind.to_string(), reference.id));
+    }
+    for mention in &derived.mentions {
+        found.targets.insert(("USER".to_string(), mention.user_id));
+    }
+    found.files = derived.files.clone();
+    found
+}
+
 /// Replaces the derived reference rows and the file attachments of a page from freshly extracted
 /// content. Returns whether the reference rows differ from before.
 pub(crate) async fn replace_references(
     conn: &mut PgConnection,
     page_id: Uuid,
-    found: &content::Extracted,
+    found: &Extracted,
     attached_by: Option<Uuid>,
 ) -> Result<bool, CoreError> {
     let before: BTreeSet<(String, Uuid)> =
@@ -689,6 +757,8 @@ pub(crate) async fn replace_references(
                 .await?;
         }
     }
+    // Links to a Doc inside the app are not reference rows; the backreference index reads the stored text itself.
+    backrefs::refresh_source(&mut *conn, "DOC", page_id).await?;
     let files: Vec<Uuid> = found.files.iter().copied().collect();
     for file in &files {
         sqlx::query(
@@ -702,6 +772,108 @@ pub(crate) async fn replace_references(
         .await?;
     }
     Ok(changed)
+}
+
+/// Sets the Project of the tree that starts at `page_id`. Only the root of a tree can change Project, and it takes
+/// every page below it along, so a tree never mixes Projects. A page under a parent can only be given the Project
+/// its parent has (nothing changes); to put it elsewhere, move it to the top level first or move the whole tree.
+/// A tree that already mixes Projects (from before this rule) is left as it is: it is repaired with
+/// [`recovery::repair_project_conflict`], never overwritten here. The person must manage every page of the tree, so
+/// a page they cannot manage or cannot read stops the change, and the answer does not say which. Returns the ids
+/// of the pages below the root that changed.
+async fn set_tree_project(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    workspace: Uuid,
+    page_id: Uuid,
+    project: Option<Uuid>,
+) -> Result<Vec<Uuid>, CoreError> {
+    let row = sqlx::query("SELECT parent_id, project_id FROM penfii.doc_pages WHERE id=$1")
+        .bind(page_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    let parent: Option<Uuid> = row.try_get("parent_id")?;
+    let current: Option<Uuid> = row.try_get("project_id")?;
+    if let Some(parent) = parent {
+        let parent_project: Option<Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM penfii.doc_pages WHERE id=$1")
+                .bind(parent)
+                .fetch_one(&mut *conn)
+                .await?;
+        if parent_project != project {
+            return Err(project_mismatch());
+        }
+        return Ok(Vec::new());
+    }
+    if current == project {
+        return Ok(Vec::new());
+    }
+    retarget_subtree(conn, actor, workspace, page_id, current, project).await
+}
+
+/// The part of a Project change that takes a root's whole tree along (see [`set_tree_project`]): the lock, the
+/// check that the tree does not already mix Projects, the rights on every page of it and the update.
+async fn retarget_subtree(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    workspace: Uuid,
+    page_id: Uuid,
+    current: Option<Uuid>,
+    project: Option<Uuid>,
+) -> Result<Vec<Uuid>, CoreError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
+        .bind(workspace)
+        .execute(&mut *conn)
+        .await?;
+    let below: Vec<Uuid> = sqlx::query_scalar(
+        "WITH RECURSIVE down AS (
+           SELECT id FROM penfii.doc_pages WHERE parent_id=$1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT p.id FROM penfii.doc_pages p JOIN down ON p.parent_id = down.id WHERE p.deleted_at IS NULL
+         ) SELECT d.id FROM down d JOIN penfii.doc_pages p ON p.id = d.id
+           WHERE p.project_id IS DISTINCT FROM $2",
+    )
+    .bind(page_id)
+    .bind(current)
+    .fetch_all(&mut *conn)
+    .await?;
+    if !below.is_empty() {
+        return Err(CoreError::rule(
+            "doc_project_tree_mixed",
+            "pages below this page belong to another Project; repair the tree first",
+        ));
+    }
+    let all: Vec<Uuid> = sqlx::query_scalar(
+        "WITH RECURSIVE down AS (
+           SELECT id FROM penfii.doc_pages WHERE parent_id=$1 AND deleted_at IS NULL
+           UNION ALL
+           SELECT p.id FROM penfii.doc_pages p JOIN down ON p.parent_id = down.id WHERE p.deleted_at IS NULL
+         ) SELECT id FROM down",
+    )
+    .bind(page_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let rights = visibility::doc_rights(conn, actor, &all).await?;
+    if all
+        .iter()
+        .any(|id| !rights.get(id).is_some_and(|r| r.manage))
+    {
+        return Err(CoreError::forbidden(
+            "you cannot move every page below this page to a Project",
+        ));
+    }
+    sqlx::query(
+        "UPDATE penfii.doc_pages SET project_id=$2, updated_at=now() WHERE id=$1 OR id = ANY($3)",
+    )
+    .bind(page_id)
+    .bind(project)
+    .bind(&all)
+    .execute(&mut *conn)
+    .await?;
+    let mut changed = all.clone();
+    changed.push(page_id);
+    drop_stale_doc_pins(conn, &changed).await?;
+    Ok(all)
 }
 
 pub async fn patch(
@@ -756,16 +928,13 @@ pub async fn patch(
             "you cannot move this page to a Project",
         ));
     }
+    let mut moved_with: Vec<Uuid> = Vec::new();
     if let Some(project) = project_id {
         check_project(&mut tx, workspace, project).await?;
         if let Some(project) = project {
             access::require_project_participant(&mut tx, project, actor).await?;
         }
-        sqlx::query("UPDATE penfii.doc_pages SET project_id=$2, updated_at=now() WHERE id=$1")
-            .bind(page_id)
-            .bind(project)
-            .execute(&mut *tx)
-            .await?;
+        moved_with = set_tree_project(&mut tx, actor, workspace, page_id, project).await?;
     }
     if let Some(title) = title {
         let version: i64 = sqlx::query_scalar(
@@ -794,28 +963,51 @@ pub async fn patch(
         }
     } else if project_id.is_some() {
         // A Project change moves the page between filters; the document's project field follows.
-        let version: i64 =
-            sqlx::query_scalar("SELECT revision_no FROM penfii.doc_pages WHERE id=$1")
-                .bind(page_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        events::emit(
-            &mut tx,
-            emit_doc(
-                workspace,
-                page_id,
-                Some(version),
-                "doc.updated",
-                actor,
-                json!({"source": "project", "editorIds": [actor]}),
-            ),
-        )
-        .await?;
+        for id in std::iter::once(page_id).chain(moved_with) {
+            let version: i64 =
+                sqlx::query_scalar("SELECT revision_no FROM penfii.doc_pages WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            events::emit(
+                &mut tx,
+                emit_doc(
+                    workspace,
+                    id,
+                    Some(version),
+                    "doc.updated",
+                    actor,
+                    json!({"source": "project", "editorIds": [actor]}),
+                ),
+            )
+            .await?;
+        }
     }
     let page = load_page(&mut tx, page_id).await?;
-    let value = page_json(&mut tx, actor, page, false).await?;
+    let value = page_json(&mut tx, actor, page).await?;
     tx.commit().await?;
     Ok(value)
+}
+
+/// Where a page is going: under `parent_id` (none: the top level) before `before_id`, and, when `project` is given
+/// (`Some(None)` is "no Project"), in that Project. Leaving `project` out keeps the page's own.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Placement {
+    pub parent_id: Option<Uuid>,
+    pub before_id: Option<Uuid>,
+    pub project: Option<Option<Uuid>>,
+}
+
+/// What a move did, or would do.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePlan {
+    /// The page and everything below it.
+    pub pages: i64,
+    pub from_project_id: Option<Uuid>,
+    pub to_project_id: Option<Uuid>,
+    pub changes_project: bool,
+    pub new_parent_id: Option<Uuid>,
 }
 
 pub async fn move_page(
@@ -825,7 +1017,61 @@ pub async fn move_page(
     parent_id: Option<Uuid>,
     before_id: Option<Uuid>,
 ) -> Result<(), CoreError> {
+    move_to(
+        pool,
+        actor,
+        page_id,
+        Placement {
+            parent_id,
+            before_id,
+            project: None,
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Moves a page, and with it the Project of its tree when `placement.project` says so, in one transaction: the
+/// tree is whole before and after, and a failure changes nothing. The right to move (edit) and the right to change
+/// the Project (manage on every page of the tree, and a part in the new Project) are both asked for, as before.
+/// Sharing is not touched.
+pub async fn move_to(
+    pool: &PgPool,
+    actor: Uuid,
+    page_id: Uuid,
+    placement: Placement,
+) -> Result<MovePlan, CoreError> {
     let mut tx = pool.begin().await?;
+    let plan = move_in(&mut tx, actor, page_id, placement).await?;
+    tx.commit().await?;
+    Ok(plan)
+}
+
+/// The same move, run and rolled back: what [`move_to`] would do, or the rule that would stop it, with nothing
+/// changed and no event written. The confirmation of the web app and the move itself cannot disagree.
+pub async fn preview_move(
+    pool: &PgPool,
+    actor: Uuid,
+    page_id: Uuid,
+    placement: Placement,
+) -> Result<MovePlan, CoreError> {
+    let mut tx = pool.begin().await?;
+    let plan = move_in(&mut tx, actor, page_id, placement).await;
+    tx.rollback().await?;
+    plan
+}
+
+async fn move_in(
+    tx: &mut PgConnection,
+    actor: Uuid,
+    page_id: Uuid,
+    placement: Placement,
+) -> Result<MovePlan, CoreError> {
+    let Placement {
+        parent_id,
+        before_id,
+        project,
+    } = placement;
     let workspace: Uuid = sqlx::query_scalar(
         "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
     )
@@ -838,15 +1084,29 @@ pub async fn move_page(
         .bind(workspace)
         .execute(&mut *tx)
         .await?;
-    let (_, rights) = lock_readable(&mut tx, actor, page_id).await?;
+    let (_, rights) = lock_readable(&mut *tx, actor, page_id).await?;
     if !rights.edit {
         return Err(CoreError::forbidden("you cannot move this page"));
     }
-    let old_parent: Option<Uuid> =
-        sqlx::query_scalar("SELECT parent_id FROM penfii.doc_pages WHERE id=$1")
-            .bind(page_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let row = sqlx::query("SELECT parent_id, project_id FROM penfii.doc_pages WHERE id=$1")
+        .bind(page_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let old_parent: Option<Uuid> = row.try_get("parent_id")?;
+    let current_project: Option<Uuid> = row.try_get("project_id")?;
+    let target_project = project.unwrap_or(current_project);
+    let changes_project = target_project != current_project;
+    if changes_project {
+        if !rights.manage {
+            return Err(CoreError::forbidden(
+                "you cannot move this page to a Project",
+            ));
+        }
+        check_project(&mut *tx, workspace, target_project).await?;
+        if let Some(target) = target_project {
+            access::require_project_participant(&mut *tx, target, actor).await?;
+        }
+    }
     if let Some(target) = parent_id {
         let target_workspace: Option<Uuid> = sqlx::query_scalar(
             "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
@@ -854,12 +1114,21 @@ pub async fn move_page(
         .bind(target)
         .fetch_optional(&mut *tx)
         .await?;
-        let target_rights = rights_of(&mut tx, actor, target).await?;
+        let target_rights = rights_of(&mut *tx, actor, target).await?;
         if target_workspace != Some(workspace) || !target_rights.read || !target_rights.edit {
             return Err(CoreError::rule(
                 "doc_parent_invalid",
                 "the new parent page is not available",
             ));
+        }
+        // The new parent has the Project the page will have.
+        let parent_project: Option<Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM penfii.doc_pages WHERE id=$1")
+                .bind(target)
+                .fetch_one(&mut *tx)
+                .await?;
+        if parent_project != target_project {
+            return Err(project_mismatch());
         }
         // The new parent must not be the page itself or any page below it.
         let loops: bool = sqlx::query_scalar(
@@ -910,7 +1179,7 @@ pub async fn move_page(
             .await?;
             position
         }
-        None => next_position(&mut tx, workspace, parent_id).await?,
+        None => next_position(&mut *tx, workspace, parent_id).await?,
     };
     sqlx::query(
         "UPDATE penfii.doc_pages SET parent_id=$2, position=$3, updated_at=now() WHERE id=$1",
@@ -920,20 +1189,68 @@ pub async fn move_page(
     .bind(position)
     .execute(&mut *tx)
     .await?;
-    events::emit(
-        &mut tx,
-        emit_doc(
+    let below: Vec<Uuid> = if changes_project {
+        // The page is in its new place; it and its tree take the new Project (every page below must be manageable and
+        // none may already be in another Project).
+        retarget_subtree(
+            &mut *tx,
+            actor,
             workspace,
             page_id,
-            None,
-            "doc.moved",
-            actor,
-            json!({"oldParentId": old_parent, "newParentId": parent_id}),
-        ),
+            current_project,
+            target_project,
+        )
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "WITH RECURSIVE down AS (
+               SELECT id FROM penfii.doc_pages WHERE parent_id=$1 AND deleted_at IS NULL
+               UNION ALL
+               SELECT p.id FROM penfii.doc_pages p JOIN down ON p.parent_id = down.id WHERE p.deleted_at IS NULL
+             ) SELECT id FROM down",
+        )
+        .bind(page_id)
+        .fetch_all(&mut *tx)
+        .await?
+    };
+    let mut facts = json!({"oldParentId": old_parent, "newParentId": parent_id});
+    if changes_project {
+        facts["oldProjectId"] = json!(current_project);
+        facts["newProjectId"] = json!(target_project);
+    }
+    events::emit(
+        &mut *tx,
+        emit_doc(workspace, page_id, None, "doc.moved", actor, facts),
     )
     .await?;
-    tx.commit().await?;
-    Ok(())
+    if changes_project {
+        for id in std::iter::once(page_id).chain(below.iter().copied()) {
+            let version: i64 =
+                sqlx::query_scalar("SELECT revision_no FROM penfii.doc_pages WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            events::emit(
+                &mut *tx,
+                emit_doc(
+                    workspace,
+                    id,
+                    Some(version),
+                    "doc.updated",
+                    actor,
+                    json!({"source": "project", "editorIds": [actor]}),
+                ),
+            )
+            .await?;
+        }
+    }
+    Ok(MovePlan {
+        pages: 1 + below.len() as i64,
+        from_project_id: current_project,
+        to_project_id: target_project,
+        changes_project,
+        new_parent_id: parent_id,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1014,7 +1331,7 @@ pub async fn set_visibility(
     }
     // The person may have just closed the page to themselves; answer from the new state.
     let page = load_page(&mut tx, page_id).await?;
-    let value = page_json(&mut tx, actor, page, false).await?;
+    let value = page_json(&mut tx, actor, page).await?;
     tx.commit().await?;
     Ok(value)
 }
@@ -1216,6 +1533,7 @@ pub async fn delete(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Vec<Uui
     .bind(&deleted)
     .execute(&mut *tx)
     .await?;
+    drop_stale_doc_pins(&mut tx, &deleted).await?;
     for id in &deleted {
         events::emit(
             &mut tx,
@@ -1233,19 +1551,33 @@ pub async fn delete(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Vec<Uui
 
 const MAX_COMMENT_BYTES: usize = 65_536;
 
-fn comment_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
+async fn comment_json(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    row: &sqlx::postgres::PgRow,
+) -> Result<Value, CoreError> {
+    let id: Uuid = row.try_get("id")?;
+    let version: i64 = row.try_get("version")?;
+    let body = restricted::viewer_text(
+        conn,
+        actor,
+        Body::new("doc_comment", id, version),
+        &row.try_get::<String, _>("body_md")?,
+    )
+    .await?;
     Ok(json!({
         "id": row.try_get::<Uuid, _>("id")?,
         "pageId": row.try_get::<Uuid, _>("page_id")?,
         "authorId": row.try_get::<Uuid, _>("author_id")?,
         "authorName": row.try_get::<String, _>("author_name")?,
-        "body": row.try_get::<Value, _>("body")?,
+        "bodyMd": body,
+        "version": version,
         "createdAt": time(row.try_get("created_at")?),
         "editedAt": row.try_get::<Option<DateTime<Utc>>, _>("edited_at")?.map(time),
     }))
 }
 
-const COMMENT_SELECT: &str = "SELECT c.id,c.page_id,c.author_id,u.display_name AS author_name,c.body,c.created_at,c.edited_at
+const COMMENT_SELECT: &str = "SELECT c.id,c.page_id,c.author_id,u.display_name AS author_name,c.body_md,c.created_at,c.edited_at,c.version
     FROM penfii.doc_comments c JOIN penfii.users u ON u.id=c.author_id";
 
 pub async fn list_comments(
@@ -1286,7 +1618,7 @@ pub async fn list_comments(
     let mut attachments = comment_attachments(&mut conn, &ids).await?;
     for row in rows.iter().take(limit as usize) {
         last = Some((row.try_get("created_at")?, row.try_get("id")?));
-        let mut item = comment_json(row)?;
+        let mut item = comment_json(&mut conn, actor, row).await?;
         item["attachments"] = json!(
             attachments
                 .remove(&row.try_get::<Uuid, _>("id")?)
@@ -1302,27 +1634,21 @@ pub async fn list_comments(
     Ok(json!({"items": items, "nextCursor": next}))
 }
 
-/// Validates a comment body (RichText v1) and the people it mentions.
+/// The write contract of a comment body (`mdbody`) and the people it mentions, who must be active members.
 async fn comment_mentions(
     conn: &mut PgConnection,
     workspace_id: Uuid,
-    body: &Value,
+    body: &str,
     allow_blank: bool,
-) -> Result<Vec<Uuid>, CoreError> {
-    if body.to_string().len() > MAX_COMMENT_BYTES {
-        return Err(CoreError::validation("comment is too long"));
-    }
-    let mentions = richtext::validate(body, allow_blank).map_err(|error| match error {
-        richtext::RichTextError::Empty => CoreError::validation("comment is empty"),
-        richtext::RichTextError::MentionPolicy => CoreError::validation("mention is not allowed"),
-        richtext::RichTextError::Invalid(reason) => {
-            CoreError::validation(format!("invalid comment body: {reason}"))
-        }
-    })?;
-    if !allow_blank && richtext::is_blank(body) {
-        return Err(CoreError::validation("comment is empty"));
-    }
-    let mut users: Vec<Uuid> = mentions.iter().map(|m| m.user_id).collect();
+) -> Result<(String, Vec<Uuid>), CoreError> {
+    let checked = crate::mdbody::check(
+        body,
+        crate::mdbody::Rules {
+            max_bytes: MAX_COMMENT_BYTES,
+            allow_blank,
+        },
+    )?;
+    let mut users: Vec<Uuid> = checked.derived.mentions.iter().map(|m| m.user_id).collect();
     users.sort();
     users.dedup();
     let members = active_members(conn, workspace_id, &users).await?;
@@ -1331,7 +1657,7 @@ async fn comment_mentions(
             "mentioned people must be active members of the Workspace",
         ));
     }
-    Ok(users)
+    Ok((checked.text, users))
 }
 
 /// Comments are not a capability of their own: whoever can read the page (`read`) comments, edits their own
@@ -1344,7 +1670,7 @@ pub async fn create_comment(
     pool: &PgPool,
     actor: Uuid,
     page_id: Uuid,
-    body: Value,
+    body: String,
     file_ids: &[Uuid],
     idempotency_key: Option<&str>,
 ) -> Result<Value, CoreError> {
@@ -1375,7 +1701,7 @@ pub async fn create_comment(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(CoreError::NotFound)?;
-        let mut value = comment_json(&row)?;
+        let mut value = comment_json(&mut tx, actor, &row).await?;
         value["attachments"] = json!(
             comment_attachments(&mut tx, &[made_id])
                 .await?
@@ -1386,15 +1712,22 @@ pub async fn create_comment(
         return Ok(value);
     }
     // A comment may be only files.
-    let mentioned = comment_mentions(&mut tx, workspace, &body, !file_ids.is_empty()).await?;
+    let body = restricted::restore(&mut tx, actor, None, &body).await?;
+    let (body, mentioned) =
+        comment_mentions(&mut tx, workspace, &body, !file_ids.is_empty()).await?;
+    let links = crate::mdderive::derive(&body).file_links;
+    crate::files::validate_markdown_uploads(&mut tx, actor, workspace, &links, file_ids).await?;
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO penfii.doc_comments(id,page_id,author_id,body) VALUES($1,$2,$3,$4)")
-        .bind(id)
-        .bind(page_id)
-        .bind(actor)
-        .bind(&body)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO penfii.doc_comments(id,page_id,author_id,body_md) VALUES($1,$2,$3,$4)",
+    )
+    .bind(id)
+    .bind(page_id)
+    .bind(actor)
+    .bind(&body)
+    .execute(&mut *tx)
+    .await?;
+    backrefs::refresh_source(&mut tx, "DOC", page_id).await?;
     events::emit(
         &mut tx,
         emit_doc(
@@ -1412,7 +1745,7 @@ pub async fn create_comment(
         .fetch_one(&mut *tx)
         .await?;
     bind_comment_files(&mut tx, actor, workspace, id, file_ids).await?;
-    let mut value = comment_json(&row)?;
+    let mut value = comment_json(&mut tx, actor, &row).await?;
     value["attachments"] = json!(
         comment_attachments(&mut tx, &[id])
             .await?
@@ -1528,12 +1861,24 @@ pub async fn edit_comment(
     actor: Uuid,
     page_id: Uuid,
     comment_id: Uuid,
-    body: Value,
+    body: String,
+) -> Result<Value, CoreError> {
+    edit_comment_versioned(pool, actor, page_id, comment_id, body, None, &[]).await
+}
+
+pub async fn edit_comment_versioned(
+    pool: &PgPool,
+    actor: Uuid,
+    page_id: Uuid,
+    comment_id: Uuid,
+    body: String,
+    expected_version: Option<i64>,
+    file_ids: &[Uuid],
 ) -> Result<Value, CoreError> {
     let mut tx = pool.begin().await?;
     let (workspace, _) = lock_readable(&mut tx, actor, page_id).await?;
     let old = sqlx::query(
-        "SELECT author_id, body FROM penfii.doc_comments WHERE id=$1 AND page_id=$2 AND deleted_at IS NULL FOR UPDATE",
+        "SELECT author_id, body_md, version FROM penfii.doc_comments WHERE id=$1 AND page_id=$2 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(comment_id)
     .bind(page_id)
@@ -1543,22 +1888,63 @@ pub async fn edit_comment(
     if old.try_get::<Uuid, _>("author_id")? != actor {
         return Err(CoreError::forbidden("only the author can edit a comment"));
     }
-    let mentioned = comment_mentions(&mut tx, workspace, &body, false).await?;
-    let previous: HashSet<Uuid> = richtext::validate(&old.try_get::<Value, _>("body")?, true)
-        .map(|m| m.into_iter().map(|m| m.user_id).collect())
-        .unwrap_or_default();
+    let version: i64 = old.try_get("version")?;
+    let previous_body: String = old.try_get("body_md")?;
+    let previous_body_id =
+        restricted::expected_version("doc_comment", comment_id, expected_version, version)?;
+    let body = restricted::restore(
+        &mut tx,
+        actor,
+        previous_body_id.map(|id| (id, previous_body.as_str())),
+        &body,
+    )
+    .await?;
+    // As a Ticket comment's edit: the comment's own files stay usable, and `file_ids` may add the editor's own finished
+    // uploads that nothing holds yet (the rule of a new comment). Naming one of the comment's own files again changes nothing.
+    let attached: Vec<Uuid> =
+        sqlx::query_scalar("SELECT file_id FROM penfii.doc_comment_files WHERE comment_id=$1")
+            .bind(comment_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    let mut added: Vec<Uuid> = Vec::new();
+    for id in file_ids {
+        if !attached.contains(id) && !added.contains(id) {
+            added.push(*id);
+        }
+    }
+    // A comment may be only files, as when it is made.
+    let (body, mentioned) = comment_mentions(
+        &mut tx,
+        workspace,
+        &body,
+        !attached.is_empty() || !added.is_empty(),
+    )
+    .await?;
+    let new_links: Vec<(u32, Uuid)> = crate::mdderive::derive(&body)
+        .file_links
+        .into_iter()
+        .filter(|(_, id)| !attached.contains(id))
+        .collect();
+    crate::files::validate_markdown_uploads(&mut tx, actor, workspace, &new_links, &added).await?;
+    bind_comment_files(&mut tx, actor, workspace, comment_id, &added).await?;
+    let previous: HashSet<Uuid> = crate::mdderive::derive(&old.try_get::<String, _>("body_md")?)
+        .mentions
+        .into_iter()
+        .map(|m| m.user_id)
+        .collect();
     let added: Vec<Uuid> = mentioned
         .iter()
         .filter(|u| !previous.contains(u))
         .copied()
         .collect();
     sqlx::query(
-        "UPDATE penfii.doc_comments SET body=$2, edited_at=now(), updated_at=now() WHERE id=$1",
+        "UPDATE penfii.doc_comments SET body_md=$2, version=version+1, edited_at=now(), updated_at=now() WHERE id=$1",
     )
     .bind(comment_id)
     .bind(&body)
     .execute(&mut *tx)
     .await?;
+    backrefs::refresh_source(&mut tx, "DOC", page_id).await?;
     events::emit(
         &mut tx,
         emit_doc(
@@ -1575,7 +1961,7 @@ pub async fn edit_comment(
         .bind(comment_id)
         .fetch_one(&mut *tx)
         .await?;
-    let mut value = comment_json(&row)?;
+    let mut value = comment_json(&mut tx, actor, &row).await?;
     value["attachments"] = json!(
         comment_attachments(&mut tx, &[comment_id])
             .await?
@@ -1620,6 +2006,7 @@ pub async fn delete_comment(
         .bind(comment_id)
         .execute(&mut *tx)
         .await?;
+    backrefs::refresh_source(&mut tx, "DOC", page_id).await?;
     // The comment's files go with it: nobody can open them any more, so they are not kept.
     let files: Vec<Uuid> = sqlx::query_scalar(
         "DELETE FROM penfii.doc_comment_files WHERE comment_id=$1 RETURNING file_id",
@@ -1657,7 +2044,7 @@ pub async fn list_templates(
     let mut conn = pool.acquire().await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
     let rows = sqlx::query(
-        "SELECT id, name, created_by FROM penfii.doc_templates
+        "SELECT id, name, created_by, version FROM penfii.doc_templates
          WHERE workspace_id=$1 AND deleted_at IS NULL ORDER BY created_at, id",
     )
     .bind(workspace_id)
@@ -1670,6 +2057,7 @@ pub async fn list_templates(
                 "id": r.try_get::<Uuid, _>("id")?,
                 "name": r.try_get::<String, _>("name")?,
                 "createdBy": r.try_get::<Uuid, _>("created_by")?,
+                "version": r.try_get::<i64, _>("version")?,
             }))
         })
         .collect::<Result<_, sqlx::Error>>()?;
@@ -1678,6 +2066,154 @@ pub async fn list_templates(
 
 /// A template is a copy of the page's materialized content at this moment. Files are not copied:
 /// they belong to the page they were attached to, so a template carries none.
+/// A template as a preview: its name and content, for anyone in the Workspace (a template is visible to all of it).
+pub async fn get_template(
+    pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
+    template_id: Uuid,
+) -> Result<Value, CoreError> {
+    let mut conn = pool.acquire().await?;
+    access::require_member(&mut conn, workspace_id, actor).await?;
+    let row = sqlx::query(
+        "SELECT id, name, content_md, created_by, version FROM penfii.doc_templates
+         WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(template_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    template_json(&mut conn, actor, &row).await
+}
+
+/// A template as its reader sees it: references they cannot read are hidden with tokens of this version.
+async fn template_json(
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    row: &sqlx::postgres::PgRow,
+) -> Result<Value, CoreError> {
+    let id: Uuid = row.try_get("id")?;
+    let version: i64 = row.try_get("version")?;
+    let content = restricted::viewer_text(
+        conn,
+        actor,
+        Body::new("doc_template", id, version),
+        &row.try_get::<String, _>("content_md")?,
+    )
+    .await?;
+    Ok(json!({
+        "id": id,
+        "name": row.try_get::<String, _>("name")?,
+        "createdBy": row.try_get::<Uuid, _>("created_by")?,
+        "version": version,
+        "contentMd": content,
+    }))
+}
+
+fn template_name(name: &str) -> Result<&str, CoreError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_TEMPLATE_NAME_CHARS {
+        return Err(CoreError::validation(
+            "template name is 1 to 100 characters",
+        ));
+    }
+    Ok(name)
+}
+
+/// Who may change or delete a template: the person who made it, or an owner or admin of the Workspace.
+fn may_change_template(actor: Uuid, creator: Uuid, role: &str) -> Result<(), CoreError> {
+    if creator != actor && !matches!(role, "OWNER" | "ADMIN") {
+        return Err(CoreError::forbidden(
+            "only the creator or an admin can change a template",
+        ));
+    }
+    Ok(())
+}
+
+/// Renames a template and/or replaces its content (M33). The edit names the version it was made from; a template
+/// changed meanwhile is a conflict with the current version, and nothing is written. The content follows the rules
+/// of a created template: references the editor cannot read are refused (hidden ones they were shown come back as
+/// stored), and a template carries no files, so file links become their labels.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_template(
+    pool: &PgPool,
+    config: &KnowledgeConfig,
+    actor: Uuid,
+    workspace_id: Uuid,
+    template_id: Uuid,
+    name: Option<&str>,
+    content_md: Option<&str>,
+    expected_version: i64,
+) -> Result<Value, CoreError> {
+    if name.is_none() && content_md.is_none() {
+        return Err(CoreError::validation("give a name or content to change"));
+    }
+    let name = name.map(template_name).transpose()?;
+    let mut tx = pool.begin().await?;
+    let role = access::require_member(&mut tx, workspace_id, actor).await?;
+    let row = sqlx::query(
+        "SELECT created_by, content_md, version FROM penfii.doc_templates
+         WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(template_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    may_change_template(actor, row.try_get("created_by")?, role.as_str())?;
+    let version: i64 = row.try_get("version")?;
+    if version != expected_version {
+        return Err(CoreError::conflict_extra(
+            "version_conflict",
+            "the template changed since you opened it",
+            serde_json::Map::from_iter([("currentVersion".into(), version.into())]),
+        ));
+    }
+    let content = match content_md {
+        None => None,
+        Some(candidate) => {
+            let stored: String = row.try_get("content_md")?;
+            let restored = restricted::restore(
+                &mut tx,
+                actor,
+                Some((
+                    Body::new("doc_template", template_id, version),
+                    stored.as_str(),
+                )),
+                candidate,
+            )
+            .await?;
+            let stripped = crate::mdfiles::strip_file_links(&restored);
+            let max = usize::try_from(config.doc_max_content_bytes).unwrap_or(usize::MAX);
+            Some(
+                crate::mdbody::check(
+                    &stripped,
+                    crate::mdbody::Rules {
+                        max_bytes: max,
+                        allow_blank: true,
+                    },
+                )?
+                .text,
+            )
+        }
+    };
+    let row = sqlx::query(
+        "UPDATE penfii.doc_templates
+         SET name=COALESCE($2, name), content_md=COALESCE($3, content_md), version=version+1, updated_at=now()
+         WHERE id=$1
+         RETURNING id, name, content_md, created_by, version",
+    )
+    .bind(template_id)
+    .bind(name)
+    .bind(content)
+    .fetch_one(&mut *tx)
+    .await?;
+    let value = template_json(&mut tx, actor, &row).await?;
+    tx.commit().await?;
+    Ok(value)
+}
+
 pub async fn create_template(
     pool: &PgPool,
     config: &KnowledgeConfig,
@@ -1686,17 +2222,12 @@ pub async fn create_template(
     name: &str,
     from_doc_id: Uuid,
 ) -> Result<Value, CoreError> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > MAX_TEMPLATE_NAME_CHARS {
-        return Err(CoreError::validation(
-            "template name is 1 to 100 characters",
-        ));
-    }
+    let name = template_name(name)?;
     let mut tx = pool.begin().await?;
     access::require_member(&mut tx, workspace_id, actor).await?;
     let rights = rights_of(&mut tx, actor, from_doc_id).await?;
     let source = sqlx::query(
-        "SELECT workspace_id, content FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
+        "SELECT workspace_id, content_md FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(from_doc_id)
     .fetch_optional(&mut *tx)
@@ -1707,13 +2238,26 @@ pub async fn create_template(
     if !rights.read || source.try_get::<Uuid, _>("workspace_id")? != workspace_id {
         return Err(CoreError::NotFound);
     }
-    let stripped = content::strip_files(&source.try_get::<Value, _>("content")?);
+    // A template is not file sharing: file links and images become their labels.
+    let source_content = restricted::remove_hidden_files(
+        &mut tx,
+        actor,
+        &source.try_get::<String, _>("content_md")?,
+    )
+    .await?;
+    let stripped = crate::mdfiles::strip_file_links(&source_content);
     let max = usize::try_from(config.doc_max_content_bytes).unwrap_or(usize::MAX);
-    let (clean, _) = content::sanitize(&stripped, max)
-        .map_err(|e| CoreError::rule("doc_content_invalid", e.0))?;
+    let clean = crate::mdbody::check(
+        &stripped,
+        crate::mdbody::Rules {
+            max_bytes: max,
+            allow_blank: true,
+        },
+    )?
+    .text;
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO penfii.doc_templates(id,workspace_id,name,content,content_schema_version,created_by) VALUES($1,$2,$3,$4,1,$5)",
+        "INSERT INTO penfii.doc_templates(id,workspace_id,name,content_md,created_by) VALUES($1,$2,$3,$4,$5)",
     )
     .bind(id)
     .bind(workspace_id)
@@ -1723,7 +2267,7 @@ pub async fn create_template(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(json!({"id": id, "name": name, "createdBy": actor}))
+    Ok(json!({"id": id, "name": name, "createdBy": actor, "version": 1}))
 }
 
 pub async fn delete_template(
@@ -1742,11 +2286,7 @@ pub async fn delete_template(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(CoreError::NotFound)?;
-    if creator != actor && !matches!(role.as_str(), "OWNER" | "ADMIN") {
-        return Err(CoreError::forbidden(
-            "only the creator or an admin can delete a template",
-        ));
-    }
+    may_change_template(actor, creator, role.as_str())?;
     sqlx::query("UPDATE penfii.doc_templates SET deleted_at=now() WHERE id=$1")
         .bind(template_id)
         .execute(&mut *tx)
@@ -1789,6 +2329,20 @@ pub async fn attach_file(
     if on_message {
         return Err(CoreError::NotFound);
     }
+    // A file already on pages is read through them: one the uploader may no longer read (taken off a RESTRICTED Doc)
+    // is not put on another page, where it would open again for them and that page's readers.
+    let on_pages: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.doc_page_files WHERE file_id=$1)")
+            .bind(file_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if on_pages
+        && !crate::visibility::files(&mut tx, actor, &[file_id])
+            .await?
+            .contains(&file_id)
+    {
+        return Err(CoreError::NotFound);
+    }
     sqlx::query(
         "INSERT INTO penfii.doc_page_files(page_id,file_id,attached_by) VALUES($1,$2,$3)
          ON CONFLICT (page_id,file_id) DO UPDATE SET unreferenced_since = NULL",
@@ -1827,8 +2381,10 @@ pub async fn resolve_references(
             .collect()
     };
     for (kind, _) in &items {
-        if !matches!(kind.as_str(), "TICKET" | "DOC" | "RECORD" | "USER") {
-            return Err(CoreError::validation("kind is TICKET, DOC, RECORD or USER"));
+        if !matches!(kind.as_str(), "TICKET" | "DOC" | "RECORD" | "USER" | "FILE") {
+            return Err(CoreError::validation(
+                "kind is TICKET, DOC, RECORD, USER or FILE",
+            ));
         }
     }
     let mut found: HashMap<(String, Uuid), Value> = HashMap::new();
@@ -1888,6 +2444,37 @@ pub async fn resolve_references(
             found.insert(("USER".into(), id), json!({"title": row.try_get::<String, _>("display_name")?}));
         }
     }
+    let files = ids_of("FILE");
+    let readable = visibility::files(&mut conn, actor, &files).await?;
+    if !readable.is_empty() {
+        let ids: Vec<Uuid> = readable.into_iter().collect();
+        for row in sqlx::query(
+            "SELECT id, filename, byte_size, detected_mime FROM penfii.files
+             WHERE id = ANY($1) AND workspace_id=$2 AND state='AVAILABLE' AND deleted_at IS NULL",
+        )
+        .bind(&ids)
+        .bind(workspace_id)
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            let id: Uuid = row.try_get("id")?;
+            let filename: String = row.try_get("filename")?;
+            let mime: Option<String> = row.try_get("detected_mime")?;
+            let file_kind = match mime.as_deref().and_then(|mime| mime.split_once('/')) {
+                Some(("image", _)) => "image",
+                Some(("video", _)) => "video",
+                Some(("audio", _)) => "audio",
+                _ => "file",
+            };
+            found.insert(
+                ("FILE".into(), id),
+                json!({
+                    "title": filename, "filename": filename, "mime": mime, "fileKind": file_kind,
+                    "byteSize": row.try_get::<i64, _>("byte_size")?
+                }),
+            );
+        }
+    }
     // A RECORD kind survives only so a page written before Databases were removed still resolves
     // (as unavailable) instead of failing the whole request.
     let out: Vec<Value> = items
@@ -1897,7 +2484,15 @@ pub async fn resolve_references(
                 let mut value = json!({"kind": kind, "id": id, "available": true});
                 value["title"] = info["title"].clone();
                 // Only what the caller may know about a readable target: where it lives, so a chip can open it.
-                for key in ["context", "projectId", "archived"] {
+                for key in [
+                    "context",
+                    "projectId",
+                    "archived",
+                    "filename",
+                    "mime",
+                    "fileKind",
+                    "byteSize",
+                ] {
                     if let Some(extra) = info.get(key) {
                         value[key] = extra.clone();
                     }

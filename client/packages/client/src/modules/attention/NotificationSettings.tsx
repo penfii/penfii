@@ -9,6 +9,7 @@ import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { localTimeZone } from './reminderTimes'
 import { PushSettings } from '../push/PushSettings'
+import '../../pages/settingsActions.css'
 
 const DEFAULT_SCHEDULE = { days: [0, 1, 2, 3, 4], start: '22:00', end: '07:00' }
 
@@ -94,8 +95,10 @@ export function NotificationSettings() {
         <Button type="button" variant="secondary" onClick={() => void save({ ...dnd, enabled: true, snoozeUntil: new Date(Date.now() + 3_600_000).toISOString() })}>{t('notify.dnd.snooze')}</Button>
         {current.dndActive ? <p className="hint" role="status">{t('notify.dnd.active')}</p> : null}
       </fieldset>
-      <Button type="button" onClick={() => void save()}>{t('notify.save')}</Button>
-      {message ? <p role="status">{message}</p> : null}
+      <div className="settings-actions">
+        <Button type="button" onClick={() => void save()}>{t('notify.save')}</Button>
+        {message ? <p role="status">{message}</p> : null}
+      </div>
       <MutedChannels ids={muted.data?.channelIds ?? []} />
     </section>
     <PushSettings />

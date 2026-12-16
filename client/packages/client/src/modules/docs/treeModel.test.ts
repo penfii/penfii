@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { DocNode } from '@penfii/contracts'
-import { ancestorIds, buildTree, canMoveUnder, descendantIds, flatten, groupByProject, matchingDocs } from './treeModel'
+import type { DocNode, Project } from '@penfii/contracts'
+import { ancestorIds, buildTree, canMoveUnder, descendantIds, emptyDropProjects, flatten, groupByProject, matchingDocs } from './treeModel'
 
 const node = (id: string, parentId: string | null, position = 0): DocNode => ({
   id, parentId, title: id, position, visibility: 'WORKSPACE', projectId: null, updatedAt: '2026-10-23T00:00:00Z',
@@ -46,5 +46,26 @@ describe('doc tree model', () => {
       ['none', 1, ['none']],
     ])
     expect(matchingDocs(pages, 'nested').map((page) => page.id).sort()).toEqual(['p2', 'p2c'])
+  })
+
+  it('offers the empty Projects a dragged Doc may go into, newest first, capped with a flag for the rest', () => {
+    const project = (id: string, createdAt: string, extra: Partial<Project> = {}): Project => ({ id, name: id, teamIds: [], participating: true, createdAt, ...extra })
+    const projects = [
+      project('has-docs', '2026-12-09T00:00:00Z'),
+      project('old', '2026-01-01T00:00:00Z'),
+      project('new', '2026-12-01T00:00:00Z'),
+      project('not-mine', '2026-12-05T00:00:00Z', { participating: false }),
+      project('archived', '2026-12-06T00:00:00Z', { archivedAt: '2026-12-07T00:00:00Z' }),
+    ]
+    const groups = groupByProject(buildTree([{ ...node('d1', null), projectId: 'has-docs' }, node('loose', null)]), ['has-docs'])
+    expect(emptyDropProjects(projects, groups)).toEqual({ shown: [projects[2], projects[1]], more: false })
+
+    const many = Array.from({ length: 23 }, (_, index) => project(`p${String(index).padStart(2, '0')}`, `2026-11-${String(index + 1).padStart(2, '0')}T00:00:00Z`))
+    const capped = emptyDropProjects(many, [])
+    expect(capped.more).toBe(true)
+    expect(capped.shown).toHaveLength(20)
+    expect(capped.shown[0].id).toBe('p22')
+    expect(capped.shown.at(-1)?.id).toBe('p03')
+    expect(emptyDropProjects(many.slice(0, 20), []).more).toBe(false)
   })
 })

@@ -17,10 +17,8 @@ async function call<T = unknown>(request: APIRequestContext, method: string, pat
   return (text ? JSON.parse(text) : undefined) as T
 }
 
-const paragraph = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] })
-
-async function send(request: APIRequestContext, conversationId: string, body: unknown): Promise<{ id: string }> {
-  return call(request, 'POST', `/v1/conversations/${conversationId}/messages`, { bodySchemaVersion: 1, body, threadRootId: null, replyToId: null })
+async function send(request: APIRequestContext, conversationId: string, bodyMd: string): Promise<{ id: string }> {
+  return call(request, 'POST', `/v1/conversations/${conversationId}/messages`, { bodyMd, threadRootId: null, replyToId: null })
 }
 
 test.describe('FEA-240: @ offers Tickets and Docs', () => {
@@ -31,7 +29,8 @@ test.describe('FEA-240: @ offers Tickets and Docs', () => {
     const project = await api.createProject(workspaceId, `QA refs ${word}`)
     await api.createTicket(project.id, `Fix the ${word} login`)
     const channel = await api.createChannel(workspaceId, `qa-ref-${word}`)
-    const other = await apiAs(await newRequest.newContext({ baseURL: process.env.E2E_BASE_URL }), accountB.email)
+    const memberEmail = process.env.E2E_EMAIL_MEMBER ?? 'mu-member@example.test'
+    const other = await apiAs(await newRequest.newContext({ baseURL: process.env.E2E_BASE_URL }), memberEmail)
     await api.addChannelMember(channel.id, (await other.me()).id)
 
     await logIn(page, accountA.email)
@@ -39,7 +38,7 @@ test.describe('FEA-240: @ offers Tickets and Docs', () => {
     const box = page.getByRole('textbox', { name: /message/i }).last()
     await box.click()
     await box.pressSequentially(`see @${word}`)
-    const tickets = page.getByRole('group', { name: 'Tickets' })
+    const tickets = page.locator('.md-menu')
     await expect(tickets).toContainText(`Fix the ${word} login`)
     // Enter chooses the row; it does not send while the list is open.
     await box.press('Enter')
@@ -51,10 +50,10 @@ test.describe('FEA-240: @ offers Tickets and Docs', () => {
     await expect(chip).toHaveAttribute('href', new RegExp(`/projects/${project.id}/work\\?panel=ticket:`))
 
     // Someone who cannot open the Project sees the same message with a neutral chip and learns nothing about it.
-    const { context, page: theirs } = await signedInContext(browser, accountB.email, watchPage)
+    const { context, page: theirs } = await signedInContext(browser, memberEmail, watchPage)
     await theirs.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
-    const neutral = theirs.locator('.message .link-chip.is-unavailable').last()
-    await expect(neutral).toHaveText("Item you can't open")
+    const neutral = theirs.locator('.message .link-chip.is-restricted').last()
+    await expect(neutral).toHaveText('Restricted')
     await expect(theirs.locator('.message').last()).not.toContainText(word)
     await expect(theirs.locator('.message a.link-chip-ticket')).toHaveCount(0)
     await context.close()
@@ -69,12 +68,13 @@ test.describe('FEA-240: @ offers Tickets and Docs', () => {
     const box = page.getByRole('textbox', { name: /message/i }).last()
     await box.click()
     await box.pressSequentially(`@nomatch${randomUUID().slice(0, 6)}`)
-    await expect(page.locator('.mention-list')).toBeVisible()
-    await expect(page.locator('.mention-list')).toContainText(/No matching tickets or docs|No one matches/)
+    const menu = page.locator('.md-menu')
+    await expect(menu).toBeVisible()
+    await expect(menu).toContainText('Nothing found.')
     await box.press('Enter')
     await expect(page.locator('.message')).toHaveCount(0)
     await box.press('Escape')
-    await expect(page.locator('.mention-list')).toHaveCount(0)
+    await expect(page.locator('.md-menu')).toHaveCount(0)
     await expect(box).toContainText('@nomatch')
   })
 
@@ -98,12 +98,12 @@ test.describe('FEA-240: @ offers Tickets and Docs', () => {
       await route.fulfill({ json: {
         tickets: [{ kind: 'TICKET', id: target.id, key: target.key, title: 'Old choice', restricted: false }],
         docs: [], moreTickets: false, moreDocs: false,
-      } })
+      } }).catch(() => undefined) // The editor can cancel the superseded request.
     })
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
     await page.getByRole('button', { name: 'Edit description' }).click()
-    const editor = page.locator('.ticket-description-blocknote [contenteditable="true"]').first()
+    const editor = page.locator('.description-edit textarea').first()
     await editor.click()
     try {
       await Promise.all([
@@ -111,82 +111,59 @@ test.describe('FEA-240: @ offers Tickets and Docs', () => {
         editor.pressSequentially(`@${word}`),
       ])
       await editor.pressSequentially('x')
-      const menu = page.locator('.mention-list')
-      await expect(menu).toContainText('No matching tickets or docs')
+      const menu = page.locator('.description-edit').getByRole('listbox')
+      await expect(menu).toContainText('Nothing found.')
       await editor.press('Backspace')
       const current = menu.getByRole('option', { name: new RegExp(`Current choice ${word}`) })
       await expect(current).toBeVisible()
-      const old = page.waitForResponse((response) => isQuery(response.url()))
       sendFirst()
-      await (await old).finished()
-      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-      await expect(current).toBeVisible()
-      await expect(menu.getByRole('option', { name: /Old choice/ })).toHaveCount(0)
-      const more = menu.getByRole('button', { name: 'Show more tickets' })
-      await editor.press('Tab')
-      await expect(more).toBeFocused()
-      await more.press('Enter')
-      await expect(menu.getByRole('group', { name: 'Tickets' }).getByRole('option')).toHaveCount(4)
+      await current.click()
+      await expect(editor).toHaveValue(new RegExp(`^\\[#[^\\]]+\\]\\(penfii:ticket/${target.id}\\) $`))
+      await expect(menu).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
     } finally {
       sendFirst()
     }
   })
 
-  test('copying a document reference keeps a readable destination and drops a protected identifier', async ({ page, request }) => {
+  test('editing a description keeps the readable reference and masks a protected identifier', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
-    const otherRequest = await newRequest.newContext({ baseURL: process.env.E2E_BASE_URL })
-    let hidden: { id: string }
-    try {
-      const other = await apiAs(otherRequest, accountB.email)
-      const privateProject = await other.createProject(workspaceId, `QA inaccessible ${randomUUID().slice(0, 8)}`)
-      hidden = await other.createTicket(privateProject.id, 'Protected title')
-    } finally {
-      await otherRequest.dispose()
-    }
-    const project = await api.createProject(workspaceId, `QA copy ${randomUUID().slice(0, 8)}`)
+    const readerRequest = await newRequest.newContext({ baseURL: process.env.E2E_BASE_URL })
+    const readerId = await (async () => {
+      try {
+        const reader = await apiAs(readerRequest, accountB.email)
+        return (await reader.me()).id
+      } finally {
+        await readerRequest.dispose()
+      }
+    })()
+    const privateProject = await api.createProject(workspaceId, `QA inaccessible ${randomUUID().slice(0, 8)}`)
+    const hidden = await api.createTicket(privateProject.id, 'Protected title')
+    const project = await api.createProject(workspaceId, `QA source ${randomUUID().slice(0, 8)}`)
+    await call(request, 'PUT', `/v1/projects/${project.id}/grants/${readerId}`, { role: 'EDITOR' })
     const available = await api.createTicket(project.id, 'Readable title')
-    await call(request, 'POST', `/v1/tickets/${available.id}/commands/archive`)
-    const description = {
-      schema: 'penfii.doc',
-      version: 1,
-      blocks: [{
-        id: randomUUID(), type: 'paragraph', props: {}, children: [],
-        content: [
-          { type: 'reference', props: { kind: 'TICKET', id: available.id } },
-          { type: 'text', text: ' / ', styles: {} },
-          { type: 'reference', props: { kind: 'TICKET', id: hidden.id } },
-        ],
-      }],
-    }
-    const ticket = await api.createTicket(project.id, 'Copy a mixed selection', description)
-    await logIn(page, accountA.email)
+    const descriptionMd = `[#](penfii:ticket/${available.id}) / [#](penfii:ticket/${hidden.id})`
+    const ticket = await api.createTicket(project.id, 'Mixed references', descriptionMd)
+    await logIn(page, accountB.email)
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
     await page.getByRole('button', { name: 'Edit description' }).click()
-    const editor = page.locator('.ticket-description-blocknote [contenteditable="true"]').first()
-    await expect(editor.getByRole('link', { name: /Readable title.*Archived/ })).toBeVisible()
-    await expect(editor.getByText("Item you can't open")).toBeVisible()
-    const payload = await editor.evaluate((element) => {
-      const range = document.createRange()
-      range.selectNodeContents(element)
-      const selection = window.getSelection()!
-      selection.removeAllRanges()
-      selection.addRange(range)
-      const clipboard = new DataTransfer()
-      const event = new Event('copy', { bubbles: true, cancelable: true })
-      Object.defineProperty(event, 'clipboardData', { value: clipboard })
-      element.dispatchEvent(event)
-      return { handled: event.defaultPrevented, full: clipboard.getData('blocknote/html'), external: clipboard.getData('text/html'), plain: clipboard.getData('text/plain') }
-    })
-    expect(payload.handled).toBe(true)
-    expect(payload.full).toContain(available.id)
-    expect(payload.external).toContain(available.id)
-    expect(payload.plain).toContain(`/work?panel=ticket:${available.id}`)
-    expect(payload.plain).toContain("Item you can't open")
-    for (const format of [payload.full, payload.external, payload.plain]) {
-      expect(format).not.toContain(hidden.id)
-      expect(format).not.toContain('Protected title')
-    }
+    const edit = page.locator('.description-edit')
+    const editor = edit.getByRole('textbox', { name: 'Description' })
+    const viewerText = await editor.inputValue()
+    expect(viewerText).toContain(available.id)
+    expect(viewerText).toContain('penfii:restricted/')
+    expect(viewerText).not.toContain(hidden.id)
+    expect(viewerText).not.toContain('Protected title')
+    await edit.getByRole('tab', { name: 'Preview' }).click()
+    await expect(edit.getByRole('link', { name: /Readable title/ })).toBeVisible()
+    await expect(edit.locator('[data-ref-kind="restricted"]')).toBeVisible()
+    await edit.getByRole('tab', { name: 'Write' }).click()
+    await editor.press('End')
+    await page.keyboard.insertText(' and an edit')
+    await editor.press('Control+Enter')
+    await expect(editor).toHaveCount(0)
+    expect((await api.ticket(ticket.id)).descriptionMd).toBe(`${descriptionMd} and an edit`)
   })
 })
 
@@ -277,8 +254,8 @@ test.describe('FEA-234: an old message', () => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `qa-old-${randomUUID().slice(0, 6)}`)
-    const first = await send(request, channel.conversationId, paragraph('the very first message'))
-    for (let index = 0; index < 120; index++) await send(request, channel.conversationId, paragraph(`filler ${index}`))
+    const first = await send(request, channel.conversationId, 'the very first message')
+    for (let index = 0; index < 120; index++) await send(request, channel.conversationId, `filler ${index}`)
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}?message=${first.id}`)
     const target = page.locator(`[data-message-id="${first.id}"]`)
@@ -293,14 +270,14 @@ test.describe('FEA-232: the Board', () => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const project = await api.createProject(workspaceId, `QA board ${randomUUID().slice(0, 4)}`)
-    const ticket = await api.createTicket(project.id, 'Described', paragraph('a description only the panel shows'))
+    const ticket = await api.createTicket(project.id, 'Described', 'a description only the panel shows')
     await logIn(page, accountA.email)
     const board = page.waitForResponse((response) => response.url().endsWith(`/v1/projects/${project.id}/board`) && response.status() === 200)
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work`)
     const body = await (await board).json() as { columns: Array<{ tickets: Array<Record<string, unknown>> }> }
     const cards = body.columns.flatMap((column) => column.tickets)
     expect(cards.length).toBe(1)
-    expect('description' in cards[0]).toBe(false)
+    expect('descriptionMd' in cards[0]).toBe(false)
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket%3A${ticket.id}`)
     await expect(page.getByText('a description only the panel shows')).toBeVisible()
   })
@@ -341,14 +318,21 @@ test.describe('FEA-227 and FEA-228: tablets', () => {
   test('the rail profile and Workspace menus open inside the window at 1024x768 and Escape gives focus back', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 })
     await logIn(page, accountA.email)
-    for (const trigger of [page.locator('.rail button.user-button'), page.locator('.rail button.brand-mark')]) {
-      await trigger.click()
-      const menu = page.locator('.rail .popover-panel')
-      await expect(menu).toBeInViewport({ ratio: 1 })
-      await page.keyboard.press('Escape')
-      await expect(menu).toHaveCount(0)
-      await expect(trigger).toBeFocused()
-    }
+    const profileTrigger = page.locator('.rail button.user-button')
+    await profileTrigger.click()
+    const profileMenu = page.getByRole('menu', { name: accountA.name })
+    await expect(profileMenu).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Escape')
+    await expect(profileMenu).toHaveCount(0)
+    await expect(profileTrigger).toBeFocused()
+
+    const workspaceTrigger = page.locator('.rail button.brand-mark')
+    await workspaceTrigger.click()
+    const workspaceMenu = page.locator('.rail-mark .popover-panel')
+    await expect(workspaceMenu).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Escape')
+    await expect(workspaceMenu).toHaveCount(0)
+    await expect(workspaceTrigger).toBeFocused()
     await noSideScroll(page)
   })
 
@@ -360,10 +344,10 @@ test.describe('FEA-227 and FEA-228: tablets', () => {
       await logIn(page, accountA.email)
       const trigger = page.locator('.rail button.user-button')
       await trigger.click()
-      const menu = page.locator('.rail .popover-panel')
+      const menu = page.getByRole('menu', { name: accountA.name })
       const box = await menu.boundingBox()
       expect(box && box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height).toBe(true)
-      const items = menu.locator(':scope > button, :scope > a')
+      const items = menu.getByRole('menuitem')
       expect(await items.count()).toBeGreaterThanOrEqual(6)
       for (let index = 0; index < (await items.count()); index += 1) {
         const item = items.nth(index)
@@ -378,7 +362,7 @@ test.describe('FEA-227 and FEA-228: tablets', () => {
       await noSideScroll(page)
       if (height === 360) {
         await trigger.click()
-        await menu.getByRole('link', { name: 'My profile' }).click()
+        await menu.getByRole('menuitem', { name: 'My profile' }).click()
         await expect(page).toHaveURL(/\/settings$/)
       }
     })
@@ -414,7 +398,7 @@ test.describe('FEA-227 and FEA-228: tablets', () => {
     await search.fill(title)
     await page.setViewportSize({ width: 900, height: 144 })
     await expect(nav).toHaveAttribute('data-nav-overlay', '')
-    const result = nav.getByRole('treeitem', { name: new RegExp(title) })
+    const result = nav.getByRole('link', { name: new RegExp(title) })
     await result.scrollIntoViewIfNeeded()
     await expect(result).toBeInViewport({ ratio: 1 })
     await search.press('Escape')
@@ -435,7 +419,7 @@ test('FEA-238: retry a thread notice after its response is lost without duplicat
   const project = await api.createProject(workspaceId, `QA origin ${suffix}`)
   const channel = await api.createChannel(workspaceId, `qa-origin-${suffix}`)
   const title = `Create work from ${suffix}`
-  const original = await send(request, channel.conversationId, paragraph(title))
+  const original = await send(request, channel.conversationId, title)
   const messagesPath = `/v1/conversations/${channel.conversationId}/messages`
   const noticeKeys: Array<string | undefined> = []
   allowProblem(new RegExp(`503 POST .*${messagesPath}$`))
@@ -479,7 +463,7 @@ test('FEA-221: a failed attachment check gives a retry that starts a real downlo
   const create = page.getByRole('complementary', { name: 'Create ticket' })
   const contents = 'E2E attachment content'
   await create.getByLabel('Title *').fill('Download an attachment')
-  await create.locator('input[type=file]').setInputFiles({ name: 'qa.txt', mimeType: 'text/plain', buffer: Buffer.from(contents) })
+  await create.locator('.attachment-actions input[type=file]').setInputFiles({ name: 'qa.txt', mimeType: 'text/plain', buffer: Buffer.from(contents) })
   await create.getByRole('button', { name: 'Create', exact: true }).click()
   const link = page.getByRole('link', { name: 'Download: qa.txt' })
   await expect(link).toBeVisible()

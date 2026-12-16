@@ -7,7 +7,8 @@ import { useIsMobile } from './useIsMobile'
 export type ActionItem = {
   key: string
   label: string
-  onSelect: () => void
+  /** An action that takes a moment before it navigates returns its promise: the menu (a sheet on a phone owns a history entry and steps back off it) stays until it settles, so its Back cannot undo the move. */
+  onSelect: () => void | Promise<void>
   /** A destructive action is set apart and coloured. */
   danger?: boolean
   disabled?: boolean
@@ -18,7 +19,7 @@ export type ActionItem = {
  * a menu on a desktop and a bottom sheet on a phone. A destructive action sits last and is marked; what
  * it does is still asked for by the caller (a confirmation), the menu only offers it.
  */
-export function ActionMenu({ label, items }: { /** Names the button, so one row's menu is not another's: "Actions for Mina". */ label: string; items: ActionItem[] }) {
+export function ActionMenu({ label, items, triggerProps }: { /** Names the button, so one row's menu is not another's: "Actions for Mina". */ label: string; items: ActionItem[]; /** Data attributes a caller finds the button by (to return the focus to it). */ triggerProps?: Record<`data-${string}`, string> }) {
   const mobile = useIsMobile()
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -60,8 +61,12 @@ export function ActionMenu({ label, items }: { /** Names the button, so one row'
     trigger.current?.focus()
   }
   function pick(item: ActionItem) {
-    setOpen(false)
-    item.onSelect()
+    // The chosen row is about to leave with the menu. What a panel or a dialog opened by the action records as "the control I came
+    // from" (it takes the focused element) has to be the button that stays, or closing it finds nothing to return to (M66).
+    if (!mobile) trigger.current?.focus()
+    const result = item.onSelect()
+    if (result instanceof Promise) void result.finally(() => setOpen(false))
+    else setOpen(false)
   }
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!open || mobile) return
@@ -82,7 +87,7 @@ export function ActionMenu({ label, items }: { /** Names the button, so one row'
 
   return (
     <div className="action-menu" ref={root} onKeyDown={onKeyDown}>
-      <button ref={trigger} type="button" className="icon-button" aria-haspopup={mobile ? 'dialog' : 'menu'} aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen((value) => !value)}>
+      <button ref={trigger} type="button" className="icon-button" {...triggerProps} aria-haspopup={mobile ? 'dialog' : 'menu'} aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen((value) => !value)}>
         <MoreIcon />
       </button>
       {open && !mobile ? (

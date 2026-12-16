@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '../support/test'
-import { accountA } from '../support/accounts'
+import { accountA, accountB } from '../support/accounts'
 import { Api, logIn } from '../support/api'
 
 // PFI-025: data of the same workspace that arrives or is fetched again while a person types `@` must not end the typing or
@@ -31,14 +31,15 @@ test.describe('PFI-025: the @ list while the workspace data loads', () => {
     const box = page.getByRole('textbox', { name: /message/i }).last()
     await box.click()
     await box.pressSequentially(`see @${word}`)
-    await expect(box).toContainText(`@${word}`)
+    await expect(box).toHaveValue(new RegExp(`@${word}$`))
     expect(heldCount).toBeGreaterThan(0)
     release()
-    const tickets = page.getByRole('group', { name: 'Tickets' })
+    const tickets = page.getByRole('listbox')
     await expect(tickets).toContainText(`Fix the ${word} login`)
     // The people part is asked again once the conversation is known (the people of the workspace are listed after the channel's).
-    await box.pressSequentially(' @e2e')
-    await expect(page.getByRole('option', { name: /E2E Bravo/ })).toBeVisible()
+    // A word of the other owner's name, not "e2e": every person the specs make is "E2E …", and the list shows 20 (PFI-121).
+    await box.pressSequentially(` @${accountB.name.split(' ').at(-1)!.toLowerCase()}`)
+    await expect(page.getByRole('option', { name: new RegExp(accountB.name) })).toBeVisible()
   })
 
   test('the space of the same workspace fetched again with changes keeps the list open and the typing going', async ({ page }) => {
@@ -55,7 +56,7 @@ test.describe('PFI-025: the @ list while the workspace data loads', () => {
     const box = page.getByRole('textbox', { name: /message/i }).last()
     await box.click()
     await box.pressSequentially(`see @${word.slice(0, -1)}`)
-    const tickets = page.getByRole('group', { name: 'Tickets' })
+    const tickets = page.getByRole('listbox')
     await expect(tickets).toContainText(`Fix the ${word} login`)
 
     // A change of the workspace's data (another channel) makes the space come again with a different content.
@@ -70,6 +71,7 @@ test.describe('PFI-025: the @ list while the workspace data loads', () => {
     await expect(tickets).toContainText(`Fix the ${word} login`)
     await box.press('Enter')
     await expect(page.locator('.message')).toHaveCount(0)
-    await expect(box.locator('a, [data-editor-reference-id]')).toHaveCount(1)
+    // The editor is a plain text field: the picked Ticket is a reference link, shown by its key and title (M38).
+    await expect(box).toHaveValue(new RegExp(`\\[#[A-Z0-9]+-\\d+ Fix the ${word} login\\]\\(penfii:ticket/[0-9a-f-]{36}\\)`))
   })
 })

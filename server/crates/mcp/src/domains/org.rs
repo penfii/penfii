@@ -13,8 +13,9 @@ use super::{Handled, cap_arrays, items_of, page};
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, object_schema,
-    uuid_property, workspace_id_property,
+    short_markdown_input, uuid_property, workspace_id_property,
 };
+use crate::content_input::Feedback;
 use crate::tools::{
     Done, Failure, announce, done, idempotency, nullable, string_arg, to_value, uuid_arg,
 };
@@ -73,12 +74,13 @@ fn schema_workspace_update() -> Value {
 fn schema_team_create() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(), "name": {"type": "string", "minLength": 1},
-               "description": {"type": "string"},
+               "description": short_markdown_input("The Team description, at most 2000 characters.", false),
                "members": {"type": "array", "minItems": 1, "description": "First members; the creator is not added unless listed.",
                    "items": {"type": "object", "properties": {
                        "userId": uuid_property("Person id."),
                        "role": {"type": "string", "enum": ["MANAGER", "MEMBER"]}},
-                       "required": ["userId", "role"], "additionalProperties": false}}}),
+                       "required": ["userId", "role"], "additionalProperties": false}},
+               "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "name", "members"],
     )
 }
@@ -86,7 +88,7 @@ fn schema_team_update() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(), "teamId": team_id_prop(),
                "name": {"type": "string"},
-               "description": {"type": ["string", "null"], "description": "null clears it."}}),
+               "description": short_markdown_input("The Team description, at most 2000 characters. null clears it.", true)}),
         &["workspaceId", "teamId"],
     )
 }
@@ -108,7 +110,8 @@ fn schema_team_member() -> Value {
 fn schema_department_create() -> Value {
     object_schema(
         json!({"workspaceId": workspace_id_property(), "name": {"type": "string", "minLength": 1},
-               "parentId": {"type": ["string", "null"], "format": "uuid", "description": "Parent department; null for the top level."}}),
+               "parentId": {"type": ["string", "null"], "format": "uuid", "description": "Parent department; null for the top level."},
+               "idempotencyKey": idempotency_key_property()}),
         &["workspaceId", "name"],
     )
 }
@@ -177,7 +180,7 @@ pub static OPS: &[Operation] = &[
         "member.directory",
         "member_directory",
         "List people in a Workspace",
-        "Active people of a Workspace as every member sees them (name, e-mail, role). Paged. Read-only. To find one person use member_search.",
+        "People of a Workspace as every member sees them (name, e-mail, role, `state`: ACTIVE first, then the INACTIVE ones, who no longer sign in). Paged. Read-only. To find one person use member_search.",
         MEMBER_R,
         RiskClass::Read,
         ARG,
@@ -265,12 +268,13 @@ pub static OPS: &[Operation] = &[
         "team.create",
         "team_create",
         "Create a Team",
-        "Create a Team with its first members (at least one, each MANAGER or MEMBER). Owner/admin per Core.",
+        "Create a Team with its first members (at least one, each MANAGER or MEMBER). Owner/admin per Core. Pass idempotencyKey to retry safely: the same key returns the Team it made, and the same key with another request is idempotency_conflict.",
         TEAM_W,
         RiskClass::Write,
         ARG,
         schema_team_create,
-    ),
+    )
+    .dedupe(Dedupe::CoreKey),
     Operation::new(
         Toolset::Org,
         "team.update",
@@ -320,7 +324,7 @@ pub static OPS: &[Operation] = &[
         "team.member_remove",
         "team_member_remove",
         "Remove a Team member",
-        "Take a person out of a Team (not out of the Workspace). Core refuses removing the last manager.",
+        "Take a person out of a Team (not out of the Workspace). The answer says `removed: false` when the person was not a member of the Team (nothing changed, as in the web app). The last manager cannot be removed.",
         TEAM_W,
         RiskClass::Write,
         ARG,
@@ -331,12 +335,13 @@ pub static OPS: &[Operation] = &[
         "department.create",
         "department_create",
         "Create a department",
-        "Create a department, optionally under a parent.",
+        "Create a department, optionally under a parent. Pass idempotencyKey to retry safely: the same key returns the department it made, and the same key with another request is idempotency_conflict.",
         TEAM_W,
         RiskClass::Write,
         ARG,
         schema_department_create,
-    ),
+    )
+    .dedupe(Dedupe::CoreKey),
     Operation::new(
         Toolset::Org,
         "department.update",
@@ -539,22 +544,26 @@ async fn run_org(
             Ok(Done::about_own(to_value(&workspace)?, "workspace"))
         }
         "team.create" => {
+            let mut feedback = Feedback::default();
+            let description = feedback.read_short(args, "description")?.flatten();
             let members: Vec<TeamMemberInput> =
                 serde_json::from_value(args.get("members").cloned().unwrap_or(Value::Null))
                     .map_err(|_| Failure::invalid("members must be a list of {userId, role}"))?;
-            let team = organization::create_team(
+            let team = organization::create_team_keyed(
                 pool,
                 user,
                 ws()?,
                 string_arg(args, "name").unwrap_or(""),
-                string_arg(args, "description"),
+                description.as_deref(),
                 &members,
+                crate::tools::optional_idempotency(args)?.as_deref(),
             )
             .await?;
-            Ok(Done::about_own(to_value(&team)?, "team"))
+            Ok(feedback.apply(Done::about_own(to_value(&team)?, "team")))
         }
         "team.update" => {
-            let description = nullable(args, "description", |v| v.as_str().map(str::to_string))?;
+            let mut feedback = Feedback::default();
+            let description = feedback.read_short(args, "description")?;
             let team = organization::update_team(
                 pool,
                 user,
@@ -564,7 +573,7 @@ async fn run_org(
                 description.as_ref().map(|text| text.as_deref()),
             )
             .await?;
-            Ok(Done::about_own(to_value(&team)?, "team"))
+            Ok(feedback.apply(Done::about_own(to_value(&team)?, "team")))
         }
         "team.archive" | "team.restore" => {
             let team = organization::set_team_archived(
@@ -579,7 +588,7 @@ async fn run_org(
         }
         "team.member_set" => {
             let team_id = uuid_arg(args, "teamId")?;
-            let added = admin::add_team_member(
+            let (added, notices) = admin::add_team_member(
                 pool,
                 user,
                 ws()?,
@@ -588,6 +597,7 @@ async fn run_org(
                 string_arg(args, "role").unwrap_or(""),
             )
             .await?;
+            announce(ctx, notices);
             Ok(Done::about(
                 json!({"added": added, "teamId": team_id}),
                 "team",
@@ -596,44 +606,43 @@ async fn run_org(
         }
         "team.member_remove" => {
             let team_id = uuid_arg(args, "teamId")?;
-            let notices =
-                admin::remove_team_member(pool, user, ws()?, team_id, uuid_arg(args, "userId")?)
-                    .await?;
+            let (removed, notices) = admin::remove_team_member_reporting(
+                pool,
+                user,
+                ws()?,
+                team_id,
+                uuid_arg(args, "userId")?,
+            )
+            .await?;
             announce(ctx, notices);
             Ok(Done::about(
-                json!({"removed": true, "teamId": team_id}),
+                json!({"removed": removed, "teamId": team_id}),
                 "team",
                 team_id,
             ))
         }
         "department.create" => {
             let parent = nullable(args, "parentId", crate::tools::parse_uuid)?.flatten();
-            let department = organization::create_department(
+            let department = organization::create_department_keyed(
                 pool,
                 user,
                 ws()?,
                 string_arg(args, "name").unwrap_or(""),
                 parent,
+                crate::tools::optional_idempotency(args)?.as_deref(),
             )
             .await?;
             Ok(Done::about_own(to_value(&department)?, "department"))
         }
         "department.update" => {
             let department_id = uuid_arg(args, "departmentId")?;
-            // Core replaces the parent with what it is given: an absent `parentId` keeps the current
-            // one (null moves the department to the top level).
+            // An absent `parentId` keeps the parent as it is when the update runs (null moves the
+            // department to the top level); core reads it under the department's row lock.
             let parent = match nullable(args, "parentId", crate::tools::parse_uuid)? {
-                Some(parent) => parent,
-                None => sqlx::query_scalar::<_, Option<uuid::Uuid>>(
-                    "SELECT parent_id FROM penfii.departments WHERE id = $1 AND workspace_id = $2",
-                )
-                .bind(department_id)
-                .bind(ws()?)
-                .fetch_optional(pool)
-                .await?
-                .flatten(),
+                Some(parent) => organization::ParentChange::Set(parent),
+                None => organization::ParentChange::Keep,
             };
-            let department = organization::update_department(
+            let department = organization::update_department_with(
                 pool,
                 user,
                 ws()?,
@@ -659,9 +668,11 @@ async fn run_org(
         }
         "invitation.create" => {
             // Q1/Q2: only MEMBER invitations; the role is not an argument, so an OWNER/ADMIN
-            // invitation cannot be asked for.
-            if args.get("role").is_some() {
-                return Err(web_only("Inviting with a role other than MEMBER"));
+            // invitation cannot be asked for. A role of null is no role, and MEMBER is what the tool makes anyway.
+            match args.get("role") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(role)) if role == "MEMBER" => {}
+                Some(_) => return Err(web_only("Inviting with a role other than MEMBER")),
             }
             let invitation = organization::create_invitation(
                 pool,
@@ -672,7 +683,7 @@ async fn run_org(
                 ws()?,
                 string_arg(args, "email").unwrap_or(""),
                 "MEMBER",
-                args.get("teamId").and_then(crate::tools::parse_uuid),
+                crate::tools::optional_uuid(args, "teamId")?,
                 optional_key(args)?.as_deref(),
             )
             .await?;

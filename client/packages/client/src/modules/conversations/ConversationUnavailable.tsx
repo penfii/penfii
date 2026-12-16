@@ -3,26 +3,49 @@ import { Link } from 'react-router'
 import { EmptyState } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
+import { api } from '../../api'
+import { queryKeys } from '../../queryKeys'
+import { unsentTexts } from '../../app/unsent'
+import { AccessEnded } from '../../ui/AccessEnded'
 
 /**
  * A conversation that cannot be opened: it was deleted, the person lost it, or it never was. The server says the same for
  * all three (and for a private channel the person is not in), so the page says no more than that and shows the way back:
  * to the Project's chat when the conversation was opened from a Project the person can still open, else to Chat.
  */
-export function ConversationUnavailable({ workspaceId, projectId }: { workspaceId: string; projectId?: string }) {
+export function ConversationUnavailable({ workspaceId, projectId, conversationId }: { workspaceId: string; projectId?: string; conversationId?: string }) {
   const { t } = useI18n()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   // The Project's chat only while the Space says the person can open the Project: a return target that is itself closed would
   // be another dead end.
   const project = projectId ? space.data?.projects.find((item) => item.id === projectId) : undefined
   const toProject = project !== undefined && project.participating !== false
+  const back = (
+    <Link className="btn btn-secondary" to={toProject ? `/w/${workspaceId}/projects/${project.id}/chat` : `/w/${workspaceId}/chat`}>
+      {toProject ? t('conversation.unavailable.toProjectChat') : t('conversation.unavailable.toChat')}
+    </Link>
+  )
+  // M53: a message being typed when the person lost the conversation stays readable and copyable. After a reload it is no
+  // longer in memory; the person's own draft is on the server, which gives it back as text alone (nothing of the channel).
+  const inMemory = conversationId ? unsentTexts(`conversation:${conversationId}`) : []
+  const kept = useQuery({
+    queryKey: queryKeys.keptDraft(conversationId ?? ''),
+    queryFn: () => api.getKeptDraftText('CHANNEL_COMPOSE', conversationId ?? ''),
+    enabled: conversationId !== undefined && inMemory.length === 0,
+    retry: false,
+    staleTime: Infinity,
+  })
+  const texts = inMemory.length > 0 ? inMemory : kept.data ? [{ part: 'message' as const, text: kept.data }] : []
+  if (texts.length > 0) {
+    return (
+      <div className="page-scroll" data-state="conversation-unavailable">
+        <AccessEnded title={t('conversation.unavailable.title')} body={t('conversation.unavailable.body')} texts={texts}>{back}</AccessEnded>
+      </div>
+    )
+  }
   return (
     <div className="page-scroll" data-state="conversation-unavailable">
-      <EmptyState title={t('conversation.unavailable.title')} body={t('conversation.unavailable.body')}>
-        <Link className="btn btn-secondary" to={toProject ? `/w/${workspaceId}/projects/${project.id}/chat` : `/w/${workspaceId}/chat`}>
-          {toProject ? t('conversation.unavailable.toProjectChat') : t('conversation.unavailable.toChat')}
-        </Link>
-      </EmptyState>
+      <EmptyState title={t('conversation.unavailable.title')} body={t('conversation.unavailable.body')}>{back}</EmptyState>
     </div>
   )
 }

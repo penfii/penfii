@@ -161,7 +161,7 @@ pub async fn issue_download(
     grant: Option<Uuid>,
 ) -> Result<(StoredFile, Issued), CoreError> {
     // Whether the person may read it is decided by the same rule as any read of the file.
-    files::locate_owned(pool, actor, file_id).await?;
+    files::locate_readable(pool, actor, file_id).await?;
     let mut tx = pool.begin().await?;
     let file = files::load_file(&mut tx, file_id)
         .await?
@@ -268,7 +268,7 @@ pub async fn upload_finished(pool: &PgPool, transfer_id: Uuid) -> Result<(), Cor
 }
 
 /// Opens a download credential. The person's right to read the file is decided again by the caller
-/// ([`files::locate_owned`]) on every use.
+/// ([`files::locate_readable`]) on every use.
 pub async fn open_download(
     pool: &PgPool,
     secret: &str,

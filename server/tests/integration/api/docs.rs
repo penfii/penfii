@@ -5,7 +5,6 @@ use super::search::SearchWorld;
 use super::{World, call, invite_member, workspace};
 use crate::common::doc;
 use axum::http::StatusCode;
-use penfii_core::knowledge::KnowledgeConfig;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -21,9 +20,15 @@ pub(super) async fn api(
     (status, value)
 }
 
+/// The legacy JSON document of one paragraph (what the data migration reads).
 pub(super) fn page_content(text: &str) -> Value {
     json!({"schema":"penfii.doc","version":1,"blocks":[
         {"id":Uuid::new_v4().to_string(),"type":"paragraph","props":{},"content":[{"type":"text","text":text,"styles":{}}],"children":[]}]})
+}
+
+/// A page body as Markdown: one paragraph, the text escaped so it reads literally.
+pub(super) fn page_md(text: &str) -> Value {
+    json!(penfii_core::legacy_markdown::escape_plain(text))
 }
 
 pub(super) async fn make_doc(
@@ -33,8 +38,7 @@ pub(super) async fn make_doc(
     title: &str,
     extra: Value,
 ) -> Value {
-    let mut body =
-        json!({"title": title, "visibility": "WORKSPACE", "content": page_content(title)});
+    let mut body = json!({"title": title, "visibility": "WORKSPACE", "contentMd": page_md(title)});
     if let (Some(map), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
         for (k, v) in extra {
             map.insert(k.clone(), v.clone());
@@ -180,16 +184,20 @@ async fn t44_t46_docs_tree_refuses_cycles_deletes_subtrees_and_templates_are_cop
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{page}");
-    assert_eq!(page["content"]["blocks"][0]["content"][0]["text"], "C");
+    assert_eq!(page["contentMd"], "C");
     // Changing the source page's stored content later changes neither the template nor the copy.
-    sqlx::query("UPDATE penfii.doc_pages SET content = jsonb_set(content, '{blocks,0,content,0,text}', '\"changed\"') WHERE id=$1")
-        .bind(Uuid::parse_str(&c_id).unwrap()).execute(&world.pool).await.unwrap();
-    let stored: Value = sqlx::query_scalar("SELECT content FROM penfii.doc_templates WHERE id=$1")
-        .bind(Uuid::parse_str(&tpl_id).unwrap())
-        .fetch_one(&world.pool)
+    sqlx::query("UPDATE penfii.doc_pages SET content_md = 'changed' WHERE id=$1")
+        .bind(Uuid::parse_str(&c_id).unwrap())
+        .execute(&world.pool)
         .await
         .unwrap();
-    assert_eq!(stored["blocks"][0]["content"][0]["text"], "C");
+    let stored: String =
+        sqlx::query_scalar("SELECT content_md FROM penfii.doc_templates WHERE id=$1")
+            .bind(Uuid::parse_str(&tpl_id).unwrap())
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, "C");
     let (_, again) = api(
         world,
         "GET",
@@ -198,7 +206,7 @@ async fn t44_t46_docs_tree_refuses_cycles_deletes_subtrees_and_templates_are_cop
         None,
     )
     .await;
-    assert_eq!(again["content"]["blocks"][0]["content"][0]["text"], "C");
+    assert_eq!(again["contentMd"], "C");
     let (s, list) = api(
         world,
         "GET",
@@ -210,12 +218,19 @@ async fn t44_t46_docs_tree_refuses_cycles_deletes_subtrees_and_templates_are_cop
     assert_eq!(s, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 1);
     // template xor content
-    let (s, _) = api(world, "POST", &c, &format!("/v1/workspaces/{ws}/docs"), Some(json!({"title":"x","visibility":"WORKSPACE","templateId": tpl_id, "content": page_content("y")}))).await;
+    let (s, _) = api(world, "POST", &c, &format!("/v1/workspaces/{ws}/docs"), Some(json!({"title":"x","visibility":"WORKSPACE","templateId": tpl_id, "contentMd": page_md("y")}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    // Bad content is a rule violation with the sanitizer's reason.
-    let (s, v) = api(world, "POST", &c, &format!("/v1/workspaces/{ws}/docs"), Some(json!({"title":"x","visibility":"WORKSPACE","content": {"schema":"penfii.doc","version":1,"blocks":[{"id":"a","type":"toggleListItem"}]}}))).await;
+    // Bad content is a rule violation with the code of the rule (CONTRACT 5): a NUL character here.
+    let (s, v) = api(
+        world,
+        "POST",
+        &c,
+        &format!("/v1/workspaces/{ws}/docs"),
+        Some(json!({"title":"x","visibility":"WORKSPACE","contentMd": "a\u{0}b"})),
+    )
+    .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
-    assert_eq!(v["code"], "doc_content_invalid");
+    assert_eq!(v["code"], "body_invalid_character");
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -428,7 +443,7 @@ async fn t4_t33_page_metadata_never_fails_on_a_version_and_content_has_no_rest_w
     assert_eq!(v["revisionNo"], 3);
     // There is no content write, and an expectedRevision is not an accepted field.
     for body in [
-        json!({"content": page_content("x")}),
+        json!({"contentMd": page_md("x")}),
         json!({"title":"x","expectedRevision": 1}),
         json!({"revisionNo": 1}),
     ] {
@@ -440,7 +455,7 @@ async fn t4_t33_page_metadata_never_fails_on_a_version_and_content_has_no_rest_w
         "PUT",
         &c,
         &format!("/v1/docs/{id}"),
-        Some(json!({"content": page_content("x")})),
+        Some(json!({"contentMd": page_md("x")})),
     )
     .await;
     assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
@@ -469,7 +484,7 @@ async fn t24_a_doc_comment_notifies_only_mentioned_people_who_can_read_the_page(
         "POST",
         &carol,
         &format!("/v1/docs/{id}/comments"),
-        Some(json!({"body": doc("hi")})),
+        Some(json!({"bodyMd": "hi"})),
     )
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
@@ -484,7 +499,7 @@ async fn t24_a_doc_comment_notifies_only_mentioned_people_who_can_read_the_page(
         "POST",
         &alice,
         &format!("/v1/docs/{id}/comments"),
-        Some(json!({"body": body})),
+        Some(json!({"bodyMd": crate::common::md_doc(&(body), false)})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{comment}");
@@ -516,7 +531,7 @@ async fn t24_a_doc_comment_notifies_only_mentioned_people_who_can_read_the_page(
         "PATCH",
         &bob,
         &format!("/v1/docs/{id}/comments/{cid}"),
-        Some(json!({"body": doc("hijack")})),
+        Some(json!({"bodyMd": "hijack"})),
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "only the author edits");
@@ -538,7 +553,7 @@ async fn t24_a_doc_comment_notifies_only_mentioned_people_who_can_read_the_page(
         "PATCH",
         &alice,
         &format!("/v1/docs/{id}/comments/{cid}"),
-        Some(json!({"body": doc("edited")})),
+        Some(json!({"bodyMd": "edited"})),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -585,7 +600,7 @@ pub(super) async fn make_doc_with(
     blocks: Value,
     extra: Value,
 ) -> String {
-    let mut body = json!({"title": title, "visibility": "WORKSPACE", "content": doc_with(blocks)});
+    let mut body = json!({"title": title, "visibility": "WORKSPACE", "contentMd": crate::common::md_doc(&(doc_with(blocks)), true)});
     if let (Some(map), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
         for (k, v) in extra {
             map.insert(k.clone(), v.clone());
@@ -646,11 +661,11 @@ async fn a_doc_lists_readable_docs_that_reference_it(pool: PgPool) {
     let target = make_doc(world, &owner, ws, "대상", json!({})).await;
     let target_id = target["id"].as_str().unwrap();
     let link = || {
-        json!({"content": doc_with(json!([{
+        json!({"contentMd": crate::common::md_doc(&(doc_with(json!([{
             "id":"r","type":"paragraph","props":{},
             "content":[{"type":"text","text":"see ","styles":{}},{"type":"reference","props":{"kind":"DOC","id": target_id}}],
             "children":[]
-        }]))})
+        }]))), true)})
     };
     let public_source = make_doc(world, &owner, ws, "공개 출처", link()).await;
     let hidden = make_doc(
@@ -661,7 +676,7 @@ async fn a_doc_lists_readable_docs_that_reference_it(pool: PgPool) {
         json!({
             "visibility": "RESTRICTED",
             "participants": [{"userId": carol_id, "role": "EDITOR"}],
-            "content": link()["content"].clone(),
+            "contentMd": link()["contentMd"].clone(),
         }),
     )
     .await;
@@ -670,7 +685,7 @@ async fn a_doc_lists_readable_docs_that_reference_it(pool: PgPool) {
         &owner,
         ws,
         "티켓만",
-        json!({"content": doc_with(json!([para("no doc link")]))}),
+        json!({"contentMd": crate::common::md_doc(&(doc_with(json!([para("no doc link")]))), true)}),
     )
     .await;
 
@@ -748,18 +763,10 @@ pub(super) async fn save_doc(
         cookie,
         &format!("/v1/docs/{id}/content"),
         Some(
-            json!({"expectedRevisionNo": revision, "title": title, "content": {"schema":"penfii.doc","version":1,"blocks":[
-                {"id":"fixed-block","type":"paragraph","props":{},"content":[{"type":"text","text":text,"styles":{}}],"children":[]}]}}),
+            json!({"expectedRevisionNo": revision, "title": title, "contentMd": penfii_core::legacy_markdown::escape_plain(text)}),
         ),
     )
     .await
-}
-
-fn first_text(content: &Value) -> String {
-    content["blocks"][0]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -817,7 +824,7 @@ async fn wiki_save_replaces_the_page_checks_the_revision_and_creates_no_version(
         (v["title"].as_str(), v["revisionNo"].as_i64()),
         (Some("Plan v2"), Some(2))
     );
-    assert_eq!(first_text(&v["content"]), "first");
+    assert_eq!(v["contentMd"].as_str().unwrap_or_default(), "first");
     // Saving the same thing again is a no-op: no revision, no change.
     let (_, v) = save_doc(world, &c, &id, 2, "Plan v2", "first").await;
     assert_eq!(v["revisionNo"], 2);
@@ -827,7 +834,7 @@ async fn wiki_save_replaces_the_page_checks_the_revision_and_creates_no_version(
     assert_eq!(v["code"], "version_conflict");
     assert_eq!(v["currentRevision"], 2);
     let (_, v) = api(world, "GET", &c, &format!("/v1/docs/{id}"), None).await;
-    assert_eq!(first_text(&v["content"]), "first");
+    assert_eq!(v["contentMd"].as_str().unwrap_or_default(), "first");
     // Saves are not History.
     let (s, v) = api(world, "GET", &c, &format!("/v1/docs/{id}/versions"), None).await;
     assert_eq!(s, StatusCode::OK);
@@ -839,15 +846,6 @@ async fn wiki_save_replaces_the_page_checks_the_revision_and_creates_no_version(
             .await
             .unwrap();
     assert_eq!(count, 0);
-
-    // The co-editing working copy follows the saved page (a new lineage seeded from it).
-    let loaded =
-        penfii_core::docs::collab::store::load_or_seed(&world.pool, Uuid::parse_str(&id).unwrap())
-            .await
-            .ok()
-            .expect("lineage");
-    let (collab_content, _) = penfii_core::docs::yjs::materialize(&loaded.doc, 1 << 20).unwrap();
-    assert_eq!(first_text(&collab_content), "first");
 
     // A person who cannot read the page learns nothing; the title and content are untouched.
     let restricted = make_doc(world, &c, ws, "Secret", json!({"visibility":"RESTRICTED"})).await;
@@ -954,14 +952,22 @@ async fn wiki_versions_are_made_only_on_request_and_never_change(pool: PgPool) {
     assert_eq!(list["items"][0]["isCurrent"], true);
     assert_eq!(list["items"][1]["isCurrent"], false);
     let (_, one) = api(world, "GET", &c, &format!("/v1/docs/{id}/versions/1"), None).await;
-    assert_eq!(first_text(&one["content"]), "Spec");
+    assert_eq!(one["contentMd"].as_str().unwrap_or_default(), "Spec");
     let (_, two) = api(world, "GET", &c, &format!("/v1/docs/{id}/versions/2"), None).await;
-    assert_eq!(first_text(&two["content"]), "abc");
+    assert_eq!(two["contentMd"].as_str().unwrap_or_default(), "abc");
     let (s, _) = api(world, "GET", &c, &format!("/v1/docs/{id}/versions/9"), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
     // Restore = read a Version, then Save it as the next state. History is only ever added to.
-    let (s, v) = save_doc(world, &c, &id, 4, "Spec", &first_text(&one["content"])).await;
+    let (s, v) = save_doc(
+        world,
+        &c,
+        &id,
+        4,
+        "Spec",
+        one["contentMd"].as_str().unwrap_or_default(),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v3) = api(
         world,
@@ -975,7 +981,11 @@ async fn wiki_versions_are_made_only_on_request_and_never_change(pool: PgPool) {
     assert_eq!(v3["versionNo"], 3);
     // The restored content equals Version 1's, yet it is a new Version because Version 2 differs.
     let (_, one_again) = api(world, "GET", &c, &format!("/v1/docs/{id}/versions/1"), None).await;
-    assert_eq!(one_again, one);
+    // Same text, same title: the saved page equals Version 1 again (Markdown is compared as text), so it is
+    // current once more; nothing else of the Version changed.
+    let mut expected = one.clone();
+    expected["isCurrent"] = json!(true);
+    assert_eq!(one_again, expected);
 
     // Immutable in the database as well.
     for statement in [
@@ -1113,64 +1123,6 @@ async fn wiki_the_database_refuses_a_blank_title_but_not_unrelated_changes_to_an
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn wiki_a_room_from_before_a_save_cannot_write_its_old_state_over_it(pool: PgPool) {
-    let world = &World::new(pool).await;
-    let ws = workspace(world, &format!("wiki-epoch-{}", Uuid::new_v4())).await;
-    let c = world.owner_cookie.clone();
-    let page = make_doc(world, &c, ws, "Race", json!({})).await;
-    let id = page["id"].as_str().unwrap().to_owned();
-    let pid = Uuid::parse_str(&id).unwrap();
-    // A room opened before the Save holds the lineage of that moment.
-    let before = penfii_core::docs::collab::store::load_or_seed(&world.pool, pid)
-        .await
-        .ok()
-        .unwrap();
-    let (s, _) = save_doc(world, &c, &id, 1, "Race", "saved text").await;
-    assert_eq!(s, StatusCode::OK);
-    let cfg = KnowledgeConfig::default();
-    let old_state = page_content("old room text");
-    let applied = penfii_core::docs::materialize::apply(
-        &world.pool,
-        &cfg,
-        pid,
-        &old_state,
-        &[world.owner_id],
-        Some(before.epoch),
-    )
-    .await
-    .unwrap();
-    assert!(
-        matches!(applied, penfii_core::docs::materialize::Applied::Stale),
-        "{applied:?}"
-    );
-    let (_, v) = api(world, "GET", &c, &format!("/v1/docs/{id}"), None).await;
-    assert_eq!(first_text(&v["content"]), "saved text");
-    assert_eq!(v["revisionNo"], 2);
-    // A room opened after the Save writes normally.
-    let now = penfii_core::docs::collab::store::load_or_seed(&world.pool, pid)
-        .await
-        .ok()
-        .unwrap();
-    let applied = penfii_core::docs::materialize::apply(
-        &world.pool,
-        &cfg,
-        pid,
-        &page_content("new room text"),
-        &[world.owner_id],
-        Some(now.epoch),
-    )
-    .await
-    .unwrap();
-    assert!(
-        matches!(
-            applied,
-            penfii_core::docs::materialize::Applied::Written { .. }
-        ),
-        "{applied:?}"
-    );
-}
-
-#[sqlx::test(migrator = "crate::common::GUARD")]
 async fn wiki_a_version_keeps_the_files_it_names_so_a_restore_can_bring_them_back(pool: PgPool) {
     let world = &World::new(pool).await;
     let ws = workspace(world, &format!("wiki-files-{}", Uuid::new_v4())).await;
@@ -1192,7 +1144,7 @@ async fn wiki_a_version_keeps_the_files_it_names_so_a_restore_can_bring_them_bac
     assert_eq!(s, StatusCode::OK, "{v}");
     let with_image = |text: &str| {
         json!({"schema":"penfii.doc","version":1,"blocks":[
-        {"id":"3f1c1d0e-6b7a-4c3a-9d55-0a1b2c3d4e5f","type":"image","props":{"url": penfii_core::docs::content::file_url(file_id),"name":"도면.png"},"children":[]},
+        {"id":"3f1c1d0e-6b7a-4c3a-9d55-0a1b2c3d4e5f","type":"image","props":{"url": format!("/v1/files/{file_id}/content"),"name":"도면.png"},"children":[]},
         {"id":"4f1c1d0e-6b7a-4c3a-9d55-0a1b2c3d4e5f","type":"paragraph","props":{},"content":[{"type":"text","text":text,"styles":{}}],"children":[]}]})
     };
     let path = format!("/v1/docs/{id}/content");
@@ -1205,7 +1157,7 @@ async fn wiki_a_version_keeps_the_files_it_names_so_a_restore_can_bring_them_bac
                 "PUT",
                 &c,
                 &path,
-                Some(json!({"expectedRevisionNo": rev, "title":"Figure","content": content})),
+                Some(json!({"expectedRevisionNo": rev, "title":"Figure","contentMd": crate::common::md_doc(&(content), true)})),
             )
             .await
         }
@@ -1243,11 +1195,14 @@ async fn wiki_a_version_keeps_the_files_it_names_so_a_restore_can_bring_them_bac
     );
     // Restore = read the Version, Save it: the image is still there.
     let (_, v1) = api(world, "GET", &c, &format!("/v1/docs/{id}/versions/1"), None).await;
-    let (s, v) = put(4, v1["content"].clone()).await;
+    let (s, v) = put(4, v1["contentMd"].clone()).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(
-        v["content"]["blocks"][0]["type"], "image",
-        "the file node survived the Restore"
+    assert!(
+        v["contentMd"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("penfii:file/{file_id}")),
+        "the file node survived the Restore: {v}"
     );
 }
 
@@ -1280,7 +1235,7 @@ async fn a_file_on_a_doc_comment_is_visible_to_the_readers_of_the_page_only(pool
     ] {
         let comment = Uuid::new_v4();
         let file = Uuid::new_v4();
-        sqlx::query("INSERT INTO penfii.doc_comments(id,page_id,author_id,body) VALUES($1,$2,$3,'{}'::jsonb)")
+        sqlx::query("INSERT INTO penfii.doc_comments(id,page_id,author_id,body,body_md) VALUES($1,$2,$3,'{}'::jsonb,'')")
             .bind(comment)
             .bind(Uuid::parse_str(page).unwrap())
             .bind(world.owner_id)
@@ -1433,7 +1388,10 @@ async fn a_doc_can_be_shown_at_full_width_without_touching_its_content_or_revisi
     let (s, saved) = save_doc(world, &owner, &id, 1, "Wide", "draft text").await;
     assert_eq!(s, StatusCode::OK, "{saved}");
     assert_eq!(saved["fullWidth"], true);
-    assert_eq!(first_text(&saved["content"]), "draft text");
+    assert_eq!(
+        saved["contentMd"].as_str().unwrap_or_default(),
+        "draft text"
+    );
     // Turning it off again changes no revision either, and the saved text is still there.
     let (_, off) = api(
         world,
@@ -1484,4 +1442,279 @@ async fn a_doc_can_be_shown_at_full_width_without_touching_its_content_or_revisi
         .await
         .unwrap();
     assert!(!default);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn markdown_restricted_doc_edits_are_bound_to_viewer_and_revision(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, "qa-markdown-restricted").await;
+    let owner = &world.owner_cookie;
+    let (editor_id, editor) = invite_member(world, ws, "MEMBER").await;
+    let (other_id, other) = invite_member(world, ws, "MEMBER").await;
+    let docs = format!("/v1/workspaces/{ws}/docs");
+    let (status, hidden) = api(
+        world,
+        "POST",
+        owner,
+        &docs,
+        Some(json!({
+            "title": "Hidden document title", "visibility": "RESTRICTED"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hidden}");
+    let target = hidden["id"].as_str().unwrap();
+    let raw = format!("Start [doc](penfii:doc/{target}) end.");
+    let (status, shared) = api(
+        world,
+        "POST",
+        owner,
+        &docs,
+        Some(json!({
+            "title": "Shared", "visibility": "WORKSPACE", "contentMd": raw,
+            "participants": [
+                {"userId": editor_id, "role": "EDITOR"},
+                {"userId": other_id, "role": "EDITOR"}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{shared}");
+    let path = format!("/v1/docs/{}", shared["id"].as_str().unwrap());
+    let read = |cookie| crate::common::request("GET", &path, Some(cookie), None, None);
+    let visible = crate::common::send(&world.app, read(owner)).await;
+    let masked = crate::common::send(&world.app, read(&editor)).await;
+    assert_eq!(visible.status, StatusCode::OK, "{}", visible.body);
+    assert_eq!(masked.status, StatusCode::OK, "{}", masked.body);
+    assert_eq!(visible.body["contentMd"], raw);
+    let rendered = masked.body["contentMd"].as_str().unwrap();
+    assert!(
+        rendered.starts_with("Start [restricted](penfii:restricted/"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains(target), "{rendered}");
+    let expected_etag = format!(
+        "\"{}\"",
+        penfii_core::markdown_migration::sha256_hex(rendered)
+    );
+    assert_eq!(masked.header("etag"), Some(expected_etag.as_str()));
+    assert_ne!(visible.header("etag"), masked.header("etag"));
+    let content = format!("{path}/content");
+    let save = |text: &str, revision| json!({"title":"Shared", "contentMd":text, "expectedRevisionNo":revision});
+    let duplicate = format!("{rendered} {rendered}");
+    let forgery = rendered.replace("penfii:restricted/", "penfii:restricted/x");
+    for (cookie, body, code) in [
+        (&editor, duplicate.as_str(), "restricted_token_invalid"),
+        (&editor, forgery.as_str(), "restricted_token_invalid"),
+        (&other, rendered, "restricted_token_invalid"),
+        (&editor, raw.as_str(), "reference_forbidden"),
+    ] {
+        let (status, value) = api(world, "PUT", cookie, &content, Some(save(body, 1))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+        assert_eq!(value["code"], code, "{value}");
+        assert!(!value.to_string().contains(target));
+    }
+    let changed = rendered.replace("Start", "Changed");
+    let (status, updated) = api(world, "PUT", &editor, &content, Some(save(&changed, 1))).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["revisionNo"], 2);
+    assert!(!updated.to_string().contains(target));
+    let visible = crate::common::send(&world.app, read(owner)).await;
+    assert_eq!(visible.body["contentMd"], raw.replace("Start", "Changed"));
+    let (status, conflict) = api(world, "PUT", &editor, &content, Some(save(&forgery, 1))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(conflict["code"], "version_conflict");
+    let (status, removed) = api(world, "PUT", &editor, &content, Some(save("Removed.", 2))).await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["contentMd"], "Removed.");
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn markdown_file_resolution_respects_visibility_and_workspace(pool: PgPool) {
+    let world = &World::new(pool.clone()).await;
+    let ws = workspace(world, "qa-markdown-file-resolution").await;
+    let other_ws = workspace(world, "qa-md-other").await;
+    let (_, member) = invite_member(world, ws, "MEMBER").await;
+    let file = Uuid::new_v4();
+    sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,'private.png',5,'image/png','AVAILABLE',$4)")
+        .bind(file).bind(ws).bind(file.to_string()).bind(world.owner_id).execute(&pool).await.unwrap();
+    let record = Uuid::new_v4();
+    let body = json!({"items": [{"kind":"FILE", "id":file},{"kind":"RECORD","id":record}]});
+    let path = format!("/v1/workspaces/{ws}/references/resolve");
+    let (status, own) = api(
+        world,
+        "POST",
+        &world.owner_cookie,
+        &path,
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert_eq!(own["items"][0]["fileKind"], "image");
+    assert_eq!(own["items"][0]["filename"], "private.png");
+    assert_eq!(own["items"][0]["byteSize"], 5);
+    assert_eq!(
+        own["items"][1],
+        json!({"kind":"RECORD", "id":record, "available":false})
+    );
+    let unavailable = json!({"kind":"FILE", "id":file, "available":false});
+    let (status, result) = api(world, "POST", &member, &path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["items"][0], unavailable);
+    let other_path = format!("/v1/workspaces/{other_ws}/references/resolve");
+    let (status, result) = api(world, "POST", &world.owner_cookie, &other_path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["items"][0], unavailable);
+}
+
+/// M33 (PFI-100 #3): a template is edited and deleted by its creator or a Workspace admin, from the version that was
+/// read; hidden references survive an edit by someone who cannot read them, and a template still carries no files.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn templates_are_edited_and_deleted_by_their_creator_or_an_admin_from_the_version_read(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("qa-template-edit-{}", Uuid::new_v4())).await;
+    let owner = &world.owner_cookie;
+    let (_, admin) = invite_member(world, ws, "ADMIN").await;
+    let (_, member) = invite_member(world, ws, "MEMBER").await;
+    let templates = format!("/v1/workspaces/{ws}/doc-templates");
+    let hidden = make_doc(
+        world,
+        owner,
+        ws,
+        "Hidden",
+        json!({"visibility": "RESTRICTED"}),
+    )
+    .await;
+    let target = hidden["id"].as_str().unwrap().to_owned();
+    let raw = format!("Start [doc](penfii:doc/{target}) end.");
+    let source = make_doc(world, owner, ws, "Source", json!({"contentMd": raw})).await;
+    let (s, made) = api(
+        world,
+        "POST",
+        owner,
+        &templates,
+        Some(json!({"name": "Weekly", "fromDocId": source["id"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    assert_eq!(made["version"], 1);
+    let path = format!("{templates}/{}", made["id"].as_str().unwrap());
+    let edit = |body: Value| api(world, "PATCH", owner, &path, Some(body));
+
+    // A member who did not make it may read it, but neither change nor delete it; nothing changes.
+    for (method, body) in [
+        ("PATCH", Some(json!({"name": "Mine", "expectedVersion": 1}))),
+        ("DELETE", None),
+    ] {
+        let (s, v) = api(world, method, &member, &path, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {v}");
+    }
+    let (s, list) = api(world, "GET", &member, &templates, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list[0]["name"], "Weekly");
+    assert_eq!(list[0]["version"], 1);
+
+    // Nothing to change, or a name out of bounds, is refused.
+    for body in [
+        json!({"expectedVersion": 1}),
+        json!({"name": "  ", "expectedVersion": 1}),
+        json!({"name": "x".repeat(101), "expectedVersion": 1}),
+    ] {
+        let (s, v) = edit(body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    }
+
+    // The creator renames it: a new version, the content unchanged.
+    let (s, renamed) = edit(json!({"name": " Weekly sync ", "expectedVersion": 1})).await;
+    assert_eq!(s, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["name"], "Weekly sync");
+    assert_eq!(renamed["version"], 2);
+    assert_eq!(renamed["contentMd"], raw);
+    // An edit from the version before is a conflict that names the current one, and writes nothing.
+    let (s, stale) = edit(json!({"name": "Late", "expectedVersion": 1})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(stale["code"], "version_conflict");
+    assert_eq!(stale["currentVersion"], 2);
+
+    // An admin who cannot read the hidden page sees it as a placeholder, edits around it, and the reference stays.
+    let (s, seen) = api(world, "GET", &admin, &path, None).await;
+    assert_eq!(s, StatusCode::OK, "{seen}");
+    let masked = seen["contentMd"].as_str().unwrap().to_owned();
+    assert!(
+        masked.starts_with("Start [restricted](penfii:restricted/"),
+        "{masked}"
+    );
+    assert!(!masked.contains(&target));
+    let (s, v) = api(
+        world,
+        "PATCH",
+        &admin,
+        &path,
+        Some(json!({"contentMd": raw, "expectedVersion": 2})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["code"], "reference_forbidden");
+    let (s, v) = api(
+        world,
+        "PATCH",
+        &admin,
+        &path,
+        Some(json!({"contentMd": masked.replace("penfii:restricted/", "penfii:restricted/x"), "expectedVersion": 2})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["code"], "restricted_token_invalid");
+    let (s, by_admin) = api(
+        world,
+        "PATCH",
+        &admin,
+        &path,
+        Some(json!({"contentMd": masked.replace("Start", "Changed"), "expectedVersion": 2})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{by_admin}");
+    assert_eq!(by_admin["version"], 3);
+    assert!(!by_admin.to_string().contains(&target));
+    let (_, read) = api(world, "GET", owner, &path, None).await;
+    assert_eq!(read["contentMd"], raw.replace("Start", "Changed"));
+    // A placeholder of an earlier version is not accepted any more.
+    let (s, v) = api(
+        world,
+        "PATCH",
+        &admin,
+        &path,
+        Some(json!({"contentMd": masked, "expectedVersion": 3})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["code"], "restricted_token_invalid");
+
+    // A file the editor cannot use is refused like in any body (a template carries no files of its own).
+    let (s, filed) = edit(json!({"contentMd": format!("See [plan.pdf](penfii:file/{}).", Uuid::new_v4()), "expectedVersion": 3})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{filed}");
+    assert_eq!(filed["code"], "file_unusable");
+    // A page made from it takes the new text.
+    let (_, now) = api(world, "GET", owner, &templates, None).await;
+    let version = now[0]["version"].clone();
+    let (s, plain) = edit(json!({"contentMd": "# Agenda", "expectedVersion": version})).await;
+    assert_eq!(s, StatusCode::OK, "{plain}");
+    let (s, page) = api(
+        world,
+        "POST",
+        owner,
+        &format!("/v1/workspaces/{ws}/docs"),
+        Some(json!({"title": "From it", "visibility": "WORKSPACE", "templateId": made["id"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{page}");
+    assert_eq!(page["contentMd"], "# Agenda");
+
+    // The admin deletes it; it is gone for edits too.
+    let (s, _) = api(world, "DELETE", &admin, &path, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = edit(json!({"name": "Back", "expectedVersion": plain["version"]})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

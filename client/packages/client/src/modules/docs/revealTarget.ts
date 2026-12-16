@@ -5,21 +5,6 @@ const WAIT_MS = 5000
 /** How long the element stays marked once it was found. */
 const MARK_MS = 2400
 
-/** The id of the body block that shows `fileId`, at any depth. `null` when the body no longer has it. */
-export function blockOfFile(blocks: unknown[], fileId: string): string | null {
-  const url = `/v1/files/${fileId}/content`
-  for (const block of blocks) {
-    if (typeof block !== 'object' || block === null) continue
-    const { id, props, children } = block as { id?: unknown; props?: { url?: unknown }; children?: unknown }
-    if (props?.url === url && typeof id === 'string') return id
-    if (Array.isArray(children)) {
-      const inner = blockOfFile(children, fileId)
-      if (inner) return inner
-    }
-  }
-  return null
-}
-
 /** A value for a CSS attribute selector written in double quotes. */
 export function quoted(value: string): string {
   return value.replace(/["\\]/g, (char) => `\\${char}`)

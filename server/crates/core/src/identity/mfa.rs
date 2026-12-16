@@ -197,11 +197,14 @@ pub fn env_key(lookup: crate::config::Lookup<'_>) -> Result<Option<[u8; 32]>, St
 }
 
 /// The key kept in the database; made on first use when `create` is set.
-async fn database_key(pool: &PgPool, create: bool) -> Result<Option<[u8; 32]>, CoreError> {
-    async fn read(pool: &PgPool) -> Result<Option<[u8; 32]>, CoreError> {
+async fn database_key(
+    conn: &mut PgConnection,
+    create: bool,
+) -> Result<Option<[u8; 32]>, CoreError> {
+    async fn read(conn: &mut PgConnection) -> Result<Option<[u8; 32]>, CoreError> {
         let stored: Option<Vec<u8>> =
             sqlx::query_scalar("SELECT key FROM penfii.mfa_instance_key WHERE id = 1")
-                .fetch_optional(pool)
+                .fetch_optional(&mut *conn)
                 .await?;
         stored
             .map(|bytes| {
@@ -211,7 +214,7 @@ async fn database_key(pool: &PgPool, create: bool) -> Result<Option<[u8; 32]>, C
             })
             .transpose()
     }
-    if let Some(key) = read(pool).await? {
+    if let Some(key) = read(conn).await? {
         return Ok(Some(key));
     }
     if !create {
@@ -223,23 +226,27 @@ async fn database_key(pool: &PgPool, create: bool) -> Result<Option<[u8; 32]>, C
         "INSERT INTO penfii.mfa_instance_key (id, key) VALUES (1, $1) ON CONFLICT (id) DO NOTHING",
     )
     .bind(fresh.as_slice())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     // Whoever inserted first won; everyone uses that key.
-    read(pool).await
+    read(conn).await
 }
 
 fn configured_key() -> Option<[u8; 32]> {
     env_key(&crate::config::process_env).ok().flatten()
 }
 
-async fn sealing_key(pool: &PgPool) -> Result<[u8; 32], CoreError> {
+pub(crate) async fn instance_key(conn: &mut PgConnection) -> Result<[u8; 32], CoreError> {
     if let Some(key) = configured_key() {
         return Ok(key);
     }
-    database_key(pool, true)
+    database_key(conn, true)
         .await?
         .ok_or_else(|| CoreError::Internal("mfa instance key is missing".into()))
+}
+
+async fn sealing_key(pool: &PgPool) -> Result<[u8; 32], CoreError> {
+    instance_key(&mut *pool.acquire().await?).await
 }
 
 /// Opens a stored secret with whichever key sealed it. An unreadable secret (the key it names is not
@@ -253,7 +260,7 @@ async fn open_secret(
 ) -> Result<Option<Vec<u8>>, CoreError> {
     let mut candidates = Vec::new();
     candidates.extend(configured_key());
-    candidates.extend(database_key(pool, false).await?);
+    candidates.extend(database_key(&mut *pool.acquire().await?, false).await?);
     for key in candidates {
         if key_id(&key) == stored_key_id {
             return Ok(open(&key, user_id, nonce, sealed));

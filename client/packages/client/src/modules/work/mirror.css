@@ -1,0 +1,28 @@
+/* Mirror cards, their count and the Mirrors section of a Ticket (PFI-058). Colours come from the design tokens only. */
+.mirror-count { color: var(--text-secondary); margin-inline-start: 4px; }
+.mirror-card { padding: 0; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text); }
+.mirror-card .card-open { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: var(--space-3); text-align: start; background: none; border: 0; font: inherit; color: inherit; cursor: pointer; }
+.mirror-card .card-open:focus-visible { box-shadow: var(--focus); border-radius: var(--radius-md); }
+.mirror-card .ticket-key { color: var(--text-muted); font-size: 0.75rem; font-weight: 700; }
+.mirror-card .card-title { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.mirror-card .mirror-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 0.74rem; color: var(--text-secondary); padding: 0 var(--space-3) 6px; }
+.mirror-card .mirror-badge { font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--accent-strong); }
+.mirror-card .mirror-actions { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 0 var(--space-3) var(--space-3); }
+.mirror-card .mirror-actions select { font-size: 0.8125rem; padding: 2px 6px; min-height: 28px; width: auto; max-width: 100%; }
+.mirror-card .link-button { background: none; border: 0; padding: 0; font: inherit; font-size: 0.8125rem; text-decoration: underline; color: var(--text-secondary); cursor: pointer; }
+.mirror-section { margin-block: 12px; }
+.mirror-section ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.mirror-section li { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.mirror-source { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 12px; }
+.mirror-source dt { color: var(--text-muted); }
+.mirror-source dd { margin: 0; }
+.mirror-rows { margin-block: var(--space-4); }
+.mirror-rows h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0 0 6px; font-size: 0.875rem; }
+.mirror-rows h3 small { font-weight: 400; color: var(--text-secondary); }
+.mirror-rows ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.mirror-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 6px var(--space-3); border: 1px dashed var(--border-strong); border-radius: var(--radius-md); font-size: 0.8125rem; color: var(--text-secondary); }
+.mirror-row .card-open { display: flex; gap: 8px; align-items: baseline; flex: 1 1 16rem; min-width: 0; padding: 0; text-align: start; background: none; border: 0; font: inherit; color: var(--text); cursor: pointer; }
+.mirror-row .card-open:focus-visible { box-shadow: var(--focus); border-radius: var(--radius-sm); }
+.mirror-row .ticket-key { color: var(--text-muted); font-weight: 700; }
+.mirror-row .card-title { font-weight: 600; overflow-wrap: anywhere; }
+.mirror-row .mirror-badge { font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--accent-strong); }

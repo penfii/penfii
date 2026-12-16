@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::changes::{project_change, record_change, save_snapshot};
+use super::transition::TransitionRequest;
+use super::transition_rules;
 use super::{
     TICKET_COLUMNS, TICKET_FROM, TITLE_MAX_CHARS, TicketRow, attach_derived, attach_labels,
     attach_planned_end, read_access, ticket,
@@ -17,16 +19,20 @@ use crate::plan_fields::{self, EstimateInput, ScheduleInput};
 use crate::planning;
 use crate::platform::{self, ChangeNotice};
 use crate::project_role::{channel_allowed, require_project_role, require_ticket_editor};
+use crate::restricted::{self, Body};
 
 #[derive(Debug, Clone)]
 pub struct TicketInput {
     pub title: String,
-    pub description: Value,
+    /// Markdown.
+    pub description: String,
     pub hierarchy_kind: String,
     pub parent_id: Option<Uuid>,
     pub channel_id: Option<Uuid>,
     pub status_id: Option<Uuid>,
     pub assignee_id: Option<Uuid>,
+    /// Who asked for the work; the creator when absent.
+    pub requester_id: Option<Uuid>,
     pub priority: Option<String>,
     pub due_on: Option<NaiveDate>,
     pub label_ids: Vec<Uuid>,
@@ -38,13 +44,18 @@ pub struct TicketInput {
     /// The chat message the Ticket is made from. Its conversation and thread are read from the message,
     /// never taken from the caller.
     pub origin_message_id: Option<Uuid>,
+    /// The Doc (or Doc comment) the title, quote and link were taken from. The rule that the Project's readers may all
+    /// read the Doc is checked again here, at the write.
+    pub derived_from: Option<crate::docs::ticket_source::DerivedFrom>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct TicketUpdate {
     pub title: Option<String>,
-    pub description: Option<Value>,
+    pub description: Option<String>,
     pub assignee_id: Option<Option<Uuid>>,
+    /// The requester cannot be cleared: a Ticket always has one.
+    pub requester_id: Option<Uuid>,
     pub priority: Option<Option<String>>,
     pub due_on: Option<Option<NaiveDate>>,
     pub label_ids: Option<Vec<Uuid>>,
@@ -56,7 +67,7 @@ pub struct TicketUpdate {
     pub schedule: Option<Option<ScheduleInput>>,
 }
 
-async fn validate_labels(
+pub(super) async fn validate_labels(
     conn: &mut PgConnection,
     project_id: Uuid,
     label_ids: &[Uuid],
@@ -109,60 +120,43 @@ async fn channel_belongs_to_project(
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.channels WHERE id=$1 AND project_id=$2 AND archived_at IS NULL)").bind(channel_id).bind(project_id).fetch_one(&mut *conn).await?)
 }
 
-/// A ticket description or comment body is a JSON document (an object), as `openapi.json` says; a
-/// description may also be absent. Anything else would be stored but could never be shown.
-pub(super) fn document_is_valid(value: &Value, allow_null: bool) -> bool {
-    value.is_object() || (allow_null && value.is_null())
+/// The most a ticket description or comment body may take, in UTF-8 bytes of its Markdown. Far above what people
+/// write and below the request body limit; it keeps one write from being megabytes of stored, indexed and
+/// broadcast text. Only writes are checked: what is stored already is read as it is.
+pub(super) const BODY_MAX_BYTES: usize = 512 * 1024;
+
+/// A description (it may be empty) or a comment (it may not) under the write contract of `mdbody`.
+pub(super) fn check_markdown(text: &str, allow_blank: bool) -> Result<String, CoreError> {
+    crate::mdbody::check(
+        text,
+        crate::mdbody::Rules {
+            max_bytes: BODY_MAX_BYTES,
+            allow_blank,
+        },
+    )
+    .map(|checked| checked.text)
 }
 
-/// The most a ticket description or comment body may take, as JSON. Far above what people write (the web
-/// editor and MCP text input stay in the tens of kilobytes) and below the request body limit; it keeps one
-/// write from being megabytes of stored, indexed and broadcast text. Only writes are checked: what is
-/// stored already is read as it is.
-pub(super) const RICHTEXT_MAX_BYTES: usize = 512 * 1024;
-/// How deep a document may nest, counting every JSON object and array (a node and its `content` are two
-/// levels). Real documents (lists in quotes in lists) use a fraction of it; this stops a payload that is
-/// small but nests deeply from being walked recursively by readers. (The JSON parser's own limit, 128,
-/// already applies to what arrives in a request.)
-const RICHTEXT_MAX_DEPTH: usize = 96;
-
-/// The size and nesting limits of a description or comment body. It looks at no node type or key, so every
-/// shape the web editors, MCP and older clients write (ProseMirror, `penfii.doc`) passes as before.
-pub(super) fn check_document_bounds(value: &Value, what: &str) -> Result<(), CoreError> {
-    let mut stack = vec![(value, 1usize)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > RICHTEXT_MAX_DEPTH {
-            return Err(CoreError::validation(format!(
-                "{what} is nested too deeply"
-            )));
-        }
-        match node {
-            Value::Array(items) => stack.extend(items.iter().map(|item| (item, depth + 1))),
-            Value::Object(map) => stack.extend(map.values().map(|item| (item, depth + 1))),
-            _ => {}
-        }
-    }
-    let bytes = serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len());
-    if bytes > RICHTEXT_MAX_BYTES {
-        return Err(CoreError::validation(format!(
-            "{what} is too large ({} KiB at most)",
-            RICHTEXT_MAX_BYTES / 1024
-        )));
-    }
-    Ok(())
+fn clean_description(text: String) -> Result<String, CoreError> {
+    check_markdown(&text, true)
 }
 
-/// A description in the Docs format (`penfii.doc` v1, what the web editor saves) is checked and
-/// canonicalised the way a page is, so a link or block a page would refuse is not stored on a ticket
-/// either. The older ProseMirror shape is kept as it is.
-fn clean_description(value: Value) -> Result<Value, CoreError> {
-    check_document_bounds(&value, "description")?;
-    if value.get("schema").and_then(Value::as_str) != Some(crate::docs::content::SCHEMA) {
-        return Ok(value);
+pub(super) async fn check_description_attachments(
+    conn: &mut PgConnection,
+    id: Uuid,
+    text: &str,
+) -> Result<(), CoreError> {
+    let links = crate::mdderive::derive(text).file_links;
+    if links.is_empty() {
+        return Ok(());
     }
-    crate::docs::content::sanitize(&value, RICHTEXT_MAX_BYTES)
-        .map(|(clean, _)| clean)
-        .map_err(|error| CoreError::validation(format!("description: {}", error.0)))
+    let attached: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT file_id FROM penfii.ticket_attachments WHERE ticket_id=$1 AND comment_id IS NULL",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    crate::mdbody::require_attached(&links, &attached)
 }
 
 fn priority_is_valid(priority: Option<&str>) -> bool {
@@ -174,7 +168,7 @@ pub(super) fn title_is_valid(title: &str) -> bool {
     count > 0 && count <= TITLE_MAX_CHARS
 }
 
-async fn validate_type(
+pub(super) async fn validate_type(
     conn: &mut PgConnection,
     project_id: Uuid,
     type_id: Option<Uuid>,
@@ -264,6 +258,21 @@ async fn check_parent(
     Ok(())
 }
 
+pub(super) async fn project_ticket(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    value: &mut Ticket,
+) -> Result<(), CoreError> {
+    value.description_md = restricted::viewer_text(
+        conn,
+        actor,
+        Body::new("ticket", value.id, value.revision_no),
+        &value.description_md,
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn get_ticket(
     pool: &PgPool,
     actor_id: Uuid,
@@ -281,6 +290,8 @@ pub async fn get_ticket(
     attach_derived(&mut tx, &mut value, actor_id).await?;
     attach_planned_end(&mut tx, &mut value).await?;
     value.origin = readable_origin(&mut tx, value.id, actor_id).await?;
+    value.copied_from = super::readable_copy_source(&mut tx, value.id, actor_id).await?;
+    project_ticket(&mut tx, actor_id, &mut value).await?;
     tx.commit().await?;
     Ok(value)
 }
@@ -352,7 +363,7 @@ async fn checked_origin(
 /// Workspace, taking part in the Project (only when `must_take_part`; work is given to people who
 /// take part, and taking part comes first), and able to open the channel. Runs inside the caller's
 /// transaction, after the caller has authorized the actor.
-async fn check_assignee(
+pub(super) async fn check_assignee(
     tx: &mut PgConnection,
     workspace: Uuid,
     project_id: Uuid,
@@ -360,23 +371,98 @@ async fn check_assignee(
     assignee: Uuid,
     must_take_part: bool,
 ) -> Result<(), CoreError> {
+    match assignee_problem(
+        tx,
+        workspace,
+        project_id,
+        channel_id,
+        assignee,
+        must_take_part,
+    )
+    .await?
+    {
+        Some(problem) => Err(CoreError::validation(problem.message())),
+        None => Ok(()),
+    }
+}
+
+/// Why a person cannot be given a Ticket, with a stable code (automation validation and run steps say it, PR-19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssigneeProblem {
+    NotMember,
+    NotInProject,
+    NoChannel,
+}
+
+impl AssigneeProblem {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotMember => "assignee_not_member",
+            Self::NotInProject => "assignee_not_in_project",
+            Self::NoChannel => "assignee_no_channel_access",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotMember => "assignee must be an active workspace member",
+            Self::NotInProject => "assignee must take part in the Project",
+            Self::NoChannel => "assignee must be able to access the ticket channel",
+        }
+    }
+}
+
+/// The reason `assignee` could not be given a Ticket of this Project and channel, if any (see `check_assignee`).
+pub async fn assignee_problem(
+    tx: &mut PgConnection,
+    workspace: Uuid,
+    project_id: Uuid,
+    channel_id: Option<Uuid>,
+    assignee: Uuid,
+    must_take_part: bool,
+) -> Result<Option<AssigneeProblem>, CoreError> {
     let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.workspace_members WHERE workspace_id=$1 AND user_id=$2 AND state='ACTIVE')").bind(workspace).bind(assignee).fetch_one(&mut *tx).await?;
     if !active {
-        return Err(CoreError::validation(
-            "assignee must be an active workspace member",
-        ));
+        return Ok(Some(AssigneeProblem::NotMember));
     }
     if must_take_part && !crate::access::in_share_scope(tx, project_id, None, assignee).await? {
-        return Err(CoreError::validation(
-            "assignee must take part in the Project",
-        ));
+        return Ok(Some(AssigneeProblem::NotInProject));
     }
     if !channel_allowed(tx, channel_id, assignee).await? {
+        return Ok(Some(AssigneeProblem::NoChannel));
+    }
+    Ok(None)
+}
+
+/// A requester is information, not access: any active member of the Workspace may be named, and naming
+/// someone gives them nothing (reads and notices keep checking what they may see).
+async fn check_requester(
+    tx: &mut PgConnection,
+    workspace: Uuid,
+    requester: Uuid,
+) -> Result<(), CoreError> {
+    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.workspace_members WHERE workspace_id=$1 AND user_id=$2 AND state='ACTIVE')").bind(workspace).bind(requester).fetch_one(&mut *tx).await?;
+    if !active {
         return Err(CoreError::validation(
-            "assignee must be able to access the ticket channel",
+            "requester must be an active workspace member",
         ));
     }
     Ok(())
+}
+
+/// Where a new Ticket comes from, recorded in the facts of its `ticket.created` event so a rule can tell a
+/// fresh Ticket from a copy or one made out of a chat message.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CreateOrigin {
+    New,
+    Copy { source_ticket_id: Uuid },
+}
+
+/// A Ticket made inside the caller's transaction.
+pub(crate) struct Created {
+    pub ticket: Ticket,
+    pub change_seq: i64,
+    pub command_id: Uuid,
 }
 
 pub async fn create_ticket(
@@ -386,6 +472,60 @@ pub async fn create_ticket(
     input: TicketInput,
     idem: &str,
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
+    let body = create_body(&input);
+    let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
+    let (workspace, _) = require_project_role(&mut tx, project_id, actor_id, true).await?;
+    // A retry of a request that already succeeded repeats its answer, before anything is checked again.
+    if let Some(mut replay) =
+        platform::replay::<Ticket>(&mut tx, workspace, actor_id, idem, "ticket.create", &body)
+            .await?
+    {
+        project_ticket(&mut tx, actor_id, &mut replay).await?;
+        tx.commit().await?;
+        return Ok((replay, None));
+    }
+    let created = create_in_tx(&mut tx, actor_id, project_id, &input, CreateOrigin::New).await?;
+    let mut ticket = created.ticket;
+    platform::finish(&mut tx, workspace, actor_id, idem, 201, &ticket).await?;
+    project_ticket(&mut tx, actor_id, &mut ticket).await?;
+    tx.commit().await?;
+    Ok((
+        ticket.clone(),
+        Some(ChangeNotice::Ticket {
+            project_id,
+            change_seq: created.change_seq,
+            ticket_id: ticket.id,
+            ticket_revision_no: 1,
+            change_kind: "ticket.created".into(),
+            write_id: None,
+        }),
+    ))
+}
+
+/// What a retry of a create must repeat. Part of it is absent (as before) when the Ticket is not made from a
+/// message or has no requester of its own.
+fn create_body(input: &TicketInput) -> Value {
+    let mut body = json!({"title":input.title.trim(),"description":input.description,"hierarchyKind":input.hierarchy_kind,"parentId":input.parent_id,"channelId":input.channel_id,"statusId":input.status_id,"assigneeId":input.assignee_id,"priority":input.priority,"dueOn":input.due_on,"labelIds":input.label_ids,"typeId":input.type_id,"estimate":input.estimate.as_ref().map(|e| json!([e.value, e.unit])),"schedule":input.schedule.as_ref().map(|s| json!([s.planned_start_at, s.duration_minutes, s.is_schedule_milestone])),"fileIds":input.file_ids});
+    if let Some(origin) = input.origin_message_id {
+        body["originMessageId"] = json!(origin);
+    }
+    if let Some(requester) = input.requester_id {
+        body["requesterId"] = json!(requester);
+    }
+    body
+}
+
+/// Validates and writes one new Ticket inside the caller's transaction: the rules, the number, the order, the
+/// first revision, the change record and the event of a create. The caller has begun the transaction, has
+/// handled idempotency, and commits (or rolls back) afterwards. Create and Copy both go through here.
+pub(crate) async fn create_in_tx(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    project_id: Uuid,
+    input: &TicketInput,
+    origin_kind: CreateOrigin,
+) -> Result<Created, CoreError> {
     let title = input.title.trim();
     if !title_is_valid(title) {
         return Err(CoreError::validation("title must be 1..300 characters"));
@@ -398,30 +538,31 @@ pub async fn create_ticket(
             "priority must be LOW, MEDIUM, HIGH, URGENT, or unset",
         ));
     }
-    if !document_is_valid(&input.description, true) {
-        return Err(CoreError::validation("description must be a JSON object"));
-    }
-    let description = clean_description(input.description.clone())?;
-    let mut body = json!({"title":title,"description":input.description,"hierarchyKind":input.hierarchy_kind,"parentId":input.parent_id,"channelId":input.channel_id,"statusId":input.status_id,"assigneeId":input.assignee_id,"priority":input.priority,"dueOn":input.due_on,"labelIds":input.label_ids,"typeId":input.type_id,"estimate":input.estimate.as_ref().map(|e| json!([e.value, e.unit])),"schedule":input.schedule.as_ref().map(|s| json!([s.planned_start_at, s.duration_minutes, s.is_schedule_milestone])),"fileIds":input.file_ids});
-    // Part of what a retry must repeat; absent (as before) when the Ticket is not made from a message.
-    if let Some(origin) = input.origin_message_id {
-        body["originMessageId"] = json!(origin);
-    }
-    let mut tx = pool.begin().await?;
-    let (workspace, role) = require_project_role(&mut tx, project_id, actor_id, true).await?;
-    if !channel_allowed(&mut tx, input.channel_id, actor_id).await? {
+    let (workspace, _) = require_project_role(tx, project_id, actor_id, true).await?;
+    if !channel_allowed(tx, input.channel_id, actor_id).await? {
         return Err(CoreError::NotFound);
     }
-    validate_labels(&mut tx, project_id, &input.label_ids).await?;
-    if !channel_belongs_to_project(&mut tx, input.channel_id, project_id).await? {
+    crate::platform::step_guard(&mut *tx).await?;
+    let description = match origin_kind {
+        CreateOrigin::New => restricted::restore(tx, actor_id, None, &input.description).await?,
+        CreateOrigin::Copy { .. } => input.description.clone(),
+    };
+    let description = clean_description(description)?;
+    if matches!(origin_kind, CreateOrigin::New) {
+        let links = crate::mdderive::derive(&description).file_links;
+        crate::files::validate_markdown_uploads(tx, actor_id, workspace, &links, &input.file_ids)
+            .await?;
+    }
+    validate_labels(tx, project_id, &input.label_ids).await?;
+    if !channel_belongs_to_project(tx, input.channel_id, project_id).await? {
         return Err(CoreError::validation("channel must belong to this project"));
     }
     if input.hierarchy_kind == "EPIC" && input.channel_id.is_some() {
         return Err(CoreError::validation("Epic cannot belong to a channel"));
     }
-    validate_type(&mut tx, project_id, input.type_id).await?;
+    validate_type(tx, project_id, input.type_id).await?;
     check_parent(
-        &mut tx,
+        tx,
         actor_id,
         project_id,
         &input.hierarchy_kind,
@@ -431,18 +572,16 @@ pub async fn create_ticket(
     )
     .await?;
     if let Some(assignee) = input.assignee_id {
-        check_assignee(
-            &mut tx,
-            workspace,
-            project_id,
-            input.channel_id,
-            assignee,
-            true,
-        )
-        .await?;
+        check_assignee(tx, workspace, project_id, input.channel_id, assignee, true).await?;
+    }
+    // Inside an automation run the logical actor is the author; the requester stays a real member (the approver).
+    let author = crate::origin::recorded_actor(actor_id).1;
+    let requester = input.requester_id.unwrap_or(actor_id);
+    if requester != actor_id {
+        check_requester(tx, workspace, requester).await?;
     }
     let estimate = plan_fields::resolve_estimate(
-        &mut tx,
+        tx,
         project_id,
         &input.hierarchy_kind,
         input.estimate.clone(),
@@ -466,16 +605,12 @@ pub async fn create_ticket(
             "new tickets must start in the workflow initial state",
         ));
     }
-    let command_id = Uuid::new_v4();
-    if let Some(replay) =
-        platform::replay::<Ticket>(&mut tx, workspace, actor_id, idem, "ticket.create", &body)
-            .await?
-    {
-        tx.commit().await?;
-        return Ok((replay, None));
+    if let Some(from) = input.derived_from {
+        crate::docs::ticket_source::require_safe(tx, actor_id, from, project_id).await?;
     }
+    let command_id = Uuid::new_v4();
     let origin = match input.origin_message_id {
-        Some(message_id) => Some(checked_origin(&mut tx, actor_id, workspace, message_id).await?),
+        Some(message_id) => Some(checked_origin(tx, actor_id, workspace, message_id).await?),
         None => None,
     };
     let id = Uuid::new_v4();
@@ -488,9 +623,11 @@ pub async fn create_ticket(
     let prefix: String = counter.try_get("ticket_prefix")?;
     let sequence: i64 = counter.try_get("ticket_seq")?;
     let public_key = crate::ticket_key::format_key(&prefix, sequence);
-    sqlx::query("INSERT INTO penfii.tickets(id,workspace_id,project_id,channel_id,public_key,title,hierarchy_kind,parent_id,status_id,assignee_id,created_by,priority,due_on,description,ticket_type_id,project_sequence,estimate_value,estimate_unit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::text::numeric,$18)")
-        .bind(id).bind(workspace).bind(project_id).bind(input.channel_id).bind(&public_key).bind(title).bind(&input.hierarchy_kind).bind(input.parent_id).bind(status_id).bind(input.assignee_id).bind(actor_id).bind(&input.priority).bind(input.due_on).bind(&description).bind(input.type_id).bind(sequence).bind(estimate.as_ref().map(|e| e.value.clone())).bind(estimate.as_ref().map(|e| e.unit.clone())).execute(&mut *tx).await?;
-    plan_fields::write_schedule(&mut tx, id, schedule.as_ref()).await?;
+    sqlx::query("INSERT INTO penfii.tickets(id,workspace_id,project_id,channel_id,public_key,title,hierarchy_kind,parent_id,status_id,assignee_id,created_by,requester_id,priority,due_on,description_md,ticket_type_id,project_sequence,estimate_value,estimate_unit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text::numeric,$19)")
+        .bind(id).bind(workspace).bind(project_id).bind(input.channel_id).bind(&public_key).bind(title).bind(&input.hierarchy_kind).bind(input.parent_id).bind(status_id).bind(input.assignee_id).bind(author).bind(requester).bind(&input.priority).bind(input.due_on).bind(&description).bind(input.type_id).bind(sequence).bind(estimate.as_ref().map(|e| e.value.clone())).bind(estimate.as_ref().map(|e| e.unit.clone())).execute(&mut *tx).await?;
+    plan_fields::write_schedule(tx, id, schedule.as_ref()).await?;
+    crate::docs::backrefs::refresh_source(&mut *tx, "TICKET", id).await?;
+    let from_message = origin.is_some();
     if let Some((message_id, conversation_id, thread_root_id)) = origin {
         sqlx::query("INSERT INTO penfii.ticket_origins (ticket_id, message_id, conversation_id, thread_root_id) VALUES ($1, $2, $3, $4)")
             .bind(id)
@@ -500,12 +637,11 @@ pub async fn create_ticket(
             .execute(&mut *tx)
             .await?;
     }
-    replace_labels(&mut tx, id, &input.label_ids).await?;
-    crate::ticket_files::attach_to_new_ticket(&mut tx, actor_id, workspace, id, &input.file_ids)
-        .await?;
+    replace_labels(tx, id, &input.label_ids).await?;
+    crate::ticket_files::attach_to_new_ticket(tx, actor_id, workspace, id, &input.file_ids).await?;
     // The Project row is already locked by the key counter above, so the new Ticket joins the
     // end of the shared order without a second writer slipping in.
-    planning::append_order(&mut tx, project_id, id).await?;
+    planning::append_order(tx, project_id, id).await?;
     let row = sqlx::query_as::<_, TicketRow>(&format!(
         "SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1"
     ))
@@ -513,31 +649,25 @@ pub async fn create_ticket(
     .fetch_one(&mut *tx)
     .await?;
     let mut ticket = ticket(row);
-    attach_labels(&mut tx, &mut ticket).await?;
-    save_snapshot(&mut tx, &ticket, actor_id, command_id, None).await?;
-    attach_planned_end(&mut tx, &mut ticket).await?;
-    let (change_seq, _) = record_change(
-        &mut tx,
-        &ticket,
-        actor_id,
-        command_id,
-        "ticket.created",
-        json!({"ticketId":id,"revisionNo":1}),
-    )
-    .await?;
-    platform::finish(&mut tx, workspace, actor_id, idem, 201, &ticket).await?;
-    tx.commit().await?;
-    let _ = role;
-    Ok((
+    attach_labels(tx, &mut ticket).await?;
+    save_snapshot(tx, &ticket, actor_id, command_id, None).await?;
+    attach_planned_end(tx, &mut ticket).await?;
+    let mut facts = json!({"ticketId":id,"revisionNo":1,"origin":"NEW"});
+    match origin_kind {
+        CreateOrigin::Copy { source_ticket_id } => {
+            facts["origin"] = json!("COPY");
+            facts["copiedFromTicketId"] = json!(source_ticket_id);
+        }
+        CreateOrigin::New if from_message => facts["origin"] = json!("FROM_MESSAGE"),
+        CreateOrigin::New => {}
+    }
+    let (change_seq, _) =
+        record_change(tx, &ticket, actor_id, command_id, "ticket.created", facts).await?;
+    Ok(Created {
         ticket,
-        Some(ChangeNotice::Ticket {
-            project_id,
-            change_seq,
-            ticket_id: id,
-            ticket_revision_no: 1,
-            change_kind: "ticket.created".into(),
-        }),
-    ))
+        change_seq,
+        command_id,
+    })
 }
 
 pub async fn update_ticket(
@@ -549,13 +679,15 @@ pub async fn update_ticket(
     idem: &str,
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
     let existing = sqlx::query_as::<_, TicketRow>(&format!("SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL FOR UPDATE OF t")).bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
     let mut old = ticket(existing);
     require_ticket_editor(&mut tx, old.project_id, old.channel_id, actor_id).await?;
+    crate::platform::step_guard(&mut tx).await?;
     attach_labels(&mut tx, &mut old).await?;
     let command_id = Uuid::new_v4();
-    let body = json!({"ticketId":ticket_id,"expectedRevision":expected_revision,"title":update.title,"description":update.description,"assigneeId":update.assignee_id,"priority":update.priority,"dueOn":update.due_on,"labelIds":update.label_ids,"parentId":update.parent_id,"typeId":update.type_id,"estimate":update.estimate.as_ref().map(|e| e.as_ref().map(|e| json!([e.value, e.unit]))),"schedule":update.schedule.as_ref().map(|s| s.as_ref().map(|s| json!([s.planned_start_at, s.duration_minutes, s.is_schedule_milestone])))});
-    if let Some(replay) = platform::replay::<Ticket>(
+    let body = json!({"ticketId":ticket_id,"expectedRevision":expected_revision,"title":update.title,"description":update.description,"assigneeId":update.assignee_id,"requesterId":update.requester_id,"priority":update.priority,"dueOn":update.due_on,"labelIds":update.label_ids,"parentId":update.parent_id,"typeId":update.type_id,"estimate":update.estimate.as_ref().map(|e| e.as_ref().map(|e| json!([e.value, e.unit]))),"schedule":update.schedule.as_ref().map(|s| s.as_ref().map(|s| json!([s.planned_start_at, s.duration_minutes, s.is_schedule_milestone])))});
+    if let Some(mut replay) = platform::replay::<Ticket>(
         &mut tx,
         old.workspace_id,
         actor_id,
@@ -565,6 +697,7 @@ pub async fn update_ticket(
     )
     .await?
     {
+        project_ticket(&mut tx, actor_id, &mut replay).await?;
         tx.commit().await?;
         return Ok((replay, None));
     }
@@ -582,15 +715,22 @@ pub async fn update_ticket(
     {
         return Err(CoreError::validation("title must be 1..300 characters"));
     }
-    if update
-        .description
-        .as_ref()
-        .is_some_and(|value| !document_is_valid(value, false))
-    {
-        return Err(CoreError::validation("description must be a JSON object"));
-    }
     let title = update.title.as_deref().map(str::trim).unwrap_or(&old.title);
-    let description = update.description.map(clean_description).transpose()?;
+    let description = if let Some(description) = update.description {
+        let body_id = Body::new("ticket", old.id, old.revision_no);
+        let description = restricted::restore(
+            &mut tx,
+            actor_id,
+            Some((body_id, &old.description_md)),
+            &description,
+        )
+        .await?;
+        let description = clean_description(description)?;
+        check_description_attachments(&mut tx, old.id, &description).await?;
+        Some(description)
+    } else {
+        None
+    };
     let assignee = update.assignee_id.unwrap_or(old.assignee_id);
     if let Some(user) = assignee {
         // Only a new assignee must take part now; a ticket keeps the person it already has.
@@ -603,6 +743,12 @@ pub async fn update_ticket(
             Some(user) != old.assignee_id,
         )
         .await?;
+    }
+    let requester = update.requester_id.or(old.requester_id);
+    if let Some(user) = requester
+        && Some(user) != old.requester_id
+    {
+        check_requester(&mut tx, old.workspace_id, user).await?;
     }
     let priority = update.priority.unwrap_or(old.priority.clone());
     if priority != old.priority && !priority_is_valid(priority.as_deref()) {
@@ -648,8 +794,9 @@ pub async fn update_ticket(
     if title == old.title
         && description
             .as_ref()
-            .is_none_or(|value| value == &old.description)
+            .is_none_or(|value| value == &old.description_md)
         && assignee == old.assignee_id
+        && requester == old.requester_id
         && priority == old.priority
         && due_on == old.due_on
         && parent_id == old.parent_id
@@ -660,12 +807,13 @@ pub async fn update_ticket(
     {
         attach_planned_end(&mut tx, &mut old).await?;
         platform::finish(&mut tx, old.workspace_id, actor_id, idem, 200, &old).await?;
+        project_ticket(&mut tx, actor_id, &mut old).await?;
         tx.commit().await?;
         return Ok((old, None));
     }
-    let result = sqlx::query("UPDATE penfii.tickets SET title=$3,description=COALESCE($4,description),assignee_id=$5,priority=$6,due_on=$7,parent_id=$8,ticket_type_id=$9,estimate_value=$10::text::numeric,estimate_unit=$11,revision_no=revision_no+1,updated_at=now() WHERE id=$1 AND revision_no=$2")
+    let result = sqlx::query("UPDATE penfii.tickets SET title=$3,description_md=COALESCE($4,description_md),assignee_id=$5,priority=$6,due_on=$7,parent_id=$8,ticket_type_id=$9,estimate_value=$10::text::numeric,estimate_unit=$11,requester_id=COALESCE($12,requester_id),revision_no=revision_no+1,updated_at=now() WHERE id=$1 AND revision_no=$2")
         .bind(ticket_id).bind(expected_revision).bind(title).bind(&description).bind(assignee).bind(priority).bind(due_on).bind(parent_id).bind(type_id)
-        .bind(estimate.as_ref().map(|e| e.value.clone())).bind(estimate.as_ref().map(|e| e.unit.clone())).execute(&mut *tx).await?;
+        .bind(estimate.as_ref().map(|e| e.value.clone())).bind(estimate.as_ref().map(|e| e.unit.clone())).bind(requester).execute(&mut *tx).await?;
     if result.rows_affected() != 1 {
         return Err(CoreError::conflict(
             "version_conflict",
@@ -674,6 +822,7 @@ pub async fn update_ticket(
     }
     replace_labels(&mut tx, ticket_id, &labels).await?;
     plan_fields::write_schedule(&mut tx, ticket_id, schedule.as_ref()).await?;
+    crate::docs::backrefs::refresh_source(&mut tx, "TICKET", ticket_id).await?;
     let mut updated = ticket(
         sqlx::query_as::<_, TicketRow>(&format!(
             "SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1"
@@ -696,6 +845,7 @@ pub async fn update_ticket(
     )
     .await?;
     platform::finish(&mut tx, old.workspace_id, actor_id, idem, 200, &updated).await?;
+    project_ticket(&mut tx, actor_id, &mut updated).await?;
     tx.commit().await?;
     Ok((
         updated,
@@ -705,8 +855,172 @@ pub async fn update_ticket(
             ticket_id,
             ticket_revision_no: expected_revision + 1,
             change_kind: "ticket.updated".into(),
+            write_id: None,
         }),
     ))
+}
+
+/// System rule S1: a Task cannot enter a DONE-category State while it has unfinished Subtasks.
+/// System rules S1 to S3 cannot be weakened by a Workflow setting; they run for every status change,
+/// whatever path it takes.
+async fn check_open_subtasks(
+    tx: &mut PgConnection,
+    ticket: &Ticket,
+    target_category: &str,
+) -> Result<(), CoreError> {
+    if ticket.hierarchy_kind == "TASK" && target_category == "DONE" {
+        let unfinished:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.tickets WHERE parent_id=$1 AND hierarchy_kind='SUBTASK' AND status_id IN (SELECT id FROM penfii.workflow_statuses WHERE project_id=$2 AND category NOT IN ('DONE','CANCELED')) AND archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL)").bind(ticket.id).bind(ticket.project_id).fetch_one(&mut *tx).await?;
+        if unfinished {
+            return Err(CoreError::conflict(
+                "unfinished_subtasks",
+                "Task has unfinished Subtasks",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// System rule S2: a Ticket whose parent is archived can be finished or canceled but not (re)opened:
+/// the archive of the parent said its work was over, and reopening below it would leave live work under
+/// an archived Ticket. The category decides (never a State name), the parent is read under a share lock
+/// so that this and the parent's archive (which takes the row for update) are ordered one after the
+/// other, and the way out is the parent's own unarchive. A parent that is Done is not in question here:
+/// that stays open to reopening, and the parent is not changed by it.
+async fn check_reopen_under_archived_parent(
+    tx: &mut PgConnection,
+    ticket: &Ticket,
+    target_category: &str,
+) -> Result<(), CoreError> {
+    if target_category != "DONE"
+        && target_category != "CANCELED"
+        && let Some(parent_id) = ticket.parent_id
+    {
+        let parent_archived: Option<bool> = sqlx::query_scalar(
+            "SELECT archived_at IS NOT NULL FROM penfii.tickets WHERE id=$1 AND purged_at IS NULL FOR SHARE",
+        )
+        .bind(parent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if parent_archived == Some(true) {
+            return Err(CoreError::conflict(
+                "parent_archived",
+                "the parent ticket is archived; unarchive it before reopening this one",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// System rule S3: a Dependency limits completion only: a successor may run in parallel, but it cannot
+/// enter a DONE-category State while a predecessor is not DONE (a waived edge does not count). The check
+/// is on the target category, never on State names or order, and runs for every move (command, drag,
+/// any source State).
+async fn check_open_blockers(
+    tx: &mut PgConnection,
+    ticket: &Ticket,
+    target_category: &str,
+) -> Result<(), CoreError> {
+    if target_category == "DONE" {
+        let (open_blockers, canceled_blockers) =
+            planning::open_blockers(&mut *tx, ticket.id).await?;
+        if open_blockers > 0 {
+            return Err(CoreError::conflict_extra(
+                "dependency_blocked",
+                "Ticket cannot be completed while predecessors are unfinished",
+                serde_json::from_value(
+                    json!({"openBlockers":open_blockers,"canceledBlockers":canceled_blockers}),
+                )
+                .unwrap_or_default(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// All system rules (S1 to S3) for putting `ticket` into a State of `target_category`, for a caller
+/// that changes a Ticket's State without a transition: Move to another Project maps the State itself
+/// and must still not slip a Ticket into DONE past an open blocker, or reopen it under an archived
+/// parent. No path, mode or admin rule is evaluated here.
+pub async fn check_system_rules(
+    tx: &mut PgConnection,
+    ticket: &Ticket,
+    target_category: &str,
+) -> Result<(), CoreError> {
+    check_open_subtasks(&mut *tx, ticket, target_category).await?;
+    check_reopen_under_archived_parent(&mut *tx, ticket, target_category).await?;
+    check_open_blockers(&mut *tx, ticket, target_category).await
+}
+
+/// Writes the field values a transition asked for. They are checked like an ordinary edit (an assignee
+/// must take part in the Project, labels and the type must belong to it) and land in the same revision
+/// as the State change.
+async fn write_inputs(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    old: &Ticket,
+    writes: &transition_rules::FieldWrites,
+) -> Result<(), CoreError> {
+    if let Some(user) = writes.assignee {
+        check_assignee(
+            &mut *tx,
+            old.workspace_id,
+            old.project_id,
+            old.channel_id,
+            user,
+            Some(user) != old.assignee_id,
+        )
+        .await?;
+        sqlx::query("UPDATE penfii.tickets SET assignee_id=$2 WHERE id=$1")
+            .bind(old.id)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(priority) = &writes.priority {
+        sqlx::query("UPDATE penfii.tickets SET priority=$2 WHERE id=$1")
+            .bind(old.id)
+            .bind(priority)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(due_on) = writes.due_on {
+        sqlx::query("UPDATE penfii.tickets SET due_on=$2 WHERE id=$1")
+            .bind(old.id)
+            .bind(due_on)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(labels) = &writes.labels {
+        validate_labels(&mut *tx, old.project_id, labels).await?;
+        replace_labels(&mut *tx, old.id, labels).await?;
+    }
+    if let Some(description) = &writes.description {
+        let body_id = Body::new("ticket", old.id, old.revision_no);
+        let description = restricted::restore(
+            tx,
+            actor_id,
+            Some((body_id, &old.description_md)),
+            description,
+        )
+        .await?;
+        let clean = clean_description(description)?;
+        check_description_attachments(tx, old.id, &clean).await?;
+        sqlx::query("UPDATE penfii.tickets SET description_md=$2 WHERE id=$1")
+            .bind(old.id)
+            .bind(clean)
+            .execute(&mut *tx)
+            .await?;
+        crate::docs::backrefs::refresh_source(&mut *tx, "TICKET", old.id).await?;
+    }
+    if let Some(type_id) = writes.type_id {
+        validate_type(&mut *tx, old.project_id, Some(type_id)).await?;
+        sqlx::query("UPDATE penfii.tickets SET ticket_type_id=$2 WHERE id=$1")
+            .bind(old.id)
+            .bind(type_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
 }
 
 /// What a status change did to a Ticket.
@@ -724,6 +1038,7 @@ pub(crate) async fn apply_status_change(
     expected_revision: i64,
     status_id: Uuid,
     command_id: Uuid,
+    request: &TransitionRequest,
 ) -> Result<StatusOutcome, CoreError> {
     let ticket_id = old.id;
     if old.revision_no != expected_revision {
@@ -735,69 +1050,39 @@ pub(crate) async fn apply_status_change(
     }
     let target=sqlx::query("SELECT category FROM penfii.workflow_statuses WHERE project_id=$1 AND id=$2 AND retired_at IS NULL").bind(old.project_id).bind(status_id).fetch_optional(&mut *tx).await?.ok_or_else(||CoreError::validation("status must be active in this project workflow"))?;
     let target_category: String = target.try_get("category")?;
-    let restricted: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM penfii.workflow_transitions WHERE from_status_id=$1)",
-    )
-    .bind(old.status_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if restricted {
-        let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.workflow_transitions WHERE from_status_id=$1 AND to_status_id=$2)").bind(old.status_id).bind(status_id).fetch_one(&mut *tx).await?;
-        if !allowed {
-            return Err(CoreError::forbidden("workflow transition is not allowed"));
-        }
-    }
-    if old.hierarchy_kind == "TASK" && target_category == "DONE" {
-        let unfinished:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM penfii.tickets WHERE parent_id=$1 AND hierarchy_kind='SUBTASK' AND status_id IN (SELECT id FROM penfii.workflow_statuses WHERE project_id=$2 AND category NOT IN ('DONE','CANCELED')) AND archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL)").bind(ticket_id).bind(old.project_id).fetch_one(&mut *tx).await?;
-        if unfinished {
-            return Err(CoreError::conflict(
-                "unfinished_subtasks",
-                "Task has unfinished Subtasks",
-            ));
-        }
-    }
+    // The path is resolved only for a real change of State: a move inside the same State is not a
+    // transition and has no path, no rules and no event.
+    let resolution = if status_id != old.status_id {
+        Some(transition_rules::resolve(&mut *tx, &old, status_id, request.transition_id).await?)
+    } else {
+        None
+    };
+    check_open_subtasks(&mut *tx, &old, &target_category).await?;
     if status_id == old.status_id {
         return Ok(StatusOutcome::Unchanged(old));
     }
-    // A Ticket whose parent is archived can be finished or canceled but not (re)opened: the archive of the parent said its
-    // work was over, and reopening below it would leave live work under an archived Ticket. The category decides (never a
-    // State name), the parent is read under a share lock so that this and the parent's archive (which takes the row for
-    // update) are ordered one after the other, and the way out is the parent's own unarchive. A parent that is Done is not
-    // in question here: that stays open to reopening, and the parent is not changed by it.
-    if target_category != "DONE"
-        && target_category != "CANCELED"
-        && let Some(parent_id) = old.parent_id
-    {
-        let parent_archived: Option<bool> = sqlx::query_scalar(
-            "SELECT archived_at IS NOT NULL FROM penfii.tickets WHERE id=$1 AND purged_at IS NULL FOR SHARE",
-        )
-        .bind(parent_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if parent_archived == Some(true) {
-            return Err(CoreError::conflict(
-                "parent_archived",
-                "the parent ticket is archived; unarchive it before reopening this one",
-            ));
+    check_reopen_under_archived_parent(&mut *tx, &old, &target_category).await?;
+    check_open_blockers(&mut *tx, &old, &target_category).await?;
+    let resolution =
+        resolution.ok_or_else(|| CoreError::Internal("no path was resolved".into()))?;
+    let approved = match &resolution.transition {
+        Some(transition) => {
+            transition_rules::approve(&mut *tx, actor_id, &old, transition, request).await?
         }
-    }
-    // A Dependency limits completion only: a successor may run in parallel, but it cannot enter
-    // a DONE-category State while a predecessor is not DONE. The check is on the target category,
-    // never on State names or order, and runs for every move (command, drag, any source State).
-    if target_category == "DONE" {
-        let (open_blockers, canceled_blockers) =
-            planning::open_blockers(&mut *tx, ticket_id).await?;
-        if open_blockers > 0 {
-            return Err(CoreError::conflict_extra(
-                "dependency_blocked",
-                "Ticket cannot be completed while predecessors are unfinished",
-                serde_json::from_value(
-                    json!({"openBlockers":open_blockers,"canceledBlockers":canceled_blockers}),
-                )
-                .unwrap_or_default(),
-            ));
+        None => {
+            if let Some(key) = request.inputs.keys().next() {
+                return Err(CoreError::validation(format!(
+                    "inputs.{key} is not requested by this transition"
+                )));
+            }
+            let (reason, comment) = transition_rules::reason_and_comment(request)?;
+            transition_rules::Approved {
+                writes: Default::default(),
+                reason,
+                comment,
+            }
         }
-    }
+    };
     let result=sqlx::query("UPDATE penfii.tickets SET status_id=$3,revision_no=revision_no+1,updated_at=now() WHERE id=$1 AND revision_no=$2").bind(ticket_id).bind(expected_revision).bind(status_id).execute(&mut *tx).await?;
     if result.rows_affected() != 1 {
         return Err(CoreError::conflict(
@@ -805,6 +1090,13 @@ pub(crate) async fn apply_status_change(
             "ticket revision conflict",
         ));
     }
+    write_inputs(&mut *tx, actor_id, &old, &approved.writes).await?;
+    let comment_id = match &approved.comment {
+        Some(text) => {
+            Some(super::comments::insert_transition_comment(&mut *tx, actor_id, &old, text).await?)
+        }
+        None => None,
+    };
     let mut updated = ticket(
         sqlx::query_as::<_, TicketRow>(&format!(
             "SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1"
@@ -819,7 +1111,24 @@ pub(crate) async fn apply_status_change(
     // The derived end is not part of the revision. A single-Ticket response still carries it,
     // the same way a read does, so replacing the open Ticket does not drop a calculable end.
     attach_planned_end(&mut *tx, &mut updated).await?;
-    let (change_seq,_) = record_change(&mut *tx,&updated,actor_id,command_id,"ticket.status_changed",json!({"ticketId":ticket_id,"fromStatusId":old.status_id,"toStatusId":status_id,"revisionNo":updated.revision_no})).await?;
+    let facts = json!({"ticketId":ticket_id,"fromStatusId":old.status_id,"toStatusId":status_id,"revisionNo":updated.revision_no,
+        "transitionId":resolution.transition.as_ref().map(|t| t.id),"transitionName":resolution.transition.as_ref().map(|t| t.name.clone()),
+        "workflowVersion":resolution.workflow_version,
+        "inputs":{"fields":approved.writes.fields(),"reasonProvided":approved.reason.is_some(),"commentId":comment_id}});
+    let (change_seq, _) = record_change(
+        &mut *tx,
+        &updated,
+        actor_id,
+        command_id,
+        "ticket.status_changed",
+        facts,
+    )
+    .await?;
+    if let Some(reason) = &approved.reason {
+        // The reason text belongs to the activity entry, which is scoped like the Ticket; the event only says one was given.
+        sqlx::query("UPDATE penfii.activity_entries SET data=data||jsonb_build_object('reason',$3::text) WHERE ticket_id=$1 AND ticket_revision_no=$2 AND activity_kind='ticket.status_changed'")
+            .bind(ticket_id).bind(updated.revision_no).bind(reason).execute(&mut *tx).await?;
+    }
     Ok(StatusOutcome::Changed {
         updated,
         change_seq,
@@ -851,7 +1160,7 @@ pub(crate) async fn load_readable_ticket(
     Ok(value)
 }
 
-async fn locked_editable_ticket(
+pub(super) async fn locked_editable_ticket(
     tx: &mut PgConnection,
     actor_id: Uuid,
     ticket_id: Uuid,
@@ -863,6 +1172,8 @@ async fn locked_editable_ticket(
     Ok(old)
 }
 
+/// A plain status change: no named path, inputs, reason or comment. [`transition_ticket`] with a
+/// default request.
 pub async fn change_status(
     pool: &PgPool,
     actor_id: Uuid,
@@ -871,12 +1182,42 @@ pub async fn change_status(
     status_id: Uuid,
     idem: &str,
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
+    transition_ticket(
+        pool,
+        actor_id,
+        ticket_id,
+        expected_revision,
+        status_id,
+        &TransitionRequest::default(),
+        idem,
+    )
+    .await
+}
+
+/// The public status-change command (REST, MCP, bulk, Automation): moves a Ticket to `status_id`,
+/// optionally along a named transition with inputs (see [`TransitionRequest`]). A refusal is a
+/// [`CoreError`] whose code is one of `transition::code` or a system rule code
+/// (`unfinished_subtasks`, `parent_archived`, `dependency_blocked`); nothing is written then.
+pub async fn transition_ticket(
+    pool: &PgPool,
+    actor_id: Uuid,
+    ticket_id: Uuid,
+    expected_revision: i64,
+    status_id: Uuid,
+    request: &TransitionRequest,
+    idem: &str,
+) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
     let old = locked_editable_ticket(&mut tx, actor_id, ticket_id).await?;
+    crate::platform::step_guard(&mut tx).await?;
     let command_id = Uuid::new_v4();
-    let body =
+    let mut body =
         json!({"ticketId":ticket_id,"expectedRevision":expected_revision,"statusId":status_id});
-    if let Some(replay) = platform::replay::<Ticket>(
+    if !request.is_plain() {
+        body["transition"] = json!({"transitionId":request.transition_id,"inputs":request.inputs,"reason":request.reason,"comment":request.comment});
+    }
+    if let Some(mut replay) = platform::replay::<Ticket>(
         &mut tx,
         old.workspace_id,
         actor_id,
@@ -886,6 +1227,7 @@ pub async fn change_status(
     )
     .await?
     {
+        project_ticket(&mut tx, actor_id, &mut replay).await?;
         tx.commit().await?;
         return Ok((replay, None));
     }
@@ -898,9 +1240,10 @@ pub async fn change_status(
         expected_revision,
         status_id,
         command_id,
+        request,
     )
     .await?;
-    let (updated, notice) = match outcome {
+    let (mut updated, notice) = match outcome {
         StatusOutcome::Unchanged(mut ticket) => {
             attach_planned_end(&mut tx, &mut ticket).await?;
             (ticket, None)
@@ -915,11 +1258,13 @@ pub async fn change_status(
                 ticket_id,
                 ticket_revision_no: updated.revision_no,
                 change_kind: "ticket.status_changed".into(),
+                write_id: None,
             };
             (updated, Some(notice))
         }
     };
     platform::finish(&mut tx, workspace, actor_id, idem, 200, &updated).await?;
+    project_ticket(&mut tx, actor_id, &mut updated).await?;
     tx.commit().await?;
     Ok((updated, notice))
 }
@@ -935,11 +1280,41 @@ pub async fn move_ticket(
     placement: planning::Placement,
     idem: &str,
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
+    move_ticket_with(
+        pool,
+        actor_id,
+        ticket_id,
+        expected_revision,
+        status_id,
+        placement,
+        &TransitionRequest::default(),
+        idem,
+    )
+    .await
+}
+
+/// [`move_ticket`] with a transition request (named path, inputs, reason, comment) for the State
+/// change, if there is one. The reorder and the State change stay one transaction: a refused
+/// transition repositions nothing.
+#[allow(clippy::too_many_arguments)]
+pub async fn move_ticket_with(
+    pool: &PgPool,
+    actor_id: Uuid,
+    ticket_id: Uuid,
+    expected_revision: Option<i64>,
+    status_id: Option<Uuid>,
+    placement: planning::Placement,
+    request: &TransitionRequest,
+    idem: &str,
+) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
     let old = locked_editable_ticket(&mut tx, actor_id, ticket_id).await?;
     let command_id = Uuid::new_v4();
-    let body = json!({"ticketId":ticket_id,"expectedRevision":expected_revision,"statusId":status_id,"placement":placement.to_json()});
-    if let Some(replay) = platform::replay::<Ticket>(
+    let mut body = json!({"ticketId":ticket_id,"expectedRevision":expected_revision,"statusId":status_id,"placement":placement.to_json()});
+    if !request.is_plain() {
+        body["transition"] = json!({"transitionId":request.transition_id,"inputs":request.inputs,"reason":request.reason,"comment":request.comment});
+    }
+    if let Some(mut replay) = platform::replay::<Ticket>(
         &mut tx,
         old.workspace_id,
         actor_id,
@@ -949,6 +1324,7 @@ pub async fn move_ticket(
     )
     .await?
     {
+        project_ticket(&mut tx, actor_id, &mut replay).await?;
         tx.commit().await?;
         return Ok((replay, None));
     }
@@ -972,6 +1348,7 @@ pub async fn move_ticket(
             expected_revision.unwrap_or_default(),
             status_id.unwrap_or_default(),
             command_id,
+            request,
         )
         .await?;
         if let StatusOutcome::Changed {
@@ -985,6 +1362,7 @@ pub async fn move_ticket(
                 ticket_id,
                 ticket_revision_no: updated.revision_no,
                 change_kind: "ticket.status_changed".into(),
+                write_id: None,
             });
             current = updated;
         }
@@ -1006,11 +1384,13 @@ pub async fn move_ticket(
             ticket_id,
             ticket_revision_no: current.revision_no,
             change_kind: "ticket.reordered".into(),
+            write_id: None,
         });
     }
     attach_derived(&mut tx, &mut current, actor_id).await?;
     attach_planned_end(&mut tx, &mut current).await?;
     platform::finish(&mut tx, workspace, actor_id, idem, 200, &current).await?;
+    project_ticket(&mut tx, actor_id, &mut current).await?;
     tx.commit().await?;
     Ok((current, notice))
 }
@@ -1044,6 +1424,7 @@ pub async fn children(
         }
         attach_labels(&mut tx, &mut item).await?;
         attach_derived(&mut tx, &mut item, actor_id).await?;
+        project_ticket(&mut tx, actor_id, &mut item).await?;
         out.push(item);
     }
     super::attach_planned_ends(&mut tx, &mut out).await?;
@@ -1056,28 +1437,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_legacy_description_is_kept_as_it_is() {
-        let legacy = json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x"}]}]});
-        assert_eq!(clean_description(legacy.clone()).unwrap(), legacy);
-    }
-
-    #[test]
-    fn a_docs_description_is_canonicalised_and_an_unsafe_link_refused() {
-        let doc = json!({"schema":"penfii.doc","version":1,"blocks":[
-            {"type":"paragraph","props":{"textAlignment":"left"},"content":[{"type":"text","text":"hi","styles":{}}],"children":[]}]});
-        let clean = clean_description(doc).unwrap();
-        assert_eq!(clean["blocks"][0]["props"], json!({}));
-        assert!(
-            clean["blocks"][0]["id"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty())
-        );
-
-        let unsafe_link = json!({"schema":"penfii.doc","version":1,"blocks":[
-            {"type":"paragraph","content":[{"type":"link","href":"javascript:alert(1)","content":[{"type":"text","text":"x","styles":{}}]}]}]});
+    fn a_description_is_kept_exactly_and_a_bad_reference_refused() {
+        let text = "  *x*  \r\n";
+        assert_eq!(clean_description(text.to_string()).unwrap(), text);
         assert!(matches!(
-            clean_description(unsafe_link),
-            Err(CoreError::Validation(_))
+            clean_description("[x](penfii:ticket/not-an-id)".to_string()),
+            Err(CoreError::Rule { .. }) | Err(CoreError::Validation(_))
         ));
     }
 }

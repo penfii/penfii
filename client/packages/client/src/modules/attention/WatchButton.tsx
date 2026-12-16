@@ -6,6 +6,7 @@ import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { EyeIcon } from '../../design/icons'
 import { announceToggle } from '../../design/notices'
+import { refreshOwn } from '../work/ownWrites'
 
 /** Watching one target, with the result announced. Shared by the button and the ticket panel's More menu. */
 export function useWatch(kind: WatchTargetKind, targetId: string) {
@@ -19,8 +20,7 @@ export function useWatch(kind: WatchTargetKind, targetId: string) {
       else await api.unwatch(kind, targetId)
     },
     onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.subscription(kind, targetId) })
-      await queryClient.invalidateQueries({ queryKey: queryKeys.all.scopeDataset })
+      await refreshOwn(queryClient, [queryKeys.subscription(kind, targetId), queryKeys.all.scopeDataset])
     },
   })
   const messages = { on: t('notice.watch.on'), off: t('notice.watch.off'), error: t('notice.watch.error'), undo: t('notice.undo') }

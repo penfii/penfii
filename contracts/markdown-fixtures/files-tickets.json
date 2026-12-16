@@ -1,0 +1,44 @@
+[
+  {
+    "id": "inline-image-title-and-crlf",
+    "markdown": "한글 [보고서](<penfii:file/00000000-0000-0000-0000-000000000001> \"title penfii:file/00000000-0000-0000-0000-000000000001\") ![photo](penfii:file/00000000-0000-0000-0000-000000000001)  \r\n",
+    "replaced": "한글 [보고서](<penfii:file/00000000-0000-0000-0000-000000000002> \"title penfii:file/00000000-0000-0000-0000-000000000001\") ![photo](penfii:file/00000000-0000-0000-0000-000000000002)  \r\n",
+    "stripped": "한글 보고서 photo  \r\n"
+  },
+  {
+    "id": "reference-forms-and-unused-definition",
+    "markdown": "[get][f] ![f][] [f]\n\n[f]: <penfii:file/00000000-0000-0000-0000-000000000001> 'a title'\n[unused]: penfii:file/00000000-0000-0000-0000-000000000001\n[web]: https://example.com\n",
+    "replaced": "[get][f] ![f][] [f]\n\n[f]: <penfii:file/00000000-0000-0000-0000-000000000002> 'a title'\n[unused]: penfii:file/00000000-0000-0000-0000-000000000002\n[web]: https://example.com\n",
+    "stripped": "get f f\n\n\n\n[web]: https://example.com\n"
+  },
+  {
+    "id": "inert-markdown",
+    "markdown": "penfii:file/00000000-0000-0000-0000-000000000001\r\n\r\n`[same](penfii:file/00000000-0000-0000-0000-000000000001)` and \\[escaped](penfii:file/00000000-0000-0000-0000-000000000001) and <penfii:file/00000000-0000-0000-0000-000000000001>\r\n\r\n~~~md\r\n[file]: penfii:file/00000000-0000-0000-0000-000000000001\r\n![code](penfii:file/00000000-0000-0000-0000-000000000001)\r\n~~~\r\n",
+    "replaced": "penfii:file/00000000-0000-0000-0000-000000000001\r\n\r\n`[same](penfii:file/00000000-0000-0000-0000-000000000001)` and \\[escaped](penfii:file/00000000-0000-0000-0000-000000000001) and <penfii:file/00000000-0000-0000-0000-000000000001>\r\n\r\n~~~md\r\n[file]: penfii:file/00000000-0000-0000-0000-000000000001\r\n![code](penfii:file/00000000-0000-0000-0000-000000000001)\r\n~~~\r\n",
+    "stripped": "penfii:file/00000000-0000-0000-0000-000000000001\r\n\r\n`[same](penfii:file/00000000-0000-0000-0000-000000000001)` and \\[escaped](penfii:file/00000000-0000-0000-0000-000000000001) and <penfii:file/00000000-0000-0000-0000-000000000001>\r\n\r\n~~~md\r\n[file]: penfii:file/00000000-0000-0000-0000-000000000001\r\n![code](penfii:file/00000000-0000-0000-0000-000000000001)\r\n~~~\r\n"
+  },
+  {
+    "id": "plain-label-from-nested-rendered-text",
+    "markdown": "[*hello* ![`[x]`](penfii:file/00000000-0000-0000-0000-000000000001) &amp;amp;](<penfii:file/00000000-0000-0000-0000-000000000001>)",
+    "replaced": "[*hello* ![`[x]`](penfii:file/00000000-0000-0000-0000-000000000002) &amp;amp;](<penfii:file/00000000-0000-0000-0000-000000000002>)",
+    "stripped": "hello \\[x\\] \\&amp;"
+  },
+  {
+    "id": "unknown-and-malformed-file",
+    "markdown": "[unknown](penfii:file/00000000-0000-0000-0000-000000000009) [legacy](penfii:file/bad) [external](https://example.com/penfii:file/00000000-0000-0000-0000-000000000001)",
+    "replaced": "[unknown](penfii:file/00000000-0000-0000-0000-000000000009) [legacy](penfii:file/bad) [external](https://example.com/penfii:file/00000000-0000-0000-0000-000000000001)",
+    "stripped": "unknown legacy [external](https://example.com/penfii:file/00000000-0000-0000-0000-000000000001)"
+  },
+  {
+    "id": "encoded-and-continued-destination",
+    "markdown": "> [quote](\r\n> <penfii&#58;file\\/00000000-0000-0000-0000-000000000001>\r\n> \"title\")\r\n>\r\n> ![ref][a\\]b]\r\n>\r\n> [a\\]b]:\r\n>   penfii:file/00000000-0000-0000-0000-000000000001\r\n",
+    "replaced": "> [quote](\r\n> <penfii:file/00000000-0000-0000-0000-000000000002>\r\n> \"title\")\r\n>\r\n> ![ref][a\\]b]\r\n>\r\n> [a\\]b]:\r\n>   penfii:file/00000000-0000-0000-0000-000000000002\r\n",
+    "stripped": "> quote\r\n>\r\n> ref\r\n>\r\n> \r\n"
+  },
+  {
+    "id": "literal-markdown-and-gfm-cell",
+    "markdown": "[# heading](penfii:file/00000000-0000-0000-0000-000000000001)\n\n| Attachment |\n| --- |\n| [a\\|b](penfii:file/00000000-0000-0000-0000-000000000001) |",
+    "replaced": "[# heading](penfii:file/00000000-0000-0000-0000-000000000002)\n\n| Attachment |\n| --- |\n| [a\\|b](penfii:file/00000000-0000-0000-0000-000000000002) |",
+    "stripped": "\\# heading\n\n| Attachment |\n| --- |\n| a\\|b |"
+  }
+]

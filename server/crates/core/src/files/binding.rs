@@ -77,6 +77,31 @@ pub(crate) async fn claim_unbound(
     Ok(file)
 }
 
+/// Inline file links in a new body must name finished uploads that the command will bind.
+pub(crate) async fn validate_markdown_uploads(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    workspace: Uuid,
+    links: &[(u32, Uuid)],
+    requested: &[Uuid],
+) -> Result<(), CoreError> {
+    crate::mdbody::require_attached(links, requested)?;
+    let mut checked = HashSet::new();
+    for &(index, id) in links {
+        if checked.insert(id) {
+            claim_unbound(conn, actor, workspace, id)
+                .await
+                .map_err(|error| match error {
+                    CoreError::Validation(_) | CoreError::Conflict { .. } => {
+                        crate::mdbody::file_unusable(index)
+                    }
+                    other => other,
+                })?;
+        }
+    }
+    Ok(())
+}
+
 /// Marks files deleted for good (a later upload of the same key can never revive them) and cancels
 /// their intake work. The object is not removed here: the same transaction records
 /// `storage.file_delete`, and the storage consumer deletes the object after commit. The key is

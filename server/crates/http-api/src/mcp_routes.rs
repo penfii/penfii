@@ -512,7 +512,11 @@ async fn mcp_post(
             "body_too_large",
         );
     }
-    let value: Value = match serde_json::from_slice(&body) {
+    // The same rule as every HTTP JSON route: a repeated key is refused, so `{"expectedRevision":3,
+    // "expectedRevision":9}` never lets the last one win silently.
+    let value: Value = match serde_json::from_slice::<crate::extract::NoDuplicateKeys>(&body)
+        .and_then(|_| serde_json::from_slice(&body))
+    {
         Ok(value) => value,
         Err(_) => {
             return failed(

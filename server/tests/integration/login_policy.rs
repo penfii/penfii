@@ -400,12 +400,13 @@ async fn every_response_carries_nosniff_and_a_strict_policy(pool: PgPool) {
     }
 }
 
-/// A pool of `size` connections on the test database, with a short wait for a connection, so a
-/// connection held too long shows up as a timeout instead of a slow test.
+/// A pool of `size` connections on the test database. The wait for a connection is only a safety net so a held
+/// connection ends the test instead of hanging it: the tests below do not depend on it, they decide the order with
+/// `identity::hash_gate` (a sign-in reports that it is inside the password-hash step and waits there).
 async fn small_pool(pool: &PgPool, size: u32) -> PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(size)
-        .acquire_timeout(std::time::Duration::from_millis(250))
+        .acquire_timeout(std::time::Duration::from_secs(60))
         .connect_with((*pool.connect_options()).clone())
         .await
         .expect("small pool")
@@ -416,36 +417,27 @@ async fn sign_in_holds_no_connection_while_the_password_is_hashed(pool: PgPool) 
     common::setup(&pool).await;
     let small = small_pool(&pool, 1).await;
     let limits = limits(ThrottleLimits::default());
+    let password = format!("not the password {}", uuid::Uuid::new_v4());
+    let gate = identity::hash_gate::register(&password);
     let login = tokio::spawn({
-        let (small, limits) = (small.clone(), limits.clone());
+        let (small, limits, password) = (small.clone(), limits.clone(), password.clone());
         async move {
-            identity::login_from(
-                &small,
-                &limits,
-                OWNER,
-                "not the password at all",
-                Some("203.0.113.9"),
-                None,
-            )
-            .await
-            .map(|_| ())
+            identity::login_from(&small, &limits, OWNER, &password, Some("203.0.113.9"), None)
+                .await
+                .map(|_| ())
         }
     });
-    // The pool has one connection. While the password is being hashed (hundreds of milliseconds in a
-    // test build) it has to be free; a connection or transaction held across the hash would make
-    // every probe wait out its 250 ms and fail.
-    let mut probes = 0;
-    while !login.is_finished() {
-        let mut conn = small
-            .acquire()
-            .await
-            .expect("the only connection is free while the password is hashed");
-        sqlx::query("SELECT 1").execute(&mut *conn).await.unwrap();
-        drop(conn);
-        probes += 1;
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    assert!(probes > 0);
+    // The sign-in is now inside the hash step and stays there. The pool has one connection: if the sign-in held it
+    // (or a transaction) across the hash, this acquire could not finish until the sign-in did, and the sign-in is
+    // waiting for us.
+    gate.entered().await;
+    let mut conn = small
+        .acquire()
+        .await
+        .expect("the only connection is free while the password is hashed");
+    sqlx::query("SELECT 1").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    gate.release();
     assert!(wrong(login.await.unwrap()));
 }
 
@@ -468,18 +460,25 @@ async fn concurrent_sign_ins_do_not_starve_a_small_pool(pool: PgPool) {
             window_seconds: 60,
         },
     });
+    let tag = uuid::Uuid::new_v4();
+    let mut gated = Vec::new();
     let mut attempts = Vec::new();
     for n in 0..12 {
         let (small, limits) = (small.clone(), limits.clone());
+        // Wrong passwords (existing and missing accounts) wait inside the hash step, one gate each; the right
+        // password is not gated and signs in after they are let go.
+        let password = if n % 3 == 2 {
+            OWNER_PASSWORD.to_string()
+        } else {
+            let password = format!("wrong password {tag} {n}");
+            gated.push(identity::hash_gate::register(&password));
+            password
+        };
         attempts.push(tokio::spawn(async move {
-            // Wrong password, existing and missing accounts, and the right password.
-            let (email, password) = match n % 3 {
-                0 => (OWNER.to_string(), "wrong password".to_string()),
-                1 => (
-                    format!("nobody{n}@penfii.test"),
-                    "wrong password".to_string(),
-                ),
-                _ => (OWNER.to_string(), OWNER_PASSWORD.to_string()),
+            let email = if n % 3 == 1 {
+                format!("nobody{n}@penfii.test")
+            } else {
+                OWNER.to_string()
             };
             let address = format!("203.0.113.{n}");
             let result =
@@ -488,6 +487,20 @@ async fn concurrent_sign_ins_do_not_starve_a_small_pool(pool: PgPool) {
                     .map(|_| ());
             (n % 3, result)
         }));
+    }
+    // Eight sign-ins are inside the hash step at the same moment. The pool has two connections; if any of them
+    // held one while hashing, the two acquires below could not both be had.
+    for gate in &gated {
+        gate.entered().await;
+    }
+    let (first, second) = (small.acquire().await, small.acquire().await);
+    assert!(
+        first.is_ok() && second.is_ok(),
+        "both connections are free while eight sign-ins hash"
+    );
+    drop((first, second));
+    for gate in &gated {
+        gate.release();
     }
     for attempt in attempts {
         let (kind, result) = attempt.await.unwrap();

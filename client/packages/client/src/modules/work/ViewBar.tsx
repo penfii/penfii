@@ -9,7 +9,8 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { FilterPanel } from './FilterPanel'
 import { Popover } from './Popover'
 import { useIsMobile } from '../../design/useIsMobile'
-import { SORT_FIELDS, TABLE_COLUMNS, DEFAULT_TABLE_COLUMNS, filterCount, groupsFor, layoutsFor } from './viewModel'
+import { useUrlText } from '../../app/useUrlText'
+import { SORT_FIELDS, TABLE_COLUMNS, filterCount, groupsFor, layoutsFor, moveColumn, tableColumns } from './viewModel'
 
 export type ViewSaveError = 'nameTaken' | 'conflict' | 'forbidden' | 'generic' | null
 
@@ -88,6 +89,8 @@ export function ViewBar({
 }) {
   const { t } = useI18n()
   const mobile = useIsMobile()
+  // The box owns what is typed; the address follows it (X2-02).
+  const search = useUrlText(definition.filter.text ?? '', (text) => onChange({ ...definition, filter: { ...definition.filter, text: text || null } }))
   const active = views.find((view) => view.id === activeId)
   const favorites = useQuery(queries.favorites(workspaceId))
   // The starred saved Views come first, in the person's Saved order; the others keep their own order.
@@ -176,8 +179,7 @@ export function ViewBar({
           className="view-search"
           aria-label={t('view.filter.text')}
           placeholder={t('view.filter.text')}
-          value={definition.filter.text ?? ''}
-          onChange={(event) => onChange({ ...definition, filter: { ...definition.filter, text: event.target.value || null } })}
+          {...search}
         />
         <Popover label={t('view.filter')} badge={count > 0 ? <span className="pop-count">{count}</span> : null}>
           {() => <FilterPanel filter={definition.filter} labels={labels} members={members} types={types} planning={planning} channels={channels} projects={projects} onChange={(filter) => onChange({ ...definition, filter })} />}
@@ -267,18 +269,29 @@ function DisplayPanel({ definition, layout, wide, density, ownDisplay, onResetDi
   const { t } = useI18n()
   const mobile = useIsMobile()
   const display = definition.display
-  const chosen = new Set<TableColumn>(display.columns.length > 0 ? display.columns : DEFAULT_TABLE_COLUMNS)
+  // The shown columns in their order, then the others in the order of the full set.
+  const shown = tableColumns(definition, wide)
+  const hidden = TABLE_COLUMNS.filter((column) => !shown.includes(column))
   const set = (patch: Partial<ViewDefinition['display']>) => onChange({ ...definition, display: { ...display, ...patch } })
-  function toggleColumn(column: TableColumn) {
-    const next = new Set(chosen)
-    if (next.has(column)) next.delete(column)
-    else next.add(column)
-    // An empty list means "the default set", so keep at least the Key and Title.
-    next.add('KEY')
-    next.add('TITLE')
-    const list = TABLE_COLUMNS.filter((item) => next.has(item))
-    const isDefault = list.length === DEFAULT_TABLE_COLUMNS.length && list.every((item) => DEFAULT_TABLE_COLUMNS.includes(item))
+  const fixed = (column: TableColumn) => column === 'KEY' || column === 'TITLE' || (wide && column === 'PROJECT')
+  function store(list: TableColumn[]) {
+    // An empty list means "the default set" (in its own order), so that set is stored as nothing.
+    const defaults = tableColumns({ ...definition, display: { ...display, columns: [] } }, wide)
+    const isDefault = list.length === defaults.length && list.every((item, index) => defaults[index] === item)
     set({ columns: isDefault ? [] : list })
+  }
+  function toggleColumn(column: TableColumn) {
+    store(shown.includes(column) ? shown.filter((item) => item !== column) : [...shown, column])
+  }
+  const list = useRef<HTMLUListElement>(null)
+  function move(column: TableColumn, step: -1 | 1) {
+    store(moveColumn(shown, column, step))
+    // The row moves in the list; the keyboard stays on its button (or the other one, at an end).
+    requestAnimationFrame(() => {
+      const buttons = list.current?.querySelectorAll<HTMLButtonElement>(`[data-column="${column}"]`)
+      const same = [...(buttons ?? [])].find((button) => button.dataset.step === String(step) && !button.disabled)
+      ;(same ?? [...(buttons ?? [])].find((button) => !button.disabled))?.focus()
+    })
   }
   return (
     <div className="filter-panel">
@@ -304,12 +317,26 @@ function DisplayPanel({ definition, layout, wide, density, ownDisplay, onResetDi
       {layout === 'TABLE' ? (
         <fieldset className="filter-group">
           <legend>{mobile ? t('view.display.fields') : t('view.display.columns')}</legend>
-          {TABLE_COLUMNS.map((column) => (
-            <label key={column} className="filter-choice">
-              <input type="checkbox" checked={chosen.has(column) || (wide && column === 'PROJECT')} disabled={column === 'KEY' || column === 'TITLE' || (wide && column === 'PROJECT')} onChange={() => toggleColumn(column)} />
-              <span>{t(`view.column.${column}`)}</span>
-            </label>
-          ))}
+          <ul ref={list} className="column-choices">
+            {[...shown, ...hidden].map((column) => {
+              const at = shown.indexOf(column)
+              const name = t(`view.column.${column}`)
+              return (
+                <li key={column} className="column-choice">
+                  <label className="filter-choice">
+                    <input type="checkbox" checked={at >= 0} disabled={fixed(column)} onChange={() => toggleColumn(column)} />
+                    <span>{name}</span>
+                  </label>
+                  {at >= 0 && !mobile ? (
+                    <span className="column-order">
+                      <button type="button" className="icon-button" data-column={column} data-step="-1" disabled={at === 0} aria-label={t('view.display.moveEarlier', { column: name })} title={t('view.display.moveEarlier', { column: name })} onClick={() => move(column, -1)}>↑</button>
+                      <button type="button" className="icon-button" data-column={column} data-step="1" disabled={at === shown.length - 1} aria-label={t('view.display.moveLater', { column: name })} title={t('view.display.moveLater', { column: name })} onClick={() => move(column, 1)}>↓</button>
+                    </span>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
         </fieldset>
       ) : null}
       <p className="field-hint view-display-note">{t('view.display.personal')}</p>

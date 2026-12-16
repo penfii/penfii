@@ -245,7 +245,7 @@ impl SprintCommand {
 
 /// Writes, once, what the Task was when its assignment ended: its State category and estimate. The
 /// Report of a closed Sprint reads these and never changes with later edits.
-async fn snapshot_assignment_end(
+pub(crate) async fn snapshot_assignment_end(
     conn: &mut PgConnection,
     assignment_id: Uuid,
 ) -> Result<(), CoreError> {
@@ -373,7 +373,10 @@ pub async fn sprint_command(
                 sprint_archive::archive_finished(&mut tx, actor_id, sprint_id, false).await?;
             if counts.archived > 0 {
                 // Many Tickets left the board at once: one notice for the Project, not one per Ticket.
-                notices.push(crate::ChangeNotice::Project { project_id });
+                notices.push(crate::ChangeNotice::Project {
+                    project_id,
+                    write_id: None,
+                });
             }
         }
         Some(SprintArchive::At(at)) => {
@@ -595,6 +598,7 @@ async fn release_assignments(
             ticket_id,
             ticket_revision_no: revision_no,
             change_kind: "ticket.sprint_changed".into(),
+            write_id: None,
         });
     }
     Ok(notices)
@@ -760,11 +764,14 @@ pub async fn sprint_results(
         let outcome: Option<String> = entry.try_get("outcome")?;
         let outcome = match (outcome, end_reason.as_deref()) {
             (Some(outcome), _) => Some(outcome),
-            (None, Some("REMOVED" | "REASSIGNED")) => Some("REMOVED".to_owned()),
+            (None, Some("REMOVED" | "REASSIGNED" | "MOVED")) => Some("REMOVED".to_owned()),
             _ => None,
         };
         // A manual removal keeps its own outcome even when the Task was finished at that time.
-        let outcome = if matches!(end_reason.as_deref(), Some("REMOVED" | "REASSIGNED")) {
+        let outcome = if matches!(
+            end_reason.as_deref(),
+            Some("REMOVED" | "REASSIGNED" | "MOVED")
+        ) {
             Some("REMOVED".to_owned())
         } else {
             outcome
@@ -826,6 +833,7 @@ pub async fn assign_sprint(
     idem: &str,
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
     let ticket = load_live_ticket(&mut tx, ticket_id, true).await?;
     require_ticket_editor(&mut tx, ticket.project_id, ticket.channel_id, actor_id).await?;
     let body = json!({"ticketId":ticket_id,"sprintId":sprint_id});
@@ -932,6 +940,7 @@ pub async fn assign_sprint(
             ticket_id,
             ticket_revision_no: ticket.revision_no,
             change_kind: "ticket.sprint_changed".into(),
+            write_id: None,
         });
     }
     let mut value = load_live_ticket(&mut tx, ticket_id, false).await?;

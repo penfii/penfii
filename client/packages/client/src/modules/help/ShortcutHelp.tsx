@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
-import { shortcutLabel } from '../../richtext/shortcuts'
+import type { MessageKey } from '../../i18n/messages'
+import { SHORTCUTS, shortcutText as shortcutLabel } from '../markdown-editor/shortcuts'
 import './shortcutHelp.css'
 
 export type ShortcutSection = 'general' | 'editor'
@@ -9,9 +10,9 @@ type Open = (section?: ShortcutSection) => void
 
 const ShortcutHelpContext = createContext<Open | null>(null)
 
-/** Opens the one shortcut-help dialog, optionally at a section. Outside the provider it does nothing. */
-export function useShortcutHelp(): Open {
-  return useContext(ShortcutHelpContext) ?? (() => undefined)
+/** Opens the one shortcut-help dialog, optionally at a section; null outside the provider (nothing to open). */
+export function useShortcutHelp(): Open | null {
+  return useContext(ShortcutHelpContext)
 }
 
 /** True when a typed `?` belongs to the text the person is writing. */
@@ -20,13 +21,10 @@ function typingTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.closest('[contenteditable="true"]') !== null
 }
 
-const EDITOR_ROWS: Array<{ key: 'bold' | 'italic' | 'underline' | 'strike' | 'code' | 'link' | 'undo' | 'redo'; chord: string }> = [
-  { key: 'bold', chord: 'Mod-b' },
-  { key: 'italic', chord: 'Mod-i' },
-  { key: 'underline', chord: 'Mod-u' },
-  { key: 'strike', chord: 'Mod-Shift-s' },
-  { key: 'code', chord: 'Mod-e' },
-  { key: 'link', chord: 'Mod-k' },
+// The Markdown editor's own chords (one list, so the help cannot promise a key the editor does not have), then the
+// text field's undo and redo.
+const EDITOR_ROWS: Array<{ key: string; chord: string }> = [
+  ...SHORTCUTS.map(({ chord, command }) => ({ key: command.kind, chord })),
   { key: 'undo', chord: 'Mod-z' },
   { key: 'redo', chord: 'Mod-Shift-z' },
 ]
@@ -66,6 +64,7 @@ export function ShortcutHelpProvider({ children }: { children: ReactNode }) {
           <ul className="shortcut-list">
             <li><span>{t('shortcuts.general.help')}</span><kbd>?</kbd></li>
             <li><span>{t('shortcuts.general.palette')}</span><kbd>{shortcutLabel('Mod-k')}</kbd></li>
+            <li><span>{t('shortcuts.general.paletteInText')}</span><kbd>{shortcutLabel('Mod-Alt-k')}</kbd></li>
           </ul>
         </section>
         <section aria-labelledby="shortcuts-editor">
@@ -73,7 +72,7 @@ export function ShortcutHelpProvider({ children }: { children: ReactNode }) {
           <p className="hint">{t('shortcuts.editor.lead')}</p>
           <ul className="shortcut-list">
             {EDITOR_ROWS.map((row) => (
-              <li key={row.key}><span>{t(`shortcuts.editor.${row.key}`)}</span><kbd>{shortcutLabel(row.chord)}</kbd></li>
+              <li key={row.key}><span>{t(`shortcuts.editor.${row.key}` as MessageKey)}</span><kbd>{shortcutLabel(row.chord)}</kbd></li>
             ))}
             <li><span>{t('shortcuts.editor.indent')}</span><kbd>Tab</kbd></li>
             <li><span>{t('shortcuts.editor.outdent')}</span><kbd>Shift+Tab</kbd></li>

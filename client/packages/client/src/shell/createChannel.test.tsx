@@ -29,6 +29,12 @@ async function openDialog() {
   return (await screen.findByLabelText('Channel name')) as HTMLInputElement
 }
 const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Create channel' }))
+// The description is the short Markdown field (PFI-118): its editor loads after the dialog opens.
+const descriptionBox = () => waitFor(() => {
+  const box = document.querySelector<HTMLTextAreaElement>('textarea.md-textarea[aria-label="Description"]')
+  if (!box) throw new Error('description editor not loaded')
+  return box
+})
 
 describe('Creating a channel: the name', () => {
   it('says nothing before a submit or on blur, then explains a blank name below the field and focuses it', async () => {
@@ -81,7 +87,7 @@ describe('Creating a channel: what a failure says', () => {
     api.createChannel.mockRejectedValue(error)
     const name = await openDialog()
     fireEvent.change(name, { target: { value } })
-    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'notes' } })
+    fireEvent.input(await descriptionBox(), { target: { value: 'notes' } })
     fireEvent.change(screen.getByLabelText(/^Visibility/), { target: { value: 'PRIVATE' } })
     submit()
     await waitFor(() => expect(api.createChannel).toHaveBeenCalled())
@@ -89,7 +95,7 @@ describe('Creating a channel: what a failure says', () => {
   }
   const keepsInput = () => {
     expect((screen.getByLabelText('Channel name') as HTMLInputElement).value).toBe('ops')
-    expect((screen.getByLabelText('Description') as HTMLInputElement).value).toBe('notes')
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.md-textarea[aria-label="Description"]')?.value).toBe('notes')
     expect((screen.getByLabelText(/^Visibility/) as HTMLSelectElement).value).toBe('PRIVATE')
   }
 
@@ -154,15 +160,34 @@ describe('Creating a channel: the description', () => {
   it('explains a description the server would refuse under that field, not under the name, and sends nothing', async () => {
     const name = await openDialog()
     fireEvent.change(name, { target: { value: 'ops' } })
-    const description = screen.getByLabelText('Description') as HTMLInputElement
-    fireEvent.change(description, { target: { value: 'pasted\twith a tab' } })
+    const description = await descriptionBox()
+    fireEvent.input(description, { target: { value: 'pasted\u0007with a bell' } })
     submit()
-    const alert = await screen.findByText(/A description cannot contain tabs or control characters/)
+    const alert = await screen.findByText(/A description cannot contain control characters/)
     expect(api.createChannel).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(description)
-    expect(description.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(description.getAttribute('aria-describedby')?.split(' ')).toContain(alert.id)
     expect(screen.queryByText(/This name cannot be used/)).toBeNull()
-    fireEvent.change(description, { target: { value: 'fine' } })
+    fireEvent.input(description, { target: { value: 'fine' } })
     expect(screen.queryByText(/A description cannot contain/)).toBeNull()
+  })
+
+  it('counts the description as the server does, never cuts a paste, and does not send one over 2000 characters (PFI-118)', async () => {
+    const name = await openDialog()
+    fireEvent.change(name, { target: { value: 'ops' } })
+    const description = await descriptionBox()
+    expect(description.maxLength, 'no maxLength: a paste is never cut').toBe(-1)
+    const long = '👍'.repeat(2001)
+    fireEvent.input(description, { target: { value: long } })
+    expect(description.value).toBe(long)
+    const count = document.querySelector('.short-count')!
+    expect(count.textContent).toBe('2001 of 2000 characters · 1 over the limit, so it cannot be saved. Shorten it by 1.')
+    expect(description.getAttribute('aria-describedby')).toBe(count.id)
+    submit()
+    expect(api.createChannel).not.toHaveBeenCalled()
+    expect(screen.queryByText(/A description cannot contain/), 'the count already says why').toBeNull()
+    fireEvent.input(description, { target: { value: ` ${'👍'.repeat(2000)}\n` } })
+    submit()
+    await waitFor(() => expect(api.createChannel).toHaveBeenCalledWith('w', expect.objectContaining({ description: '👍'.repeat(2000) }), expect.any(String)))
   })
 })

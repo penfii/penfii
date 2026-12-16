@@ -730,3 +730,66 @@ async fn an_admin_losing_an_invite_insert_race_cannot_see_the_privileged_invite(
     assert_eq!(reply.status, 403, "{}", reply.body);
     assert!(reply.body.get("invitationId").is_none());
 }
+
+/// Step 22: a person added to a Team is told on whichever path adds them. The notices are made by core after the commit, so
+/// the MCP tool announces them as the web route does; before, only the route did and an open screen of the person kept
+/// the old reach until a reload. A role change inside the Team tells nobody (it changes no Project role).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn adding_a_team_member_through_mcp_tells_the_person_s_open_screens(pool: PgPool) {
+    use penfii_core::ChangeNotice;
+    let env = setup(pool).await;
+    add_member(&env, "mina@penfii.test", "MEMBER").await;
+    let mina = user_id(&env, "mina@penfii.test").await;
+    let token = token_for(&env, &env.owner_cookie, ORG_SCOPES).await;
+    let ws = env.workspace_id;
+    let team = mcp_ok(
+        &env,
+        &token,
+        "team_create",
+        json!({"workspaceId": ws, "name": "Notify", "members": [{"userId": env.owner_id, "role": "MANAGER"}]}),
+    )
+    .await;
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let mina_id = mina;
+    let mut realtime = env.changes.subscribe();
+    let drain = |realtime: &mut tokio::sync::broadcast::Receiver<ChangeNotice>| {
+        let mut got = Vec::new();
+        while let Ok(notice) = realtime.try_recv() {
+            got.push(notice);
+        }
+        got
+    };
+    drain(&mut realtime);
+    mcp_ok(
+        &env,
+        &token,
+        "team_member_set",
+        json!({"workspaceId": ws, "teamId": team_id, "userId": mina, "role": "MEMBER"}),
+    )
+    .await;
+    let told = drain(&mut realtime);
+    assert!(
+        told.iter()
+            .any(|n| matches!(n, ChangeNotice::Access { user_id } if *user_id == mina_id)),
+        "an Access notice for the added person: {told:?}"
+    );
+    assert!(
+        told.iter()
+            .any(|n| matches!(n, ChangeNotice::Space { user_id } if *user_id == mina_id)),
+        "a Space notice for the added person: {told:?}"
+    );
+    // A role change inside the Team, and the same role again, tell nobody.
+    for role in ["MANAGER", "MANAGER"] {
+        mcp_ok(
+            &env,
+            &token,
+            "team_member_set",
+            json!({"workspaceId": ws, "teamId": team_id, "userId": mina, "role": role}),
+        )
+        .await;
+    }
+    assert!(
+        drain(&mut realtime).is_empty(),
+        "a role change tells nobody"
+    );
+}

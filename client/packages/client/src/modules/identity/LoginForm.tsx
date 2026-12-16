@@ -6,6 +6,7 @@ import { Link, useNavigate } from 'react-router'
 import { api } from '../../api'
 import { selectionWaiting } from '../../app/consentSelection'
 import { peekReturn, takeReturn } from '../../app/returnTo'
+import { clearSessionExpired, sessionExpired, signedOutNotice } from '../../app/sessionExpiry'
 import { ConnectSteps } from './ConnectSteps'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
@@ -41,6 +42,9 @@ export function LoginForm({
   const queryClient = useQueryClient()
   // The e-mail address the person chose to keep, restored with its checkbox; never a password.
   const [kept] = useState(rememberedEmail)
+  // M53: the session ended by itself; the page says so, without anything about the account.
+  const [expired] = useState(sessionExpired)
+  const [signedOut] = useState(signedOutNotice)
   const [email, setEmail] = useState(kept ?? '')
   const [password, setPassword] = useState('')
   const [rememberId, setRememberId] = useState(kept !== null)
@@ -49,6 +53,9 @@ export function LoginForm({
   const [needsCode, setNeedsCode] = useState(false)
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
+  // SI-07: once a sign-in was refused, one general sentence on whom to ask. It is the same for a wrong password, an
+  // unknown address and an account turned off, so it tells nothing about the account.
+  const [refused, setRefused] = useState(false)
   const [busy, setBusy] = useState(false)
   // A second submit while one is under way is refused here too, before React has drawn the disabled button.
   const inFlight = useRef(false)
@@ -106,6 +113,7 @@ export function LoginForm({
       if (rememberId) rememberEmail(typedEmail)
       setLastMethod('password')
       await queryClient.invalidateQueries({ queryKey: queryKeys.me })
+      clearSessionExpired()
       signedIn = true
       void navigate(takeReturn('/', queryClient.getQueryData<Me>(queryKeys.me)?.id))
     } catch (caught) {
@@ -115,6 +123,7 @@ export function LoginForm({
         refocus.current = 'code'
       } else if (isApiError(caught) && caught.status === 401) {
         setError(t(needsCode ? 'login.codeFailed' : 'login.failed'))
+        setRefused(true)
         // The code that was refused is retyped; a refused ID or password is corrected in the password field.
         refocus.current = needsCode ? 'code' : 'password'
       } else {
@@ -143,7 +152,8 @@ export function LoginForm({
           </div>
         </>
       ) : null}
-      <h1>{t('login.title')}</h1>
+      <h1>{t(signedOut ? 'login.signedOut.title' : expired ? 'login.expired.title' : 'login.title')}</h1>
+      {signedOut ? <p className="hint" role="status">{t('login.signedOut.body')}</p> : expired ? <p className="hint" role="status">{t('login.expired.body')}</p> : null}
       {peekReturn()?.startsWith('/invite/') ? <p className="hint">{t('login.forInvitation')}</p> : null}
       <label>
         {t('login.email')}
@@ -210,8 +220,9 @@ export function LoginForm({
         ) : null}
       </div>
       {failure ? <p id="login-error" className="form-error" role="alert">{failure}</p> : null}
+      {refused ? <p className="hint">{t('login.refusedHelp')}</p> : null}
       <button type="submit" ref={submitRef} disabled={busy} aria-describedby={failure ? 'login-error' : undefined}>
-        {t('login.submit')}
+        {t(expired ? 'login.expired.submit' : 'login.submit')}
         {lastUsed ? <span className="last-used">{t('login.lastUsed')}</span> : null}
       </button>
       {needsCode ? (

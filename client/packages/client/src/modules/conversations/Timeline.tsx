@@ -6,11 +6,11 @@ import { api } from '../../api'
 import { queryKeys } from '../../queryKeys'
 import { dayLabel } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
-import type { DisplayNames } from '../../richtext'
+import type { DisplayNames } from '../../markdown/env'
 import { errorText } from '../../ui/errorText'
 import { useConversationLive } from './live'
 import { MessageRow } from './MessageRow'
-import { dedupeMessages, mergeMessages, openTimeline, presentMessage } from './messages'
+import { dedupeMessages, mergeMessages, openTimeline, presentMessage, type UnreadStart } from './messages'
 import { TARGET_MESSAGE_PARAM } from './messageHref'
 import { loadNewestOverlap, planTimelineSync, refreshOlderLoaded } from './realtime'
 import { OutgoingRow } from './OutgoingRow'
@@ -25,7 +25,7 @@ import {
 import { useAutoRead } from './useAutoRead'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
-import { centerMessage, useFollowScroll } from './scroll'
+import { centerMessage, startAtMessage, useFollowScroll } from './scroll'
 import { useVisibleSeqs } from './useVisibleSeqs'
 import { useShown } from './useShown'
 
@@ -49,6 +49,7 @@ export function Timeline({
   conversationId,
   currentUserId,
   channelRole,
+  readOnly = false,
   names,
   showDmWarning,
   heading,
@@ -66,6 +67,8 @@ export function Timeline({
   currentUserId: string
   /** The person's role in the channel; a MANAGER may delete anyone's message. */
   channelRole?: string | null
+  /** The channel is read-only (an archived Team): messages offer no action that writes. */
+  readOnly?: boolean
   names: DisplayNames
   showDmWarning: boolean
   heading?: string
@@ -100,13 +103,30 @@ export function Timeline({
   }, [])
   const [anchorId, setAnchorId] = useState<string | null>(null)
   const [targetMissing, setTargetMissing] = useState(false)
-  const revealPending = useRef<string | null>(null)
+  // A message to bring into view once it is on screen: centred (an opened message) or at the top (the first unread).
+  const revealPending = useRef<{ id: string; start: boolean } | null>(null)
+  // M49: the first unread message as the conversation was opened; the "new messages" line stays before it.
+  const [unreadLineId, setUnreadLineId] = useState<string | null>(null)
   const newerRequested = useRef<number | null>(null)
   const onLeaveTargetRef = useRef(onLeaveTarget)
   onLeaveTargetRef.current = onLeaveTarget
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
+  // L29: the way back to the first unread message is offered only while its line is out of view above.
+  const [unreadLine, setUnreadLine] = useState<HTMLElement | null>(null)
+  const [lineAbove, setLineAbove] = useState(false)
+  useEffect(() => {
+    setLineAbove(false)
+    if (!unreadLine || !scrollRoot || typeof IntersectionObserver !== 'function') return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry) return
+      const top = entry.rootBounds?.top ?? scrollRoot.getBoundingClientRect().top
+      setLineAbove(!entry.isIntersecting && entry.boundingClientRect.bottom <= top)
+    }, { root: scrollRoot })
+    observer.observe(unreadLine)
+    return () => observer.disconnect()
+  }, [unreadLine, scrollRoot])
   const [ownSeqs, setOwnSeqs] = useState<number[]>([])
   const [read, setRead] = useState<ReadState | null>(null)
   const [generation, setGeneration] = useState<number | null>(null)
@@ -124,9 +144,9 @@ export function Timeline({
 
   // An opened message is brought into view once its surroundings are on screen (after the list's own scroll handling).
   useLayoutEffect(() => {
-    const id = revealPending.current
-    if (!id || !scrollRoot) return
-    if (centerMessage(scrollRoot, id)) {
+    const pending = revealPending.current
+    if (!pending || !scrollRoot) return
+    if (pending.start ? startAtMessage(scrollRoot, pending.id) : centerMessage(scrollRoot, pending.id)) {
       revealPending.current = null
       followRef.current.settle()
     }
@@ -219,6 +239,7 @@ export function Timeline({
     setHasOlder(false)
     setHasNewer(false)
     setAnchorId(null)
+    setUnreadLineId(null)
     setTargetMissing(false)
     setLoading(true)
     setError(null)
@@ -241,8 +262,14 @@ export function Timeline({
     }))
     // History is read after the snapshot, so it includes everything up to lastChangeSeq.
     // Changes that arrive while this read is in flight stay queued and are applied on top.
-    // With a message aimed at, the history is read around it instead of from the newest end.
-    void openTimeline(conversationId, targetMessageId)
+    // With a message aimed at, the history is read around it instead of from the newest end; without one, around the
+    // first unread message (M49).
+    const unreadStart: UnreadStart | null = conversation.manualUnreadFromSeq != null
+      ? { fromSeq: conversation.manualUnreadFromSeq, manual: true, userId: currentUserId }
+      : conversation.readThroughSeq != null
+        ? { fromSeq: conversation.readThroughSeq + 1, manual: false, userId: currentUserId }
+        : null
+    void openTimeline(conversationId, targetMessageId, unreadStart)
       .then((opened) => {
         if (cancelled || gen !== loadGeneration.current) return
         const loaded = opened.messages
@@ -251,7 +278,10 @@ export function Timeline({
         setHasNewer(opened.hasNewer)
         setAnchorId(opened.anchorId)
         setTargetMissing(opened.missing)
-        if (opened.anchorId) revealPending.current = opened.anchorId
+        const firstUnreadId = opened.anchorId ? null : (opened.firstUnreadId ?? null)
+        setUnreadLineId(firstUnreadId)
+        if (opened.anchorId) revealPending.current = { id: opened.anchorId, start: false }
+        else if (firstUnreadId) revealPending.current = { id: firstUnreadId, start: true }
         else followRef.current.pin()
         setLoading(false)
         const queued = changesRef.current.slice(appliedCount.current)
@@ -268,7 +298,7 @@ export function Timeline({
     return () => {
       cancelled = true
     }
-  }, [conversationId, live.snapshot, live.snapshotError, schedule, setHasNewer, t, targetMessageId])
+  }, [conversationId, currentUserId, live.snapshot, live.snapshotError, schedule, setHasNewer, t, targetMessageId])
 
   useEffect(() => {
     if (!historyReady.current) return
@@ -394,15 +424,44 @@ export function Timeline({
   loadNewerRef.current = loadNewer
   const reachBottom = useCallback(() => void loadNewerRef.current(), [])
 
+  // The newest page in place of an older stretch (opened at the first unread message): reading it reads the rest (M49).
+  async function loadLatest() {
+    const gen = loadGeneration.current
+    try {
+      const page = dedupeMessages(await api.listMessages(conversationId, { limit: 50 }))
+      if (gen !== loadGeneration.current) return
+      snapshotEpoch.current += 1
+      olderRequested.current = null
+      newerRequested.current = null
+      setMessages(page)
+      setHasOlder(page.length >= 50)
+      setHasNewer(false)
+      follow.pin()
+    } catch (caught) {
+      if (isNotFound(caught)) onNotFound()
+      else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+    }
+  }
+
   function jumpToLatest() {
-    if (onLeaveTargetRef.current) onLeaveTargetRef.current()
+    if (targetMessageId && onLeaveTargetRef.current) onLeaveTargetRef.current()
+    else if (hasNewer) void loadLatest()
     else follow.jump()
+  }
+
+  function toFirstUnread() {
+    if (scrollRoot && unreadLineId) startAtMessage(scrollRoot, unreadLineId)
   }
 
   function markUnread(fromSeq: number) {
     bumpEpoch()
     setRead((current) => (current ? applyManualUnread(current, fromSeq) : current))
-    void api.markConversationUnread(conversationId, { fromSeq }, newIdempotencyKey()).catch((caught: unknown) => {
+    // The line moves to where the person marked, at once (CA-03).
+    setUnreadLineId(messagesRef.current.find((message) => message.streamSeq >= fromSeq)?.id ?? null)
+    void api.markConversationUnread(conversationId, { fromSeq }, newIdempotencyKey()).then(() => {
+      // The side list counts it at once, not only after leaving the conversation (CA-03).
+      void queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
+    }, (caught: unknown) => {
       if (isNotFound(caught)) {
         setRead((current) => (current ? clearManualUnread(current) : current))
         onNotFound()
@@ -425,7 +484,9 @@ export function Timeline({
       {heading && !unread ? null : (
         <header className="transcript-head">
           {heading ? null : <h2>{title || t('conversation.empty')}</h2>}
-          {unread ? <span className="unread-flag">{t('conversation.unread')}</span> : null}
+          {unread && unreadLineId && lineAbove ? (
+            <button type="button" className="unread-flag" onClick={toFirstUnread}>{t('timeline.toFirstUnread')}</button>
+          ) : unread ? <span className="unread-flag">{t('conversation.unread')}</span> : null}
         </header>
       )}
       {showDmWarning ? <p className="dm-warning">{t('dm.history')}</p> : null}
@@ -446,11 +507,15 @@ export function Timeline({
           return (
             <div key={message.id}>
               {separator ? <div className="day-sep">{day}</div> : null}
+              {message.id === unreadLineId ? (
+                <div ref={setUnreadLine} className="unread-line" role="separator" aria-label={t('timeline.unreadLine')}><span>{t('timeline.unreadLine')}</span></div>
+              ) : null}
               <MessageRow
                 message={message}
                 compact={grouped}
                 currentUserId={currentUserId}
                 channelRole={channelRole}
+                readOnly={readOnly}
                 names={names}
                 scrollRoot={scrollRoot}
                 onVisible={visible.setVisible}

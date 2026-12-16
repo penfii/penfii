@@ -1,8 +1,9 @@
+import { ChosenSelect } from '../../design/ChosenSelect'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
-import { Dialog, Select, useConfirm } from '../../design/ui'
+import { Dialog, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
@@ -52,6 +53,8 @@ export function ChannelMembersDialog({
   const { confirm, dialog: confirmDialog } = useConfirm()
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // A role is being saved: its select keeps what was chosen and takes no other choice until the answer is in (SEL-2).
+  const [roleSaving, setRoleSaving] = useState(false)
   const taken = new Set((members.data ?? []).map((member) => member.userId))
   // Running a channel is not a way into it: someone who cannot read it does not offer themself.
   if (!viewerIsMember && me.data?.id) taken.add(me.data.id)
@@ -99,6 +102,7 @@ export function ChannelMembersDialog({
   async function setRole(member: { userId: string; displayName: string }, role: 'MANAGER' | 'MEMBER') {
     setNotice(null)
     setError(null)
+    setRoleSaving(true)
     try {
       await api.setChannelMemberRole(channelId, member.userId, role)
       // The caller's own buttons follow their own role, so the Space is read again too.
@@ -110,6 +114,8 @@ export function ChannelMembersDialog({
     } catch (failure) {
       await queryClient.invalidateQueries({ queryKey: queryKeys.channelMembers(channelId) })
       setError(isApiError(failure) && failure.code === 'last_manager' ? t('channel.addPeople.lastManager') : errorText(failure, t('error.generic'), t('error.dbUnavailable')))
+    } finally {
+      setRoleSaving(false)
     }
   }
 
@@ -122,14 +128,16 @@ export function ChannelMembersDialog({
           <li key={member.userId} className="channel-member-row">
             <strong>{member.displayName}</strong>
             {canSetRoles ? (
-              <Select
+              <ChosenSelect
                 aria-label={`${member.displayName}: ${t('channel.addPeople.role')}`}
                 value={member.role}
-                onChange={(event) => void setRole(member, event.target.value as 'MANAGER' | 'MEMBER')}
+                disabled={roleSaving}
+                holdChosen
+                onChoose={(role) => void setRole(member, role === 'MANAGER' ? 'MANAGER' : 'MEMBER')}
               >
                 <option value="MANAGER">{t('channel.addPeople.manager')}</option>
                 <option value="MEMBER">{t('channel.addPeople.member')}</option>
-              </Select>
+              </ChosenSelect>
             ) : member.role === 'MANAGER' ? <small className="hint"> · {t('channel.addPeople.manager')}</small> : null}
             {canRemove && member.userId !== me.data?.id ? (
               <button type="button" className="link-button" aria-label={`${t('channel.addPeople.remove')}: ${member.displayName}`} onClick={() => void remove(member)}>

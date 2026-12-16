@@ -86,6 +86,19 @@ describe('Sprint report', () => {
     expect(api.getSprintReport).toHaveBeenCalledWith('sp1')
   })
 
+  // The a11y pass (axe, definition-list): a <dl> holds only groups of <dt>/<dd>; the notes under a figure are <dd> too.
+  it('keeps the figures a valid definition list: every group holds only terms and definitions', async () => {
+    api.getSprintReport.mockResolvedValue(scn019())
+    mount(<SprintReportPanel sprint={sprint()} />)
+    const panel = await screen.findByRole('region', { name: 'Sprint report' })
+    const list = panel.querySelector('dl.report-figures')!
+    expect(list.children.length).toBeGreaterThan(2)
+    for (const group of Array.from(list.children)) {
+      expect(Array.from(group.children).map((child) => child.tagName), 'each figure is a term and its definitions').toEqual(expect.arrayContaining(['DT', 'DD']))
+      expect(Array.from(group.children).filter((child) => child.tagName !== 'DT' && child.tagName !== 'DD')).toEqual([])
+    }
+  })
+
   it('draws the Burndown and gives the same numbers as a table', async () => {
     api.getSprintReport.mockResolvedValue(scn019())
     mount(<SprintReportPanel sprint={sprint()} />)
@@ -224,7 +237,7 @@ describe('Planning page', () => {
     planning([sprint({ id: 'sp1', state: 'COMPLETED' })])
     mount(<PlanningPage workspaceId="w" projectId="p" />)
     expect(await screen.findByRole('region', { name: 'Velocity' })).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: 'Show tickets' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show report' }))
     expect(await screen.findByRole('region', { name: 'Sprint report' })).toBeTruthy()
     cleanup()
     api.getSprintReport.mockClear()

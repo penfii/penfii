@@ -1921,9 +1921,7 @@ async fn ticket_tools_match_the_routes_and_keep_project_access(pool: PgPool) {
             .header("idempotency-key", "mcp-comment-1")
             .header("cookie", &env.owner_cookie)
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({"body": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "first"}]}]}}).to_string(),
-            ))
+            .body(Body::from(json!({"bodyMd": "first"}).to_string()))
             .unwrap();
         send(&env.app, request).await
     };
@@ -1947,7 +1945,17 @@ async fn ticket_tools_match_the_routes_and_keep_project_access(pool: PgPool) {
     )
     .await;
     assert_eq!(tool.body["result"]["isError"], false, "{:?}", tool.body);
-    assert_eq!(tool.body["result"]["structuredContent"], route.body);
+    // The tool names the Markdown text `description` and says what it is; the route says `descriptionMd`.
+    let mut as_tool = route.body.clone();
+    let text = as_tool
+        .as_object_mut()
+        .unwrap()
+        .remove("descriptionMd")
+        .unwrap();
+    as_tool["description"] = text;
+    as_tool["format"] = json!("markdown");
+    as_tool["contentVersion"] = json!(2);
+    assert_eq!(tool.body["result"]["structuredContent"], as_tool);
     let comments = modern_call(
         &env.app,
         &access,
@@ -1972,9 +1980,16 @@ async fn ticket_tools_match_the_routes_and_keep_project_access(pool: PgPool) {
         None,
     )
     .await;
+    let mut as_tool = rest_comments.body.clone();
+    for comment in as_tool.as_array_mut().unwrap() {
+        let text = comment.as_object_mut().unwrap().remove("bodyMd").unwrap();
+        comment["body"] = text;
+        comment["format"] = json!("markdown");
+        comment["contentVersion"] = json!(2);
+    }
     assert_eq!(
         comments.body["result"]["structuredContent"]["comments"],
-        rest_comments.body
+        as_tool
     );
     assert_eq!(rest_comments.body[0]["attachments"], json!([]));
     let logged: (String, Option<String>) = sqlx::query_as(
@@ -2244,7 +2259,7 @@ async fn write_tools_are_ports_of_the_routes_with_the_same_effects_and_rules(poo
     assert_eq!(structured(&via_mcp)["version"], workflow.body["version"]);
 
     let owner = token_for(&env, &env.owner_cookie, ALL_SCOPE_TEXT).await;
-    let args = json!({"projectId": project_id, "title": "From MCP", "description": "line one", "idempotencyKey": "k-1"});
+    let args = json!({"projectId": project_id, "title": "From MCP", "description": {"format": "plain", "value": "line one"}, "idempotencyKey": "k-1"});
     let first = modern_call(&env.app, &owner, "ticket_create", args.clone()).await;
     assert_eq!(first.body["result"]["isError"], false, "{:?}", first.body);
     let ticket_id = structured(&first)["id"].as_str().unwrap().to_string();
@@ -2351,7 +2366,7 @@ async fn write_tools_are_ports_of_the_routes_with_the_same_effects_and_rules(poo
         &env.app,
         &owner,
         "ticket_comment",
-        json!({"ticketId": ticket_id, "body": "from the assistant"}),
+        json!({"ticketId": ticket_id, "body": {"format": "plain", "value": "from the assistant"}}),
     )
     .await;
     assert_eq!(
@@ -2434,7 +2449,7 @@ async fn write_tools_are_ports_of_the_routes_with_the_same_effects_and_rules(poo
         &env.app,
         &owner,
         "ticket_comment",
-        json!({"ticketId": ticket_id, "body": "again"}),
+        json!({"ticketId": ticket_id, "body": {"format": "plain", "value": "again"}}),
     )
     .await;
     assert_eq!(
@@ -2962,7 +2977,7 @@ async fn activity_and_revisions_show_which_client_made_a_change_and_audit_covers
         &env.app,
         &token,
         "ticket_comment",
-        json!({"ticketId": ticket_id, "body": "via tool"}),
+        json!({"ticketId": ticket_id, "body": {"format": "plain", "value": "via tool"}}),
     )
     .await;
     let comment_id = structured(&commented)["id"].as_str().unwrap().to_string();
@@ -2972,7 +2987,7 @@ async fn activity_and_revisions_show_which_client_made_a_change_and_audit_covers
         &format!("/v1/tickets/{ticket_id}/comments"),
         &env.owner_cookie,
         None,
-        Some(json!({"body": common::doc("by hand")})),
+        Some(json!({"bodyMd": "by hand"})),
     )
     .await;
     assert!(web_comment.status.is_success(), "{:?}", web_comment.body);

@@ -1,11 +1,12 @@
 import { useRef, useState, type DragEvent } from 'react'
-import type { BoardTicket, WorkflowState } from '@penfii/contracts'
+import type { BoardTicket, MirrorCard, WorkflowState } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
-import { slotFromY } from './boardMoves'
+import { isSamePlace, placementAt, slotFromY } from './boardMoves'
 import { TICKET_DRAG_TYPE, TicketCard } from './TicketCard'
 import { TriCheck } from './TriCheck'
 import type { ColumnModel } from './viewModel'
 import { ColumnMenu } from './workflowUi'
+import { MIRROR_DRAG_TYPE, MirrorCards, mirrorGroup, type MirrorMoves } from './MirrorCards'
 
 /**
  * One Board column. The whole column, header to bottom edge, is the drop target, so an empty
@@ -42,6 +43,10 @@ export function BoardColumn({
   picked,
   onPick,
   onPickMany,
+  mirrorColumns = [],
+  mirrorMoves,
+  draggingMirror = null,
+  dropBlocked = null,
 }: {
   column: ColumnModel
   states: Map<string, WorkflowState>
@@ -50,6 +55,8 @@ export function BoardColumn({
   canEdit: boolean
   /** Whether a card may be dropped here at all (State and Sprint columns). */
   canDrop: boolean
+  /** Why the card being dragged cannot go to this column's State (M43), or null. */
+  dropBlocked?: string | null
   /** Whether the place inside the column is meaningful (the View shows the shared order). */
   canReorder: boolean
   canSetWip: boolean
@@ -81,14 +88,26 @@ export function BoardColumn({
   onPick?: (ticketId: string) => void
   /** Chooses or releases several cards at once (the column's own check). */
   onPickMany?: (ticketIds: string[], on: boolean) => void
+  /** The State columns a Mirror card of this Board may be placed in. */
+  mirrorColumns?: Array<{ id: string; name: string }>
+  /** Placing Mirror cards; absent where Mirrors are not shown (a View not grouped by State). */
+  mirrorMoves?: MirrorMoves
+  /** The Mirror card being dragged on this Board, from any column. */
+  draggingMirror?: MirrorCard | null
 }) {
   const { t } = useI18n()
   const [over, setOver] = useState(false)
   const [slot, setSlot] = useState<number | null>(null)
   const dropRef = useRef<HTMLDivElement>(null)
   const isTicketDrag = (event: DragEvent) => event.dataTransfer.types.includes(TICKET_DRAG_TYPE)
+  const mirrors = column.mirrors ?? []
+  // A Mirror dragged here keeps its State when the column holds it already, and otherwise takes the column's State.
+  const mirrorTarget = draggingMirror && column.stateId !== null ? (column.stateIds.includes(draggingMirror.placementStatusId) ? draggingMirror.placementStatusId : column.stateId) : null
+  const mirrorDrop = mirrorMoves !== undefined && draggingMirror !== null && draggingMirror.canPlace && mirrorTarget !== null
+  const isMirrorDrag = (event: DragEvent) => mirrorDrop && event.dataTransfer.types.includes(MIRROR_DRAG_TYPE)
+  const mirrorIds = mirrorTarget ? mirrorGroup(mirrors, mirrorTarget) : []
   const draggedIds = draggingId ? groupIds(draggingId) : []
-  const interactive = canEdit && canDrop
+  const interactive = canEdit && canDrop && !dropBlocked
   const warn = column.wipLimit !== null && column.total > column.wipLimit
   // The cards of this column that can be chosen (Completed or Canceled), and how many of them are.
   const pickable = picked && onPickMany ? column.tickets.filter((ticket) => isFinished(states.get(ticket.statusId))) : []
@@ -99,6 +118,21 @@ export function BoardColumn({
     return slotFromY(cards.map((card) => card.getBoundingClientRect()), event.clientY)
   }
 
+  /** Where among the Mirror cards of the target State the pointer is; they always sit after the real cards. */
+  function mirrorSlotAt(event: DragEvent): number {
+    const cards = Array.from(dropRef.current?.querySelectorAll<HTMLElement>('[data-mirror-ticket-id]') ?? []).filter((card) => card.dataset.mirrorStatusId === mirrorTarget)
+    return slotFromY(cards.map((card) => card.getBoundingClientRect()), event.clientY)
+  }
+
+  function dropMirror(event: DragEvent) {
+    const card = draggingMirror
+    if (!card || !mirrorTarget || !mirrorMoves || event.dataTransfer.getData(MIRROR_DRAG_TYPE) !== card.ticket.id) return
+    const at = mirrorSlotAt(event)
+    const sameState = mirrorTarget === card.placementStatusId
+    if (sameState && isSamePlace(mirrorIds, at, card.ticket.id)) return
+    mirrorMoves.place(card, sameState ? undefined : mirrorTarget, placementAt(mirrorIds, at, card.ticket.id))
+  }
+
   function leave() {
     setOver(false)
     setSlot(null)
@@ -106,13 +140,21 @@ export function BoardColumn({
 
   return (
     <section
-      className={over ? 'board-col drop-over' : 'board-col'}
+      className={over ? 'board-col drop-over' : dropBlocked && dragging ? 'board-col drop-blocked' : 'board-col'}
       aria-label={column.name}
       data-column-id={column.id}
       onDragEnter={(event) => {
-        if (interactive && isTicketDrag(event)) setOver(true)
+        if ((interactive && isTicketDrag(event)) || isMirrorDrag(event)) setOver(true)
       }}
       onDragOver={(event) => {
+        if (isMirrorDrag(event)) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+          if (!over) setOver(true)
+          const next = mirrorSlotAt(event)
+          if (next !== slot) setSlot(next)
+          return
+        }
         if (!interactive || !isTicketDrag(event)) return
         event.preventDefault()
         event.dataTransfer.dropEffect = 'move'
@@ -125,6 +167,11 @@ export function BoardColumn({
       }}
       onDrop={(event) => {
         event.preventDefault()
+        if (isMirrorDrag(event)) {
+          leave()
+          dropMirror(event)
+          return
+        }
         const [ticketId] = event.dataTransfer.getData(TICKET_DRAG_TYPE).split(':')
         const ids = ticketId ? groupIds(ticketId) : []
         const target = canReorder && (ids.length > 0 || !column.hierarchical) ? slotAt(event, ids) : null
@@ -133,7 +180,7 @@ export function BoardColumn({
         onDropTicket(ticketId, target, ids)
       }}
     >
-      <h3>
+      <h2>
         {pickable.length > 0 && onPickMany ? (
           <label className="col-pick">
             <TriCheck label={t('work.board.pickColumn', { name: column.name })} ids={pickable.map((ticket) => ticket.id)} selection={picked ?? new Set()} onSelect={onPickMany} />
@@ -143,6 +190,7 @@ export function BoardColumn({
         <span className={`state-dot ${(column.category ?? 'none').toLowerCase()}`} aria-hidden="true" />
         <span className="board-col-name">{column.name}</span>
         <span className="board-count" aria-label={String(column.tickets.length)}>{column.tickets.length}</span>
+        {(column.mirrors?.length ?? 0) > 0 ? <span className="board-count mirror-count">{t('work.mirror.count', { count: String(column.mirrors?.length ?? 0) })}</span> : null}
         {column.wipLimit !== null ? (
           <span className={warn ? 'wip-badge over' : 'wip-badge'} title={t('work.wip.help')}>
             {warn ? `${t('work.wip.over')} · ` : ''}{t('work.wip.label', { count: String(column.total), limit: String(column.wipLimit) })}
@@ -151,16 +199,17 @@ export function BoardColumn({
         {columnMenu && column.stateId ? (
           <ColumnMenu projectId={projectId} stateId={column.stateId} name={column.name} wipLimit={column.wipLimit} canManage={canSetWip} onSetWip={(limit) => onSetWip(column.stateId ?? '', limit)} />
         ) : null}
-      </h3>
+      </h2>
       {showCreate ? (
         <button type="button" className="quick-add-trigger" onClick={onCreate}>
           <span aria-hidden="true">+</span> <span className="quick-add-label">{t('work.addTicket')}</span>
         </button>
       ) : null}
+      {dropBlocked && dragging ? <p className="column-blocked" role="note">{dropBlocked}</p> : null}
       <div className="column-drop" ref={dropRef}>
-        {column.tickets.length === 0 ? (
-          <p className={dragging && interactive ? 'column-empty is-target' : 'column-empty'}>
-            {dragging && interactive ? t('work.board.dropHere') : t('work.board.columnEmpty')}
+        {column.tickets.length === 0 && (column.mirrors?.length ?? 0) === 0 ? (
+          <p className={(dragging && interactive) || mirrorDrop ? 'column-empty is-target' : 'column-empty'}>
+            {(dragging && interactive) || mirrorDrop ? t('work.board.dropHere') : t('work.board.columnEmpty')}
           </p>
         ) : null}
         {column.rows.map((row) => {
@@ -204,6 +253,7 @@ export function BoardColumn({
             </div>
           )
         })}
+        {mirrors.length > 0 && mirrorMoves ? <MirrorCards cards={mirrors} columns={mirrorColumns} moves={mirrorMoves} slot={mirrorDrop ? slot : null} group={mirrorIds} onOpen={(id) => onOpenRef(id)} /> : null}
       </div>
     </section>
   )

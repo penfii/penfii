@@ -19,10 +19,12 @@ use uuid::Uuid;
 use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
-    IDEMPOTENT_WRITE, Operation, Toolset, WorkspaceResolver, object_schema, uuid_property,
-    workspace_id_property,
+    Dedupe, IDEMPOTENT_WRITE, Operation, Toolset, WorkspaceResolver, idempotency_key_property,
+    object_schema, uuid_property, workspace_id_property,
 };
-use crate::tools::{Done, Failure, announce, done, int_arg, string_arg, to_value, uuid_arg};
+use crate::tools::{
+    Done, Failure, announce, done, int_arg, optional_uuid, string_arg, to_value, uuid_arg,
+};
 
 const PIN_RESOLVER: WorkspaceResolver = WorkspaceResolver::Query {
     arg: "pinId",
@@ -59,8 +61,69 @@ fn schema_label_create() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
                "name": {"type": "string", "minLength": 1, "maxLength": 50},
-               "color": {"type": "string", "description": "Optional color such as #3366ff."}}),
+               "color": {"type": "string", "description": "Optional color such as #3366ff."},
+               "idempotencyKey": idempotency_key_property()}),
         &["projectId", "name"],
+    )
+}
+
+/// One transition of a workflow definition, as `workflow_apply` and `workflow_draft_save` take it.
+fn transition_schema() -> Value {
+    json!({"type": "object", "additionalProperties": false,
+        "properties": {
+            "id": {"type": "string", "format": "uuid", "description": "Existing transition to keep (and edit); omit for a new one."},
+            "name": {"type": "string", "minLength": 1, "maxLength": 80},
+            "position": {"type": "integer", "description": "Returned by project_workflow; ignored. The order of this list is the stored order."},
+            "fromStatusId": {"type": ["string", "null"], "format": "uuid", "description": "null or absent: from every state."},
+            "toStatusId": {"type": "string", "format": "uuid"},
+            "typeIds": {"type": ["array", "null"], "items": {"type": "string", "format": "uuid"}, "description": "Only these ticket types; null: all."},
+            "hierarchyKinds": {"type": ["array", "null"], "items": {"type": "string", "enum": ["EPIC", "TASK", "SUBTASK"]}},
+            "rules": {"type": "array", "maxItems": 20, "description": "Each {kind:...}: ROLE{atLeast:EDITOR|ADMIN}, USERS{userIds}, ASSIGNEE, CREATOR, REQUESTER (who may run it); INPUT{fields:[assignee,priority,dueOn,labels,description,type],reason?,comment?} (what must be given); FIELD{field,op,value?} (NOT_EMPTY, EMPTY, EQ, NE, IN, GT, GTE, LT, LTE, CONTAINS by field type), WAS_IN_STATE{statusId,negate?}, CHILDREN_FINISHED, NO_OPEN_BLOCKERS (what must hold).",
+                       "items": {"type": "object"}}},
+        "required": ["name", "toStatusId"]})
+}
+
+fn schema_workflow_draft_save() -> Value {
+    object_schema(
+        json!({"projectId": uuid_property("Project id."),
+               "baseVersion": {"type": "integer", "description": "The workflow version from project_workflow that this draft was cut from; applying it later is refused when the workflow moved on."},
+               "mode": {"type": "string", "enum": ["FLEXIBLE", "CONTROLLED"]},
+               "transitions": {"type": "array", "maxItems": 200, "items": transition_schema(), "description": "The complete list, as for workflow_apply."}}),
+        &["projectId", "baseVersion", "mode", "transitions"],
+    )
+}
+
+fn schema_draft_discard() -> Value {
+    object_schema(
+        json!({"projectId": uuid_property("Project id.")}),
+        &["projectId"],
+    )
+}
+
+fn schema_pin_order() -> Value {
+    object_schema(
+        json!({"projectId": uuid_property("Project id."),
+               "pinId": uuid_property("The pin to move (project_pins_list)."),
+               "beforePinId": uuid_property("Put it in front of this pin; leave out to put it last.")}),
+        &["projectId", "pinId"],
+    )
+}
+
+fn schema_workflow_apply() -> Value {
+    let transition = transition_schema();
+    object_schema(
+        json!({"projectId": uuid_property("Project id."),
+               "expectedWorkflowVersion": {"type": "integer", "description": "version from project_workflow; a stale version is refused with the latest definition."},
+               "mode": {"type": "string", "enum": ["FLEXIBLE", "CONTROLLED"], "description": "FLEXIBLE: a state with transitions of its own is limited to them, others move freely. CONTROLLED: only listed transitions."},
+               "transitions": {"type": "array", "maxItems": 200, "items": transition, "description": "The complete list; transitions not listed (by id) are deleted."},
+               "acknowledgedWarnings": {"type": "array", "items": {"type": "string"}, "description": "Codes of the warnings validateOnly reported that you accept."},
+               "validateOnly": {"type": "boolean", "description": "Only check and report errors, warnings and impact; write nothing."}}),
+        &[
+            "projectId",
+            "expectedWorkflowVersion",
+            "mode",
+            "transitions",
+        ],
     )
 }
 
@@ -71,7 +134,8 @@ fn schema_state_create() -> Value {
                "name": {"type": "string", "minLength": 1, "maxLength": 80},
                "category": {"type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "DONE", "CANCELED"]},
                "position": {"type": "integer", "description": "Order among the states (lower first)."},
-               "isInitial": {"type": "boolean", "description": "Make it the state new Tickets start in."}}),
+               "isInitial": {"type": "boolean", "description": "Make it the state new Tickets start in."},
+               "idempotencyKey": idempotency_key_property()}),
         &[
             "projectId",
             "expectedWorkflowVersion",
@@ -110,6 +174,7 @@ fn schema_pin_add() -> Value {
     object_schema(
         json!({"projectId": uuid_property("Project id."),
                "ticketId": uuid_property("Pin this Ticket (give ticketId or url)."),
+               "docId": uuid_property("Pin this Doc page, a key doc of the Project (give one of ticketId, docId, url)."),
                "url": {"type": "string", "description": "Pin this link."},
                "title": {"type": "string", "description": "Title of a link pin."}}),
         &["projectId"],
@@ -309,22 +374,57 @@ pub static OPS: &[Operation] = &[
         "label.create",
         "label_create",
         "Create a label",
-        "Create a label in a Project (Project admins). A second call with the same name creates a second label or fails on the duplicate; check label_list first.",
+        "Create a label in a Project (Project admins). Pass idempotencyKey to retry safely: the same key returns the label it made, and the same key with another request is idempotency_conflict. Without a key a second call with the same name makes a second label; check label_list first.",
         WRITE_SCOPE,
         RiskClass::Write,
         PROJECT,
         schema_label_create,
-    ),
+    )
+    .dedupe(Dedupe::CoreKey),
     Operation::new(
         Toolset::Project,
         "workflow.create_state",
         "workflow_state_create",
         "Add a workflow state",
-        "Add a state to a Project's workflow (Project admins). Needs expectedWorkflowVersion from project_workflow; a stale version is refused.",
+        "Add a state to a Project's workflow (Project admins). Needs expectedWorkflowVersion from project_workflow; a stale version is refused. Pass idempotencyKey to retry safely: the same key returns the state it made (and the version it made) also when the workflow has moved on since; the same key with another request is idempotency_conflict.",
         WRITE_SCOPE,
         RiskClass::Write,
         PROJECT,
         schema_state_create,
+    )
+    .dedupe(Dedupe::CoreKey),
+    Operation::new(
+        Toolset::Project,
+        "workflow.apply",
+        "workflow_apply",
+        "Apply a workflow definition",
+        "Replace a Project's workflow mode and transitions with the given complete definition (Project admins). The system rules (open subtasks, archived parent, open blockers) cannot be changed. Call with validateOnly first: it returns errors, warnings (each with a code) and the impact on tickets; then apply with acknowledgedWarnings. Needs expectedWorkflowVersion from project_workflow. States are changed with workflow_state_create/update/delete.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        PROJECT,
+        schema_workflow_apply,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "workflow.save_draft",
+        "workflow_draft_save",
+        "Save your workflow draft",
+        "Save a workflow definition as YOUR private draft (Project admins), without changing the workflow: replaces the draft you had. project_workflow shows your own draft; the Project admin who owns it reviews it and applies it in the web editor or with workflow_apply. Nothing is validated or applied here; use workflow_apply with validateOnly to check it.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        PROJECT,
+        schema_workflow_draft_save,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "workflow.discard_draft",
+        "workflow_draft_discard",
+        "Discard your workflow draft",
+        "Delete YOUR private workflow draft of a Project (Project admins); the workflow itself is not changed. Nothing to discard is not an error.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        PROJECT,
+        schema_draft_discard,
     ),
     Operation::new(
         Toolset::Project,
@@ -355,11 +455,22 @@ pub static OPS: &[Operation] = &[
         "project.pin_add",
         "project_pin_add",
         "Pin a Ticket or link",
-        "Pin a Ticket or a link to the Project (people allowed to manage pins). Returns the Project's pins.",
+        "Pin a Ticket or a link to the Project (people allowed to manage pins). Returns the Project's pins. Pinning the same thing again is refused (`pin_exists`).",
         WRITE_SCOPE,
         RiskClass::Write,
         PROJECT,
         schema_pin_add,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.pin_order",
+        "project_pin_order",
+        "Move a pin",
+        "Put a pin of the Project in front of another pin, or last. The order is shared by everyone who sees the Project (a Project admin or a designated editor). Returns the Project's pins.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        PROJECT,
+        schema_pin_order,
     ),
     Operation::new(
         Toolset::Project,
@@ -448,7 +559,13 @@ pub static OPS: &[Operation] = &[
 ];
 
 fn project_changed(ctx: &McpContext, project_id: Uuid) {
-    announce(ctx, Some(ChangeNotice::Project { project_id }));
+    announce(
+        ctx,
+        Some(ChangeNotice::Project {
+            project_id,
+            write_id: None,
+        }),
+    );
 }
 
 pub(super) async fn run(
@@ -586,19 +703,20 @@ pub(super) async fn run(
             "label.create" => {
                 let project_id = uuid_arg(args, "projectId")?;
                 let name = string_arg(args, "name").unwrap_or("");
-                let label = work::create_project_label(
+                let label = work::create_project_label_keyed(
                     pool,
                     user,
                     project_id,
                     name,
                     string_arg(args, "color").map(str::to_string),
+                    crate::tools::optional_idempotency(args)?.as_deref(),
                 )
                 .await?;
                 Ok(Done::about(to_value(&label)?, "label", label.id))
             }
             "workflow.create_state" => {
                 let project_id = uuid_arg(args, "projectId")?;
-                let (version, state) = work::create_state(
+                let (version, state) = work::create_state_keyed(
                     pool,
                     user,
                     project_id,
@@ -613,6 +731,7 @@ pub(super) async fn run(
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
                     },
+                    crate::tools::optional_idempotency(args)?.as_deref(),
                 )
                 .await?;
                 project_changed(ctx, project_id);
@@ -621,6 +740,43 @@ pub(super) async fn run(
                     "project",
                     project_id,
                 ))
+            }
+            "workflow.apply" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let body: work::workflow_definition::DraftBody = serde_json::from_value(
+                    json!({"mode": args.get("mode"), "transitions": args.get("transitions")}),
+                )
+                .map_err(|e| Failure::invalid(format!("the definition is not valid: {e}")))?;
+                if args
+                    .get("validateOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    let report =
+                        work::workflow_definition::validate(pool, user, project_id, body).await?;
+                    return Ok(Done::about(to_value(&report)?, "project", project_id));
+                }
+                let acknowledged: Vec<String> = args
+                    .get("acknowledgedWarnings")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let applied = work::workflow_definition::apply(
+                    pool,
+                    user,
+                    project_id,
+                    int_arg(args, "expectedWorkflowVersion")?,
+                    body,
+                    &acknowledged,
+                )
+                .await?;
+                project_changed(ctx, project_id);
+                Ok(Done::about(to_value(&applied)?, "project", project_id))
             }
             "workflow.update_state" => {
                 let project_id = uuid_arg(args, "projectId")?;
@@ -692,9 +848,50 @@ pub(super) async fn run(
                     ticket,
                     string_arg(args, "url").map(str::to_string),
                     string_arg(args, "title").map(str::to_string),
+                    match args.get("docId") {
+                        None | Some(Value::Null) => None,
+                        Some(_) => Some(uuid_arg(args, "docId")?),
+                    },
                 )
                 .await?;
                 Ok(Done::about(to_value(&pins)?, "project", project_id))
+            }
+            "project.pin_order" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let pins = personal::move_pin(
+                    pool,
+                    user,
+                    project_id,
+                    uuid_arg(args, "pinId")?,
+                    optional_uuid(args, "beforePinId")?,
+                )
+                .await?;
+                Ok(Done::about(to_value(&pins)?, "project", project_id))
+            }
+            "workflow.save_draft" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let body: work::workflow_definition::DraftBody = serde_json::from_value(
+                    json!({"mode": args.get("mode"), "transitions": args.get("transitions")}),
+                )
+                .map_err(|e| Failure::invalid(format!("the definition is not valid: {e}")))?;
+                let draft = work::workflow_definition::save_draft(
+                    pool,
+                    user,
+                    project_id,
+                    int_arg(args, "baseVersion")?,
+                    body,
+                )
+                .await?;
+                Ok(Done::about(to_value(&draft)?, "project", project_id))
+            }
+            "workflow.discard_draft" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                work::workflow_definition::delete_draft(pool, user, project_id).await?;
+                Ok(Done::about(
+                    json!({"discarded": true}),
+                    "project",
+                    project_id,
+                ))
             }
             "project.pin_remove" => {
                 let pin_id = uuid_arg(args, "pinId")?;
@@ -706,7 +903,11 @@ pub(super) async fn run(
                 let target = uuid_arg(args, "userId")?;
                 let role =
                     string_arg(args, "role").ok_or_else(|| Failure::invalid("role is required"))?;
-                project_access::set_grant(pool, user, project_id, target, role).await?;
+                let notices =
+                    project_access::set_grant(pool, user, project_id, target, role).await?;
+                for notice in notices {
+                    announce(ctx, Some(notice));
+                }
                 Ok(Done::about(
                     json!({"userId": target, "role": role}),
                     "project",

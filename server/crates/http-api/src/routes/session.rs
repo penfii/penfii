@@ -136,7 +136,9 @@ async fn password_reset_confirm(
     if state.mailer.is_none() {
         return Err(CoreError::NotFound.into());
     }
-    identity::confirm_password_reset(&state.pool, &body.token, &body.password).await?;
+    let user_id =
+        identity::confirm_password_reset(&state.pool, &body.token, &body.password).await?;
+    state.session_ended(user_id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -148,8 +150,10 @@ fn set_cookie(response: &mut Response, cookie: &str) -> Result<(), ApiError> {
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    if let Some(token) = extract::session_token(&headers) {
-        identity::logout(&state.pool, &token).await?;
+    if let Some(token) = extract::session_token(&headers)
+        && let Some(user_id) = identity::logout(&state.pool, &token).await?
+    {
+        state.session_ended(user_id);
     }
     let mut response = StatusCode::NO_CONTENT.into_response();
     let cookie = extract::clear_cookie(state.cookie_secure);
@@ -378,6 +382,7 @@ async fn mfa_enable(
     Body(body): Body<MfaCodeRequest>,
 ) -> Result<Response, ApiError> {
     let recovery_codes = identity::confirm_mfa_setup(&state.pool, &session, &body.code).await?;
+    state.session_ended(session.user.id);
     Ok(secret_answer(Json(RecoveryCodes { recovery_codes })))
 }
 
@@ -388,6 +393,7 @@ async fn mfa_disable(
     Body(body): Body<MfaCodeRequest>,
 ) -> Result<Response, ApiError> {
     identity::disable_mfa(&state.pool, &session, &body.code).await?;
+    state.session_ended(session.user.id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -615,6 +621,7 @@ async fn revoke_session(
     Session(session): Session,
 ) -> Result<Response, ApiError> {
     identity::revoke_session(&state.pool, session.user.id, id).await?;
+    state.session_ended(session.user.id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -623,5 +630,6 @@ async fn revoke_other_sessions(
     Session(session): Session,
 ) -> Result<Response, ApiError> {
     let revoked = identity::revoke_other_sessions(&state.pool, &session).await?;
+    state.session_ended(session.user.id);
     Ok(Json(serde_json::json!({"revoked": revoked})).into_response())
 }

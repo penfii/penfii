@@ -24,4 +24,16 @@ describe('ActionMenu', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
   })
+
+  // M66: what a panel or dialog opened by the action records as the control it came from is whatever has the focus when the action
+  // runs. The chosen row leaves with the menu; the button stays, so the focus is on the button by then.
+  it('has the focus on its button, not on the chosen row, when the action runs', () => {
+    let focusedWhenRun: Element | null = null
+    renderWithProviders(<ActionMenu label="Actions" items={[{ key: 'a', label: 'Open form', onSelect: () => { focusedWhenRun = document.activeElement } }]} />)
+    const button = screen.getByRole('button', { name: 'Actions' })
+    fireEvent.click(button)
+    screen.getByRole('menuitem', { name: 'Open form' }).focus()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open form' }))
+    expect(focusedWhenRun).toBe(button)
+  })
 })

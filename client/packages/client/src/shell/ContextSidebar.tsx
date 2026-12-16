@@ -20,6 +20,7 @@ export function ContextSidebar({
   navMin = 160,
   navMax = 160,
   onResizePointerDown,
+  openBrowseByDefault = true,
 }: {
   workspaceId: string
   section: string
@@ -27,6 +28,7 @@ export function ContextSidebar({
   navMin?: number
   navMax?: number
   onResizePointerDown?: (event: ReactPointerEvent<HTMLElement>) => void
+  openBrowseByDefault?: boolean
 }) {
   const { t } = useI18n()
   const { projectId, conversationId } = useParams()
@@ -36,8 +38,7 @@ export function ContextSidebar({
   const projectMode = section === 'projects' && Boolean(projectId)
   // With a conversation open the list of conversations folds behind a button on a narrow screen, like a Project's sections.
   const chatMode = section === 'chat' && Boolean(conversationId)
-  // Docs and Teams fold behind a bar where the shell stacks, so the page starts right under it: open while nothing is
-  // chosen (the Docs home), closed once a page is (a document, the org chart, a Team).
+  // Docs and Teams fold behind a bar where the shell stacks, so the page starts right under it.
   const browseMode = section === 'docs' || section === 'teams'
   const collapsible = projectMode || chatMode || browseMode
   const location = useLocation()
@@ -45,11 +46,11 @@ export function ContextSidebar({
   const docId = section === 'docs' ? params.get('doc') : null
   const drafting = section === 'docs' && params.get('draft') === '1'
   const chosen = section === 'teams' || Boolean(docId) || drafting
+  const defaultMenuOpen = browseMode && !chosen && openBrowseByDefault
   const docTree = useQuery({ ...queries.docTree(workspaceId), enabled: section === 'docs' && Boolean(docId) })
   const role = useWorkspaceRole(workspaceId)
   const create = useCreate()
-  // On a narrow screen the Project's sections collapse behind one button; a choice closes it again.
-  const [menuOpen, setMenuOpenState] = useState(() => browseMode && !chosen)
+  const [menuOpen, setMenuOpenState] = useState(defaultMenuOpen)
   const aside = useRef<HTMLElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -60,12 +61,12 @@ export function ContextSidebar({
     if (!open && stacked && body.current && body.current.offsetParent !== null) listScroll.current = body.current.scrollTop
     setMenuOpenState(open)
   }
-  // A choice (another page, another document) closes the list; going back to the Docs home opens it.
+  // A choice (another page, another document) closes the list.
   const place = `${location.pathname}|${docId ?? ''}|${drafting ? 'draft' : ''}`
-  useEffect(() => setMenuOpen(browseMode && !chosen), [place]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setMenuOpen(defaultMenuOpen), [place]) // eslint-disable-line react-hooks/exhaustive-deps
   // Crossing the stacked width (rotation, a resized window) starts from the same rule: the page first once something is chosen.
   useEffect(() => {
-    if (browseMode) setMenuOpen(!chosen)
+    if (browseMode) setMenuOpen(defaultMenuOpen)
   }, [stacked]) // eslint-disable-line react-hooks/exhaustive-deps
   // Focus never stays on what was just hidden: the list folded away goes back to its toggle; the toggle hidden on a wide
   // screen goes to the current place in the list.
@@ -138,11 +139,12 @@ export function ContextSidebar({
       : null
 
   return (
-    <aside ref={aside} id="workspace-nav" data-section={section} onKeyDown={onKeyDown} className={['workspace-nav', collapsible ? 'is-collapsible' : '', browseMode ? 'is-browse' : '', section === 'home' ? 'is-home' : '', menuOpen ? 'menu-open' : ''].filter(Boolean).join(' ')}>
+    <aside ref={aside} id="workspace-nav" aria-label={title} data-section={section} onKeyDown={onKeyDown} className={['workspace-nav', collapsible ? 'is-collapsible' : '', browseMode ? 'is-browse' : '', section === 'home' ? 'is-home' : '', menuOpen ? 'menu-open' : ''].filter(Boolean).join(' ')}>
       <div className="nav-head">
         <div className="nav-titles">
           {workspaceName ? <small className="nav-workspace" title={workspaceName}>{workspaceName}</small> : null}
-          <h2>{title}</h2>
+          {/* Not a heading: it would come before the page's first-level heading in the reading order (A11-17). It names the region. */}
+          <p className="nav-title">{title}</p>
         </div>
         {collapsible ? (
           <button

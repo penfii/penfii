@@ -1,6 +1,6 @@
 PATCH	/v1/channels/{id}	tool	channel_update + channel_set_visibility
 POST	/v1/channels/{id}/join	tool	channel_join
-POST	/v1/channels/{id}/manager-recovery	web	web: channel manager recovery needs a recent sign-in (recover_channel_manager)
+POST	/v1/channels/{id}/manager-recovery	web	KEEP-security: gives a Channel without a manager a manager, a privilege grant that needs a recent sign-in (RecentActor); recovery_channels_without_manager lists the cases and workspace_web_only tells the person where to do it
 GET	/v1/channels/{id}/members	tool	channel_members_list
 PUT	/v1/channels/{id}/members/{user_id}	tool	channel_member_add
 PATCH	/v1/channels/{id}/members/{user_id}	tool	channel_member_set_role
@@ -8,7 +8,7 @@ DELETE	/v1/channels/{id}/members/{user_id}	tool	channel_leave (self) / channel_m
 PUT	/v1/channels/{id}/mute	other	personal domain (channel mute)
 DELETE	/v1/channels/{id}/mute	other	personal domain (channel mute)
 GET	/v1/channels/{id}/webhooks	other	admin domain (webhook list)
-POST	/v1/channels/{id}/webhooks	web	web: webhook creation needs a recent sign-in (create_webhook)
+POST	/v1/channels/{id}/webhooks	web	KEEP-security: the answer carries the webhook secret value once and creating one needs a recent sign-in (RecentActor); a credential must not pass through the model, so the person creates it in the web app (workspace_web_only); webhook_list shows the existing ones without secrets
 GET	/v1/conversations/{id}	tool	conversation_get
 GET	/v1/conversations/{id}/changes	tool	conversation_changes_list
 POST	/v1/conversations/{id}/manual-unread	tool	conversation_mark_unread
@@ -30,7 +30,7 @@ GET	/v1/threads/{rootId}/read	tool	thread_read_state
 POST	/v1/threads/{rootId}/read	tool	thread_mark_read
 POST	/v1/workspaces/{id}/channels	tool	channel_create
 POST	/v1/workspaces/{id}/dms	tool	dm_create
-GET	/v1/ws	excluded	WebSocket; use conversation_changes_list to follow a conversation
-GET	/v1/ws/projects/{id}	excluded	WebSocket; use conversation_changes_list to follow a conversation
-GET	/v1/ws/user	excluded	WebSocket; use conversation_changes_list to follow a conversation
-GET	/v1/conversations/{id}/messages/{message_id}/location	excluded	web navigation helper (where to open a message); message_list pages back with beforeSeq and thread_messages_list forward with afterSeq
+GET	/v1/ws	excluded	KEEP-technical: WebSocket transport of the web app; the MCP way to follow a conversation is conversation_changes_list
+GET	/v1/ws/projects/{id}	excluded	KEEP-technical: WebSocket transport of the web app; the MCP way to follow a conversation is conversation_changes_list
+GET	/v1/ws/user	excluded	KEEP-technical: WebSocket transport of the web app; the MCP way to follow a conversation is conversation_changes_list
+GET	/v1/conversations/{id}/messages/{message_id}/location	tool	message_locate

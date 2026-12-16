@@ -60,7 +60,7 @@ async fn five_scopes_discover_every_tool_the_standard_policy_allows(pool: PgPool
     let all = token_for(&env, &env.owner_cookie, &everything).await;
     let full = tools(&modern_list(&env.app, &all).await);
 
-    assert_eq!(narrow.len(), 194, "the standard policy's tools");
+    assert_eq!(narrow.len(), 241, "the standard policy's tools");
     assert_eq!(
         narrow, full,
         "same tools, order and descriptors for any grant"
@@ -88,16 +88,16 @@ async fn five_scopes_discover_every_tool_the_standard_policy_allows(pool: PgPool
     );
     assert!(union.len() > 5, "{union:?}");
 
-    // What the standard policy hides is exactly the 13 high-risk tools: allowing everything shows
+    // What the standard policy hides is exactly the 18 high-risk tools: allowing everything shows
     // them, and with the standard policy back each one is refused for a connection with every scope.
     set_policy(&env, true, true, true).await;
     let visible = tool_names(&modern_list(&env.app, &all).await);
-    assert_eq!(visible.len(), 207);
+    assert_eq!(visible.len(), 259);
     set_policy(&env, true, false, false).await;
     let standard = tool_names(&modern_list(&env.app, &all).await);
-    assert_eq!(standard.len(), 194);
+    assert_eq!(standard.len(), 241);
     let hidden: Vec<&String> = visible.iter().filter(|n| !standard.contains(n)).collect();
-    assert_eq!(hidden.len(), 13, "{hidden:?}");
+    assert_eq!(hidden.len(), 18, "{hidden:?}");
 
     // Nothing about this connection or its secrets is in the list.
     let text = Value::Array(narrow.clone()).to_string();
@@ -121,8 +121,7 @@ async fn a_listed_tool_asks_for_its_scopes_once_and_runs_when_they_are_granted(p
     let ws = env.workspace_id.to_string();
     let project_id = project(&env).await;
     let five = token_for(&env, &env.owner_cookie, ALL_SCOPE_TEXT).await;
-    let doc_args =
-        json!({"workspaceId": ws, "title": "Plan", "visibility": "WORKSPACE", "markdown": "hi"});
+    let doc_args = json!({"workspaceId": ws, "title": "Plan", "visibility": "WORKSPACE", "content": {"format": "markdown", "value": "hi"}});
 
     // One missing scope.
     let denied = modern_call(&env.app, &five, "doc_create", doc_args.clone()).await;
@@ -249,7 +248,7 @@ async fn discovery_does_not_widen_what_a_call_may_do(pool: PgPool) {
     // Another Workspace's person sees their own policy's list and nothing of this Workspace.
     assert_eq!(
         tool_names(&modern_list(&env.app, &outsider).await).len(),
-        194
+        241
     );
     for (tool, args) in [
         ("workspace_overview", json!({"workspaceId": ws})),

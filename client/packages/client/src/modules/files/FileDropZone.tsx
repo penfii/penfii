@@ -5,16 +5,10 @@ function hasFiles(types: readonly string[] | undefined): boolean {
   return [...(types ?? [])].includes('Files')
 }
 
-/** BlockNote takes a drop or paste on its own editor and marks it handled only after its own listener.
- * The surrounding drop surface would otherwise insert the same file a second time. */
-function takenByEditor(target: EventTarget | null): boolean {
-  return target instanceof Element && !!target.closest('.bn-editor')
-}
-
 /**
  * The writing surface as a drop target: files dropped or pasted anywhere inside it go to `onFiles`,
  * and while files are dragged over it an overlay says so. An editor that takes files itself (the
- * rich text editor) marks the event handled, and it is not taken twice.
+ * shared Markdown editor) marks the event handled, and it is not taken twice.
  */
 export function FileDropZone({
   onFiles,
@@ -47,15 +41,15 @@ export function FileDropZone({
     if (disabled || !hasFiles(event.dataTransfer.types)) return
     depth.current = 0
     setOver(false)
-    // The document editor inserts the block itself. A drop on it is not also added at the cursor.
-    if (event.defaultPrevented || takenByEditor(event.target)) return
+    // An editor that took the files inserts them itself. A drop on it is not also added here.
+    if (event.defaultPrevented) return
     event.preventDefault()
     onFiles([...event.dataTransfer.files])
   }
 
   function paste(event: ClipboardEvent) {
     const files = [...(event.clipboardData.files ?? [])]
-    if (disabled || files.length === 0 || event.defaultPrevented || takenByEditor(event.target)) return
+    if (disabled || files.length === 0 || event.defaultPrevented) return
     event.preventDefault()
     onFiles(files)
   }

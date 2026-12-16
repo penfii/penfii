@@ -2,9 +2,10 @@ import { useInfiniteQuery } from '@tanstack/react-query'
 import type { TicketActivity } from '@penfii/contracts'
 import { api } from '../../api'
 import { Avatar, Button } from '../../design/ui'
-import { formatMessageTime } from '../../format'
+import { formatDate, formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
+import { ShortMarkdownView } from '../markdown-editor/ShortField'
 import { ChangeLine } from './ChangeLine'
 
 const PAGE = 10
@@ -77,7 +78,13 @@ export function ActivityTab({ ticketId }: { ticketId: string }) {
                 {entry.via ? <span className="via-chip">{t('work.activity.via', { client: entry.via })}</span> : null}
               </p>
               {entry.changes.map((change) => <ChangeLine key={change.field} change={change} />)}
-              <time dateTime={entry.occurredAt} title={new Date(entry.occurredAt).toLocaleString(locale)}>
+              {entry.activityKind === 'ticket.status_changed' && typeof entry.data.reason === 'string' && entry.data.reason.trim() !== '' ? (
+                <div className="activity-reason" data-activity-reason="">
+                  <span className="hint">{t('work.activity.reason')}</span>
+                  <ShortMarkdownView source={entry.data.reason} />
+                </div>
+              ) : null}
+              <time dateTime={entry.occurredAt} title={formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, new Date(entry.occurredAt))}>
                 {formatMessageTime(entry.occurredAt, locale)}
               </time>
             </div>

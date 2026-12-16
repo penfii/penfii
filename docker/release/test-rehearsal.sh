@@ -215,3 +215,9 @@ echo "ok: an empty snapshot is accepted and missing hashes are refused"
   grep -q 'could not read all referenced objects before core-api started' "$work/unreadable"
 )
 echo "ok: verification rejects changed hashes and missing pre-start object measurements"
+
+# A dump carries no planner statistics: the restore analyzes the database right after loading it and before the baseline
+# report is taken, so a Ticket read on a large restored copy cannot run into the statement timeout (PFI-111).
+awk '/pg_restore -U penfii/ { r = NR } /psql_in rh "ANALYZE"/ { a = NR } /report rh > "\$state\/report-restored.txt"/ { b = NR }
+     END { exit !(r && a > r && b > a) }' "$scripts_dir/restore-rehearsal.sh"
+echo "ok: the restore analyzes the database after the load and before the baseline"

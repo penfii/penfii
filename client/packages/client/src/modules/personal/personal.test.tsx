@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   getFavorites: vi.fn(), addFavorite: vi.fn(), removeFavorite: vi.fn(), orderFavorites: vi.fn(),
-  getLater: vi.fn(), addLater: vi.fn(), updateLater: vi.fn(), removeLater: vi.fn(), getProjectPins: vi.fn(), addProjectPin: vi.fn(), removePin: vi.fn(),
+  getLater: vi.fn(), addLater: vi.fn(), updateLater: vi.fn(), removeLater: vi.fn(), getProjectPins: vi.fn(), addProjectPin: vi.fn(), removePin: vi.fn(), getDocTree: vi.fn(), moveProjectPin: vi.fn(),
   getDrafts: vi.fn(), deleteDraft: vi.fn(), getDraft: vi.fn(), saveDraft: vi.fn(),
   getFavoriteFolders: vi.fn(), createFavoriteFolder: vi.fn(), deleteFavoriteFolder: vi.fn(), moveFavorite: vi.fn(), renameFavoriteFolder: vi.fn(), setReminder: vi.fn(), cancelReminder: vi.fn(),
 }))
@@ -24,6 +24,7 @@ const ref = (kind: string, targetId: string, title: string | null, extra: object
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  api.getDocTree.mockResolvedValue([])
   api.getFavorites.mockResolvedValue([])
   api.getLater.mockResolvedValue([])
   api.getFavoriteFolders.mockResolvedValue([])
@@ -98,9 +99,56 @@ describe('Pins', () => {
     api.getProjectPins.mockResolvedValue({ canManage: true, pins: [] })
     api.addProjectPin.mockResolvedValue({ canManage: true, pins: [] })
     mount('/w/w/projects/p', <PinsPanel projectId="p" />, '/w/:workspaceId/projects/:projectId')
+    // The forms are folded behind their buttons until asked for (L9, PR-06).
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a link' }))
     fireEvent.change(await screen.findByLabelText('Link address'), { target: { value: 'https://example.test/x' } })
     fireEvent.click(screen.getByRole('button', { name: 'Pin link' }))
     await waitFor(() => expect(api.addProjectPin).toHaveBeenCalledWith('p', { url: 'https://example.test/x', title: null }))
+  })
+})
+
+describe('Key docs among the Pins', () => {
+  const doc = (id: string, title: string, position: number) => ({ id: `pin-${id}`, kind: 'DOC', title, url: null, ticket: null, doc: { id, title }, position, pinnedBy: 'u', createdAt: '' })
+  const node = (id: string, title: string) => ({ id, parentId: null, title, position: 0, visibility: 'WORKSPACE', projectId: 'p', updatedAt: '', rights: { edit: true, manage: true } })
+
+  it('pins a page of the Project, orders key docs by keyboard-reachable buttons and shows readers the live title', async () => {
+    const pins = { canManage: true, pins: [doc('a', 'First', 1024), doc('b', 'Second', 2048)] }
+    api.getProjectPins.mockResolvedValue(pins)
+    api.getDocTree.mockResolvedValue([node('a', 'First'), node('b', 'Second'), node('c', 'Third')])
+    api.addProjectPin.mockResolvedValue(pins)
+    api.moveProjectPin.mockResolvedValue(pins)
+    mount('/w/w/projects/p', <PinsPanel projectId="p" />, '/w/:workspaceId/projects/:projectId')
+    expect((await screen.findByRole('link', { name: 'First' })).getAttribute('href')).toBe('/w/w/projects/p/docs?doc=a')
+    // Only pages not pinned yet are offered, found by typing part of the title.
+    expect(screen.queryByRole('combobox', { name: 'Choose a document' })).toBeNull()
+    expect(screen.queryByLabelText('Link address')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Add a key doc' }))
+    const combo = screen.getByRole('combobox', { name: 'Choose a document' })
+    expect(document.activeElement).toBe(combo)
+    fireEvent.focus(combo)
+    expect(within(screen.getByRole('listbox')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Third'])
+    fireEvent.change(combo, { target: { value: 'zzz' } })
+    expect(within(screen.getByRole('listbox')).getByText('No matching document')).toBeTruthy()
+    fireEvent.change(combo, { target: { value: 'thi' } })
+    fireEvent.keyDown(combo, { key: 'ArrowDown' })
+    fireEvent.keyDown(combo, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a key doc' }))
+    await waitFor(() => expect(api.addProjectPin).toHaveBeenCalledWith('p', { docId: 'c' }))
+    // The first cannot go up, the last cannot go down; moving the first down puts it last.
+    expect((screen.getByRole('button', { name: 'Move First up' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Move Second down' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move First down' }))
+    await waitFor(() => expect(api.moveProjectPin).toHaveBeenCalledWith('p', 'pin-a', null))
+    fireEvent.click(screen.getByRole('button', { name: 'Move Second up' }))
+    await waitFor(() => expect(api.moveProjectPin).toHaveBeenCalledWith('p', 'pin-b', 'pin-a'))
+  })
+
+  it('shows readers no ordering or pinning controls', async () => {
+    api.getProjectPins.mockResolvedValue({ canManage: false, pins: [doc('a', 'First', 1024)] })
+    mount('/w/w/projects/p', <PinsPanel projectId="p" />, '/w/:workspaceId/projects/:projectId')
+    await screen.findByRole('link', { name: 'First' })
+    expect(screen.queryByRole('button', { name: /Move First/ })).toBeNull()
+    expect(screen.queryByRole('combobox')).toBeNull()
   })
 })
 

@@ -14,7 +14,6 @@ ignore = [
     { id = "RUSTSEC-2026-0195", reason = "quick-xml (NsReader namespace allocation) comes in through object_store; same scope and end as RUSTSEC-2026-0194." },
     { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained and comes in only through object_store; it is an advisory about upkeep, not a vulnerability, and has no maintained release to move to. Ends when object_store drops it." },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (no vulnerability, no fixed release). It is the date type of the whole server and of sqlx and the API contracts; replacing it (jiff or time) is a project-wide migration of its own, not part of a dependency update. Ends with that migration." },
-    { id = "RUSTSEC-2026-0215", reason = "smallstr is unmaintained and comes in through yrs (co-editing); it is an advisory about upkeep, not a vulnerability. Ends when yrs drops it." },
 ]
 
 [licenses]

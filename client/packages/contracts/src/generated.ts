@@ -287,15 +287,25 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change the caller's public profile */
+        /**
+         * Change the caller's public profile
+         * @description Replaces the profile: a field that is left out or null is cleared (displayName is required). A status clear time in the past, or without a status emoji or text, stores no status.
+         */
         patch: {
             parameters: {
                 query?: never;
-                header?: never;
+                header: {
+                    /** @description Required on every mutation. Missing yields 403 csrf. */
+                    "X-Penfii-Client": components["parameters"]["Client"];
+                };
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PublicProfileRequest"];
+                };
+            };
             responses: {
                 /** @description user */
                 200: {
@@ -3014,7 +3024,6 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
-                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path?: never;
                 cookie?: never;
@@ -3130,6 +3139,382 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{id}/automation/owner-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** People who may own a rule: workspace owners and admins, or with projectId also that project's admins */
+        get: operations["listAutomationOwnerCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/automation/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rules the caller may manage */
+        get: operations["listAutomationRules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a rule with an editable draft; it does not run until activated */
+        post: operations["createAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a rule with its draft, active version and approval */
+        get: operations["getAutomationRule"];
+        put?: never;
+        post?: never;
+        /** Delete a rule (history stays until retention) */
+        delete: operations["deleteAutomationRule"];
+        options?: never;
+        head?: never;
+        /** Change name, description, owner or the draft */
+        patch: operations["updateAutomationRule"];
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check the draft as the caller would approve it */
+        post: operations["validateAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish the draft as a new version, approved by the caller */
+        post: operations["activateAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Turn the rule off; nothing already done is undone */
+        post: operations["deactivateAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Turn a disabled rule's active version back on, approved by the caller */
+        post: operations["enableAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/reapproval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The scope re-approval would approve and whether the caller may */
+        get: operations["previewAutomationReapproval"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/reapprove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a suspended rule's version again as the caller */
+        post: operations["reapproveAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A new draft rule with the same draft */
+        post: operations["duplicateAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Published versions, newest first */
+        get: operations["listAutomationRuleVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/versions/{versionNo}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Copy a published version into the draft */
+        post: operations["restoreAutomationRuleVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/automation/manual-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Manual rules the caller may run in this project */
+        get: operations["listAutomationManualRules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run a manual rule on tickets or a project; the runs are queued and run as the rule's approver */
+        post: operations["runAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/automation/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The runs of every rule the caller manages in the workspace, newest first */
+        get: operations["listWorkspaceAutomationRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The rule's runs, newest first */
+        get: operations["listAutomationRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/rules/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** What the draft would do for a ticket, judged as the caller; nothing is done */
+        post: operations["previewAutomationRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One run with its steps */
+        get: operations["getAutomationRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/runs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue a failed run again; it continues from the first step that did not succeed */
+        post: operations["retryAutomationRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The ready-made rule drafts */
+        get: operations["listAutomationTemplates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/automation/templates/{id}/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Make a draft rule in a Project from a template */
+        post: operations["createAutomationRuleFromTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{id}/workflow": {
         parameters: {
             query?: never;
@@ -3140,6 +3525,58 @@ export interface paths {
         get: operations["projectWorkflow"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/workflow/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save the caller's private workflow draft (Project admins) */
+        put: operations["saveWorkflowDraft"];
+        post?: never;
+        /** Discard the caller's workflow draft */
+        delete: operations["deleteWorkflowDraft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/workflow/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check a definition and report errors, warnings and the impact on tickets (writes nothing) */
+        post: operations["validateWorkflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/workflow/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a complete definition if the workflow version is still current and every warning is acknowledged */
+        post: operations["applyWorkflow"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3339,6 +3776,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Cookie session. The client sends {v:1,type:hello,afterChangeSeq}; the server replays the Ticket changes after that position as project.ticket.change frames (ticketId, ticketRevisionNo, changeKind, changeSeq), then sends project.ready with headSeq, then live frames. project.resync_required means read the Project again (a change no Ticket record carries, such as a Sprint, Milestone, workflow or calendar change, or a socket that fell behind). A write that carried the header X-Penfii-Write-Id (the web client's random mark of one write: at most 64 letters, digits or dashes; anything else is ignored) has that mark as writeId on the project.ticket.change and project.resync_required frames of the change it caused, sent only to sockets opened with the session that made the request (its session cookie), so the tab that made the write and read again after the answer can tell its own echo. Every other socket, and every socket for a write without a mark or without a session, gets the frame without writeId, as it always was. */
         get: operations["projectRealtime"];
         put?: never;
         post?: never;
@@ -3389,6 +3827,129 @@ export interface paths {
         };
         get: operations["ticketActivity"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tickets/{id}/transitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workflow paths from the Ticket's State and what each asks for (dry run, nothing is written) */
+        get: operations["ticketTransitions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tickets/{id}/mirrors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The placements of this Ticket on other Projects' Boards that the caller may see: Projects they take part in, while they can read the Ticket. */
+        get: operations["listTicketMirrors"];
+        put?: never;
+        /** @description Shows the Ticket as a card on another Project's Board, in a column of that Project's workflow. A Mirror is not a Ticket: status, text, people and numbers stay the source's, and no count, plan or search result changes. Needs read access to the Ticket and edit rights in the target Project. Errors: mirror_exists, mirror_same_project, source_not_live, target_project_archived; a state that is not a column of the target is a validation error. */
+        post: operations["addTicketMirror"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tickets/{id}/mirrors/{mirror_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Takes one placement away; the Ticket and its other placements stay. An editor of the Mirror's Project or an admin of the Ticket's Project may do it. */
+        delete: operations["removeTicketMirror"];
+        options?: never;
+        head?: never;
+        /** @description Moves a Mirror card to another column and/or place of its own Project's Board. It is not a status change: no transition rule applies and neither the Ticket nor other Mirrors change. Needs edit rights in the Mirror's Project. A stale anchor is `stale_anchor`; a stale expectedVersion is `version_conflict` with currentVersion. */
+        patch: operations["placeTicketMirror"];
+        trace?: never;
+    };
+    "/v1/tickets/{id}/commands/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Makes a new, independent Ticket from this one in the same or another Project of the Workspace (edit rights needed in the target). It starts in the target's initial state, its creator and requester are the caller, and comments, history, links, Sprint, Milestones, channel, watchers and chat origin are not copied. Values the target cannot hold are left out and listed in `excluded`. A Ticket from a private channel is refused (`channel_restricted`). */
+        post: operations["copyTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tickets/{id}/watchers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Who follows the Ticket and can read it now. A person who refused is never listed. */
+        get: operations["ticketWatchers"];
+        put?: never;
+        /** @description Adds an explicit watcher (Project editors). A person who refused, cannot read the Ticket or is not active is answered with the same 409 `watcher_not_addable`. */
+        post: operations["addTicketWatcher"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tickets/{id}/watchers/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Removes another person's AUTO or EXPLICIT watch (Project editors); their own refusal is left as it is. */
+        delete: operations["removeTicketWatcher"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/ticket-field-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Which Ticket fields the detail shows, and in what order, inside each fixed group. Display only: hidden fields stay in every API and MCP answer. */
+        get: operations["ticketFieldSettings"];
+        /** @description Replaces the layout (Workspace owner or admin). Every group lists each of its fields once; the status is locked (409 `field_locked`); a stale expectedVersion is 409 `version_conflict`. */
+        put: operations["putTicketFieldSettings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3896,6 +4457,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/drafts/kept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The caller's own unsent text of a compose box, also when they can no longer open its conversation (removed from a private channel). Only the text, references they may not open masked; nothing of the conversation. 204 when the caller has no active draft there. */
+        get: operations["getKeptDraftText"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/drafts/{id}": {
         parameters: {
             query?: never;
@@ -4392,7 +4970,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes and {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one); it sends nothing else. The client then reads the Inbox or the Space through the API. */
+        /** WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes, {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one), and {type:'unread.changed'} (at most about once a second) when a message came to a conversation whose unread messages the caller counts; the frame names no conversation; The client then reads the Inbox or the Space through the API. */
         get: operations["userSocket"];
         put?: never;
         post?: never;
@@ -4540,6 +5118,23 @@ export interface paths {
         patch: operations["updateDoc"];
         trace?: never;
     };
+    "/v1/docs/{id}/move-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Runs the same move and rolls it back: ok true with the plan (pages, fromProjectId, toProjectId, changesProject), or ok false with the rule code and message that would stop it. Nothing is changed and no event is written. Missing rights and unknown pages answer as the move does. */
+        post: operations["previewMoveDoc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/docs/{id}/move": {
         parameters: {
             query?: never;
@@ -4549,7 +5144,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Move a page under another parent (or to the top) before a sibling */
+        /** Move a page under another parent (or to the top) before a sibling, and optionally to another Project with its tree. The answer has plan: pages moved, fromProjectId, toProjectId, changesProject */
         post: operations["moveDoc"];
         delete?: never;
         options?: never;
@@ -4645,23 +5240,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/docs/{id}/collab": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Co-editing WebSocket (Yjs sync + awareness + JSON control frames); requires edit right */
-        get: operations["docCollab"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/workspaces/{id}/doc-templates": {
         parameters: {
             query?: never;
@@ -4687,14 +5265,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** A template with its content, for a preview before a page is made from it (any Workspace member) */
+        get: operations["getDocTemplate"];
         put?: never;
         post?: never;
         /** Delete a template (creator or Workspace admin) */
         delete: operations["deleteDocTemplate"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Rename a template or replace its content (creator or Workspace admin)
+         * @description The edit names the version it was made from (`expectedVersion`); a template changed meanwhile answers 409 `version_conflict` with `currentVersion`, and nothing is written. Content follows the rules of a created template: a reference the caller cannot read is refused, a hidden reference they were shown comes back as stored, and file links become their labels (a template carries no files). A Workspace member who did not create the template and is not an owner or admin gets 403.
+         */
+        patch: operations["updateDocTemplate"];
         trace?: never;
     };
     "/v1/workspaces/{id}/references/candidates": {
@@ -4772,6 +5355,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/markdown/convert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Convert a legacy local draft to Markdown without saving or resolving it
+         * @description Authenticated and rate limited. The JSON request is limited to 1 MiB.
+         */
+        post: operations["convertMarkdown"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{id}/references/resolve": {
         parameters: {
             query?: never;
@@ -4782,10 +5385,27 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Titles for reference/mention nodes; a target the caller cannot read is available:false with no title
-         * @description A readable Ticket also reports whether it is archived. Unreadable targets omit that state.
+         * Resolve Markdown references, mentions and files
+         * @description Only readable targets return metadata. A legacy RECORD resolves as unavailable because Databases have been removed.
          */
         post: operations["resolveReferences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/ticket-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether text taken from this Doc (or one of its comments) may go into a Ticket of the Project: `safe` is true only when every person who may read the Project may also read the Doc. Read-only. A Doc, comment or Project the caller cannot read (or one that is deleted or of another Workspace) is 404 with no further detail. */
+        get: operations["docTicketSource"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4799,7 +5419,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Docs that reference this Doc. Only sources the caller may read are listed; there is no count and no placeholder for the others. The page itself is not listed. Tickets and conversations are not sources. */
+        /** Docs and Tickets that really point at this Doc: a reference node or a link to the page inside the app, in a Doc body or comment or a Ticket description or comment. One entry per source. Only sources the caller may read are listed and counted (`count`); the page itself, chat, hierarchy alone and plain text or external URLs are not sources. `kind` (DOC or TICKET) narrows to one group. */
         get: operations["docReferences"];
         put?: never;
         post?: never;
@@ -4971,10 +5591,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One Version with its title and content; Restore reads this and offers it as the next draft (read right) */
+        /** One Version with its title and content (read right); hidden references are placeholders valid for this Version only, restore it with restoreDocVersion */
         get: operations["getDocVersion"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/versions/{versionNo}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore a Version as a new revision of the page (edit right). The Version's stored text is restored by the server: references the person cannot read stay as stored and are not shown, files the person cannot read are not newly attached. A saved page that equals no Version is first frozen as the next Version (keptVersionNo). Answers the page as a save does, plus restoredVersionNo and keptVersionNo. History is not changed. */
+        post: operations["restoreDocVersion"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7213,6 +7850,143 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{id}/docs/home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts and key docs for the doc home. Without projectId: the Projects the caller takes part in (readable doc count, latest page, key docs up to five each) and the pages that are in no Project. With projectId: that Project only. Counts are of pages the caller can read now; a page in a Project the caller does not take part in is counted nowhere. */
+        get: operations["getDocHome"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/docs/recent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own recent activity on pages they can read now: opened, edited, commented, one row per page, newest first. Never holds anyone else's activity. Cursor paged (nextCursor). */
+        get: operations["listMyRecentDocs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/docs/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Doc activity of the Workspace from recorded events: CREATED, EDITED (content changes; one person's edits to a page within 30 minutes are one row with a count), COMMENTED (a link target, never the text) and VERSION. Views, deletions, moves and changes of title, sharing, layout or Project are not included. Only pages the caller can read now, from the last 90 days. Cursor paged (nextCursor). */
+        get: operations["listDocActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Notes that the caller opened the page. Their own history only: the latest time and a count are kept and a repeat within a minute is ignored. The page, its revision and its last-edited time are not touched. */
+        post: operations["recordDocView"];
+        /** Removes the caller's own record of opening the page. Nothing else changes. */
+        delete: operations["deleteDocView"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/doc-views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes every record of the caller opening pages in the Workspace. Documents, favourites and the Workspace's activity are unchanged. */
+        delete: operations["clearDocViews"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/pins/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Puts a pin before another pin (beforePinId) or last (null). Project admins and designated editors only. */
+        post: operations["moveProjectPin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/docs/project-conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pages whose Project differs from their parent's (trees made before a tree was kept to one Project). Only pages the caller manages and whose parent the caller can read are listed. */
+        get: operations["listDocProjectConflicts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/project-conflict-repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Repairs one page whose Project differs from its parent's. ADOPT_PARENT_PROJECT gives a page that has no Project, and the pages below it (which must have none either), the Project of its parent; DETACH makes the page a top-level page that keeps its own Project. Needs manage on the page (and on every page below it for ADOPT_PARENT_PROJECT), participation in the target Project, and the parent the caller was shown (409 doc_project_conflict_changed otherwise). Sharing is never changed. Audited as doc.project_conflict_repaired. */
+        post: operations["repairDocProjectConflict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{id}/docs-without-manager": {
         parameters: {
             query?: never;
@@ -7608,8 +8382,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Post a plain-text message through an incoming webhook */
+        /** Post a message through an incoming webhook: plain text by default, Markdown when the body says format "markdown" */
         post: operations["postWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tickets/{id}/commands/move-to-project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Moves the Ticket (same id, comments, files, history) to another Project of the Workspace; it gets the next key there and its old key keeps resolving. Edit rights are needed in both Projects. `dryRun` returns the plan (`needs`, `loss`, `tickets`) without writing. A missing choice fails with `mapping_required`, an unacknowledged loss with `confirmation_required`, a hierarchy without `hierarchyMode` with `hierarchy_split_requires_confirmation`; nothing changes then. */
+        post: operations["moveTicketToProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/tickets/by-key/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Resolves a Ticket key, current or one it had before a move, to the Ticket the caller may read. Not found otherwise. */
+        get: operations["getTicketByKey"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7620,6 +8428,244 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AutomationTemplateInput: {
+            name: string;
+            /** @enum {string} */
+            kind: "STATUS" | "USER" | "CHANNEL" | "TEXT" | "PROJECT";
+            required: boolean;
+        };
+        AutomationTemplate: {
+            id: string;
+            name: string;
+            description: string;
+            triggerKind: string;
+            inputs: components["schemas"]["AutomationTemplateInput"][];
+        };
+        AutomationOwnerCandidate: {
+            /** Format: uuid */
+            id: string;
+            displayName: string;
+            username: string | null;
+        };
+        AutomationTemplates: {
+            templates: components["schemas"]["AutomationTemplate"][];
+        };
+        CreateFromTemplateRequest: {
+            /** Format: uuid */
+            workspaceId: string;
+            /** Format: uuid */
+            projectId: string;
+            name?: string | null;
+            description?: string | null;
+            /** Format: uuid */
+            ownerUserId?: string | null;
+            inputs?: {
+                [key: string]: unknown;
+            };
+        };
+        AutomationRunSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            ruleId: string;
+            ruleName: string;
+            versionNo: number | null;
+            /** @enum {string} */
+            triggerKind: "EVENT" | "SCHEDULE" | "DUE_DATE" | "MANUAL";
+            state: string;
+            stateReason: string | null;
+            /** Format: uuid */
+            targetTicketId: string | null;
+            targetTicketKey: string | null;
+            /** @description The run had a target ticket the viewer may not read; its id and key are left out. */
+            targetHidden?: boolean;
+            /** @description The target ticket is in the trash or purged. Set only for a viewer who may read it where it was; such a viewer still sees its key and the steps. */
+            targetTrashed?: boolean;
+            triggeredByName: string | null;
+            depth: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+        };
+        AutomationRunStep: {
+            stepNo: number;
+            actionKind: string;
+            state: string;
+            errorCode: string | null;
+            paramsResolved: unknown;
+            resultRefs: unknown;
+            /** @description The step names a ticket or channel the viewer may not read: paramsResolved is null and resultRefs is empty. */
+            masked?: boolean;
+        };
+        AutomationRunDetail: {
+            run: components["schemas"]["AutomationRunSummary"];
+            steps: components["schemas"]["AutomationRunStep"][];
+            conditionResult: unknown;
+            canRetry: boolean;
+        };
+        AutomationRunList: {
+            runs: components["schemas"]["AutomationRunSummary"][];
+        };
+        AutomationPreviewRequest: {
+            /** Format: uuid */
+            ticketId?: string | null;
+            exampleEvent?: components["schemas"]["AutomationExampleEvent"] | null;
+        };
+        AutomationExampleEvent: {
+            field: string;
+            before?: unknown;
+            after?: unknown;
+        };
+        AutomationPreviewAction: {
+            branch: number;
+            stepNo: number;
+            kind: string;
+            params: unknown;
+            problem: string | null;
+        };
+        AutomationPreview: {
+            ticketKey: string | null;
+            /** @enum {string} */
+            outcome: "NO_TARGET" | "NO_MATCH" | "WOULD_RUN";
+            branches: unknown[];
+            actions: components["schemas"]["AutomationPreviewAction"][];
+            note: string | null;
+        };
+        AutomationManualRule: {
+            /** Format: uuid */
+            ruleId: string;
+            name: string;
+            buttonLabel: string;
+            /** @enum {string} */
+            targetKind: "TICKET" | "PROJECT";
+            variables: {
+                [key: string]: unknown;
+            }[];
+            maxTargets: number;
+        };
+        AutomationManualRuns: {
+            rules: components["schemas"]["AutomationManualRule"][];
+        };
+        RunAutomationRuleRequest: {
+            /** Format: uuid */
+            requestId: string;
+            ticketIds?: string[];
+            /** Format: uuid */
+            projectId?: string | null;
+            inputs?: {
+                [key: string]: unknown;
+            };
+        };
+        AutomationRunsAccepted: {
+            runIds: string[];
+        };
+        AutomationRuleSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            workspaceId: string;
+            /** @enum {string} */
+            scopeKind: "PROJECT" | "WORKSPACE";
+            /** Format: uuid */
+            projectId: string | null;
+            name: string;
+            description: string | null;
+            /** Format: uuid */
+            ownerUserId: string;
+            ownerName: string;
+            /** @enum {string} */
+            state: "DRAFT" | "ACTIVE" | "DISABLED" | "SUSPENDED";
+            /** @enum {string|null} */
+            suspendedReason: "APPROVAL_LOST" | "REPEATED_FAILURES" | "SCOPE_INVALID" | "TRANSITION_REMOVED" | null;
+            activeVersionNo: number | null;
+            /** @enum {string|null} */
+            triggerKind: "EVENT" | "SCHEDULE" | "DUE_DATE" | "MANUAL" | null;
+            draftRevision: number;
+            hasUnpublishedChanges: boolean;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AutomationApprovalInfo: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            approverUserId: string;
+            approverName: string;
+            /** @enum {string} */
+            kind: "ACTIVATION" | "REAPPROVAL";
+            approvedScope: components["schemas"]["AutomationScope"];
+            scopeHash: string;
+            /** Format: date-time */
+            approvedAt: string;
+        };
+        /** @description What the approver approves: the Projects and channels a rule may read and write. */
+        AutomationScope: {
+            projectIds: string[];
+            channelIds: string[];
+            /** @description Channels outside the scope's Projects that a workspace admin accepted as destinations for text derived from tickets. */
+            disclosureChannelIds: string[];
+        };
+        AutomationVersionInfo: {
+            /** Format: uuid */
+            id: string;
+            versionNo: number;
+            definition: components["schemas"]["AutomationDefinition"];
+            /** Format: date-time */
+            activatedAt: string | null;
+            /** Format: uuid */
+            createdBy: string;
+        };
+        /** @description The rule JSON (schema 1): trigger, branches with conditions and actions, scope and settings. See docs/automation.md. */
+        AutomationDefinition: {
+            [key: string]: unknown;
+        };
+        AutomationRuleDetail: components["schemas"]["AutomationRuleSummary"] & {
+            draft: components["schemas"]["AutomationDefinition"];
+            activeVersion: components["schemas"]["AutomationVersionInfo"] | null;
+            approval: components["schemas"]["AutomationApprovalInfo"] | null;
+            /** @description Whether the approver may still approve the approved scope, checked now. */
+            approvalValid: boolean | null;
+        };
+        AutomationProblem: {
+            /** @description JSON pointer into the definition. */
+            pointer: string;
+            code: string;
+            message: string;
+        };
+        AutomationValidation: {
+            valid: boolean;
+            problems: components["schemas"]["AutomationProblem"][];
+            scope: components["schemas"]["AutomationScope"];
+            /** @description What activation will approve; send it back to confirm the scope was seen. */
+            scopeHash: string;
+        };
+        CreateAutomationRuleRequest: {
+            /** Format: uuid */
+            workspaceId: string;
+            /** @enum {string} */
+            scopeKind: "PROJECT" | "WORKSPACE";
+            /** Format: uuid */
+            projectId?: string | null;
+            name: string;
+            description?: string | null;
+            /** Format: uuid */
+            ownerUserId?: string | null;
+            definition?: components["schemas"]["AutomationDefinition"] | null;
+        };
+        UpdateAutomationRuleRequest: {
+            name?: string | null;
+            /** @description null clears the description. */
+            description?: string | null;
+            /** Format: uuid */
+            ownerUserId?: string | null;
+            definition?: components["schemas"]["AutomationDefinition"] | null;
+            /** @description Required with definition. */
+            expectedDraftRevision?: number | null;
+        };
+        ConfirmAutomationScopeRequest: {
+            confirmScopeHash: string;
+        };
         Ticket: {
             /** Format: uuid */
             id: string;
@@ -7631,9 +8677,8 @@ export interface components {
             channelId?: string | null;
             key: string;
             title: string;
-            description: {
-                [key: string]: unknown;
-            };
+            /** @description Markdown text of the description, exactly as written (see docs/api.md#markdown). */
+            descriptionMd: string;
             hierarchyKind: string;
             /** Format: uuid */
             parentId?: string | null;
@@ -7641,6 +8686,15 @@ export interface components {
             statusId: string;
             /** Format: uuid */
             assigneeId?: string | null;
+            /** Format: uuid */
+            creatorId?: string | null;
+            creatorName?: string | null;
+            /**
+             * Format: uuid
+             * @description Who asked for the work; the creator until changed.
+             */
+            requesterId?: string | null;
+            requesterName?: string | null;
             assigneeName?: string | null;
             labels: components["schemas"]["TicketLabel"][];
             priority?: string | null;
@@ -7665,6 +8719,8 @@ export interface components {
             archivedAt?: string | null;
             /** @description The chat message the Ticket was made from. Only in GET /v1/tickets/{id}, and only when the caller can read that message now; absent otherwise. */
             origin?: components["schemas"]["TicketOrigin"];
+            /** @description The Ticket this one was copied from; only in the single Ticket read and only for someone who can read that Ticket now. */
+            copiedFrom?: components["schemas"]["TicketRef"];
         };
         TicketOrigin: {
             /** Format: uuid */
@@ -7745,6 +8801,12 @@ export interface components {
             statusId: string;
             /** Format: uuid */
             assigneeId?: string | null;
+            /** Format: uuid */
+            creatorId?: string | null;
+            creatorName?: string | null;
+            /** Format: uuid */
+            requesterId?: string | null;
+            requesterName?: string | null;
             assigneeName?: string | null;
             labels: components["schemas"]["TicketLabel"][];
             priority?: string | null;
@@ -7768,6 +8830,43 @@ export interface components {
             /** Format: date-time */
             archivedAt?: string | null;
         };
+        MirrorProject: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            prefix: string;
+        };
+        MirrorStatus: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            category: string;
+        };
+        /** @description One Mirror card on a Board: the source Ticket as the viewer reads it, shown in another Project's column. Not counted in ticketCount. */
+        MirrorCard: {
+            /** Format: uuid */
+            mirrorId: string;
+            ticket: components["schemas"]["BoardTicket"];
+            sourceProject: components["schemas"]["MirrorProject"];
+            sourceStatus: components["schemas"]["MirrorStatus"];
+            /** Format: uuid */
+            placementStatusId: string;
+            sortKey: string;
+            version: number;
+            canPlace: boolean;
+            canRemove: boolean;
+        };
+        /** @description One placement of a Ticket on another Project's Board. */
+        TicketMirror: {
+            /** Format: uuid */
+            id: string;
+            project: components["schemas"]["MirrorProject"];
+            status: components["schemas"]["MirrorStatus"];
+            version: number;
+            canPlace: boolean;
+            canRemove: boolean;
+            sourceArchived: boolean;
+        };
         BoardColumn: {
             /** Format: uuid */
             id: string;
@@ -7780,6 +8879,9 @@ export interface components {
             ticketCount?: number;
             wipLimit?: number | null;
             tickets: components["schemas"]["BoardTicket"][];
+            /** @description Mirror placements this viewer may see in the column. Not tickets: ticketCount and WIP never include them. */
+            mirrorCount?: number;
+            mirrors?: components["schemas"]["MirrorCard"][];
         };
         WorkflowState: {
             /** Format: uuid */
@@ -7803,6 +8905,7 @@ export interface components {
             /** Format: uuid */
             projectId: string;
             name: string;
+            /** @description The Sprint goal: Markdown, at most 500 characters (markup counts). */
             goal?: string | null;
             state: string;
             /** Format: date */
@@ -7832,11 +8935,12 @@ export interface components {
             version: number;
         };
         Error: {
+            /** @description Markdown writes can return content_field_renamed (400) or body_empty, body_too_large, body_invalid_character, reference_invalid, reference_forbidden, file_unusable, restricted_token_invalid (422). Other operations define their own codes. */
             code: string;
             message: string;
             version?: number;
-            /** @description Current message body on version_conflict */
-            body?: unknown;
+            /** @description Current message Markdown on version_conflict */
+            bodyMd?: string | null;
             generation?: number;
             manualUnread?: boolean;
         };
@@ -7969,7 +9073,7 @@ export interface components {
             name?: string;
             /** Format: date-time */
             archivedAt?: string | null;
-            /** @description Optional plain text; empty is null. No product-level length limit; the server refuses more than 2000 characters. */
+            /** @description Optional Markdown; empty is null. The server refuses more than 2000 characters (markup counts). Markdown (the write contract of `mdbody`: no NUL, well-formed `penfii:` links); stored as sent. Text typed before this release was escaped once by `admin-cli migrate` so it still shows as typed. */
             description?: string | null;
             /** Format: uuid */
             departmentId?: string | null;
@@ -8002,6 +9106,8 @@ export interface components {
             participating?: boolean;
             /** @description Whether the person asking manages the Project (is a Project admin): settings, workflow, trash, channels. */
             canManage?: boolean;
+            /** @description Whether the person asking may create and edit Tickets in the Project (Project editor or admin). A viewer takes part and reads only. */
+            canEdit?: boolean;
         };
         Channel: {
             /** Format: uuid */
@@ -8092,9 +9198,8 @@ export interface components {
             /** Format: uuid */
             replyToId?: string | null;
             version?: number;
-            bodySchemaVersion?: number;
-            /** @description Null when deleted */
-            body?: unknown;
+            /** @description Markdown text of the message; null when deleted (see docs/api.md#markdown). */
+            bodyMd?: string | null;
             deleted?: boolean;
             /** Format: date-time */
             createdAt?: string;
@@ -8110,11 +9215,8 @@ export interface components {
         };
         MessageVersion: {
             version?: number;
-            bodySchemaVersion?: number;
-            /** @description RichText schema version 1 document. Empty content is only stored for a deleted tombstone. */
-            body?: {
-                [key: string]: unknown;
-            };
+            /** @description Markdown text of this version; empty only for a deleted tombstone. */
+            bodyMd?: string;
             /** Format: uuid */
             changedBy?: string;
             /** Format: date-time */
@@ -8134,12 +9236,17 @@ export interface components {
             title: string;
             /** @description A Ticket's key. */
             key: string | null;
-            /** @description A Ticket's Project name (none for a Doc). */
+            /** @description A Ticket's Project name; a Doc's place: its Project when the reader may open it, else its parent page when the reader may read it, else null. */
             context: string | null;
             /** @description A Ticket's workflow status name. */
             status: string | null;
             /** @description A Doc shared only with chosen people. */
             restricted: boolean;
+            /**
+             * Format: date-time
+             * @description When a Doc last changed, to tell same-titled Docs apart; null for a Ticket.
+             */
+            updatedAt: string | null;
         };
         MessageLocation: {
             /** Format: uuid */
@@ -8192,6 +9299,16 @@ export interface components {
             /** Format: date-time */
             updatedAt?: string;
         };
+        PublicProfileRequest: {
+            displayName: string;
+            jobTitle?: string | null;
+            /** @description An IANA time zone name. */
+            timeZone?: string | null;
+            statusEmoji?: string | null;
+            statusText?: string | null;
+            /** Format: date-time */
+            statusClearAt?: string | null;
+        };
         LoginRequest: {
             email: string;
             password: string;
@@ -8220,17 +9337,21 @@ export interface components {
         };
         CreateTeam: {
             name: string;
-            /** @description Optional plain text, the same rules as editing it later. Empty or omitted is none. The server refuses more than 2000 characters. */
+            /** @description Optional Markdown, the same rules as editing it later. Empty or omitted is none. The server refuses more than 2000 characters (markup counts). */
             description?: string | null;
             /** @description The Team's first members, each with an explicit role. The creator is in the Team only if listed. At least one is a MANAGER. */
             members: components["schemas"]["TeamMemberInput"][];
         };
         CreateProject: {
             name: string;
+            /** @description Ticket Key prefix: 2-10 letters or digits, starting with a letter, stored upper case. Leave it out to use the suggestion for the name (see GET /v1/workspaces/{id}/project-prefix). A name without Latin letters or digits, such as a Korean-only name, has no suggestion: then it is required (400 validation "ticketPrefix is required for this project name"). A prefix used by another project of the workspace is 409 ticket_prefix_taken. */
+            ticketPrefix?: string | null;
             teamIds: string[];
         };
         CreateChannel: {
             name: string;
+            /** @description Optional purpose of the channel, at most 2000 characters, without control characters; blank means none. */
+            description?: string | null;
             /** @enum {string} */
             visibility: "PUBLIC" | "PRIVATE";
             /** Format: uuid */
@@ -8255,12 +9376,8 @@ export interface components {
             joinedAt?: string;
         };
         SendMessage: {
-            /** @constant */
-            bodySchemaVersion: 1;
-            /** @description RichText schema version 1 document. Empty content is only stored for a deleted tombstone. */
-            body: {
-                [key: string]: unknown;
-            };
+            /** @description Markdown text. Limits are UTF-8 bytes (limits.message_body_max_bytes); blank is body_empty unless files are attached. */
+            bodyMd: string;
             /** Format: uuid */
             threadRootId?: string | null;
             /** Format: uuid */
@@ -8275,10 +9392,8 @@ export interface components {
         };
         EditMessage: {
             expectedVersion: number;
-            /** @description RichText schema version 1 document. Empty content is only stored for a deleted tombstone. */
-            body: {
-                [key: string]: unknown;
-            };
+            /** @description Markdown text. */
+            bodyMd: string;
         };
         ReactionRequest: {
             emoji: string;
@@ -8306,11 +9421,9 @@ export interface components {
             expectedVersion?: number | null;
             payload: {
                 /** @constant */
-                schemaVersion: 1;
-                /** @description RichText schema version 1 document. Empty content is only stored for a deleted tombstone. */
-                body: {
-                    [key: string]: unknown;
-                };
+                schemaVersion: 2;
+                /** @description Markdown text of the draft. */
+                body: string;
             };
         };
         /** @description A Task estimate. value is a decimal string with at most two decimals ("5", "0.5"); unit is the Project unit it was written in. Nothing is ever converted between units. */
@@ -8666,6 +9779,20 @@ export interface components {
             formerManagers: components["schemas"]["FormerManager"][];
             /** Format: date-time */
             createdAt: string;
+        };
+        DocProjectConflict: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+            /** Format: uuid */
+            projectId: string | null;
+            /** Format: uuid */
+            parentId: string;
+            parentTitle: string;
+            /** Format: uuid */
+            parentProjectId: string | null;
+            subtreeSize: number;
+            canAdopt: boolean;
         };
         DocWithoutManager: {
             /** Format: uuid */
@@ -9351,6 +10478,840 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    listAutomationOwnerCandidates: {
+        parameters: {
+            query?: {
+                projectId?: string;
+                q?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Candidates, at most 20 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        people: components["schemas"]["AutomationOwnerCandidate"][];
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listAutomationRules: {
+        parameters: {
+            query?: {
+                projectId?: string;
+                state?: string;
+                q?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rules */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        rules: components["schemas"]["AutomationRuleSummary"][];
+                    };
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    createAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAutomationRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    getAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    deleteAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    updateAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAutomationRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    validateAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Problems (none when valid) and the scope hash */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationValidation"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    activateAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmAutomationScopeRequest"];
+            };
+        };
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    deactivateAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    enableAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmAutomationScopeRequest"];
+            };
+        };
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    previewAutomationReapproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scope, hash and problems */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationValidation"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    reapproveAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmAutomationScopeRequest"];
+            };
+        };
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    duplicateAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listAutomationRuleVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        versions: components["schemas"]["AutomationVersionInfo"][];
+                    };
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    restoreAutomationRuleVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                versionNo: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listAutomationManualRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rules */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationManualRuns"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    runAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunAutomationRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRunsAccepted"];
+                };
+            };
+            /** @description The caller may not run this rule here */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not_runnable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description input_required or too_many_targets */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listWorkspaceAutomationRuns: {
+        parameters: {
+            query?: {
+                ruleId?: string;
+                state?: string;
+                from?: string;
+                to?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRunList"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listAutomationRuns: {
+        parameters: {
+            query?: {
+                state?: string;
+                from?: string;
+                to?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRunList"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    previewAutomationRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutomationPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationPreview"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description automation_invalid */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    getAutomationRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRunDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    retryAutomationRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRunDetail"];
+                };
+            };
+            /** @description Not found, or not visible to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not_retryable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listAutomationTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationTemplates"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    createAutomationRuleFromTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFromTemplateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationRuleDetail"];
+                };
+            };
+            /** @description Unknown template, or the Project is not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description automation_invalid */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     projectWorkflow: {
         parameters: {
             query?: never;
@@ -9362,8 +11323,161 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Workflow and active states */
+            /** @description Workflow: version, mode, active states, transitions, canManage and (admins) the caller's draft */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    saveWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    mode: "FLEXIBLE" | "CONTROLLED";
+                    transitions: {
+                        [key: string]: unknown;
+                    }[];
+                    /** Format: int64 */
+                    baseVersion: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The saved draft */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    deleteWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    validateWorkflow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    mode: "FLEXIBLE" | "CONTROLLED";
+                    transitions: {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description Validation report: valid, errors, warnings, impact */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    applyWorkflow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    mode: "FLEXIBLE" | "CONTROLLED";
+                    transitions: {
+                        [key: string]: unknown;
+                    }[];
+                    /** Format: int64 */
+                    expectedWorkflowVersion: number;
+                    acknowledgedWarnings?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description The new definition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description workflow_version_conflict (with the current definition) or workflow_warnings_unacknowledged */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description workflow_invalid: errors */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9582,9 +11696,8 @@ export interface operations {
                     title: string;
                     /** @enum {string} */
                     hierarchyKind: "EPIC" | "TASK" | "SUBTASK";
-                    description?: {
-                        [key: string]: unknown;
-                    };
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    descriptionMd?: string;
                     /** Format: uuid */
                     parentId?: string;
                     /** Format: uuid */
@@ -9593,6 +11706,11 @@ export interface operations {
                     statusId?: string;
                     /** Format: uuid */
                     assigneeId?: string;
+                    /**
+                     * Format: uuid
+                     * @description Who asked for the work (an active Workspace member); the caller when absent. Gives that person no access.
+                     */
+                    requesterId?: string;
                     priority?: string;
                     /** Format: date */
                     dueOn?: string;
@@ -9606,6 +11724,13 @@ export interface operations {
                      * @description The chat message the Ticket is made from (a reply keeps its own id). Its conversation and thread are read from the message. It must be a live message, in this Workspace, that the creator can read; otherwise the request fails with validation and no Ticket is made. Part of what an Idempotency-Key retry must repeat.
                      */
                     originMessageId?: string | null;
+                    /** @description The Doc (or a comment of it) the title, quote and link were taken from. The creator must read it now, and every person who may read the Project must read the Doc too (the rule of GET /v1/docs/{id}/ticket-source, checked again here). A source the creator cannot read is refused with validation and says nothing about it; a Project that reaches people the Doc does not fails with 422 audience_wider. No Ticket is made in either case. Nothing is written into the Doc or the comment. */
+                    derivedFrom?: {
+                        /** Format: uuid */
+                        docId: string;
+                        /** Format: uuid */
+                        commentId?: string | null;
+                    } | null;
                 };
             };
         };
@@ -9709,11 +11834,15 @@ export interface operations {
                     /** Format: int64 */
                     expectedRevision: number;
                     title?: string;
-                    description?: {
-                        [key: string]: unknown;
-                    };
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    descriptionMd?: string;
                     /** Format: uuid */
                     assigneeId?: string;
+                    /**
+                     * Format: uuid
+                     * @description Changes who asked for the work (an active Workspace member); it cannot be cleared.
+                     */
+                    requesterId?: string;
                     priority?: string;
                     /** Format: date */
                     dueOn?: string;
@@ -9778,6 +11907,17 @@ export interface operations {
                     expectedRevision: number;
                     /** Format: uuid */
                     statusId: string;
+                    /**
+                     * Format: uuid
+                     * @description The path to take when several lead to statusId (GET /v1/tickets/{id}/transitions).
+                     */
+                    transitionId?: string;
+                    /** @description Values the path asks for, keyed by field: assignee, priority, dueOn, labels, description, type. */
+                    inputs?: {
+                        [key: string]: unknown;
+                    };
+                    reason?: string;
+                    comment?: string;
                 };
             };
         };
@@ -9870,9 +12010,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    body: {
-                        [key: string]: unknown;
-                    };
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    bodyMd: string;
                     /** @description Finished uploads of the author to bind to the comment in the same request. A file already attached anywhere fails the whole request with file_attached. */
                     fileIds?: string[];
                 };
@@ -9886,6 +12025,9 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        bodyMd: string;
+                        version: number;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -9955,9 +12097,12 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    body: {
-                        [key: string]: unknown;
-                    };
+                    /** @description The comment version. Required to keep restricted references. */
+                    expectedVersion?: number;
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    bodyMd: string;
+                    /** @description Finished uploads of the editor to add to the comment in the same request. The comment's own files stay and need not be named. A file link in bodyMd must name one of the comment's files or one of these (file_unusable with its index); a file attached anywhere else fails the whole request with file_attached, and nothing is bound. */
+                    fileIds?: string[];
                 };
             };
         };
@@ -9969,6 +12114,9 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        bodyMd: string;
+                        version: number;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -9984,6 +12132,15 @@ export interface operations {
             };
             /** @description Not available (no access, archived or trashed Ticket, deleted or unknown comment) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description A file is already attached (file_attached) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10147,6 +12304,526 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    ticketTransitions: {
+        parameters: {
+            query?: {
+                toStatusId?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Options: transitionId (null = free move), name, toStatusId, allowed, blocked {code,message}, inputs [{field,hasValue,current}], reasonRequired, commentRequired */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listTicketMirrors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Placements */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["TicketMirror"][];
+                    };
+                };
+            };
+            /** @description not found or not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    addTicketMirror: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    statusId: string;
+                    /** @description Where among the Mirror cards of the column: one of afterId, beforeId (a Ticket id with a Mirror there) or position first|last. Mirror cards sit after the real cards of a column. */
+                    placement?: {
+                        /** Format: uuid */
+                        afterId?: string;
+                        /** Format: uuid */
+                        beforeId?: string;
+                        /** @enum {string} */
+                        position?: "first" | "last";
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description The placement */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketMirror"];
+                };
+            };
+            /** @description validation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description project editor required in the target */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not found or not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description mirror_exists, mirror_same_project, source_not_live or target_project_archived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    removeTicketMirror: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+                mirror_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        removed: boolean;
+                    };
+                };
+            };
+            /** @description not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not found or not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    placeTicketMirror: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+                mirror_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    statusId?: string;
+                    /** @description Where among the Mirror cards of the column: one of afterId, beforeId (a Ticket id with a Mirror there) or position first|last. Mirror cards sit after the real cards of a column. */
+                    placement?: {
+                        /** Format: uuid */
+                        afterId?: string;
+                        /** Format: uuid */
+                        beforeId?: string;
+                        /** @enum {string} */
+                        position?: "first" | "last";
+                    };
+                    expectedVersion?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The placement */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketMirror"];
+                };
+            };
+            /** @description project editor required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not found or not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description stale_anchor or version_conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    copyTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    targetProjectId: string;
+                    title?: string;
+                    /** @description What a copy carries besides title and text. Defaults: priority, ticketType, labels true; the rest false. */
+                    include?: {
+                        priority?: boolean;
+                        ticketType?: boolean;
+                        labels?: boolean;
+                        assignee?: boolean;
+                        estimate?: boolean;
+                        schedule?: boolean;
+                        attachments?: boolean;
+                    };
+                    /**
+                     * Format: uuid
+                     * @description State the copy ends in: a state of the target Project's workflow. It is reached from the initial state by a normal transition, so the workflow's rules apply (transition_not_allowed, transition_forbidden, transition_input_required) and a refusal refuses the whole copy. The initial state when absent.
+                     */
+                    statusId?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The new Ticket, what was left out and the source */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ticket: components["schemas"]["Ticket"];
+                        excluded: {
+                            field: string;
+                            reason: string;
+                            detail?: string;
+                        }[];
+                        source: components["schemas"]["TicketRef"];
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    ticketWatchers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Watchers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        ticketId: string;
+                        watchers: {
+                            /** Format: uuid */
+                            userId: string;
+                            displayName: string;
+                            /** @enum {string} */
+                            mode: "AUTO" | "EXPLICIT";
+                        }[];
+                        /**
+                         * @description The caller's own mode.
+                         * @enum {string}
+                         */
+                        myMode: "AUTO" | "EXPLICIT" | "OPT_OUT" | "NONE";
+                        canManage: boolean;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    addTicketWatcher: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    userId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Watchers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        ticketId: string;
+                        watchers: {
+                            /** Format: uuid */
+                            userId: string;
+                            displayName: string;
+                            /** @enum {string} */
+                            mode: "AUTO" | "EXPLICIT";
+                        }[];
+                        /**
+                         * @description The caller's own mode.
+                         * @enum {string}
+                         */
+                        myMode: "AUTO" | "EXPLICIT" | "OPT_OUT" | "NONE";
+                        canManage: boolean;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    removeTicketWatcher: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Watchers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        ticketId: string;
+                        watchers: {
+                            /** Format: uuid */
+                            userId: string;
+                            displayName: string;
+                            /** @enum {string} */
+                            mode: "AUTO" | "EXPLICIT";
+                        }[];
+                        /**
+                         * @description The caller's own mode.
+                         * @enum {string}
+                         */
+                        myMode: "AUTO" | "EXPLICIT" | "OPT_OUT" | "NONE";
+                        canManage: boolean;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    ticketFieldSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description 0 while the Workspace uses the built-in layout. */
+                        version: number;
+                        groups: {
+                            /** @enum {string} */
+                            key: "basic" | "stakeholders" | "planning" | "record";
+                            fields: {
+                                key: string;
+                                visible: boolean;
+                                locked: boolean;
+                            }[];
+                        }[];
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    putTicketFieldSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expectedVersion: number;
+                    groups: {
+                        key: string;
+                        fields: {
+                            key: string;
+                            visible: boolean;
+                        }[];
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description Settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description 0 while the Workspace uses the built-in layout. */
+                        version: number;
+                        groups: {
+                            /** @enum {string} */
+                            key: "basic" | "stakeholders" | "planning" | "record";
+                            fields: {
+                                key: string;
+                                visible: boolean;
+                                locked: boolean;
+                            }[];
+                        }[];
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     ticketChildren: {
         parameters: {
             query?: never;
@@ -10301,6 +12978,17 @@ export interface operations {
                     expectedRevision?: number;
                     /** Format: uuid */
                     statusId?: string;
+                    /**
+                     * Format: uuid
+                     * @description The path to take when several lead to statusId (GET /v1/tickets/{id}/transitions).
+                     */
+                    transitionId?: string;
+                    /** @description Values the path asks for, keyed by field: assignee, priority, dueOn, labels, description, type. */
+                    inputs?: {
+                        [key: string]: unknown;
+                    };
+                    reason?: string;
+                    comment?: string;
                     /** Format: uuid */
                     afterId?: string;
                     /** Format: uuid */
@@ -10753,6 +13441,7 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
+                    /** @description The Sprint goal: Markdown, at most 500 characters (markup counts). */
                     goal?: string | null;
                     /** Format: date */
                     startsOn: string;
@@ -10818,6 +13507,7 @@ export interface operations {
                     /** Format: int64 */
                     expectedVersion: number;
                     name?: string;
+                    /** @description The Sprint goal: Markdown, at most 500 characters (markup counts). */
                     goal?: string | null;
                     /** Format: date */
                     startsOn?: string;
@@ -11880,6 +14570,8 @@ export interface operations {
             content: {
                 "application/json": {
                     /** Format: uuid */
+                    docId?: string;
+                    /** Format: uuid */
                     ticketId?: string;
                     url?: string;
                     title?: string;
@@ -11898,7 +14590,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Exactly one of ticketId or an http(s) url */
+            /** @description Exactly one of ticketId, docId (a key doc: a page in this Project that the caller may read) or an http(s) url */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11954,6 +14646,50 @@ export interface operations {
             };
             /** @description Project admin required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    getKeptDraftText: {
+        parameters: {
+            query: {
+                contextKind: "CHANNEL_COMPOSE" | "THREAD_COMPOSE" | "DM_COMPOSE";
+                contextId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's own text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        text: string;
+                    };
+                };
+            };
+            /** @description No active draft of the caller there */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown context kind */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12108,6 +14844,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        results?: ({
+                            /** @description Plain-text excerpt segments derived from Markdown, with search matches marked. */
+                            snippet: {
+                                text: string;
+                                hit: boolean;
+                            }[];
+                        } & {
+                            [key: string]: unknown;
+                        })[];
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -13963,9 +16709,8 @@ export interface operations {
                     }[];
                     /** Format: uuid */
                     templateId?: string;
-                    content?: {
-                        [key: string]: unknown;
-                    };
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    contentMd?: string;
                     /** Format: uuid */
                     scopeProjectId?: string | null;
                     /** Format: uuid */
@@ -13981,6 +16726,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        contentMd: string;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -14003,7 +16750,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description A rule was broken: doc_parent_invalid, doc_cycle, doc_manager_required, doc_content_invalid */
+            /** @description A rule was broken: doc_parent_invalid, doc_cycle, doc_project_mismatch, doc_manager_required, doc_content_invalid */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -14033,6 +16780,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        contentMd: string;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -14123,6 +16872,63 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    previewMoveDoc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    parentId?: string | null;
+                    /** Format: uuid */
+                    beforeId?: string | null;
+                    /**
+                     * Format: uuid
+                     * @description Also move the page and its sub-pages to this Project (null: to no Project). Absent: the page keeps its Project. Needs manage on every page of the tree and a part in the Project.
+                     */
+                    projectId?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description A rule was broken: doc_parent_invalid, doc_cycle, doc_manager_required, doc_content_invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     moveDoc: {
         parameters: {
             query?: never;
@@ -14139,6 +16945,11 @@ export interface operations {
                     parentId?: string | null;
                     /** Format: uuid */
                     beforeId?: string | null;
+                    /**
+                     * Format: uuid
+                     * @description Also move the page and its sub-pages to this Project (null: to no Project). Absent: the page keeps its Project. Needs manage on every page of the tree and a part in the Project.
+                     */
+                    projectId?: string | null;
                 };
             };
         };
@@ -14369,9 +17180,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    body: {
-                        [key: string]: unknown;
-                    };
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    bodyMd: string;
                     /** @description Finished uploads of the author to bind to the comment in the same request; with files the body may be empty. A file already attached anywhere fails the whole request with file_attached. */
                     fileIds?: string[];
                 };
@@ -14385,6 +17195,9 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        bodyMd: string;
+                        version: number;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -14445,9 +17258,12 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    body: {
-                        [key: string]: unknown;
-                    };
+                    /** @description The comment version. Required to keep restricted references. */
+                    expectedVersion?: number;
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    bodyMd: string;
+                    /** @description Finished uploads of the editor to add to the comment in the same request, as for a Ticket comment. The comment's own files stay and need not be named. A file link in bodyMd must name one of the comment's files or one of these (file_unusable with its index); a file attached anywhere else fails the whole request with file_attached, and nothing is bound. */
+                    fileIds?: string[];
                 };
             };
         };
@@ -14459,6 +17275,9 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        bodyMd: string;
+                        version: number;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -14514,44 +17333,6 @@ export interface operations {
                 };
             };
             503: components["responses"]["DbUnavailable"];
-        };
-    };
-    docCollab: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Co-editing WebSocket */
-            101: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description No access */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description collab_unavailable: another instance holds the collaboration lock */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
         };
     };
     listDocTemplates: {
@@ -14621,6 +17402,52 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    getDocTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                templateId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description id, name, createdBy, contentMd */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        contentMd: string;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     deleteDocTemplate: {
         parameters: {
             query?: never;
@@ -14652,6 +17479,160 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    updateDocTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                templateId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name?: string;
+                    contentMd?: string;
+                    /** Format: int64 */
+                    expectedVersion: number;
+                };
+            };
+        };
+        responses: {
+            /** @description id, name, createdBy, version, contentMd (as the caller sees it) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        contentMd: string;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description validation (no change given, or a name that is not 1 to 100 characters) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not the creator or an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description version_conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description a rule of the content (reference_forbidden, restricted_token_invalid, size, characters) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    convertMarkdown: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    from: "doc_v1" | "richtext_v1";
+                    value: {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @description Omit to use document for doc_v1 or conversation for richtext_v1.
+                     * @enum {string}
+                     */
+                    context?: "document" | "conversation";
+                };
+            };
+        };
+        responses: {
+            /** @description Markdown and counts of representation changes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        markdown: string;
+                        losses: {
+                            kind: string;
+                            count: number;
+                        }[];
+                    };
+                };
+            };
+            /** @description Invalid JSON, legacy document or request larger than 1 MiB */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     resolveReferences: {
         parameters: {
             query?: never;
@@ -14666,7 +17647,7 @@ export interface operations {
                 "application/json": {
                     items: {
                         /** @enum {string} */
-                        kind: "TICKET" | "DOC" | "RECORD" | "USER";
+                        kind: "TICKET" | "DOC" | "RECORD" | "USER" | "FILE";
                         /** Format: uuid */
                         id: string;
                     }[];
@@ -14681,7 +17662,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        [key: string]: unknown;
+                        items: {
+                            /** @enum {string} */
+                            kind: "TICKET" | "DOC" | "RECORD" | "USER" | "FILE";
+                            /** Format: uuid */
+                            id: string;
+                            available: boolean;
+                            title?: string;
+                            context?: string;
+                            /** Format: uuid */
+                            projectId?: string;
+                            archived?: boolean;
+                            filename?: string;
+                            /** @enum {string} */
+                            fileKind?: "image" | "video" | "audio" | "file";
+                            mime?: string | null;
+                            byteSize?: number;
+                        }[];
+                    };
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    docTicketSource: {
+        parameters: {
+            query: {
+                projectId: string;
+                commentId?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        safe: boolean;
                     };
                 };
             };
@@ -14691,6 +17716,7 @@ export interface operations {
     docReferences: {
         parameters: {
             query?: {
+                kind?: "DOC" | "TICKET";
                 cursor?: string;
                 limit?: number;
             };
@@ -15018,9 +18044,8 @@ export interface operations {
                     /** Format: int64 */
                     expectedRevisionNo: number;
                     title: string;
-                    content: {
-                        [key: string]: unknown;
-                    };
+                    /** @description Markdown text, kept exactly as sent (see docs/api.md#markdown). */
+                    contentMd: string;
                 };
             };
         };
@@ -15032,6 +18057,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        contentMd: string;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
@@ -15063,7 +18090,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description doc_content_invalid */
+            /** @description body_too_large, body_invalid_character, reference_invalid, reference_forbidden, file_unusable or restricted_token_invalid */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -15199,12 +18226,85 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        contentMd: string;
+                    } & {
                         [key: string]: unknown;
                     };
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    restoreDocVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                versionNo: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: int64 */
+                    expectedRevisionNo: number;
+                };
+            };
+        };
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        contentMd: string;
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description No edit right */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown page or Version). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description version_conflict (currentRevision) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description body_too_large, file_unusable */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16372,6 +19472,447 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    getDocHome: {
+        parameters: {
+            query?: {
+                projectId?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Home data */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listMyRecentDocs: {
+        parameters: {
+            query?: {
+                projectId?: string;
+                kind?: "VIEWED" | "EDITED" | "COMMENTED";
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description items and nextCursor */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listDocActivity: {
+        parameters: {
+            query?: {
+                projectId?: string;
+                kind?: "CREATED" | "EDITED" | "COMMENTED" | "VERSION";
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description items and nextCursor */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    recordDocView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description done */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    deleteDocView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description done */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    clearDocViews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description done */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    moveProjectPin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    pinId: string;
+                    /** Format: uuid */
+                    beforePinId?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description the Project pins */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not allowed to manage pins */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listDocProjectConflicts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conflicts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["DocProjectConflict"][];
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    repairDocProjectConflict: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    parentId: string;
+                    /** @enum {string} */
+                    action: "ADOPT_PARENT_PROJECT" | "DETACH";
+                };
+            };
+        };
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not allowed to manage or move the page */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description doc_project_conflict_changed: the page was moved or repaired since it was listed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description doc_project_explicit, doc_project_tree_mixed */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18004,7 +21545,14 @@ export interface operations {
     postWebhook: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Signature webhooks only: Unix seconds, within 5 minutes of the server's clock. */
+                "X-Penfii-Timestamp"?: string;
+                /** @description Signature webhooks only: v1=<hex>, the HMAC-SHA256 of "<timestamp>.<raw request body>" with the webhook's secret. */
+                "X-Penfii-Signature"?: string;
+                /** @description A value that is unique for each logical message, at most 200 bytes after trimming. Sending the same value with the same body to the same webhook again returns the first result (the same message) and makes no new message or event; the same value with another body is 409 idempotency_conflict. Without it, or blank, every post is a new message. Receipts do not expire. */
+                "X-Penfii-Delivery"?: string;
+            };
             path: {
                 /** @description URL secret token, or the webhook id when the body is signed. */
                 token: string;
@@ -18014,7 +21562,14 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description The message. Plain text keeps every character as written (a line break starts a new paragraph); with format markdown it is read as Markdown. */
                     text: string;
+                    /**
+                     * @description How text is read. Absent means plain. Markdown supports headings, bold, italic, strike, inline code, code blocks, quotes, lists and links to http(s) addresses; what a message cannot show (raw HTML, images, tables, links of another kind) stays in the text as written, and no mention is ever made from text.
+                     * @default plain
+                     * @enum {string}
+                     */
+                    format?: "plain" | "markdown";
                 };
             };
         };
@@ -18028,7 +21583,7 @@ export interface operations {
                     "application/json": components["schemas"]["Message"];
                 };
             };
-            /** @description The body is not plain text, or it is too large */
+            /** @description The body is not an object with text and an optional format, the format is not plain or markdown, the text is empty or cannot be converted, or the body is too large */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18046,7 +21601,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Idempotency conflict, or the channel is read-only */
+            /** @description idempotency_conflict (the delivery id was used with another body or format), channel_read_only (the Team is archived) or message_limit_unconfigured */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18055,7 +21610,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Too many authentication failures or posts */
+            /** @description rate_limited: more than 60 posts a minute for this webhook, or repeated authentication failures from one address; the body carries retryAfterSeconds */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -18065,6 +21620,111 @@ export interface operations {
                 };
             };
             503: components["responses"]["DbUnavailable"];
+        };
+    };
+    moveTicketToProject: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    targetProjectId: string;
+                    expectedRevision: number;
+                    /** @enum {string} */
+                    hierarchyMode?: "SUBTREE" | "DETACH";
+                    /** @description Source state id to target state id. */
+                    statusMap?: {
+                        [key: string]: unknown;
+                    };
+                    /** @description Source type id to target type id or null. */
+                    typeMap?: {
+                        [key: string]: unknown;
+                    };
+                    /** @description Source label id to target label id or null. */
+                    labelMap?: {
+                        [key: string]: unknown;
+                    };
+                    /** @enum {string} */
+                    estimate?: "CLEAR" | "KEEP_VALUE";
+                    /** @enum {string} */
+                    assignee?: "CLEAR";
+                    acknowledgeLoss?: boolean;
+                    dryRun?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description The plan or the result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description same_project, version_conflict, channel_restricted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description mapping_required, confirmation_required, hierarchy_split_requires_confirmation, subtree_has_trashed, subtree_too_large, no_compatible_state */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getTicketByKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Ticket and how the key matched. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ticket?: Record<string, never>;
+                        requestedKey?: string;
+                        /** @enum {string} */
+                        matchedBy?: "CURRENT" | "PREVIOUS";
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
 }

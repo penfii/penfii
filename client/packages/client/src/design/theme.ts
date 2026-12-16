@@ -27,3 +27,16 @@ export function saveTheme(mode: ThemeMode): void {
   }
   applyTheme(mode)
 }
+
+/**
+ * Applies the chosen theme now and again whenever the system's light/dark setting changes, until the returned function is
+ * called. The choice is read again at each change, so one made in Settings since the page loaded is what counts: Light or
+ * Dark stays put, "Use system setting" follows the system.
+ */
+export function followSystemTheme(): () => void {
+  applyTheme(readTheme())
+  const media = window.matchMedia('(prefers-color-scheme: dark)')
+  const onChange = () => applyTheme(readTheme())
+  media.addEventListener('change', onChange)
+  return () => media.removeEventListener('change', onChange)
+}

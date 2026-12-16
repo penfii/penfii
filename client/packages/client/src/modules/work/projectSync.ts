@@ -1,6 +1,7 @@
-import type { QueryClient } from '@tanstack/react-query'
-import { isOwnEcho, refreshProject, refreshProjectTickets, refreshTicketChanges, type TicketChange } from './refresh'
+import { partialMatchKey, type Query, type QueryClient } from '@tanstack/react-query'
+import { isOwnEcho, refreshProject, refreshProjectTickets, refreshTicketChanges, ticketChangeKeys, type TicketChange } from './refresh'
 import { queryKeys } from '../../queryKeys'
+import { invalidateNoted, ownEcho } from './ownWrites'
 
 /**
  * How a client keeps one Project's screens in step with the server.
@@ -44,6 +45,8 @@ export function helloFor(state: SyncState): { v: 1; type: 'hello'; afterChangeSe
   return { v: 1, type: 'hello', afterChangeSeq: state.lastSeq }
 }
 
+type Skip = (query: Query) => boolean
+
 /** Reads what the changes collected so far touch, each query once. */
 export function flushChanges(queryClient: QueryClient, projectId: string, state: SyncState): void {
   window.clearTimeout(state.flushTimer)
@@ -51,7 +54,14 @@ export function flushChanges(queryClient: QueryClient, projectId: string, state:
   if (state.pending.size === 0) return
   const changes = [...state.pending.values()]
   state.pending.clear()
-  void refreshTicketChanges(queryClient, projectId, changes)
+  // One read for the batch: reading a query twice would cancel the first read. What this tab read after the answers of
+  // its own writes in the batch is left alone, unless a change by somebody else in the same batch touches it too.
+  const read = (skip?: Skip) => void refreshTicketChanges(queryClient, projectId, changes, skip)
+  const marked = changes.filter((change) => change.writeId !== undefined)
+  if (marked.length === 0) return read()
+  const othersTouch = ticketChangeKeys(queryClient, projectId, changes.filter((change) => change.writeId === undefined))
+  const touchedByOthers = (query: Query) => othersTouch.some((key) => partialMatchKey(query.queryKey, key))
+  if (!ownEcho(marked.map((change) => change.writeId), (skip) => read((query) => skip(query) && !touchedByOthers(query)))) read()
 }
 
 /** Forgets what was collected and not yet read (the Project is read as a whole instead, or nobody looks any more). */
@@ -69,6 +79,7 @@ type Frame = {
   headSeq?: unknown
   changeKind?: unknown
   ticketRevisionNo?: unknown
+  writeId?: unknown
 }
 
 /** Applies one frame of a Project socket to the cache. Frames of another Project and malformed frames do nothing. */
@@ -92,6 +103,7 @@ export function handleProjectFrame(queryClient: QueryClient, projectId: string, 
       ticketId: frame.ticketId,
       kind: typeof frame.changeKind === 'string' ? frame.changeKind : undefined,
       revisionNo: typeof frame.ticketRevisionNo === 'number' ? frame.ticketRevisionNo : undefined,
+      writeId: typeof frame.writeId === 'string' ? frame.writeId : undefined,
     }
     if (isOwnEcho(change)) return
     // A later change of the same Ticket says at least what an earlier one did, except that comment and file changes
@@ -99,6 +111,17 @@ export function handleProjectFrame(queryClient: QueryClient, projectId: string, 
     state.pending.set(`${change.ticketId}:${change.kind ?? ''}`, change)
     if (!state.flushTimer) state.flushTimer = window.setTimeout(() => flushChanges(queryClient, projectId, state), BATCH_MS)
   } else if (frame.type === 'project.resync_required') {
+    const before = new Set(state.pending.values())
+    const own = ownEcho(frame.writeId, (skip) => {
+      // The echo of this tab's own write (a Sprint, Milestone, workflow or calendar change): what this tab read again
+      // after the answer holds it, everything else is read again. The changes collected before this frame are older
+      // than the write, so they are covered too (as `dropChanges` does below); any that came while it waited are kept.
+      state.rebaseline = true
+      for (const [key, change] of state.pending) if (before.has(change)) state.pending.delete(key)
+      if (state.pending.size === 0) dropChanges(state)
+      void refreshProject(queryClient, projectId, skip)
+    })
+    if (own) return
     state.rebaseline = true
     dropChanges(state)
     void refreshProject(queryClient, projectId)
@@ -109,7 +132,7 @@ export function handleProjectFrame(queryClient: QueryClient, projectId: string, 
       // or workflow change has no record at all): read what the Project's screens and its open Tickets show once
       // more, so nothing in between is missed.
       for (const key of [queryKeys.projectBoard(projectId), queryKeys.projectPlanning(projectId), queryKeys.projectSchedule(projectId), queryKeys.projectCalendar(projectId), queryKeys.projectWorkflow(projectId)]) {
-        void queryClient.invalidateQueries({ queryKey: key })
+        void invalidateNoted(queryClient, key)
       }
       void refreshProjectTickets(queryClient, projectId)
     } else if (state.askedAfter === 0 && !state.rebaseline) {

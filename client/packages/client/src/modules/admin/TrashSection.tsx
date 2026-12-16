@@ -9,6 +9,7 @@ import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { LoadMore, useSettledText } from '../work/LoadMore'
 import { useAdminAction } from './useAdminAction'
+import { refreshOwn } from '../work/ownWrites'
 
 /**
  * A Project's trash, for the Project admin: when each Ticket is purged automatically (or why that is on
@@ -26,9 +27,7 @@ export function TrashSection({ projectId, canPurge }: { projectId: string; canPu
   const q = useSettledText(query)
   const trash = useInfiniteQuery({ ...queries.projectTrash(projectId, { q, archived: archivedOnly ? true : null, sort }), placeholderData: (previous) => previous })
   const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: queryKeys.projectTrash(projectId) })
-    await queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) })
-    await queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) })
+    await refreshOwn(queryClient, [queryKeys.projectTrash(projectId), queryKeys.projectBoard(projectId), queryKeys.projectArchive(projectId)])
   }
   const first = trash.data?.pages[0]
   const shown = useMemo(() => trash.data?.pages.flatMap((page) => page.items) ?? [], [trash.data])

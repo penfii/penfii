@@ -1,0 +1,22 @@
+/* The integration guide is a reading dialog: wider than a form dialog, and it scrolls inside the screen's height. */
+/* Only above the phone breakpoint: on a phone the sheet rule (design/sheet.css) sets the full width, and this wider-than-a-form width must not override it. */
+@media (min-width: 641px) {
+  dialog.dialog:has(.webhook-guide) { width: min(860px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
+}
+.webhook-guide { display: grid; gap: var(--space-2); min-width: 0; }
+.webhook-guide h3 { margin: var(--space-3) 0 0; }
+.webhook-guide-controls { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.webhook-guide-controls label { display: grid; gap: var(--space-1); min-width: 12rem; }
+.webhook-guide-code { margin: 0; padding: var(--space-3); overflow: auto; max-width: 100%; background-color: var(--bg-sunken); border-radius: var(--radius-md); font-size: 0.9em; white-space: pre; scrollbar-width: thin; scrollbar-color: var(--border-strong) var(--bg-sunken);
+  /* The command is never wrapped: a shadow on the side that has more to scroll to (it hides at the edge) and a visible thin scrollbar say that it scrolls sideways. */
+  background-image: linear-gradient(to right, var(--bg-sunken), var(--bg-sunken)), linear-gradient(to left, var(--bg-sunken), var(--bg-sunken)), linear-gradient(to right, var(--border-strong), transparent), linear-gradient(to left, var(--border-strong), transparent);
+  background-position: left center, right center, left center, right center; background-repeat: no-repeat; background-size: 1.5rem 100%, 1.5rem 100%, 0.75rem 100%, 0.75rem 100%; background-attachment: local, local, scroll, scroll; }
+.webhook-guide-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.webhook-guide-errors { width: 100%; border-collapse: collapse; }
+.webhook-guide-errors th, .webhook-guide-errors td { text-align: left; vertical-align: top; padding: var(--space-2); border-bottom: 1px solid var(--border-strong); overflow-wrap: anywhere; }
+@media (max-width: 40rem) {
+  .webhook-guide-errors, .webhook-guide-errors tbody, .webhook-guide-errors tr, .webhook-guide-errors th, .webhook-guide-errors td { display: block; }
+  .webhook-guide-errors thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .webhook-guide-errors tr { padding-block: var(--space-2); border-bottom: 1px solid var(--border-strong); }
+  .webhook-guide-errors th, .webhook-guide-errors td { border: 0; padding: var(--space-1) 0; }
+}

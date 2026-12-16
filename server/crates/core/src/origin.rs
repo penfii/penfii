@@ -38,15 +38,97 @@ pub fn mcp_call() -> Option<McpCall> {
     MCP_CALL.try_with(|call| *call).ok()
 }
 
-/// The `command_id` a row records: the MCP call's id inside one, else the command's own id.
+/// The automation run a command runs in (PFI-070). Core commands run as the rule's approver, so every
+/// permission and workflow check applies to the approver's current rights; what the rows record is the
+/// workspace's logical "Penfii Automation" actor, with the approver as initiator and the rule and run named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationCall {
+    pub rule_id: Uuid,
+    pub run_id: Uuid,
+    pub version_no: i32,
+    /// The person whose current permissions the command is checked against.
+    pub approver_id: Uuid,
+    /// The workspace's `AUTOMATION` actor: the author and recorded actor of the rows.
+    pub actor_user_id: Uuid,
+    /// Who caused the event the rule reacted to (none for a schedule).
+    pub triggered_by: Option<Uuid>,
+    /// How many automation hops led here: 0 for a run caused by a person.
+    pub depth: i32,
+    /// The rules that led to this run, outermost first, this rule last.
+    pub lineage: Vec<Uuid>,
+}
+
+tokio::task_local! {
+    static AUTOMATION: AutomationCall;
+}
+
+/// Runs `work` as part of an automation run: rows written by commands record the logical actor.
+pub async fn within_automation<F: Future>(call: AutomationCall, work: F) -> F::Output {
+    AUTOMATION.scope(call, work).await
+}
+
+/// The automation run the current task runs in, if any.
+pub fn automation_call() -> Option<AutomationCall> {
+    AUTOMATION.try_with(Clone::clone).ok()
+}
+
+/// Who a row records for a command that checked `actor`: `(actor_kind, actor_user_id, initiated_by_user_id)`.
+/// Inside an automation run, the command's actor is the approver and the row names the logical actor instead.
+pub fn recorded_actor(actor: Uuid) -> (&'static str, Uuid, Uuid) {
+    match automation_call() {
+        Some(call) if call.approver_id == actor => {
+            ("AUTOMATION", call.actor_user_id, call.approver_id)
+        }
+        _ => ("USER", actor, actor),
+    }
+}
+
+/// Event facts plus, inside an automation run, where the change came from (`automationRuleId`, ...).
+pub fn event_facts(mut facts: Value) -> Value {
+    let Some(call) = automation_call() else {
+        return facts;
+    };
+    if let Value::Object(map) = &mut facts {
+        for (key, value) in [
+            ("automationRuleId", json!(call.rule_id)),
+            ("automationRunId", json!(call.run_id)),
+            ("automationVersion", json!(call.version_no)),
+            ("automationDepth", json!(call.depth)),
+            ("automationLineage", json!(call.lineage)),
+            ("triggeredByUserId", json!(call.triggered_by)),
+        ] {
+            map.entry(key).or_insert(value);
+        }
+    }
+    facts
+}
+
+/// The `command_id` a row records: the MCP call's id inside one, the automation run's id inside a run,
+/// else the command's own id.
 pub fn command_id(own: Uuid) -> Uuid {
-    mcp_call().map_or(own, |call| call.call_id)
+    mcp_call()
+        .map(|call| call.call_id)
+        .or_else(|| automation_call().map(|call| call.run_id))
+        .unwrap_or(own)
 }
 
 /// An audit entry's data with where the action came from. Inside an MCP call an object gains
 /// `via: "mcp"`, `grantId`, `clientPk` and `mcpCallId` (keys already set are kept); anything else,
 /// and everything outside a call, is returned as it is (the entry's `command_id` still names the call).
 pub fn audit_data(mut data: Value) -> Value {
+    if let (None, Some(run)) = (mcp_call(), automation_call()) {
+        if let Value::Object(map) = &mut data {
+            for (key, value) in [
+                ("via", json!("automation")),
+                ("automationRuleId", json!(run.rule_id)),
+                ("automationRunId", json!(run.run_id)),
+                ("approverId", json!(run.approver_id)),
+            ] {
+                map.entry(key).or_insert(value);
+            }
+        }
+        return data;
+    }
     let Some(call) = mcp_call() else {
         return data;
     };

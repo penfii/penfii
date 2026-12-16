@@ -27,6 +27,7 @@ import { Work } from '../modules/work/Work'
 import { queryKeys } from '../queryKeys'
 import { queries } from '../queries'
 import { OpenCreate } from '../shell/WorkspaceShell'
+import { ShortMarkdownSummary, ShortMarkdownView } from '../modules/markdown-editor/ShortField'
 import { AllTeams } from './AllTeams'
 import { useMemberSearchMemory } from './memberSearchMemory'
 
@@ -288,7 +289,7 @@ function TeamCards({
             {focusId === team.id ? <Badge tone="accent">{t('org.focus.tag')}</Badge> : null}
             {archived ? <Badge>{t('teams.archivedTag')}</Badge> : null}
             {mine.has(team.id) ? <span className="hint">{t('teams.mine')}</span> : null}
-            {team.description ? <p className="hint team-card-description">{team.description}</p> : null}
+            {team.description ? <p className="hint team-card-description"><ShortMarkdownSummary source={team.description} /></p> : null}
             {archived ? null : <p className="hint">{t('org.people', { count: String(count) })}</p>}
             <Link to={`/w/${workspaceId}/directory/teams/${team.id}`}>{t('teams.open')}</Link>
           </li>
@@ -467,7 +468,7 @@ function TeamDetail({ teamId }: { teamId: string }) {
             <Link to={`/w/${workspaceId}/directory?focus=team:${team.id}`}>{t('teams.viewInOrg')}</Link>
           </p>
         ) : null}
-        {team?.description ? <p className="team-description">{team.description}</p> : null}
+        {team?.description ? <div className="team-description"><ShortMarkdownView source={team.description} /></div> : null}
         {roster.data && projects.data ? (
           <p className="hint team-summary">
             {t('teamPage.summary', { members: String(roster.data.length), projects: String(projects.data.length), channels: String(channels.length) })}

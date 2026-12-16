@@ -2,7 +2,8 @@
 
 mod departments;
 pub use departments::{
-    create_department, delete_department, list_departments, place_team, update_department,
+    ParentChange, create_department, create_department_keyed, delete_department, list_departments,
+    place_team, update_department, update_department_with,
 };
 
 use chrono::{DateTime, Utc};
@@ -147,17 +148,13 @@ pub async fn update_workspace(
 /// The technical guard on a Team description (not a product limit; the UI shows no counter).
 const TEAM_DESCRIPTION_GUARD: usize = 2000;
 
-/// Plain text: trimmed, empty is none.
+/// Markdown (the write contract of `mdbody`): trimmed, empty is none.
 fn clean_description(raw: Option<&str>) -> Result<Option<String>, CoreError> {
-    let text = raw.map(str::trim).filter(|text| !text.is_empty());
-    if let Some(text) = text
-        && text.chars().count() > TEAM_DESCRIPTION_GUARD
-    {
-        return Err(CoreError::validation(
-            "description is too long (the technical limit is 2000 characters)",
-        ));
-    }
-    Ok(text.map(str::to_string))
+    crate::mdbody::short_field(
+        raw,
+        TEAM_DESCRIPTION_GUARD,
+        "description is too long (the technical limit is 2000 characters)",
+    )
 }
 
 /// Changes a Team's name and/or description (`description`: `None` leaves it, `Some(None)` clears it).
@@ -178,6 +175,11 @@ pub async fn update_team(
         return Err(CoreError::validation("name or description is required"));
     }
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     crate::admin::require_team_manager(&mut tx, workspace_id, team_id, actor_id).await?;
     let before = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT name, description FROM penfii.teams WHERE id = $1 FOR UPDATE",
@@ -231,6 +233,11 @@ pub async fn set_team_archived(
     archive: bool,
 ) -> Result<Team, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     crate::admin::require_manager(&mut tx, workspace_id, actor_id).await?;
     let current: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
         "SELECT archived_at FROM penfii.teams WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
@@ -276,6 +283,26 @@ pub async fn set_team_archived(
         "TEAM",
         team_id,
         json!({}),
+    )
+    .await?;
+    // Its channels turn read-only (or writable again): `team_live` tells the people who have them open.
+    crate::events::emit(
+        &mut tx,
+        crate::events::NewEvent {
+            workspace_id,
+            target_kind: "TEAM",
+            target_id: team_id,
+            target_version: None,
+            kind: if archive {
+                "team.archived"
+            } else {
+                "team.restored"
+            },
+            actor_user_id: Some(actor_id),
+            command_id: Uuid::new_v4(),
+            facts: json!({}),
+            security_context: json!({}),
+        },
     )
     .await?;
     tx.commit().await?;
@@ -1288,6 +1315,29 @@ pub async fn create_team(
     description: Option<&str>,
     members: &[TeamMemberInput],
 ) -> Result<Team, CoreError> {
+    create_team_keyed(
+        pool,
+        actor_id,
+        workspace_id,
+        name,
+        description,
+        members,
+        None,
+    )
+    .await
+}
+
+/// [`create_team`] with an optional idempotency key: a retry returns the Team that was made, the same key with
+/// another request is `idempotency_conflict`; the receipt is written in the Team's own transaction.
+pub async fn create_team_keyed(
+    pool: &PgPool,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    name: &str,
+    description: Option<&str>,
+    members: &[TeamMemberInput],
+    idempotency_key: Option<&str>,
+) -> Result<Team, CoreError> {
     let mut tx = pool.begin().await?;
     crate::admin::require_manager(&mut tx, workspace_id, actor_id).await?;
     let name = require_label(name, "name")?;
@@ -1308,6 +1358,26 @@ pub async fn create_team(
     }
     if !members.iter().any(|member| member.role == "MANAGER") {
         return Err(CoreError::validation("a Team needs at least one MANAGER"));
+    }
+    if let Some(key) = idempotency_key {
+        let mut listed: Vec<(Uuid, &str)> = members
+            .iter()
+            .map(|member| (member.user_id, member.role.as_str()))
+            .collect();
+        listed.sort();
+        if let Some(done) = crate::platform::replay::<Team>(
+            &mut tx,
+            workspace_id,
+            actor_id,
+            key,
+            "team.create",
+            &serde_json::json!({"name": name, "description": description, "members": listed}),
+        )
+        .await?
+        {
+            tx.commit().await?;
+            return Ok(done);
+        }
     }
     for member in members {
         // Share-locked, as for a grant: a removal running at the same time is ordered before or after.
@@ -1353,15 +1423,19 @@ pub async fn create_team(
         serde_json::json!({}),
     )
     .await?;
-    tx.commit().await?;
-    Ok(Team {
+    let team = Team {
         id,
         workspace_id,
         name,
         archived_at: None,
         description,
         department_id: None,
-    })
+    };
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(&mut tx, workspace_id, actor_id, key, 201, &team).await?;
+    }
+    tx.commit().await?;
+    Ok(team)
 }
 
 pub async fn create_project(
@@ -1371,6 +1445,30 @@ pub async fn create_project(
     name: &str,
     team_ids: &[Uuid],
     ticket_prefix: Option<&str>,
+) -> Result<Project, CoreError> {
+    create_project_keyed(
+        pool,
+        actor_id,
+        workspace_id,
+        name,
+        team_ids,
+        ticket_prefix,
+        None,
+    )
+    .await
+}
+
+/// [`create_project`] with an optional idempotency key: a retry of the same request returns the Project that was
+/// made instead of making another (or failing on its name), and the same key with another request is
+/// `idempotency_conflict`. The receipt is written in the Project's own transaction.
+pub async fn create_project_keyed(
+    pool: &PgPool,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    name: &str,
+    team_ids: &[Uuid],
+    ticket_prefix: Option<&str>,
+    idempotency_key: Option<&str>,
 ) -> Result<Project, CoreError> {
     let name = require_label(name, "name")?;
     let chosen_prefix = ticket_prefix
@@ -1384,9 +1482,23 @@ pub async fn create_project(
     }
     let mut tx = pool.begin().await?;
     crate::admin::require_manager(&mut tx, workspace_id, actor_id).await?;
+    if let Some(key) = idempotency_key
+        && let Some(done) = crate::platform::replay::<Project>(
+            &mut tx,
+            workspace_id,
+            actor_id,
+            key,
+            "project.create",
+            &serde_json::json!({"name": name, "teamIds": distinct, "ticketPrefix": chosen_prefix}),
+        )
+        .await?
+    {
+        tx.commit().await?;
+        return Ok(done);
+    }
     for team_id in &distinct {
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM penfii.teams WHERE id = $1 AND workspace_id = $2)",
+            "SELECT EXISTS(SELECT 1 FROM penfii.teams WHERE id = $1 AND workspace_id = $2 AND archived_at IS NULL)",
         )
         .bind(team_id)
         .bind(workspace_id)
@@ -1510,8 +1622,7 @@ pub async fn create_project(
         serde_json::json!({}),
     )
     .await?;
-    tx.commit().await?;
-    Ok(Project {
+    let project = Project {
         id,
         workspace_id,
         name,
@@ -1522,7 +1633,13 @@ pub async fn create_project(
         team_ids: distinct,
         participating: true,
         can_manage: true,
-    })
+        can_edit: true,
+    };
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(&mut tx, workspace_id, actor_id, key, 201, &project).await?;
+    }
+    tx.commit().await?;
+    Ok(project)
 }
 
 /// Changes the Project's estimate unit. `NONE` to a unit is always allowed. Any other change
@@ -1590,7 +1707,7 @@ pub async fn update_project_estimate_unit(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(project_from(row, teams, true, true))
+    Ok(project_from(row, teams, true, true, true))
 }
 
 /// Suggests a Prefix for a Project name and says whether a typed Prefix can be used.
@@ -1662,10 +1779,17 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     .await?;
     // What the person manages (Project admin, directly or by group); the client shows its actions by it.
     let mut managing: Vec<Uuid> = Vec::new();
+    let mut editing: Vec<Uuid> = Vec::new();
     for id in &participating {
         let (_, role) = crate::project_role::project_role(&mut tx, *id, user_id).await?;
         if role.as_deref().is_some_and(crate::project_role::can_manage) {
             managing.push(*id);
+        }
+        if role
+            .as_deref()
+            .is_some_and(crate::project_role::can_collaborate)
+        {
+            editing.push(*id);
         }
     }
     let links = sqlx::query_as::<_, (Uuid, Uuid)>(
@@ -1756,7 +1880,8 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
                     .unwrap_or_default();
                 let taking_part = participating.contains(&row.id);
                 let can_manage = managing.contains(&row.id);
-                project_from(row, team_ids, taking_part, can_manage)
+                let can_edit = editing.contains(&row.id);
+                project_from(row, team_ids, taking_part, can_manage, can_edit)
             })
             .collect(),
         channels: channels
@@ -1815,7 +1940,6 @@ async fn conversation_sidebar(
     dm_ids: &[Uuid],
 ) -> Result<SidebarFacts, CoreError> {
     use penfii_contracts::ConversationPeer;
-    use serde_json::Value;
     let mut unread = std::collections::HashMap::new();
     if !unread_ids.is_empty() {
         let rows = sqlx::query_as::<_, (Uuid, i64)>(
@@ -1827,7 +1951,7 @@ async fn conversation_sidebar(
                AND m.thread_root_id IS NULL
                AND m.deleted_at IS NULL
                AND m.author_id <> $2
-               AND m.stream_seq > COALESCE(r.manual_unread_from_seq, r.read_through_seq, 0)
+               AND m.stream_seq > COALESCE(r.manual_unread_from_seq - 1, r.read_through_seq, 0)
              GROUP BY m.conversation_id",
         )
         .bind(unread_ids)
@@ -1839,8 +1963,8 @@ async fn conversation_sidebar(
     let mut preview = std::collections::HashMap::new();
     let mut peers = std::collections::HashMap::new();
     if !dm_ids.is_empty() {
-        let rows = sqlx::query_as::<_, (Uuid, Value, DateTime<Utc>)>(
-            "SELECT DISTINCT ON (conversation_id) conversation_id, body, created_at
+        let rows = sqlx::query_as::<_, (Uuid, Uuid, i64, String, DateTime<Utc>)>(
+            "SELECT DISTINCT ON (conversation_id) conversation_id, id, version, body_md, created_at
              FROM penfii.messages
              WHERE conversation_id = ANY($1)
                AND thread_root_id IS NULL
@@ -1850,10 +1974,34 @@ async fn conversation_sidebar(
         .bind(dm_ids)
         .fetch_all(&mut **tx)
         .await?;
-        for (id, body, at) in rows {
-            let text = message_preview(&body, 80);
+        let mut latest = Vec::new();
+        for (conversation_id, message_id, version, body, at) in rows {
+            let body = crate::restricted::viewer_text(
+                tx,
+                user_id,
+                crate::restricted::Body::new("message", message_id, version),
+                &body,
+            )
+            .await?;
+            latest.push((conversation_id, body, at));
+        }
+        // L23: the people, Tickets and Docs the previews name, looked up once for the list.
+        let workspace_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT workspace_id FROM penfii.conversations WHERE id = $1")
+                .bind(dm_ids[0])
+                .fetch_optional(&mut **tx)
+                .await?;
+        let texts: Vec<&str> = latest.iter().map(|(_, body, _)| body.as_str()).collect();
+        let labels = match workspace_id {
+            Some(workspace_id) => {
+                crate::message_view::Labels::for_bodies(tx, user_id, workspace_id, &texts).await?
+            }
+            None => crate::message_view::Labels::default(),
+        };
+        for (conversation_id, body, at) in latest {
+            let text = clip(&labels.excerpt(&body, usize::MAX), 80);
             if !text.is_empty() {
-                preview.insert(id, (text, at));
+                preview.insert(conversation_id, (text, at));
             }
         }
         let rows = sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>)>(
@@ -1885,32 +2033,15 @@ async fn conversation_sidebar(
     })
 }
 
-fn message_preview(value: &serde_json::Value, max_chars: usize) -> String {
-    let mut parts = Vec::new();
-    fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(serde_json::Value::String(text)) = map.get("text")
-                    && !text.is_empty()
-                {
-                    out.push(text.clone());
-                }
-                for (key, child) in map {
-                    if key != "text" {
-                        walk(child, out);
-                    }
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for child in items {
-                    walk(child, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    walk(value, &mut parts);
-    let text = parts.join(" ");
+/// The one-line preview of a message in the DM list: the plain text of its Markdown (CONTRACT 4.5: syntax removed,
+/// a reference shown by its sigil, a hidden one by nothing), cut to `max_chars` characters.
+#[cfg(test)]
+fn message_preview(markdown: &str, max_chars: usize) -> String {
+    clip(&crate::mdderive::excerpt(markdown, usize::MAX), max_chars)
+}
+
+/// `text` cut to `max_chars` characters, with `…` when something was cut.
+fn clip(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let clipped: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -1946,6 +2077,7 @@ fn project_from(
     team_ids: Vec<Uuid>,
     participating: bool,
     can_manage: bool,
+    can_edit: bool,
 ) -> Project {
     Project {
         id: row.id,
@@ -1958,6 +2090,7 @@ fn project_from(
         team_ids,
         participating,
         can_manage,
+        can_edit,
     }
 }
 
@@ -2004,4 +2137,22 @@ struct ExistingUser {
     status_text: Option<String>,
     status_clear_at: Option<DateTime<Utc>>,
     has_avatar: bool,
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::message_preview;
+
+    #[test]
+    fn a_dm_preview_is_the_plain_text_of_the_markdown_cut_to_length() {
+        assert_eq!(
+            message_preview(
+                "**Hi** [Ann](penfii:user/6f1d2c3a-0000-4000-8000-000000000001)\n\n```\ncode\n```",
+                80
+            ),
+            "Hi @"
+        );
+        assert_eq!(message_preview("abcdefghij", 4), "abcd…");
+        assert_eq!(message_preview("", 4), "");
+    }
 }

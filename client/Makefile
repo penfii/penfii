@@ -71,10 +71,16 @@ SOURCE ?= worktree
 check: ## Final gate before a commit: CI Node image, clean copy, npm ci, typecheck, lint, knip, test, build, bundle budget (SOURCE=head: the last commit)
 	WORK="$$(mktemp -d)"
 	trap 'rm -rf "$$WORK"' EXIT
+	TOP="$$(git rev-parse --show-toplevel)"
+	# The client sits beside contracts/ as in the repository: the renderer's tests read the shared Markdown fixtures
+	# (contracts/markdown-fixtures), which CI's full checkout has too.
+	mkdir -p "$$WORK/client" "$$WORK/contracts"
 	case "$(SOURCE)" in
-	  worktree) git ls-files -co --exclude-standard -z | xargs -0 -I{} cp --parents {} "$$WORK" 2>/dev/null || true; echo "checking the working tree on $$(git rev-parse --short HEAD)" ;;
-	  head) git -C "$$(git rev-parse --show-toplevel)" archive HEAD:client | tar -x -C "$$WORK"; echo "checking the commit $$(git rev-parse --short HEAD)" ;;
+	  worktree) git ls-files -co --exclude-standard -z | xargs -0 -I{} cp --parents {} "$$WORK/client" 2>/dev/null || true
+	    (cd "$$TOP/contracts" && git ls-files -co --exclude-standard -z | xargs -0 -I{} cp --parents {} "$$WORK/contracts" 2>/dev/null || true)
+	    echo "checking the working tree on $$(git rev-parse --short HEAD)" ;;
+	  head) git -C "$$TOP" archive HEAD:client | tar -x -C "$$WORK/client"; git -C "$$TOP" archive HEAD:contracts | tar -x -C "$$WORK/contracts"; echo "checking the commit $$(git rev-parse --short HEAD)" ;;
 	  *) echo "SOURCE must be worktree or head" >&2; exit 2 ;;
 	esac
-	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$$WORK":/w -w /w $(NODE_IMAGE) sh -c 'npm ci --no-audit --no-fund >/dev/null && npm run ci && npm audit --omit=dev'
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$$WORK":/w -w /w/client $(NODE_IMAGE) sh -c 'npm ci --no-audit --no-fund >/dev/null && npm run ci && npm audit --omit=dev'
 	echo "client check: OK"

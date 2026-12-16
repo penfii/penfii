@@ -1,3 +1,4 @@
+import './adminLayout.css'
 import { useState } from 'react'
 import { useAdminAction } from './useAdminAction'
 import { QueryError } from '../../ui/QueryError'
@@ -10,6 +11,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { AuditSection } from './AuditSection'
+import { TicketFieldsSection } from './TicketFieldsSection'
 import { InvitationsSection } from './InvitationsSection'
 import { MembersSection } from './MembersSection'
 import { ProjectsWithoutAdminSection } from './ProjectsWithoutAdminSection'
@@ -30,7 +32,7 @@ export function canAdminister(role: string | undefined): role is 'OWNER' | 'ADMI
  * server decides what each role may do, so these sections only hide the controls that role would be
  * refused.
  */
-export function WorkspaceAdmin({ workspaceId, section = 'general' }: { workspaceId: string; section?: AdminSection }) {
+export function WorkspaceAdmin({ workspaceId, section = 'general', embedded = false }: { workspaceId: string; section?: AdminSection; /** Shown inside the settings modal, whose category list already names the sections. */ embedded?: boolean }) {
   const { t } = useI18n()
   const workspaces = useQuery(queries.workspaces())
   if (workspaces.isPending) return <p className="hint" role="status">{t('loading')}</p>
@@ -42,11 +44,13 @@ export function WorkspaceAdmin({ workspaceId, section = 'general' }: { workspace
     <section className="workspace-admin" aria-labelledby="workspace-admin-title">
       <h1 id="workspace-admin-title">{t('admin.pageTitle', { name: workspace.name })}</h1>
       <p className="field-hint">{t('admin.lead')}</p>
-      <nav className="admin-subnav" aria-label={t('admin.sections')}>
-        {ADMIN_SECTIONS.map((id) => (
-          <NavLink key={id} end to={`/w/${workspaceId}/settings${adminSectionPath(id)}`}>{t(adminSectionLabel(id))}</NavLink>
-        ))}
-      </nav>
+      {embedded ? null : (
+        <nav className="admin-subnav" aria-label={t('admin.sections')}>
+          {ADMIN_SECTIONS.map((id) => (
+            <NavLink key={id} end to={`/w/${workspaceId}/settings${adminSectionPath(id)}`}>{t(adminSectionLabel(id))}</NavLink>
+          ))}
+        </nav>
+      )}
       {section === 'general' ? <WorkspaceFields workspace={workspace} /> : null}
       {section === 'members' ? <MembersSection workspaceId={workspaceId} viewerRole={role} /> : null}
       {section === 'teams' ? <TeamMembersSection workspaceId={workspaceId} /> : null}
@@ -61,6 +65,7 @@ export function WorkspaceAdmin({ workspaceId, section = 'general' }: { workspace
       ) : null}
       {section === 'integrations' ? <McpPolicySettings workspaceId={workspaceId} whenOff={<p className="hint" role="status">{t('admin.integrations.off')}</p>} /> : null}
       {section === 'audit' ? <AuditSection workspaceId={workspaceId} /> : null}
+      {section === 'ticketFields' ? <TicketFieldsSection workspaceId={workspaceId} /> : null}
     </section>
   )
 }

@@ -13,6 +13,8 @@ use sha2::Sha256;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::webhook_text::{self, TextFormat};
+
 use crate::conversation::{self, CreatedMessage};
 use crate::error::CoreError;
 use crate::identity::{self, check_address, record_address_failure};
@@ -23,6 +25,13 @@ type HmacSha256 = Hmac<Sha256>;
 
 const POSTS_PER_MINUTE: i32 = 60;
 const TIMESTAMP_SKEW_SECONDS: i64 = 300;
+/// How long a receipt (the stored result of a post, found again by its `X-Penfii-Delivery` value) is kept (M30).
+/// After that a retry with the same value is a new delivery.
+pub const RECEIPT_RETENTION_DAYS: i32 = 7;
+/// Receipts removed by one statement of [`sweep_receipts`].
+pub const RECEIPT_SWEEP_BATCH: i64 = 1000;
+/// Most receipts one pass of [`sweep_receipts`] removes; more wait for the next pass.
+pub const RECEIPT_SWEEP_PASS: i64 = 100 * RECEIPT_SWEEP_BATCH;
 
 pub struct NewWebhook<'a> {
     pub channel_id: Uuid,
@@ -296,14 +305,14 @@ pub async fn post_webhook(
             return Err(CoreError::Unauthenticated);
         }
     };
-    let text = plain_text(&post.raw_body)?;
-    let body = text_to_doc(&text);
-    conversation::prepare_body(limits, 1, &body)?;
-    let mentions = conversation::richtext::validate(&body, false)
-        .map_err(|_| CoreError::validation("message body is invalid"))?;
-    if conversation::richtext::is_blank(&body) {
-        return Err(CoreError::validation("message body is empty"));
-    }
+    let (text, format) = payload(&post.raw_body)?;
+    // CONTRACT 6.5: `prepare` holds the checks of a post's text (escaping, references, files, size); the message
+    // write contract then normalises what is stored. A webhook author mentions nobody (a user link notifies nobody).
+    let prepared =
+        webhook_text::prepare(&text, format, usize::try_from(max).unwrap_or(usize::MAX))?;
+    let checked = conversation::check_message_body(limits, &prepared.markdown, false)?;
+    let mentions = Vec::new();
+    let body = checked.text;
     let body_text = String::from_utf8(post.raw_body.clone())
         .map_err(|_| CoreError::validation("request body is invalid"))?;
     let delivery = delivery_key(post.delivery.as_deref())?;
@@ -370,7 +379,6 @@ pub async fn post_webhook(
             workspace_id: locked.workspace_id,
             conversation_id: locked.channel_id,
             author_id: locked.actor_id,
-            body_schema_version: 1,
             body,
             thread_root_id: None,
             reply_to_id: None,
@@ -403,6 +411,7 @@ pub async fn post_webhook(
         value: message,
         changes: vec![ChangeNotice::Conversation {
             conversation_id: locked.channel_id,
+            workspace_id: locked.workspace_id,
             change_seq,
             message_id,
             message_version,
@@ -562,7 +571,8 @@ fn verify_signature(secret: &str, timestamp: &str, body: &[u8], header: &str) ->
     mac.verify_slice(&sig).is_ok()
 }
 
-fn plain_text(raw: &[u8]) -> Result<String, CoreError> {
+/// `{"text": "..."}` or `{"text": "...", "format": "plain" | "markdown"}`, and nothing else.
+fn payload(raw: &[u8]) -> Result<(String, TextFormat), CoreError> {
     let value: Value = serde_json::from_slice(raw)
         .map_err(|_| CoreError::validation("request body is invalid"))?;
     let Some(object) = value.as_object() else {
@@ -570,28 +580,54 @@ fn plain_text(raw: &[u8]) -> Result<String, CoreError> {
             "request body must be an object with text",
         ));
     };
-    if object.len() != 1 || !object.contains_key("text") {
-        return Err(CoreError::validation("request body must contain only text"));
+    if !object.contains_key("text") || object.keys().any(|key| key != "text" && key != "format") {
+        return Err(CoreError::validation(
+            "request body must contain text and, optionally, format",
+        ));
     }
-    object["text"]
+    let format = match object.get("format") {
+        None => TextFormat::Plain,
+        Some(Value::String(format)) if format == "plain" => TextFormat::Plain,
+        Some(Value::String(format)) if format == "markdown" => TextFormat::Markdown,
+        Some(_) => {
+            return Err(CoreError::validation(
+                "format must be \"plain\" or \"markdown\" (lower case)",
+            ));
+        }
+    };
+    let text = object["text"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| CoreError::validation("text must be a string"))
+        .ok_or_else(|| CoreError::validation("text must be a string"))?;
+    Ok((text, format))
 }
 
-pub(crate) fn text_to_doc(text: &str) -> Value {
-    let content = text
-        .split('\n')
-        .map(|line| {
-            let line = line.trim_end_matches('\r');
-            if line.is_empty() {
-                json!({"type": "paragraph", "content": []})
-            } else {
-                json!({"type": "paragraph", "content": [{"type": "text", "text": line}]})
-            }
-        })
-        .collect::<Vec<_>>();
-    json!({"type": "doc", "content": content})
+/// Removes the receipts of webhook posts older than `days` and returns how many went. Only webhook receipts
+/// (`actor_key` `webhook:<id>`) are touched: the receipts of people's and MCP commands follow their own rules.
+/// No index serves the age of webhook receipts, so a pass reads the table once, for the ids of at most
+/// [`RECEIPT_SWEEP_PASS`] receipts, oldest first, and removes them by id in batches of [`RECEIPT_SWEEP_BATCH`], so no
+/// statement holds a long lock; what is left goes on the next pass. The hourly trash sweeper calls it.
+pub async fn sweep_receipts(pool: &PgPool, days: i32) -> Result<u64, CoreError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.commands
+         WHERE actor_key LIKE 'webhook:%' AND created_at < now() - make_interval(days => $1)
+         ORDER BY created_at LIMIT $2",
+    )
+    .bind(days)
+    .bind(RECEIPT_SWEEP_PASS)
+    .fetch_all(pool)
+    .await?;
+    let mut removed = 0;
+    for batch in ids.chunks(RECEIPT_SWEEP_BATCH as usize) {
+        removed += sqlx::query(
+            "DELETE FROM penfii.commands WHERE id = ANY($1) AND actor_key LIKE 'webhook:%'",
+        )
+        .bind(batch)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    }
+    Ok(removed)
 }
 
 fn delivery_key(raw: Option<&str>) -> Result<String, CoreError> {

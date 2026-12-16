@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, endSession } from '@penfii/api-client'
-import type { RichTextDoc } from '@penfii/contracts'
 
 const api = vi.hoisted(() => ({ getDraft: vi.fn(), saveDraft: vi.fn(), closeDraft: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
@@ -9,13 +8,13 @@ vi.mock('../../api', () => ({ api }))
 import { createDraftController } from './draftController'
 import { newInputSession } from './draftSession'
 
-const doc = (text: string): RichTextDoc => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }) as RichTextDoc
-const blank = { type: 'doc', content: [{ type: 'paragraph' }] } as RichTextDoc
+const doc = (text: string): string => text
+const blank = '  \n '
 const closed = () => new ApiError(409, 'draft_closed', 'over')
-const saved = (version: number, generation = 'g') => ({ id: 'd1', version, generation, payload: { schemaVersion: 1, body: doc('x') } })
+const saved = (version: number, generation = 'g') => ({ id: 'd1', version, generation, payload: { schemaVersion: 2, body: doc('x') } })
 
 function box() {
-  const filled: RichTextDoc[] = []
+  const filled: string[] = []
   const controller = createDraftController({ kind: 'CHANNEL_COMPOSE', contextId: 'c1', fill: (body) => filled.push(body) })
   return { controller, filled }
 }
@@ -69,6 +68,27 @@ describe('saving what is typed', () => {
     const [one, two] = api.saveDraft.mock.calls.map((call) => (call[0] as { generation: string }).generation)
     expect(two).not.toBe(one)
     expect((two as string) > (one as string)).toBe(true)
+  })
+})
+
+describe('the session a send ends on the server (FEA-094)', () => {
+  it('names the session once a save of it was asked for, and nothing once the box is emptied', async () => {
+    const { controller } = box()
+    controller.update(doc('hello'))
+    // Sent within the delay: nothing is on the server, so the send has no Draft to end.
+    expect(controller.sendingSession()).toBeNull()
+    await vi.advanceTimersByTimeAsync(800)
+    const saving = (api.saveDraft.mock.calls[0]?.[0] as { generation: string }).generation
+    expect(controller.sendingSession()).toBe(saving)
+    controller.update(blank)
+    expect(controller.sendingSession()).toBeNull()
+  })
+
+  it('names the stored session of a Draft loaded into the box', async () => {
+    api.getDraft.mockResolvedValue(saved(3, 'stored'))
+    const { controller } = box()
+    await settle()
+    expect(controller.sendingSession()).toBe('stored')
   })
 })
 
@@ -215,7 +235,7 @@ describe('the stored draft', () => {
     const { controller, filled } = box()
     await settle()
     expect(filled).toHaveLength(1)
-    controller.update(filled[0] as RichTextDoc)
+    controller.update(filled[0] as string)
     await vi.advanceTimersByTimeAsync(2000)
     expect(api.saveDraft).not.toHaveBeenCalled()
     controller.update(doc('stored and more'))

@@ -130,7 +130,7 @@ async fn every_ticket_field_round_trips_and_a_ticket_moves_under_another_parent(
         json!({"projectId": project_id, "title": "Epic B", "hierarchyKind": "EPIC"}),
     )
     .await;
-    let task_args = json!({"projectId": project_id, "title": "Task", "description": "body", "hierarchyKind": "TASK",
+    let task_args = json!({"projectId": project_id, "title": "Task", "description": {"format": "plain", "value": "body"}, "hierarchyKind": "TASK",
                "parentId": epic["id"], "priority": "HIGH", "dueOn": "2026-12-31",
                "labelIds": [label_id], "typeId": type_id,
                "estimate": {"value": "5"},
@@ -388,7 +388,7 @@ async fn lists_history_comments_and_restore_follow_the_routes(pool: PgPool) {
         &env,
         &member,
         "ticket_comment",
-        json!({"ticketId": id, "body": "first"}),
+        json!({"ticketId": id, "body": {"format": "plain", "value": "first"}}),
     )
     .await;
     let comment_id = comment["id"].as_str().unwrap();
@@ -396,7 +396,7 @@ async fn lists_history_comments_and_restore_follow_the_routes(pool: PgPool) {
         &env,
         &member,
         "ticket_comment_edit",
-        json!({"ticketId": id, "commentId": comment_id, "body": "second"}),
+        json!({"ticketId": id, "commentId": comment_id, "body": {"format": "plain", "value": "second"}}),
     )
     .await;
     assert_eq!(edited["id"], comment["id"]);
@@ -404,7 +404,7 @@ async fn lists_history_comments_and_restore_follow_the_routes(pool: PgPool) {
         &env,
         &owner,
         "ticket_comment",
-        json!({"ticketId": id, "body": "owner"}),
+        json!({"ticketId": id, "body": {"format": "plain", "value": "owner"}}),
     )
     .await;
     assert_eq!(
@@ -412,7 +412,7 @@ async fn lists_history_comments_and_restore_follow_the_routes(pool: PgPool) {
             &env,
             &member,
             "ticket_comment_edit",
-            json!({"ticketId": id, "commentId": owner_comment["id"], "body": "tamper"})
+            json!({"ticketId": id, "commentId": owner_comment["id"], "body": {"format": "plain", "value": "tamper"}})
         )
         .await,
         "forbidden"
@@ -714,7 +714,7 @@ async fn scopes_policy_and_other_workspaces_gate_the_ticket_tools(pool: PgPool) 
             &env,
             &owner,
             "ticket_comment_edit",
-            json!({"ticketId": id, "commentId": Uuid::new_v4(), "body": "x"})
+            json!({"ticketId": id, "commentId": Uuid::new_v4(), "body": {"format": "plain", "value": "x"}})
         )
         .await,
         "policy_denied"

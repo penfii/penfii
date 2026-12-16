@@ -191,11 +191,32 @@ static MIGRATOR: Migrator = sqlx::migrate!("../../../database/migrations");
 /// file as one script, so a failed script still rolls back, while a crash after the script and
 /// before its history row does not), and never runs a version twice.
 ///
+/// `CREATE INDEX CONCURRENTLY` is safe only when one instance migrates: it waits for every open
+/// transaction, and a second instance waiting for the advisory lock holds one, so instances that
+/// start together deadlock. See `docs/development.md` ("Changing the schema") for what to do instead.
+///
 /// Before that, a history recorded by a development build with files that this build has merged into
 /// one (the split 0003-0007, the split 0004-0005) is turned into the one file's row
 /// ([`consolidate_split`]); the result says which were.
 pub async fn apply_migrations(pool: &PgPool) -> Result<MigrationRun, sqlx::Error> {
     run(pool, &MIGRATOR, SCHEMA, true).await
+}
+
+/// Applies the pending migrations up to `version` only (the tests use it to build the schema of an older release).
+pub async fn apply_migrations_through(pool: &PgPool, version: i64) -> Result<(), sqlx::Error> {
+    let migrator = Migrator {
+        migrations: std::borrow::Cow::Owned(
+            MIGRATOR
+                .iter()
+                .filter(|migration| migration.version <= version)
+                .cloned()
+                .collect(),
+        ),
+        ignore_missing: true,
+        locking: true,
+        no_tx: false,
+    };
+    run(pool, &migrator, SCHEMA, false).await.map(|_| ())
 }
 
 /// What [`apply_migrations`] did besides applying pending files.

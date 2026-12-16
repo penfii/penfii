@@ -1,3 +1,4 @@
+import { useUrlText } from '../app/useUrlText'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { FavoriteButton } from '../modules/personal/SavedButtons'
 import { useQuery } from '@tanstack/react-query'
@@ -75,6 +76,8 @@ export function AllTeams() {
       else next.delete('archived')
       return next
     }, { replace: true })
+  // The box owns what is typed; the address follows it (X2-02).
+  const search = useUrlText(query, (q) => update({ q }))
   const loading = space.isPending || departments.isPending
   return (
     <div className="page-scroll teams-page">
@@ -88,7 +91,7 @@ export function AllTeams() {
       <div className="project-browse-tools">
         <label className="field org-search">
           <span>{t('teams.all.search')}</span>
-          <input type="search" value={query} onChange={(event) => update({ q: event.target.value })} />
+          <input type="search" {...search} />
         </label>
         <div className="view-layouts" role="group" aria-label={t('teams.all.filter')}>
           {(['all', 'mine', 'unplaced'] as const).map((item) => (

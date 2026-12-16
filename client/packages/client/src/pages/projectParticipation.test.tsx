@@ -4,7 +4,7 @@ import { Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Space } from '@penfii/contracts'
 
-const api = vi.hoisted(() => ({ getSpace: vi.fn(), getFavorites: vi.fn(), me: vi.fn() }))
+const api = vi.hoisted(() => ({ getSpace: vi.fn(), getFavorites: vi.fn(), me: vi.fn(), listPeople: vi.fn(), getProjectPermissions: vi.fn(), getProjectBoard: vi.fn(), getProjectMembers: vi.fn() }))
 vi.mock('../api', () => ({ api }))
 vi.mock('../modules/work/Work', () => ({ Work: () => createElement('p', null, 'INSIDE') }))
 vi.mock('../modules/work/PlanningPage', () => ({ PlanningPage: () => createElement('p', null, 'INSIDE') }))
@@ -49,6 +49,9 @@ beforeEach(() => {
   api.getSpace.mockResolvedValue(space)
   api.getFavorites.mockResolvedValue([])
   api.me.mockResolvedValue({ id: 'u1' })
+  api.listPeople.mockResolvedValue([])
+  api.getProjectBoard.mockReturnValue(new Promise(() => undefined))
+  api.getProjectMembers.mockResolvedValue([])
   localStorage.removeItem('penfii.recentProjects.w.u1')
 })
 afterEach(cleanup)
@@ -116,6 +119,8 @@ describe('My projects and All projects (FEA-117)', () => {
     expect(screen.queryByRole('link', { name: /Mine/ })).toBeNull()
     expect(screen.getByRole('link', { name: /Theirs/ }).textContent).toContain('참여 필요')
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz' } })
+    // The address follows the box when typing rests or the box loses the focus (X2-02).
+    fireEvent.blur(screen.getByRole('searchbox'))
     expect(screen.getByTestId('where').textContent).toContain('q=zzz')
     expect(await screen.findByText('조건에 맞는 프로젝트가 없습니다')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '검색과 필터 지우기' }))
@@ -175,5 +180,59 @@ describe('Switching Projects from the name (FEA-119)', () => {
     const recent = within(dialog).getByRole('region', { name: /최근 방문/ })
     // Newest first: the Project open now, then the one visited before it; the current one is named in words.
     expect(within(recent).getAllByRole('link').map((link) => link.textContent)).toEqual(['Alpha현재', 'Gamma'])
+  })
+})
+
+const person = (teams: Array<{ id: string; name: string }>) => ({ userId: 'u1', displayName: 'Me', email: 'me@example.test', role: 'MEMBER', state: 'ACTIVE', jobTitle: null, timeZone: null, statusEmoji: null, statusText: null, statusClearAt: null, hasAvatar: false, teams })
+
+describe('Why a Project is closed to me (PR-01)', () => {
+  it('names my Team that is linked to the Project without a role, and who can change that', async () => {
+    api.getSpace.mockResolvedValue({ ...space, projects: [{ id: 'out', workspaceId: 'w', name: 'Theirs', teamIds: ['t-mob', 't-other'], participating: false }] } as unknown as Space)
+    api.listPeople.mockResolvedValue([person([{ id: 't-mob', name: '모바일 개발' }])])
+    mount('/w/w/projects/out')
+    expect(await screen.findByText('내 팀 모바일 개발이(가) 이 프로젝트에 연결되어 있지만 역할이 없어 참여하지 않은 상태입니다. 프로젝트 관리자가 팀 역할을 주면 열립니다.')).toBeTruthy()
+  })
+
+  it('keeps the general sentence when none of my Teams is linked', async () => {
+    api.listPeople.mockResolvedValue([person([{ id: 't-mob', name: '모바일 개발' }])])
+    mount('/w/w/projects/out')
+    expect(await screen.findByText('이 프로젝트에 참여하고 있지 않습니다.')).toBeTruthy()
+    expect(screen.queryByText(/내 팀/)).toBeNull()
+  })
+})
+
+describe('A linked Team without a role, for the admin (PR-02)', () => {
+  const admin = { ...space, projects: [{ id: 'in', workspaceId: 'w', name: 'Mine', teamIds: ['t-mob'], participating: true, canManage: true }] } as unknown as Space
+  const permissions = (role: string | null) => ({ members: [], viaGroups: [], capabilities: [], recentChanges: [], teams: [{ teamId: 't-mob', name: '모바일 개발', role, memberCount: 4 }] })
+
+  it('says on the Overview that the Team cannot see the Project yet, and leads to the role', async () => {
+    api.getSpace.mockResolvedValue(admin)
+    api.getProjectPermissions.mockResolvedValue(permissions(null))
+    mount('/w/w/projects/in')
+    const note = await screen.findByRole('note')
+    expect(note.textContent).toContain('모바일 개발(4명)은 연결만 되어 있어 아직 이 프로젝트를 볼 수 없습니다.')
+    expect(within(note).getByRole('link', { name: '팀 역할 주기' }).getAttribute('href')).toBe('/w/w/projects/in/settings')
+    // Put away for this Project on this device.
+    fireEvent.click(within(note).getByRole('button', { name: '알겠습니다' }))
+    expect(screen.queryByRole('note')).toBeNull()
+    cleanup()
+    mount('/w/w/projects/in')
+    await screen.findAllByText('INSIDE')
+    expect(screen.queryByRole('note')).toBeNull()
+    localStorage.removeItem('penfii.teamRoleNote.in')
+  })
+
+  it('says nothing once the Team has a role, and asks nothing of someone who is not an admin', async () => {
+    api.getSpace.mockResolvedValue(admin)
+    api.getProjectPermissions.mockResolvedValue(permissions('EDITOR'))
+    mount('/w/w/projects/in')
+    await screen.findAllByText('INSIDE')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('note')).toBeNull()
+    cleanup()
+    api.getSpace.mockResolvedValue(space)
+    mount('/w/w/projects/in')
+    await screen.findAllByText('INSIDE')
+    expect(api.getProjectPermissions).toHaveBeenCalledTimes(1)
   })
 })

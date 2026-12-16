@@ -61,6 +61,12 @@ async fn measure(pool: PgPool, label: &str, limit: Option<usize>) {
         all.len(),
         bytes / 4
     );
+    let automation: usize = all
+        .iter()
+        .filter(|t| t["name"].as_str().unwrap().starts_with("automation_"))
+        .map(|t| t.to_string().len())
+        .sum();
+    eprintln!("{label:8} automation tools: {automation} bytes of {bytes}");
     let mut sizes: Vec<(usize, String)> = all
         .iter()
         .map(|t| (t.to_string().len(), t["name"].as_str().unwrap().to_string()))

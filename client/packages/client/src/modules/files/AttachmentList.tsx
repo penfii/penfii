@@ -1,20 +1,25 @@
 import { useRef, useState, type ReactNode } from 'react'
 import type { MessageAttachment } from '@penfii/contracts'
-import { Button, IconButton } from '../../design/ui'
+import { IconButton } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { attachmentContentUrl, openMediaViewer, type ViewerItem } from './mediaViewer'
 import { CsvPreview } from './CsvPreview'
+import { UploadFailure, failureText } from './UploadFailure'
+import { formatSize } from './formatSize'
+
+export { formatSize }
 import { DownloadLink } from './DownloadLink'
-import { previewKind } from './kind'
+import { fileKind, previewKind } from './kind'
 import type { UploadItem } from './useFileUploads'
 import { CloseIcon, ExpandIcon, FileIcon, PlayIcon } from '../../design/icons'
 
-export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${String(bytes)} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+/** A card's second line (CA-13c): the size and a kind a person recognises, never a MIME type. */
+function sizeAndKind(bytes: number, filename: string, mime: string | null | undefined, t: (key: MessageKey) => string): string {
+  const kind = fileKind(filename, mime)
+  return kind ? `${formatSize(bytes)} · ${t(`files.kind.${kind}`)}` : formatSize(bytes)
 }
+
 
 function statusLabel(state: string): MessageKey {
   if (state === 'UPLOADING') return 'composer.uploading'
@@ -63,13 +68,17 @@ export function AttachmentList<T extends MessageAttachment>({
               <button type="button" className="attachment-preview" aria-label={`${t('composer.zoom')}: ${item.filename}`} onClick={() => open(item)}>
                 <img className="attachment-thumb" src={attachmentContentUrl(item.id)} alt={item.filename} onError={() => fail(item.id)} />
               </button>
-              {actions || images.length === 1 ? (
-                <div className="attachment-tools">
-                  <span className="attachment-caption" title={item.filename}>{images.length === 1 ? item.filename : ''}{images.length === 1 ? ' · ' : ''}{formatSize(item.byteSize)}</span>
-                  {actions?.(item)}
-                  <DownloadLink href={attachmentContentUrl(item.id)} name={item.filename} />
-                </div>
-              ) : null}
+              {/* CA-13d: every image says its name (cut to the card, whole in the title), not only a lone one; the tools stay
+                  where they were (a lone image, or a screen with its own actions). */}
+              <div className="attachment-tools">
+                <span className="attachment-caption" title={item.filename}>{item.filename} · {formatSize(item.byteSize)}</span>
+                {actions || images.length === 1 ? (
+                  <>
+                    {actions?.(item)}
+                    <DownloadLink href={attachmentContentUrl(item.id)} name={item.filename} />
+                  </>
+                ) : null}
+              </div>
             </li>
           ))}
         </ul>
@@ -88,7 +97,7 @@ export function AttachmentList<T extends MessageAttachment>({
                 <span className="file-glyph" aria-hidden="true"><FileIcon /></span>
                 <div>
                   <strong>{item.filename}</strong>
-                  <span>{formatSize(item.byteSize)}</span>
+                  <span>{sizeAndKind(item.byteSize, item.filename, item.mime, t)}</span>
                   {failed.has(item.id) && (previewKind(item.mime) === 'video' || previewKind(item.mime) === 'audio') ? (
                     <span className="attachment-fallback">{t(previewKind(item.mime) === 'video' ? 'composer.videoUnavailable' : 'composer.audioUnavailable')}</span>
                   ) : null}
@@ -181,12 +190,6 @@ function VideoAttachment({ item, href, onFail, onOpen }: { item: MessageAttachme
   )
 }
 
-function failureText(item: UploadItem, t: ReturnType<typeof useI18n>['t']): string {
-  if (item.failure === 'tooLarge') return item.limit !== null ? t('composer.uploadTooLarge', { limit: formatSize(item.limit) }) : t('composer.uploadRejected')
-  if (item.failure === 'rejected') return t('composer.uploadRejected')
-  return t('composer.uploadFailed')
-}
-
 /**
  * Uploads in flight or failed, with progress, cancel while they run, and retry and remove once they
  * failed. A failed file stays here until it is dealt with, and the form cannot be sent meanwhile.
@@ -211,7 +214,7 @@ export function UploadCards({
           {item.previewUrl ? <img className="attachment-thumb tray" src={item.previewUrl} alt="" /> : <span className="file-glyph" aria-hidden="true"><FileIcon /></span>}
           <div>
             <strong>{item.filename}</strong>
-            <span>{formatSize(item.byteSize)}{item.mime ? ` · ${item.mime}` : ''}</span>
+            <span>{sizeAndKind(item.byteSize, item.filename, item.mime, t)}</span>
             {item.phase === 'uploading' ? (
               <>
                 <span className="upload-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.progress * 100)} aria-label={item.filename}>
@@ -220,17 +223,12 @@ export function UploadCards({
                 <span>{t('composer.uploading')} · {Math.round(item.progress * 100)}%</span>
               </>
             ) : null}
-            {item.phase === 'failed' ? <span className="attachment-fallback" role="alert">{failureText(item, t)}</span> : null}
           </div>
-          {item.phase === 'failed' && item.failure === 'transfer' ? <Button type="button" variant="secondary" disabled={busy} onClick={() => onRetry(item)}>{t('composer.retry')}</Button> : null}
-          <IconButton
-            label={`${t(item.phase === 'uploading' ? 'composer.cancelUpload' : 'composer.removeFile')}: ${item.filename}`}
-            className="attachment-action"
-            disabled={busy}
-            onClick={() => onRemove(item)}
-          >
-            <CloseIcon />
-          </IconButton>
+          {item.phase === 'failed' ? (
+            <UploadFailure text={failureText(item.failure, item.limit, t)} filename={item.filename} canRetry={item.failure === 'transfer'} busy={busy} onRetry={() => onRetry(item)} onRemove={() => onRemove(item)} />
+          ) : (
+            <IconButton label={`${t(item.phase === 'uploading' ? 'composer.cancelUpload' : 'composer.removeFile')}: ${item.filename}`} className="attachment-action" disabled={busy} onClick={() => onRemove(item)}><CloseIcon /></IconButton>
+          )}
         </li>
       ))}
     </ul>

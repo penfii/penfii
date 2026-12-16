@@ -32,9 +32,9 @@ pub const ENTRIES: &[Entry] = &[
         where_in_web: "Profile > Notifications",
     },
     Entry {
-        action: "Approve an OAuth client or an added scope; revoke all MCP access at once",
+        action: "Approve an OAuth client or an added scope; list connected apps; revoke one or all MCP access",
         handlers: &["revoke_all_grants"],
-        why: "Consent and revocation are the person's own security decisions.",
+        why: "Consent, the list of connected apps and revocation are the person's own security decisions; a connection does not manage connections.",
         where_in_web: "Profile > Connected apps",
     },
     Entry {
@@ -72,12 +72,27 @@ pub const ENTRIES: &[Entry] = &[
         where_in_web: "Project > Trash",
     },
     Entry {
-        action: "Create, rotate or revoke a Channel webhook",
-        handlers: &["create_webhook", "rotate_webhook", "revoke_webhook"],
-        why: "Handles a secret; needs a recent sign-in. Listing webhooks is available in MCP.",
+        action: "Create or rotate a Channel webhook",
+        handlers: &["create_webhook", "rotate_webhook"],
+        why: "The answer carries the webhook's secret; needs a recent sign-in. Listing and revoking webhooks are available in MCP.",
         where_in_web: "Channel settings > Webhooks",
     },
 ];
+
+/// A handler that asks for a recent sign-in in the web app and still has a tool, on purpose. Each one must be a
+/// Destructive or Administrative tool (a Workspace administrator has to allow it), must return no secret and may
+/// only take something away or protect it. A test checks that the handler exists and that the tool does too.
+pub struct Exception {
+    pub handler: &'static str,
+    pub tool: &'static str,
+    pub why: &'static str,
+}
+
+pub const EXCEPTIONS: &[Exception] = &[Exception {
+    handler: "revoke_webhook",
+    tool: "webhook_revoke",
+    why: "Revoking returns no secret and only stops a credential, so an agent that finds a leaked webhook can stop it; the tool is Destructive (off in the standard policy) and audited. Creating and rotating a webhook return the secret and stay in the web app.",
+}];
 
 /// Operation ids that must never exist: each is a web-only action. Checked by a test.
 pub const FORBIDDEN_OPERATIONS: &[&str] = &[
@@ -92,7 +107,6 @@ pub const FORBIDDEN_OPERATIONS: &[&str] = &[
     "ticket.purge",
     "webhook.create",
     "webhook.rotate",
-    "webhook.revoke",
     "project.admin_recovery",
     "doc.manager_recovery",
     "channel.manager_recovery",
@@ -179,6 +193,7 @@ mod tests {
         let listed: Vec<&str> = ENTRIES
             .iter()
             .flat_map(|e| e.handlers.iter().copied())
+            .chain(EXCEPTIONS.iter().map(|e| e.handler))
             .collect();
         let found = recent_actor_handlers();
         assert!(!found.is_empty(), "the scan found no RecentActor handler");
@@ -198,6 +213,33 @@ mod tests {
                 in_sources,
                 "web_only::ENTRIES names {name}, which is not a handler"
             );
+        }
+    }
+
+    #[test]
+    fn an_exception_is_a_destructive_or_administrative_tool_that_exists() {
+        for exception in EXCEPTIONS {
+            let op = crate::catalog::all()
+                .iter()
+                .find(|op| op.tool == exception.tool)
+                .unwrap_or_else(|| panic!("{} is not a tool", exception.tool));
+            assert!(
+                matches!(
+                    op.risk,
+                    penfii_core::oauth::RiskClass::Destructive
+                        | penfii_core::oauth::RiskClass::Administrative
+                ),
+                "{} must be policy-gated",
+                exception.tool
+            );
+            assert!(
+                !ENTRIES
+                    .iter()
+                    .any(|e| e.handlers.contains(&exception.handler)),
+                "{} is both web-only and an exception",
+                exception.handler
+            );
+            assert!(!exception.why.is_empty());
         }
     }
 

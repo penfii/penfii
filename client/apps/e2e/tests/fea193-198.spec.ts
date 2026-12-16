@@ -26,8 +26,6 @@ async function personOf(email: string): Promise<{ id: string }> {
   }
 }
 
-const text = (value: string, marks?: unknown[]) => ({ type: 'text', text: value, ...(marks ? { marks } : {}) })
-const paragraph = (...content: unknown[]) => ({ type: 'paragraph', content })
 const activeLabel = (page: Page) => page.evaluate(() => {
   const element = document.activeElement
   return element ? `${element.tagName.toLowerCase()}[name=${element.getAttribute('name') ?? ''}]${element.getAttribute('type') === 'submit' ? '[submit]' : ''}` : null
@@ -156,7 +154,7 @@ test.describe('FEA-196: a conversation that cannot be opened', () => {
     const channel = await api.createChannel(workspaceId, `qa-unavailable-${randomUUID().slice(0, 6)}`)
     await page.goto(`/w/${workspaceId}/c/${randomUUID()}`)
     await expect(page.getByRole('heading', { name: 'This conversation cannot be opened' })).toBeVisible()
-    await expect(page.getByText('It was deleted, or you do not have access to it.')).toBeVisible()
+    await expect(page.getByText('It was deleted, or you are no longer in it. To join again, ask a manager of the channel.')).toBeVisible()
     await page.getByRole('link', { name: 'Back to Chat' }).click()
     await expect(page).toHaveURL(new RegExp(`/w/${workspaceId}/chat$`))
 
@@ -170,17 +168,15 @@ test.describe('FEA-196: a conversation that cannot be opened', () => {
   })
 
   test('a person who is removed from a private channel while it is open sees it, and its messages and box go away', async ({ browser, request, watchPage, allowProblem }) => {
-    // The server refuses the removed member's reads, and also a reconnect of the conversation socket if the page makes
-    // one before it learns of the removal (a 404 handshake; whether that happens first is timing).
-    allowProblem(/40[34] |Failed to load resource|WebSocket handshake: Unexpected response code: 404/)
+    // The server refuses the removed member's reads. The conversation socket ends with 4404 (a normal end), so no refused
+    // handshake is allowed.
+    allowProblem(/40[34] |Failed to load resource/)
     const owner = await apiAs(request, accountA.email)
     const workspaceId = await owner.workspaceId()
     const channel = await owner.createChannel(workspaceId, `qa-private-${randomUUID().slice(0, 6)}`, 'PRIVATE')
     const member = await personOf(accountB.email)
     await owner.addChannelMember(channel.id, member.id)
     const { context, page } = await signedInContext(browser, accountB.email, watchPage)
-    // Firefox and WebKit report an expected post-revocation handshake refusal in this form.
-    allowProblem(new RegExp(`^WebSocket error: .*\\?conversationId=${channel.conversationId} \\(Not Found: 404\\)`))
     const socket = page.waitForEvent('websocket', {
       predicate: (connection) => new URL(connection.url()).searchParams.get('conversationId') === channel.conversationId,
     }).then((connection) => connection.waitForEvent('framesent', {
@@ -202,20 +198,8 @@ test.describe('FEA-193: comments are written and edited in the rich text editor'
     const workspaceId = await api.workspaceId()
     const project = await api.createProject(workspaceId, `QA comments ${randomUUID().slice(0, 5)}`)
     const ticket = await api.createTicket(project.id, 'Comment round trip')
-    const stored = {
-      type: 'doc',
-      content: [
-        { type: 'heading', attrs: { level: 2 }, content: [text('Plan')] },
-        paragraph(text('first '), text('bold', [{ type: 'bold' }]), text(' and '), text('link', [{ type: 'link', attrs: { href: 'https://example.com/spec' } }])),
-        { type: 'orderedList', attrs: { start: 3 }, content: [
-          { type: 'listItem', content: [paragraph(text('three')), { type: 'bulletList', content: [{ type: 'listItem', content: [paragraph(text('nested'))] }] }] },
-          { type: 'listItem', content: [paragraph(text('four'))] },
-        ] },
-        { type: 'blockquote', content: [paragraph(text('quoted'))] },
-        { type: 'codeBlock', attrs: { language: 'rust' }, content: [text('fn main() {}')] },
-      ],
-    }
-    await call(request, 'POST', `/v1/tickets/${ticket.id}/comments`, { body: stored, fileIds: [] })
+    const stored = '## Plan\n\nfirst **bold** and [link](https://example.com/spec)\n\n3. three\n   - nested\n4. four\n\n> quoted\n\n```rust\nfn main() {}\n```\n'
+    await call(request, 'POST', `/v1/tickets/${ticket.id}/comments`, { bodyMd: stored, fileIds: [] })
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
     const panel = page.getByRole('complementary', { name: 'Ticket detail' })
@@ -223,9 +207,16 @@ test.describe('FEA-193: comments are written and edited in the rich text editor'
     await expect(panel.getByRole('heading', { name: 'Plan' })).toBeVisible()
     await panel.getByRole('button', { name: 'Edit', exact: true }).click()
     const box = panel.getByRole('textbox', { name: 'Edit', exact: true })
-    await expect(box.locator('h2')).toHaveText('Plan')
-    await expect(box.locator('ol')).toHaveAttribute('start', '3')
     await expect(box).toBeFocused()
+    await expect(box).toHaveValue(stored)
+    const edit = panel.locator('.comment-edit')
+    // A comment is a short box: Write/Preview are behind "Format" while it is folded (M47).
+    const format = edit.getByRole('button', { name: 'Format' })
+    if ((await format.getAttribute('aria-expanded')) === 'false') await format.click()
+    await edit.getByRole('tab', { name: 'Preview' }).click()
+    await expect(edit.getByRole('heading', { name: 'Plan' })).toBeVisible()
+    await expect(edit.locator('ol')).toHaveAttribute('start', '3')
+    await edit.getByRole('tab', { name: 'Write' }).click()
 
     // Save without a change sends nothing: the comment stays "not edited".
     let patches = 0
@@ -242,20 +233,15 @@ test.describe('FEA-193: comments are written and edited in the rich text editor'
     await expect(box).toHaveCount(0)
     await expect(panel).toBeVisible()
     await panel.getByRole('button', { name: 'Edit', exact: true }).click()
-    await box.getByText('four').click()
-    await page.keyboard.press('End')
-    await page.keyboard.type('!')
-    await page.keyboard.press('Control+Enter')
+    const changed = stored.replace('four', 'four!')
+    await box.fill(changed)
+    await box.press('Control+Enter')
     await expect(box).toHaveCount(0)
     expect(patches).toBe(1)
-    type Stored = { body: { content: unknown[] }; editedAt: string | null }
+    type Stored = { bodyMd: string; editedAt: string | null }
     const read = await call<Stored[] | { items: Stored[] }>(request, 'GET', `/v1/tickets/${ticket.id}/comments`)
     const after = { items: Array.isArray(read) ? read : read.items }
-    const body = JSON.parse(JSON.stringify(after.items[0].body)) as { content: Array<{ content?: Array<{ content: Array<{ content: Array<{ text: string }> }> }> }> }
-    expect(body.content[2].content![1].content[0].content[0].text).toBe('four!')
-    // Everything else is as it was stored.
-    body.content[2].content![1].content[0].content[0].text = 'four'
-    expect(body).toEqual(stored)
+    expect(after.items[0].bodyMd).toBe(changed)
     expect(after.items[0].editedAt).not.toBeNull()
 
     // With the keyboard in the comment box, Escape closes the panel (as it did with a plain box).
@@ -273,6 +259,9 @@ test.describe('FEA-193: comments are written and edited in the rich text editor'
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
     const panel = page.getByRole('complementary', { name: 'Ticket detail' })
     const box = panel.getByRole('textbox', { name: 'Write a comment' })
+    // Opening a ticket puts the focus on the panel's heading, not in a text box (M66): the person goes to the comment box.
+    await expect(panel.getByRole('heading', { name: new RegExp(`^${ticket.key} `) })).toBeFocused()
+    await box.click()
     await expect(box).toBeFocused()
     await page.keyboard.type('## Heading')
     await page.keyboard.press('Enter')
@@ -298,32 +287,32 @@ test.describe('FEA-193: comments are written and edited in the rich text editor'
     const workspaceId = await api.workspaceId()
     const doc = await api.createDoc(workspaceId, `QA doc comment ${randomUUID().slice(0, 5)}`)
     const bravo = await personOf(accountB.email)
-    const occurrenceId = randomUUID()
-    await call(request, 'POST', `/v1/docs/${doc.id}/comments`, { body: { type: 'doc', content: [paragraph({ type: 'mention', attrs: { occurrenceId, kind: 'USER', userId: bravo.id } }, text(' please check, and not @anyone'))] } })
+    const bodyMd = `[@](penfii:user/${bravo.id}) please check, and not @anyone`
+    await call(request, 'POST', `/v1/docs/${doc.id}/comments`, { bodyMd })
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/docs?doc=${doc.id}`)
     const comments = page.locator('.doc-comments')
     await expect(comments.locator('.mention')).toContainText('@')
-    await comments.getByRole('button', { name: 'Edit', exact: true }).click()
+    // A Doc comment's Edit is in its "more" menu (PFI-105).
+    await comments.getByRole('button', { name: /^More actions for/ }).click()
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
     const box = comments.getByRole('textbox', { name: 'Edit', exact: true })
-    await expect(box.locator('.mention')).toHaveCount(1)
+    // The box shows the person's name (M38); what is saved below is still the neutral form.
+    await expect(box).toHaveValue(new RegExp(`^\\[@[^\\]]+\\]\\(penfii:user/${bravo.id}\\) please check, and not @anyone$`))
     await box.click()
-    await page.keyboard.press('End')
+    // The end of the text, not of the line the box wraps it on.
+    await page.keyboard.press('Control+End')
     await page.keyboard.type(' thanks')
     await page.keyboard.press('Control+Enter')
     await expect(box).toHaveCount(0)
-    const list = await call<{ items: Array<{ body: { content: Array<{ content: Array<{ type: string; attrs?: { occurrenceId: string; userId: string }; text?: string }> }> } }> }>(request, 'GET', `/v1/docs/${doc.id}/comments`)
-    const inline = list.items[0].body.content[0].content
-    expect(inline.filter((node) => node.type === 'mention')).toEqual([{ type: 'mention', attrs: { occurrenceId, kind: 'USER', userId: bravo.id } }])
-    expect(inline.map((node) => node.text ?? '').join('')).toContain('not @anyone thanks')
+    const list = await call<{ items: Array<{ bodyMd: string }> }>(request, 'GET', `/v1/docs/${doc.id}/comments`)
+    expect(list.items[0].bodyMd).toBe(`${bodyMd} thanks`)
   })
 })
 
 test.describe('FEA-197: an open Doc page follows other people', () => {
   test('a reader sees a Save, the title, the width and a Version at once, and loses the page when it is taken away', async ({ browser, request, watchPage, allowProblem }) => {
     allowProblem(/404 GET .*\/v1\/docs\/|Failed to load resource/)
-    // The server ends the page's socket with a normal close when access goes; Firefox reports that close as a socket event.
-    allowProblem(/WebSocket error: .*\/v1\/ws\/docs\/.*\(CLOSE_NORMAL\)/)
     const owner = await apiAs(request, accountA.email)
     const workspaceId = await owner.workspaceId()
     const doc = await owner.createDoc(workspaceId, `QA live ${randomUUID().slice(0, 5)}`)
@@ -337,11 +326,10 @@ test.describe('FEA-197: an open Doc page follows other people', () => {
     await reader.waitForTimeout(1500)
 
     // A Save by somebody else: eight in a row are read once.
-    const content = (words: string) => ({ schema: 'penfii.doc', version: 1, blocks: [{ id: 'one', type: 'paragraph', props: {}, content: [{ type: 'text', text: words, styles: {} }], children: [] }] })
     let revision = doc.revisionNo
     const baseline = reads
     for (let n = 1; n <= 8; n += 1) {
-      const saved = await call<{ revisionNo: number }>(request, 'PUT', `/v1/docs/${doc.id}/content`, { expectedRevisionNo: revision, title: `QA live renamed ${n}`, content: content(`saved by the owner, ${n}`) })
+      const saved = await call<{ revisionNo: number }>(request, 'PUT', `/v1/docs/${doc.id}/content`, { expectedRevisionNo: revision, title: `QA live renamed ${n}`, contentMd: `saved by the owner, ${n}` })
       revision = saved.revisionNo
     }
     await expect(reader.getByText('saved by the owner, 8')).toBeVisible()
@@ -374,17 +362,22 @@ test.describe('FEA-197: an open Doc page follows other people', () => {
     const { context, page: editor } = await signedInContext(browser, accountB.email, watchPage)
     await editor.goto(`/w/${workspaceId}/docs?doc=${doc.id}`)
     await editor.getByRole('button', { name: 'Edit', exact: true }).click()
-    const surface = editor.locator('.bn-editor[contenteditable=true]').first()
+    const surface = editor.locator('[data-doc-editor] textarea.md-textarea').first()
     await surface.click()
     await editor.keyboard.type('my own draft text')
-    const content = { schema: 'penfii.doc', version: 1, blocks: [{ id: 'one', type: 'paragraph', props: {}, content: [{ type: 'text', text: 'the owner saved this meanwhile', styles: {} }], children: [] }] }
-    await call(request, 'PUT', `/v1/docs/${doc.id}/content`, { expectedRevisionNo: doc.revisionNo, title: `QA draft ${randomUUID().slice(0, 5)}`, content })
+    await call(request, 'PUT', `/v1/docs/${doc.id}/content`, { expectedRevisionNo: doc.revisionNo, title: `QA draft ${randomUUID().slice(0, 5)}`, contentMd: 'the owner saved this meanwhile' })
     await editor.waitForTimeout(2500)
-    await expect(surface).toContainText('my own draft text')
-    await expect(surface).not.toContainText('the owner saved this meanwhile')
+    await expect(surface).toHaveValue('my own draft text')
+    await expect(surface).not.toHaveValue(/the owner saved this meanwhile/)
     await editor.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(editor.getByText(/Someone saved this page first/)).toBeVisible()
-    await expect(surface).toContainText('my own draft text')
+    // M51: the conflict panel shows both sides; nothing is saved over the owner's text, and Save waits for a choice.
+    const panel = editor.getByRole('region', { name: 'Someone else saved this page first' })
+    await expect(panel).toBeVisible()
+    await expect(panel).toContainText('my own draft text')
+    await expect(panel).toContainText('the owner saved this meanwhile')
+    await expect(surface).toHaveValue('my own draft text')
+    await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+    expect((await call<{ contentMd: string }>(request, 'GET', `/v1/docs/${doc.id}`)).contentMd).toBe('the owner saved this meanwhile')
     await context.close()
   })
 })

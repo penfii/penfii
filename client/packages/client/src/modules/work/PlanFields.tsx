@@ -21,14 +21,17 @@ export function EstimateField({
   unit,
   kind,
   disabled,
+  revisionNo,
   onChange,
 }: {
   value: TicketEstimate | null
   unit: EstimateUnit
   kind: HierarchyKind
   disabled: boolean
-  /** `null` clears the estimate. */
-  onChange: (value: string | null) => void
+  /** The revision `value` belongs to. */
+  revisionNo: number
+  /** `null` clears the estimate. `base` is the revision this edit began on, given only when the estimate was changed elsewhere since. */
+  onChange: (value: string | null, base?: number) => void
 }) {
   const { t } = useI18n()
   const [draft, setDraft] = useState(value && value.unit === unit ? value.value : '')
@@ -41,6 +44,13 @@ export function EstimateField({
     setDraft((current) => (current === lastSaved ? saved : current))
     setLastSaved(saved)
   }
+  // What the field showed, and on which revision, when the person began to type over it. While nothing is typed it moves
+  // with the ticket. A value typed over one changed elsewhere is saved against this revision, so the answer is the conflict
+  // (both values shown) and not a silent replacement of the other person's value.
+  const [base, setBase] = useState({ value: saved, revisionNo })
+  if (draft === saved && (base.value !== saved || base.revisionNo !== revisionNo)) setBase({ value: saved, revisionNo })
+  const changedElsewhere = base.value !== saved
+  const began = changedElsewhere ? base.revisionNo : undefined
 
   if (kind !== 'TASK') return <small className="hint">{value ? `${value.value} ${unitSuffix(value.unit)}` : t('work.estimate.taskOnly')}</small>
   if (unit === 'NONE') return <small className="hint">{value ? `${value.value} ${unitSuffix(value.unit)} · ` : ''}{t('work.estimate.noUnit')}</small>
@@ -55,7 +65,7 @@ export function EstimateField({
         {disabled ? null : (
           <div className="estimate-actions">
             <Button type="button" variant="secondary" onClick={() => { setDraft(''); setRetyping(true) }}>{t('work.estimate.retype', { unit: t(`work.estimate.unit.${unit}`) })}</Button>
-            <Button type="button" variant="ghost" onClick={() => { setDraft(''); setInvalid(false); onChange(null) }}>{t('work.estimate.clear')}</Button>
+            <Button type="button" variant="ghost" onClick={() => { setDraft(''); setInvalid(false); onChange(null, began) }}>{t('work.estimate.clear')}</Button>
           </div>
         )}
       </div>
@@ -66,7 +76,7 @@ export function EstimateField({
     const text = draft.trim()
     if (text === '') {
       setInvalid(false)
-      if (value && !otherUnit) onChange(null)
+      if (value && !otherUnit) onChange(null, began)
       return
     }
     if (!isEstimateText(text)) {
@@ -77,7 +87,7 @@ export function EstimateField({
     const normal = normalizeEstimateText(text)
     setDraft(normal)
     if (normal !== value?.value || otherUnit) {
-      onChange(normal)
+      onChange(normal, began)
       setRetyping(false)
     }
   }
@@ -105,15 +115,21 @@ export function EstimateField({
         }}
       />
       <span className="estimate-unit" aria-hidden="true">{unitSuffix(unit)}</span>
-      {value && !disabled && !otherUnit ? <Button type="button" variant="ghost" onClick={() => { setDraft(''); setInvalid(false); onChange(null) }}>{t('work.estimate.clear')}</Button> : null}
+      {value && !disabled && !otherUnit ? <Button type="button" variant="ghost" onClick={() => { setDraft(''); setInvalid(false); onChange(null, began) }}>{t('work.estimate.clear')}</Button> : null}
       {otherUnit ? <Button type="button" variant="ghost" onClick={() => { setDraft(''); setInvalid(false); setRetyping(false) }}>{t('work.schedule.cancel')}</Button> : null}
       {invalid ? <small className="field-error" role="alert">{t('work.estimate.invalid')}</small> : null}
+      {changedElsewhere && draft !== saved ? (
+        <small className="hint" role="status">
+          {t('work.field.changedElsewhere', { value: saved === '' ? t('work.value.empty') : saved })}{' '}
+          <Button type="button" variant="ghost" onClick={() => { setDraft(saved); setInvalid(false) }}>{t('work.field.useTheirs')}</Button>
+        </small>
+      ) : null}
     </div>
   )
 }
 
 /** The estimate row of the properties grid. */
-export function EstimateRow({ ticket, unit, disabled, onSave }: { ticket: Ticket; unit: EstimateUnit; disabled: boolean; onSave: (patch: TicketPatch) => void }) {
+export function EstimateRow({ ticket, unit, disabled, onSave }: { ticket: Ticket; unit: EstimateUnit; disabled: boolean; onSave: (patch: TicketPatch, revisionNo?: number) => void }) {
   const { t } = useI18n()
   return (
     <PropRow label={t('work.field.estimate')}>
@@ -122,7 +138,8 @@ export function EstimateRow({ ticket, unit, disabled, onSave }: { ticket: Ticket
         unit={unit}
         kind={ticket.hierarchyKind}
         disabled={disabled}
-        onChange={(value) => onSave({ estimate: value === null ? null : { value } })}
+        revisionNo={ticket.revisionNo}
+        onChange={(value, base) => onSave({ estimate: value === null ? null : { value } }, base)}
       />
     </PropRow>
   )
@@ -162,7 +179,7 @@ export function ScheduleSection({
   canManageProject: boolean
   canEdit: boolean
   busy: boolean
-  save: (patch: TicketPatch) => Promise<boolean>
+  save: (patch: TicketPatch, revisionNo?: number) => Promise<boolean>
 }) {
   const { t, locale } = useI18n()
   const calendar = useQuery(queries.projectCalendar(ticket.projectId))
@@ -175,8 +192,14 @@ export function ScheduleSection({
   const [milestone, setMilestone] = useState(false)
   const [invalid, setInvalid] = useState(false)
   const labels = { hour: t('work.schedule.hourShort'), minute: t('work.schedule.minuteShort') }
+  // The schedule and the revision it was read on when the form opened: a schedule typed over one changed elsewhere is saved
+  // against that revision, so the answer is the conflict and not a silent replacement.
+  const [began, setBegan] = useState({ schedule: JSON.stringify(schedule), revisionNo: ticket.revisionNo })
+  const changedElsewhere = editing && JSON.stringify(schedule) !== began.schedule
+  const against = changedElsewhere ? began.revisionNo : undefined
 
   function open() {
+    setBegan({ schedule: JSON.stringify(schedule), revisionNo: ticket.revisionNo })
     setStart(schedule?.plannedStartAt ? instantToLocalInput(schedule.plannedStartAt, zone) : '')
     // A schedule milestone stores 0, which no other schedule may have: leave the field empty for the person who turns it off.
     setDuration(toDraft(schedule?.isScheduleMilestone ? null : schedule?.durationMinutes))
@@ -195,7 +218,7 @@ export function ScheduleSection({
     }
     const input: ScheduleInput = { plannedStartAt, durationMinutes, isScheduleMilestone: milestone }
     const empty = plannedStartAt === null && durationMinutes === null && !milestone
-    if (await save({ schedule: empty ? null : input })) setEditing(false)
+    if (await save({ schedule: empty ? null : input }, against)) setEditing(false)
   }
 
   const endText = (() => {
@@ -232,8 +255,9 @@ export function ScheduleSection({
           {stored ? <small className="hint">{t('work.schedule.dayHint', { day: formatMinutes(workDayMinutes(stored.definition), labels) })}</small> : null}
           <small className="hint">{stored ? t('work.schedule.zoneCalendar', { zone }) : t('work.schedule.zoneBrowser', { zone })}</small>
           {invalid ? <p className="board-error" role="alert">{t('work.schedule.invalid')}</p> : null}
+          {changedElsewhere ? <small className="hint" role="status">{t('work.field.changedElsewhereBelow')}</small> : null}
           <div className="dialog-actions">
-            {schedule ? <Button type="button" variant="ghost" disabled={busy} onClick={() => void save({ schedule: null }).then((ok) => ok && setEditing(false))}>{t('work.schedule.clear')}</Button> : null}
+            {schedule ? <Button type="button" variant="ghost" disabled={busy} onClick={() => void save({ schedule: null }, against).then((ok) => ok && setEditing(false))}>{t('work.schedule.clear')}</Button> : null}
             <Button type="button" variant="secondary" disabled={busy} onClick={() => setEditing(false)}>{t('work.schedule.cancel')}</Button>
             <Button type="submit" disabled={busy}>{t('work.schedule.save')}</Button>
           </div>

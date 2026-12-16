@@ -307,9 +307,9 @@ fn failure(error: CoreError) -> (String, String) {
         CoreError::Unauthenticated => ("unauthenticated".into(), "sign in again".into()),
         CoreError::Validation(message) => ("validation".into(), message),
         CoreError::Forbidden(message) => ("forbidden".into(), message),
-        CoreError::Conflict { code, message, .. } | CoreError::Rule { code, message } => {
-            (code.into(), message)
-        }
+        CoreError::Conflict { code, message, .. }
+        | CoreError::Rule { code, message, .. }
+        | CoreError::Denied { code, message, .. } => (code.into(), message),
         CoreError::ReauthRequired { .. } => {
             ("reauth_required".into(), "sign in again to continue".into())
         }
@@ -341,11 +341,17 @@ fn failure(error: CoreError) -> (String, String) {
 async fn change_one(
     pool: &PgPool,
     actor_id: Uuid,
+    workspace_id: Uuid,
     ticket_id: Uuid,
     change: &BulkChange,
     key: &str,
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     let current = work::get_ticket(pool, actor_id, ticket_id).await?;
+    // The policy, scope and call log of an MCP call were decided for `workspace_id`: a Ticket of
+    // another Workspace is not part of this change (and is not revealed as existing).
+    if current.workspace_id != workspace_id {
+        return Err(CoreError::NotFound);
+    }
     match change {
         BulkChange::Status(status_id) => {
             work::change_status(
@@ -547,7 +553,7 @@ pub async fn bulk_change(
             items.push(item);
             continue;
         }
-        let result = change_one(pool, actor_id, ticket_id, &change, &item_key).await;
+        let result = change_one(pool, actor_id, workspace_id, ticket_id, &change, &item_key).await;
         // The same request, sent again while this one runs, changed this Ticket between this one's
         // look at the receipt and its read of the Ticket: the command key is taken with the revision
         // that copy saw, so this one is refused although the Ticket was changed once, as asked. That

@@ -2,7 +2,9 @@
 //! (shared by a Project). Each stores a reference only; the title and the right to see it are
 //! resolved again on every read, so a lost permission removes the target from view at once.
 
-use penfii_contracts::{FavoriteItem, LaterItem, PinItem, ProjectPins, SavedRef, TicketRef};
+use penfii_contracts::{
+    DocRef, FavoriteItem, LaterItem, PinItem, ProjectPins, SavedRef, TicketRef,
+};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
@@ -27,12 +29,51 @@ fn unavailable(kind: &str, target_id: Uuid) -> SavedRef {
         conversation_id: None,
         thread_root_id: None,
         message_id: None,
+        place: None,
     }
 }
 
 /// Resolves a reference for `actor`. `None` means the target does not exist or the person may not
 /// see it; the two look the same.
 async fn resolve(
+    conn: &mut PgConnection,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    kind: &str,
+    target_id: Uuid,
+) -> Result<Option<SavedRef>, CoreError> {
+    let mut found = resolve_raw(conn, actor_id, workspace_id, kind, target_id).await?;
+    finish(conn, actor_id, workspace_id, found.iter_mut()).await?;
+    Ok(found)
+}
+
+/// Makes the title of each Message from its body, which [`resolve_raw`] leaves there: the excerpt
+/// with the people, Tickets and Docs it names, looked up once for all of them (L23).
+async fn finish<'a>(
+    conn: &mut PgConnection,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    refs: impl Iterator<Item = &'a mut SavedRef>,
+) -> Result<(), CoreError> {
+    let mut messages: Vec<&mut SavedRef> = refs
+        .filter(|r| r.kind == "MESSAGE" && r.available && r.title.is_some())
+        .collect();
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let bodies: Vec<String> = messages.iter().filter_map(|r| r.title.clone()).collect();
+    let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    let labels =
+        crate::message_view::Labels::for_bodies(conn, actor_id, workspace_id, &bodies).await?;
+    for message in &mut messages {
+        let body = message.title.take().unwrap_or_default();
+        message.title = Some(labels.excerpt(&body, 120));
+    }
+    Ok(())
+}
+
+/// [`resolve`], except that a Message keeps its whole body as its title for [`finish`] to shorten.
+async fn resolve_raw(
     conn: &mut PgConnection,
     actor_id: Uuid,
     workspace_id: Uuid,
@@ -202,7 +243,7 @@ async fn resolve(
         }
         "MESSAGE" => {
             let row = sqlx::query(
-                "SELECT m.conversation_id, m.thread_root_id, m.body, u.display_name, ch.name AS channel_name, ch.project_id
+                "SELECT m.conversation_id, m.thread_root_id, m.body_md, m.version, u.display_name, ch.name AS channel_name, ch.project_id, c.kind AS conversation_kind
                  FROM penfii.messages m JOIN penfii.conversations c ON c.id=m.conversation_id
                  JOIN penfii.users u ON u.id=m.author_id LEFT JOIN penfii.channels ch ON ch.id=c.id
                  WHERE m.id=$1 AND c.workspace_id=$2",
@@ -218,17 +259,24 @@ async fn resolve(
             {
                 return Ok(None);
             }
-            let text = crate::work_history::description_text(
-                &row.try_get::<serde_json::Value, _>("body")?,
-            );
-            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            found.title = Some(flat.chars().take(120).collect());
-            found.subtitle = Some(match row.try_get::<Option<String>, _>("channel_name")? {
-                Some(channel) => {
-                    format!("{} · #{channel}", row.try_get::<String, _>("display_name")?)
-                }
-                None => row.try_get::<String, _>("display_name")?,
+            let body = crate::restricted::viewer_text(
+                conn,
+                actor_id,
+                crate::restricted::Body::new("message", target_id, row.try_get("version")?),
+                &row.try_get::<String, _>("body_md")?,
+            )
+            .await?;
+            // The body, made into a named excerpt by `finish` for the whole list at once.
+            found.title = Some(body);
+            let channel_name: Option<String> = row.try_get("channel_name")?;
+            let thread_root: Option<Uuid> = row.try_get("thread_root_id")?;
+            found.place = Some(penfii_contracts::MessagePlace {
+                kind: row.try_get("conversation_kind")?,
+                name: channel_name,
+                thread: thread_root.is_some(),
             });
+            // The author; where it was written is `place` (L23), which a client words itself.
+            found.subtitle = Some(row.try_get::<String, _>("display_name")?);
             found.project_id = row.try_get("project_id")?;
             found.conversation_id = Some(row.try_get("conversation_id")?);
             found.thread_root_id = row.try_get("thread_root_id")?;
@@ -551,7 +599,7 @@ async fn later_from(
     let target_id: Uuid = row.try_get("target_id")?;
     let workspace_id: Uuid = row.try_get("workspace_id")?;
     let note: Option<String> = row.try_get("note")?;
-    let target = match resolve(conn, actor_id, workspace_id, &kind, target_id).await? {
+    let target = match resolve_raw(conn, actor_id, workspace_id, &kind, target_id).await? {
         Some(target) => target,
         // Without a note there is nothing of the person's own to show; with one, only the note.
         None if note.is_some() => unavailable(&kind, target_id),
@@ -569,6 +617,24 @@ async fn later_from(
         updated_at: row.try_get("updated_at")?,
         reminder,
     }))
+}
+
+/// One Later item, its title finished (see [`finish`]).
+async fn later_one(
+    conn: &mut PgConnection,
+    actor_id: Uuid,
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<LaterItem>, CoreError> {
+    let mut item = later_from(conn, actor_id, row).await?;
+    let workspace_id: Uuid = row.try_get("workspace_id")?;
+    finish(
+        conn,
+        actor_id,
+        workspace_id,
+        item.iter_mut().map(|i| &mut i.target),
+    )
+    .await?;
+    Ok(item)
 }
 
 const LATER_COLUMNS: &str =
@@ -600,6 +666,13 @@ pub async fn list_later(
     for row in &rows {
         items.extend(later_from(&mut tx, actor_id, row).await?);
     }
+    finish(
+        &mut tx,
+        actor_id,
+        workspace_id,
+        items.iter_mut().map(|i| &mut i.target),
+    )
+    .await?;
     tx.commit().await?;
     Ok(items)
 }
@@ -643,7 +716,7 @@ pub async fn add_later(
     .fetch_one(&mut *tx)
     .await?;
     let _ = inserted;
-    let item = later_from(&mut tx, actor_id, &row)
+    let item = later_one(&mut tx, actor_id, &row)
         .await?
         .ok_or(CoreError::NotFound)?;
     tx.commit().await?;
@@ -718,7 +791,7 @@ pub async fn update_later(
     .bind(later_id)
     .fetch_one(&mut *tx)
     .await?;
-    let item = later_from(&mut tx, actor_id, &row)
+    let item = later_one(&mut tx, actor_id, &row)
         .await?
         .ok_or(CoreError::NotFound)?;
     tx.commit().await?;
@@ -750,8 +823,10 @@ pub async fn list_pins(
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let rows = sqlx::query(
         "SELECT p.id,p.kind,p.url,p.title,p.position,p.pinned_by,p.created_at,
-                t.id AS ticket_id,t.public_key,t.title AS ticket_title,t.hierarchy_kind,t.channel_id,t.archived_at,t.trashed_at,t.purged_at
+                t.id AS ticket_id,t.public_key,t.title AS ticket_title,t.hierarchy_kind,t.channel_id,t.archived_at,t.trashed_at,t.purged_at,
+                d.id AS doc_page_id,d.title AS doc_title,d.deleted_at AS doc_deleted_at,d.project_id AS doc_project_id
          FROM penfii.project_pins p LEFT JOIN penfii.tickets t ON t.id=p.ticket_id
+         LEFT JOIN penfii.doc_pages d ON d.id=p.doc_id
          WHERE p.project_id=$1 ORDER BY p.position,p.id",
     )
     .bind(project_id)
@@ -761,7 +836,32 @@ pub async fn list_pins(
     for row in rows {
         let kind: String = row.try_get("kind")?;
         let mut ticket = None;
+        let mut doc = None;
         let mut title: Option<String> = row.try_get("title")?;
+        if kind == "DOC" {
+            // A key doc is shown with its live title, and only to someone who may read it, while it is still
+            // in this Project. Otherwise it is not in the list for that viewer.
+            let page: Option<Uuid> = row.try_get("doc_page_id")?;
+            let gone = row
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("doc_deleted_at")?
+                .is_some()
+                || row.try_get::<Option<Uuid>, _>("doc_project_id")? != Some(project_id);
+            let Some(page) = page.filter(|_| !gone) else {
+                continue;
+            };
+            if !crate::visibility::docs(&mut tx, actor_id, &[page])
+                .await?
+                .contains(&page)
+            {
+                continue;
+            }
+            let doc_title: String = row.try_get("doc_title")?;
+            title = Some(doc_title.clone());
+            doc = Some(DocRef {
+                id: page,
+                title: doc_title,
+            });
+        }
         if kind == "TICKET" {
             let gone = row
                 .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("archived_at")?
@@ -792,6 +892,7 @@ pub async fn list_pins(
             title: title.unwrap_or_default(),
             url: row.try_get("url")?,
             ticket,
+            doc,
             position: row.try_get("position")?,
             pinned_by: row.try_get("pinned_by")?,
             created_at: row.try_get("created_at")?,
@@ -816,6 +917,7 @@ pub async fn add_pin(
     ticket_id: Option<Uuid>,
     url: Option<String>,
     title: Option<String>,
+    doc_id: Option<Uuid>,
 ) -> Result<ProjectPins, CoreError> {
     let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
     if title.as_ref().is_some_and(|t| t.chars().count() > 120) {
@@ -838,8 +940,26 @@ pub async fn add_pin(
             "a project admin or a designated editor pins for everyone",
         ));
     }
-    let (kind, url) = match (ticket_id, url) {
-        (Some(ticket_id), None) => {
+    let (kind, url) = match (ticket_id, url, doc_id) {
+        (None, None, Some(doc)) => {
+            // The page is in this Project now and the person may read it; otherwise it is not found.
+            let placed: Option<Option<Uuid>> = sqlx::query_scalar(
+                "SELECT project_id FROM penfii.doc_pages WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL",
+            )
+            .bind(doc)
+            .bind(workspace_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if placed != Some(Some(project_id))
+                || !crate::visibility::docs(&mut tx, actor_id, &[doc])
+                    .await?
+                    .contains(&doc)
+            {
+                return Err(CoreError::NotFound);
+            }
+            ("DOC", None)
+        }
+        (Some(ticket_id), None, None) => {
             let row = sqlx::query(
                 "SELECT channel_id FROM penfii.tickets WHERE id=$1 AND project_id=$2
                  AND archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL",
@@ -854,7 +974,7 @@ pub async fn add_pin(
             }
             ("TICKET", None)
         }
-        (None, Some(url)) => {
+        (None, Some(url), None) => {
             let url = url.trim().to_owned();
             if !(url.starts_with("https://") || url.starts_with("http://"))
                 || url.chars().count() > 2000
@@ -868,13 +988,13 @@ pub async fn add_pin(
         }
         _ => {
             return Err(CoreError::validation(
-                "pin either a Ticket or a link, not both",
+                "pin either a Ticket, a Doc or a link, not more than one",
             ));
         }
     };
     let inserted = sqlx::query(
-        "INSERT INTO penfii.project_pins(id,workspace_id,project_id,kind,ticket_id,url,title,position,pinned_by)
-         SELECT $1,$2,$3,$4,$5,$6,$7,coalesce(max(position),0)+$8,$9 FROM penfii.project_pins WHERE project_id=$3
+        "INSERT INTO penfii.project_pins(id,workspace_id,project_id,kind,ticket_id,url,title,position,pinned_by,doc_id)
+         SELECT $1,$2,$3,$4,$5,$6,$7,coalesce(max(position),0)+$8,$9,$10 FROM penfii.project_pins WHERE project_id=$3
          ON CONFLICT DO NOTHING",
     )
     .bind(Uuid::new_v4())
@@ -886,11 +1006,69 @@ pub async fn add_pin(
     .bind(&title)
     .bind(POSITION_STEP)
     .bind(actor_id)
+    .bind(doc_id)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
         return Err(CoreError::conflict("pin_exists", "this is already pinned"));
     }
+    tx.commit().await?;
+    list_pins(pool, actor_id, project_id).await
+}
+
+/// Puts a pin before another (or last when `before` is none). Everyone who may manage pins can; the others'
+/// order follows. All pins of the Project are renumbered in one statement, hidden ones included.
+pub async fn move_pin(
+    pool: &PgPool,
+    actor_id: Uuid,
+    project_id: Uuid,
+    pin_id: Uuid,
+    before: Option<Uuid>,
+) -> Result<ProjectPins, CoreError> {
+    let mut tx = pool.begin().await?;
+    let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
+    if !crate::project_role::can_manage_or_designated(
+        &mut tx,
+        project_id,
+        actor_id,
+        &role,
+        crate::project_role::Designation::ManagePins,
+    )
+    .await?
+    {
+        return Err(CoreError::forbidden(
+            "a project admin or a designated editor orders pins for everyone",
+        ));
+    }
+    let mut order: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.project_pins WHERE project_id=$1 ORDER BY position, id FOR UPDATE",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !order.contains(&pin_id) || before == Some(pin_id) {
+        return Err(CoreError::NotFound);
+    }
+    order.retain(|id| *id != pin_id);
+    let at = match before {
+        Some(target) => order
+            .iter()
+            .position(|id| *id == target)
+            .ok_or(CoreError::NotFound)?,
+        None => order.len(),
+    };
+    order.insert(at, pin_id);
+    let positions: Vec<i64> = (1..=order.len() as i64)
+        .map(|n| n * POSITION_STEP)
+        .collect();
+    sqlx::query(
+        "UPDATE penfii.project_pins p SET position = v.pos
+         FROM unnest($1::uuid[], $2::bigint[]) AS v(id, pos) WHERE p.id = v.id",
+    )
+    .bind(&order)
+    .bind(&positions)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     list_pins(pool, actor_id, project_id).await
 }
@@ -937,6 +1115,11 @@ pub async fn set_designation(
     can_manage_pins: bool,
 ) -> Result<(bool, bool), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Project(project_id),
+    )
+    .await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     if !crate::project_role::can_manage(&role) {
         return Err(CoreError::forbidden(

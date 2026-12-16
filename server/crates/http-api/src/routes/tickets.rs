@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::key;
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{self, Actor, Body, present_or_null};
+use crate::extract::{self, Actor, Body, MdBody, present_or_null};
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -43,6 +43,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/v1/tickets/{id}/commands/change-status",
             post(change_ticket_status),
         )
+        .route("/v1/tickets/{id}/transitions", get(ticket_transitions))
         .route("/v1/tickets/{id}/revisions", get(ticket_revisions))
         .route(
             "/v1/tickets/{id}/revisions/{revision_no}",
@@ -51,6 +52,35 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/tickets/{id}/children", get(ticket_children))
         .route("/v1/tickets/{id}/activity", get(ticket_activity))
         .route("/v1/tickets/{id}/commands/restore", post(restore_ticket))
+        .route("/v1/tickets/{id}/commands/copy", post(copy_ticket))
+        .route(
+            "/v1/tickets/{id}/mirrors",
+            get(list_mirrors).post(add_mirror),
+        )
+        .route(
+            "/v1/tickets/{id}/mirrors/{mirror_id}",
+            patch(place_mirror).delete(remove_mirror),
+        )
+        .route(
+            "/v1/tickets/{id}/commands/move-to-project",
+            post(move_ticket_to_project),
+        )
+        .route(
+            "/v1/workspaces/{id}/tickets/by-key/{key}",
+            get(ticket_by_key),
+        )
+        .route(
+            "/v1/tickets/{id}/watchers",
+            get(ticket_watchers).post(add_ticket_watcher),
+        )
+        .route(
+            "/v1/tickets/{id}/watchers/{userId}",
+            axum::routing::delete(remove_ticket_watcher),
+        )
+        .route(
+            "/v1/workspaces/{id}/ticket-field-settings",
+            get(ticket_field_settings).put(put_ticket_field_settings),
+        )
 }
 
 #[derive(serde::Deserialize)]
@@ -58,7 +88,7 @@ pub(super) fn routes() -> Router<AppState> {
 struct CreateTicketBody {
     title: String,
     #[serde(default)]
-    description: Value,
+    description_md: String,
     #[serde(default = "default_hierarchy")]
     hierarchy_kind: String,
     parent_id: Option<Uuid>,
@@ -75,6 +105,16 @@ struct CreateTicketBody {
     #[serde(default)]
     file_ids: Vec<Uuid>,
     origin_message_id: Option<Uuid>,
+    derived_from: Option<DerivedFromBody>,
+    requester_id: Option<Uuid>,
+}
+
+/// The Doc (or Doc comment) a Ticket's title, quote and link were taken from (PFI-105).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DerivedFromBody {
+    doc_id: Uuid,
+    comment_id: Option<Uuid>,
 }
 
 /// An estimate as sent: a decimal string and, optionally, the unit it is written in.
@@ -123,9 +163,10 @@ fn default_hierarchy() -> String {
 struct UpdateTicketBody {
     expected_revision: i64,
     title: Option<String>,
-    description: Option<Value>,
+    description_md: Option<String>,
     #[serde(default, deserialize_with = "present_or_null")]
     assignee_id: Option<Option<Uuid>>,
+    requester_id: Option<Uuid>,
     #[serde(default, deserialize_with = "present_or_null")]
     priority: Option<Option<String>>,
     #[serde(default, deserialize_with = "present_or_null")]
@@ -161,17 +202,33 @@ struct PageQuery {
 struct ChangeStatusBody {
     expected_revision: i64,
     status_id: Uuid,
+    /// The path to take when several lead to `statusId` (see `GET /v1/tickets/{id}/transitions`).
+    #[serde(default)]
+    transition_id: Option<Uuid>,
+    /// Values for the fields the path asks for, keyed by field name.
+    #[serde(default)]
+    inputs: serde_json::Map<String, Value>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EditCommentBody {
-    body: Value,
+    expected_version: Option<i64>,
+    #[serde(default)]
+    body_md: String,
+    #[serde(default)]
+    file_ids: Vec<Uuid>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateCommentBody {
-    body: Value,
+    #[serde(default)]
+    body_md: String,
     #[serde(default)]
     file_ids: Vec<Uuid>,
 }
@@ -227,7 +284,7 @@ async fn create_ticket(
     Path(project_id): Path<Uuid>,
     headers: HeaderMap,
     Actor(user_id): Actor,
-    Body(body): Body<CreateTicketBody>,
+    MdBody(body): MdBody<CreateTicketBody>,
 ) -> Result<Response, ApiError> {
     let (ticket, change) = work::create_ticket(
         &state.pool,
@@ -235,12 +292,13 @@ async fn create_ticket(
         project_id,
         TicketInput {
             title: body.title,
-            description: body.description,
+            description: body.description_md,
             hierarchy_kind: body.hierarchy_kind,
             parent_id: body.parent_id,
             channel_id: body.channel_id,
             status_id: body.status_id,
             assignee_id: body.assignee_id,
+            requester_id: body.requester_id,
             priority: body.priority,
             due_on: body.due_on,
             label_ids: body.label_ids,
@@ -249,6 +307,12 @@ async fn create_ticket(
             schedule: body.schedule.map(Into::into),
             file_ids: body.file_ids,
             origin_message_id: body.origin_message_id,
+            derived_from: body.derived_from.map(|from| {
+                penfii_core::docs::ticket_source::DerivedFrom {
+                    doc_id: from.doc_id,
+                    comment_id: from.comment_id,
+                }
+            }),
         },
         &key(&headers)?,
     )
@@ -262,7 +326,7 @@ async fn update_ticket(
     Path(ticket_id): Path<Uuid>,
     headers: HeaderMap,
     Actor(user_id): Actor,
-    Body(body): Body<UpdateTicketBody>,
+    MdBody(body): MdBody<UpdateTicketBody>,
 ) -> Result<Response, ApiError> {
     let (ticket, change) = work::update_ticket(
         &state.pool,
@@ -271,8 +335,9 @@ async fn update_ticket(
         body.expected_revision,
         TicketUpdate {
             title: body.title,
-            description: body.description,
+            description: body.description_md,
             assignee_id: body.assignee_id,
+            requester_id: body.requester_id,
             priority: body.priority,
             due_on: body.due_on,
             label_ids: body.label_ids,
@@ -293,7 +358,12 @@ async fn get_ticket(
     Path(ticket_id): Path<Uuid>,
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
-    Ok(Json(work::get_ticket(&state.pool, user_id, ticket_id).await?).into_response())
+    let ticket = work::get_ticket(&state.pool, user_id, ticket_id).await?;
+    let content = ticket.description_md.clone();
+    Ok(crate::markdown_etag(
+        Json(ticket).into_response(),
+        Some(&content),
+    ))
 }
 
 async fn ticket_comments(
@@ -309,14 +379,14 @@ async fn create_ticket_comment(
     Path(ticket_id): Path<Uuid>,
     Actor(user_id): Actor,
     headers: HeaderMap,
-    Body(body): Body<CreateCommentBody>,
+    MdBody(body): MdBody<CreateCommentBody>,
 ) -> Result<Response, ApiError> {
     let key = extract::optional_idempotency_key(&headers)?;
     let (comment, change) = work::create_comment(
         &state.pool,
         user_id,
         ticket_id,
-        body.body,
+        body.body_md,
         &body.file_ids,
         key.as_deref(),
     )
@@ -330,10 +400,18 @@ async fn edit_ticket_comment(
     State(state): State<AppState>,
     Path((ticket_id, comment_id)): Path<(Uuid, Uuid)>,
     Actor(user_id): Actor,
-    Body(body): Body<EditCommentBody>,
+    MdBody(body): MdBody<EditCommentBody>,
 ) -> Result<Response, ApiError> {
-    let (comment, change) =
-        work::edit_comment(&state.pool, user_id, ticket_id, comment_id, body.body).await?;
+    let (comment, change) = work::edit_comment_versioned(
+        &state.pool,
+        user_id,
+        ticket_id,
+        comment_id,
+        body.body_md,
+        body.expected_version,
+        &body.file_ids,
+    )
+    .await?;
     state.publish([change]);
     Ok(Json(comment).into_response())
 }
@@ -362,12 +440,19 @@ async fn change_ticket_status(
     Actor(user_id): Actor,
     Body(body): Body<ChangeStatusBody>,
 ) -> Result<Response, ApiError> {
-    let (ticket, change) = work::change_status(
+    let request = work::TransitionRequest {
+        transition_id: body.transition_id,
+        inputs: body.inputs,
+        reason: body.reason,
+        comment: body.comment,
+    };
+    let (ticket, change) = work::transition_ticket(
         &state.pool,
         user_id,
         ticket_id,
         body.expected_revision,
         body.status_id,
+        &request,
         &key(&headers)?,
     )
     .await?;
@@ -429,6 +514,25 @@ async fn restore_ticket(
     Ok(Json(ticket).into_response())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransitionsQuery {
+    to_status_id: Option<Uuid>,
+}
+
+/// The paths from the Ticket's State and what each asks for (a dry run; nothing is written).
+async fn ticket_transitions(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    extract::Q(query): extract::Q<TransitionsQuery>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    Ok(
+        Json(work::transition_options(&state.pool, user_id, ticket_id, query.to_status_id).await?)
+            .into_response(),
+    )
+}
+
 async fn ticket_children(
     State(state): State<AppState>,
     Path(ticket_id): Path<Uuid>,
@@ -462,4 +566,275 @@ async fn project_activity(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     Ok(Json(work::activity(&state.pool, user_id, project_id).await?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopyTicketBody {
+    target_project_id: Uuid,
+    title: Option<String>,
+    #[serde(default)]
+    include: work::CopyInclude,
+    status_id: Option<Uuid>,
+}
+
+async fn copy_ticket(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    headers: HeaderMap,
+    Actor(user_id): Actor,
+    Body(body): Body<CopyTicketBody>,
+) -> Result<Response, ApiError> {
+    let (result, change) = work::copy_ticket(
+        &state.pool,
+        state.objects.as_ref(),
+        user_id,
+        ticket_id,
+        work::CopyInput {
+            target_project_id: body.target_project_id,
+            title: body.title,
+            include: body.include,
+            status_id: body.status_id,
+        },
+        &key(&headers)?,
+    )
+    .await?;
+    state.publish(change);
+    Ok((StatusCode::CREATED, Json(result)).into_response())
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MirrorPlacementBody {
+    after_id: Option<Uuid>,
+    before_id: Option<Uuid>,
+    position: Option<String>,
+}
+
+fn mirror_placement(
+    body: Option<MirrorPlacementBody>,
+) -> Result<penfii_core::planning::Placement, ApiError> {
+    use penfii_core::planning::Placement;
+    let body = body.unwrap_or_default();
+    match (body.after_id, body.before_id, body.position.as_deref()) {
+        (None, None, None) => Ok(Placement::Keep),
+        (Some(id), None, None) => Ok(Placement::After(id)),
+        (None, Some(id), None) => Ok(Placement::Before(id)),
+        (None, None, Some("first")) => Ok(Placement::First),
+        (None, None, Some("last")) => Ok(Placement::Last),
+        _ => Err(ApiError::validation(
+            "give one of afterId, beforeId or position (first, last)",
+        )),
+    }
+}
+
+async fn list_mirrors(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    let items = work::mirror::list_mirrors(&state.pool, user_id, ticket_id).await?;
+    Ok(Json(serde_json::json!({"items": items})).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddMirrorBody {
+    project_id: Uuid,
+    status_id: Uuid,
+    placement: Option<MirrorPlacementBody>,
+}
+
+async fn add_mirror(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    headers: HeaderMap,
+    Actor(user_id): Actor,
+    Body(body): Body<AddMirrorBody>,
+) -> Result<Response, ApiError> {
+    let (mirror, change) = work::mirror::add_mirror(
+        &state.pool,
+        user_id,
+        ticket_id,
+        work::mirror::MirrorAdd {
+            project_id: body.project_id,
+            status_id: body.status_id,
+            placement: mirror_placement(body.placement)?,
+        },
+        &key(&headers)?,
+    )
+    .await?;
+    state.publish(change);
+    Ok((StatusCode::CREATED, Json(mirror)).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaceMirrorBody {
+    status_id: Option<Uuid>,
+    placement: Option<MirrorPlacementBody>,
+    expected_version: Option<i64>,
+}
+
+async fn place_mirror(
+    State(state): State<AppState>,
+    Path((ticket_id, mirror_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Actor(user_id): Actor,
+    Body(body): Body<PlaceMirrorBody>,
+) -> Result<Response, ApiError> {
+    let (mirror, change) = work::mirror::place_mirror(
+        &state.pool,
+        user_id,
+        ticket_id,
+        mirror_id,
+        work::mirror::MirrorPlace {
+            status_id: body.status_id,
+            placement: mirror_placement(body.placement)?,
+            expected_version: body.expected_version,
+        },
+        &key(&headers)?,
+    )
+    .await?;
+    state.publish(change);
+    Ok(Json(mirror).into_response())
+}
+
+async fn remove_mirror(
+    State(state): State<AppState>,
+    Path((ticket_id, mirror_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    let change =
+        work::mirror::remove_mirror(&state.pool, user_id, ticket_id, mirror_id, &key(&headers)?)
+            .await?;
+    state.publish(change);
+    Ok(Json(serde_json::json!({"removed": true})).into_response())
+}
+
+async fn move_ticket_to_project(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    headers: HeaderMap,
+    Actor(user_id): Actor,
+    Body(body): Body<work::MoveInput>,
+) -> Result<Response, ApiError> {
+    let (result, notices) =
+        work::move_to_project(&state.pool, user_id, ticket_id, body, &key(&headers)?).await?;
+    for notice in notices {
+        state.publish(Some(notice));
+    }
+    Ok(Json(result).into_response())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TicketByKey {
+    ticket: penfii_contracts::Ticket,
+    requested_key: String,
+    matched_by: &'static str,
+}
+
+async fn ticket_by_key(
+    State(state): State<AppState>,
+    Path((workspace_id, ticket_key)): Path<(Uuid, String)>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    let (ticket, matched_by) =
+        work::resolve_key(&state.pool, user_id, workspace_id, &ticket_key).await?;
+    Ok(Json(TicketByKey {
+        ticket,
+        requested_key: ticket_key,
+        matched_by,
+    })
+    .into_response())
+}
+
+async fn ticket_watchers(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    Ok(
+        Json(penfii_core::ticket_watchers::list(&state.pool, user_id, ticket_id).await?)
+            .into_response(),
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddWatcherBody {
+    user_id: Uuid,
+}
+
+async fn add_ticket_watcher(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    Actor(user_id): Actor,
+    Body(body): Body<AddWatcherBody>,
+) -> Result<Response, ApiError> {
+    let watchers =
+        penfii_core::ticket_watchers::add(&state.pool, user_id, ticket_id, body.user_id).await?;
+    Ok(Json(watchers).into_response())
+}
+
+async fn remove_ticket_watcher(
+    State(state): State<AppState>,
+    Path((ticket_id, watcher_id)): Path<(Uuid, Uuid)>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    let watchers =
+        penfii_core::ticket_watchers::remove(&state.pool, user_id, ticket_id, watcher_id).await?;
+    Ok(Json(watchers).into_response())
+}
+
+async fn ticket_field_settings(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    Ok(
+        Json(penfii_core::ticket_fields::get(&state.pool, user_id, workspace_id).await?)
+            .into_response(),
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PutFieldSettingsBody {
+    expected_version: i64,
+    groups: Vec<penfii_core::ticket_fields::GroupInput>,
+}
+
+async fn put_ticket_field_settings(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user_id): Actor,
+    Body(body): Body<PutFieldSettingsBody>,
+) -> Result<Response, ApiError> {
+    Ok(Json(
+        penfii_core::ticket_fields::put(
+            &state.pool,
+            user_id,
+            workspace_id,
+            body.expected_version,
+            body.groups,
+        )
+        .await?,
+    )
+    .into_response())
+}
+
+impl extract::Renamed for CreateTicketBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("description", "descriptionMd")];
+}
+impl extract::Renamed for UpdateTicketBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("description", "descriptionMd")];
+}
+impl extract::Renamed for CreateCommentBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("body", "bodyMd")];
+}
+impl extract::Renamed for EditCommentBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("body", "bodyMd")];
 }

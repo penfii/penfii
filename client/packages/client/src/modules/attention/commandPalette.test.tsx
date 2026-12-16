@@ -45,3 +45,29 @@ describe('Command palette and input methods', () => {
     expect(screen.getByTestId('where').textContent).toBe('/w/w/inbox')
   })
 })
+
+describe('Command palette and the text being written', () => {
+  function mountWithField() {
+    renderWithProviders(
+      <Routes>
+        <Route path="/w/:workspaceId" element={<><CommandPalette workspaceId="w" /><textarea aria-label="text" onKeyDown={(event) => { if (event.key === 'k' && event.ctrlKey && !event.altKey) event.preventDefault() }} /></>} />
+      </Routes>,
+      { route: '/w/w' },
+    )
+    return screen.getByRole('textbox', { name: 'text' })
+  }
+
+  it('leaves Ctrl+K to a field that took it (a Markdown link, CC-01) and opens on Ctrl+Alt+K there', async () => {
+    const field = mountWithField()
+    fireEvent.keyDown(field, { key: 'k', ctrlKey: true })
+    expect(screen.queryByRole('combobox')).toBeNull()
+    fireEvent.keyDown(field, { key: 'k', ctrlKey: true, altKey: true })
+    expect(await screen.findByRole('combobox')).toBeTruthy()
+  })
+
+  it('still opens on Ctrl+K anywhere else', async () => {
+    mountWithField()
+    fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true })
+    expect(await screen.findByRole('combobox')).toBeTruthy()
+  })
+})

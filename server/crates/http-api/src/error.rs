@@ -52,6 +52,25 @@ impl ApiError {
         }
     }
 
+    /// A coded error whose typed details are fields of the body next to `code` and `message`.
+    fn with_extra(
+        status: StatusCode,
+        code: &str,
+        message: String,
+        extra: Map<String, Value>,
+    ) -> Self {
+        let mut body = Map::new();
+        body.insert("code".into(), json!(code));
+        body.insert("message".into(), json!(message));
+        for (key, value) in extra {
+            body.entry(key).or_insert(value);
+        }
+        Self {
+            status,
+            body: Value::Object(body),
+        }
+    }
+
     pub fn from_core(error: CoreError) -> Self {
         match error {
             CoreError::NotFound => Self::coded(StatusCode::NOT_FOUND, "not_found", "not found"),
@@ -82,9 +101,16 @@ impl ApiError {
                     body: Value::Object(body),
                 }
             }
-            CoreError::Rule { code, message } => {
-                Self::coded(StatusCode::UNPROCESSABLE_ENTITY, code, message)
-            }
+            CoreError::Rule {
+                code,
+                message,
+                extra,
+            } => Self::with_extra(StatusCode::UNPROCESSABLE_ENTITY, code, message, extra),
+            CoreError::Denied {
+                code,
+                message,
+                extra,
+            } => Self::with_extra(StatusCode::FORBIDDEN, code, message, extra),
             CoreError::ReauthRequired { methods } => Self::coded_with(
                 StatusCode::FORBIDDEN,
                 "reauth_required",

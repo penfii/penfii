@@ -33,12 +33,12 @@ async function tool(name: string, args: Record<string, unknown>): Promise<Record
   return isError ? { error: structured.error } : structured
 }
 
-test('a Doc written through MCP shows its table and picture, a block edit reaches the open page, and a retry makes no second page', async ({ page, request }) => {
+test('a Doc written through MCP shows its table and picture, a text edit reaches the open page, and a retry makes no second page', async ({ page, request }) => {
   const workspaceId = await (await apiAs(request, accountA.email)).workspaceId()
   const stamp = Date.now().toString(36)
   const file = await tool('file_create_small', { workspaceId, filename: `e2e-${stamp}.png`, contentBase64: PNG.toString('base64') })
   expect(file.state).toBe('AVAILABLE')
-  const markdown = `# MCP page ${stamp}\n\n| Name | Value |\n|---|---|\n| a | 1 |\n| b | 2 |\n\n![pixel](/v1/files/${file.id}/content)\n\nTail paragraph.`
+  const markdown = `# MCP page ${stamp}\n\n| Name | Value |\n|---|---|\n| a | 1 |\n| b | 2 |\n\n![pixel](penfii:file/${file.id})\n\nTail paragraph.`
   const args = { workspaceId, title: `e2e-mcp-${stamp}`, visibility: 'WORKSPACE', content: { format: 'markdown', value: markdown }, response: 'summary', idempotencyKey: `e2e-${stamp}` }
   const made = await tool('doc_create', args)
   const again = await tool('doc_create', args)
@@ -52,17 +52,18 @@ test('a Doc written through MCP shows its table and picture, a block edit reache
   const tree = await (await request.get(`/v1/workspaces/${workspaceId}/docs/tree`, { headers: { 'x-penfii-client': '1' } })).text()
   expect(tree.split(`e2e-mcp-${stamp}`).length - 1, 'one page of that title after the retry').toBe(1)
 
-  // A block edit changes only its block; the table and the picture stay.
-  const outline = await tool('doc_get', { docId: made.id, representation: 'block' })
-  const tail = (outline.outline as Array<{ id: string; type: string }>).filter((b) => b.type === 'paragraph').at(-1)!
-  const edited = await tool('doc_blocks_edit', { docId: made.id, expectedRevision: made.revisionNo, operations: [{ op: 'replace', blockId: tail.id, content: { format: 'markdown', value: 'Tail **edited by MCP**' } }] })
-  expect(edited.changed).toBe(true)
+  // The text edit changes one paragraph and preserves the table and picture.
+  const source = await tool('doc_get', { docId: made.id })
+  expect(source.content).toBe(markdown)
+  const edits = [{ op: 'replace', find: 'Tail paragraph.', with: 'Tail **edited by MCP**' }]
+  const edited = await tool('doc_text_edit', { docId: made.id, expectedRevision: source.revisionNo, edits })
+  expect(edited.revisionNo).toBe(source.revisionNo + 1)
   await page.reload()
   await expect(page.getByText('edited by MCP')).toBeVisible()
   await expect(page.locator('table')).toHaveCount(1)
   await expect(page.locator('img[src*="/content"]')).toHaveCount(1)
   // The same stale revision again is a conflict and changes nothing.
-  const stale = await tool('doc_blocks_edit', { docId: made.id, expectedRevision: made.revisionNo, operations: [{ op: 'remove', blockId: tail.id }] })
+  const stale = await tool('doc_text_edit', { docId: made.id, expectedRevision: source.revisionNo, edits })
   expect(stale.error?.code).toBe('version_conflict')
 })
 
@@ -119,7 +120,7 @@ test('an invitation made through MCP gives the link of the service address, a ne
     await expect(page.getByText('Invitation to')).toContainText(email)
     await page.getByLabel('Display name').fill(`e2e-mcp-invitee-${stamp}`)
     await page.getByLabel('Password').fill(`Invitee-pass-${stamp}-long`)
-    await page.getByRole('button', { name: 'Join' }).click()
+    await page.getByRole('button', { name: 'Join', exact: true }).click()
     await expect(page.getByText('You joined.')).toBeVisible()
   } finally {
     await guest.request.post('/v1/session/logout', { headers: { 'x-penfii-client': '1' } })

@@ -108,7 +108,7 @@ test.describe('invitation, password reset and recovery (e-mail)', () => {
     await expect(guest.getByText(`Invitation to`)).toContainText(invitee.email)
     await guest.getByLabel('Display name').fill(invitee.name)
     await guest.getByLabel('Password').fill(invitee.password)
-    await guest.getByRole('button', { name: 'Join' }).click()
+    await guest.getByRole('button', { name: 'Join', exact: true }).click()
     await expect(guest.getByText('You joined.')).toBeVisible()
     // Accepting makes the account but no session (as in v0.1.0): Continue leads to the login screen.
     await guest.getByRole('button', { name: 'Continue' }).click()
@@ -319,11 +319,13 @@ test.describe('incoming webhooks of a channel', () => {
     await again.getByRole('button', { name: 'Confirm' }).click()
     await expect(again).toHaveCount(0)
     await expect(hooks.getByText('This secret is shown only now. It is not in the list.')).toBeVisible()
-    const secret = (await hooks.locator('code').innerText()).trim()
+    // The whole address to post to is shown; the secret is its last part.
+    const shown = (await hooks.locator('code').first().innerText()).trim()
+    const secret = shown.slice(shown.lastIndexOf('/') + 1)
     expect(secret.length).toBeGreaterThan(20)
-    await hooks.getByRole('button', { name: 'Done' }).click()
+    await hooks.getByRole('button', { name: 'I copied it, close' }).click()
     await expect(hooks.getByText(/CI · Active/)).toBeVisible()
-    await hooks.getByRole('button', { name: 'Done' }).click()
+    await hooks.locator('.dialog-actions').getByRole('button', { name: 'Close', exact: true }).click()
     await settings.locator('.channel-settings-head').getByRole('button', { name: 'Close' }).click()
 
     const text = `build ${stamp()} passed`
@@ -337,7 +339,7 @@ test.describe('incoming webhooks of a channel', () => {
     await hooks.getByRole('button', { name: 'Revoke' }).click()
     const ask = page.getByRole('dialog', { name: 'Revoke' })
     await expect(ask).toContainText('Revoke the webhook "Build bot"?')
-    await ask.getByRole('button', { name: 'Cancel' }).click()
+    await ask.getByRole('button', { name: 'Go back' }).click()
     await expect(hooks.getByText(/CI · Active/)).toBeVisible()
     await hooks.getByRole('button', { name: 'Revoke' }).click()
     await ask.getByRole('button', { name: 'Revoke' }).click()
@@ -410,7 +412,7 @@ test.describe('the phone layout', () => {
     await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue(/A rather long ticket title/)
     expect(await noSidewaysScroll(page)).toBe(true)
     await page.getByRole('button', { name: 'Edit description' }).click()
-    const editor = page.locator('.ticket-description-blocknote [contenteditable="true"]').first()
+    const editor = page.locator('.description-edit textarea').first()
     await expect(editor).toBeFocused()
     await page.keyboard.type(`phone description ${channel.name}`)
     const save = page.locator('.btn-primary', { hasText: /^Save$/ })
@@ -418,13 +420,13 @@ test.describe('the phone layout', () => {
     await save.click()
     await expect(page.getByRole('button', { name: 'Edit description' })).toBeVisible()
     await expect(page.getByText(`phone description ${channel.name}`)).toBeVisible()
-    await expect.poll(async () => JSON.stringify((await api.ticket(ticket.id)).description)).toContain(`phone description ${channel.name}`)
+    await expect.poll(async () => JSON.stringify((await api.ticket(ticket.id)).descriptionMd)).toContain(`phone description ${channel.name}`)
     // Editing again and cancelling keeps what was saved.
     await page.getByRole('button', { name: 'Edit description' }).click()
     await expect(editor).toBeFocused()
     await page.keyboard.press('End')
     await page.keyboard.type(' and more')
-    await page.locator('.btn', { hasText: /^Cancel$/ }).click()
+    await page.locator('.btn', { hasText: /^Cancel edit$/ }).click()
     await expect(page.getByText(`phone description ${channel.name} and more`)).toHaveCount(0)
     await expect(page.getByText(`phone description ${channel.name}`)).toBeVisible()
     await page.getByRole('button', { name: '← Back' }).click()
@@ -447,6 +449,8 @@ test.describe('a floating menu whose trigger leaves the viewport', () => {
     await page.goto(`/w/${workspaceId}/chat`)
     const nav = page.locator('.workspace-nav')
     // A trigger low on a tall window, so a shorter window leaves it below the bottom edge.
+    // The row's menu shows on hover or keyboard focus in the row (CA-05, L2): focus the row's link first.
+    await nav.locator('li.conv-slot > a').first().focus()
     const trigger = nav.getByRole('button', { name: 'Conversation menu' }).first()
     await trigger.scrollIntoViewIfNeeded()
     await nav.evaluate((element, target) => {

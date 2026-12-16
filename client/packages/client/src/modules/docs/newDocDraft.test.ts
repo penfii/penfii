@@ -1,30 +1,31 @@
 // @vitest-environment jsdom
-// @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
-import { isBlankDraft, readNewDocDraft, writeNewDocDraft } from './newDocDraft'
-
-const content = { schema: 'penfii.doc' as const, version: 1 as const, blocks: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }] }
+import { legacyDraftText, newDocDraftKey, readNewDocDraft, writeNewDocDraft } from './newDocDraft'
 
 afterEach(() => localStorage.clear())
 
 describe('new document draft', () => {
-  it('keeps one draft for a person and workspace and drops files', () => {
-    const withFile = { ...content, blocks: [...content.blocks, { type: 'image', props: { url: '/v1/files/x/content' } }] }
-    expect(writeNewDocDraft('u1', 'w', { title: '노트', content: withFile })).toBe(true)
-    const saved = readNewDocDraft('u1', 'w')
-    expect(saved?.title).toBe('노트')
-    expect(saved?.content.blocks.some((block) => (block as { type?: string }).type === 'image')).toBe(false)
+  it('keeps exact Markdown, a timestamp and one draft per person and workspace', () => {
+    const markdown = ' **hello**  \n\n'
+    expect(writeNewDocDraft('u1', 'w', { title: '노트', markdown })).toBe(true)
+    expect(readNewDocDraft('u1', 'w')).toEqual({ v: 2, title: '노트', markdown, savedAt: expect.any(Number) })
     expect(readNewDocDraft('u2', 'w')).toBeNull()
-    writeNewDocDraft('u1', 'w2', { title: '다른 곳', content })
-    localStorage.clear()
-    expect(readNewDocDraft('u1', 'w')).toBeNull()
-    expect(readNewDocDraft('u1', 'w2')).toBeNull()
+    expect(readNewDocDraft('u1', 'other')).toBeNull()
   })
 
-  it('removes a blank draft', () => {
-    writeNewDocDraft('u1', 'w', { title: '남김', content })
-    expect(writeNewDocDraft('u1', 'w', { title: '  ', content: { schema: 'penfii.doc', version: 1, blocks: [{ type: 'paragraph', content: [] }] } })).toBe(true)
+  it('reads a legacy draft as plain text without rewriting the original', () => {
+    const content = { schema: 'penfii.doc', version: 1, blocks: [{ content: [{ text: '**old**' }] }, { content: { rows: [{ cells: [[{ text: 'table' }], [{ text: 'cell' }]] }] } }] } as const
+    const raw = JSON.stringify({ title: 'Notes', content })
+    localStorage.setItem(newDocDraftKey('u1', 'w'), raw)
+    const saved = readNewDocDraft('u1', 'w')
+    expect(saved?.v).toBe(1)
+    expect(saved?.v === 1 && legacyDraftText(saved.content)).toBe('**old**\ntable | cell')
+    expect(localStorage.getItem(newDocDraftKey('u1', 'w'))).toBe(raw)
+  })
+
+  it('removes an empty untitled draft', () => {
+    writeNewDocDraft('u1', 'w', { title: '남김', markdown: 'hello' })
+    expect(writeNewDocDraft('u1', 'w', { title: '  ', markdown: '' })).toBe(true)
     expect(readNewDocDraft('u1', 'w')).toBeNull()
-    expect(isBlankDraft({ title: '', content: { schema: 'penfii.doc', version: 1, blocks: [] } })).toBe(true)
   })
 })

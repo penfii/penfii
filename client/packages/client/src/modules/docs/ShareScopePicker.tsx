@@ -5,9 +5,19 @@ import { Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../queries'
+import { projectLabel } from '../../format'
 
 /** Who something is shared with. Where it was made is a separate thing and is not part of this. */
 export type ShareScope = { visibility: DocVisibility; projectId: string | null; teamId: string | null }
+
+/**
+ * The sharing a new page starts with (M42): a page made inside a Project, or under a page shared with a Project, starts
+ * shared with that Project; any other page starts with the whole Workspace. The person still chooses before it is made.
+ */
+export function startScope(projectId: string | null, parent?: { visibility: DocVisibility; projectId: string | null } | null): ShareScope {
+  const project = projectId ?? (parent?.visibility === 'PROJECT' ? parent.projectId : null)
+  return project ? { visibility: 'PROJECT', projectId: project, teamId: null } : { visibility: 'WORKSPACE', projectId: null, teamId: null }
+}
 
 type Translate = (key: MessageKey, params?: Record<string, string>) => string
 
@@ -15,9 +25,10 @@ type Translate = (key: MessageKey, params?: Record<string, string>) => string
 export function scopeLabel(scope: ShareScope, space: Space | undefined, t: Translate): string {
   if (scope.visibility === 'WORKSPACE') return t('docs.scope.workspace')
   if (scope.visibility === 'RESTRICTED') return t('docs.scope.private')
-  const project = space?.projects.find((item) => item.id === scope.projectId)?.name ?? t('docs.scope.project')
+  const found = space?.projects.find((item) => item.id === scope.projectId)
+  const project = found?.name ?? t('docs.scope.project')
   const team = scope.teamId ? space?.teams.find((item) => item.id === scope.teamId)?.name : null
-  const name = space?.projects.find((item) => item.id === scope.projectId)?.name
+  const name = found ? projectLabel(found, space?.projects ?? []) : undefined
   if (!name) return project
   return team ? t('docs.scope.projectTeam', { project: name, team }) : t('docs.scope.projectNamed', { project: name })
 }
@@ -33,6 +44,7 @@ export function ShareScopePicker({
   disabled = false,
   name,
   suggestedProjectId = null,
+  placeBeside = false,
 }: {
   workspaceId: string
   value: ShareScope
@@ -41,6 +53,8 @@ export function ShareScopePicker({
   name: string
   /** The Project the page is being made in: offered first when the person picks "a Project". */
   suggestedProjectId?: string | null
+  /** A new page's place control is shown with this one (DocPlaceField): the place is explained there, not here. */
+  placeBeside?: boolean
 }) {
   const { t } = useI18n()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
@@ -68,7 +82,7 @@ export function ShareScopePicker({
             <span>{t('docs.access.projectName')}</span>
             <Select value={value.projectId ?? ''} onChange={(event) => onChange({ ...value, projectId: event.target.value || null, teamId: null })}>
               {projects.map((item) => (
-                <option key={item.id} value={item.id}>{item.name}</option>
+                <option key={item.id} value={item.id}>{projectLabel(item, projects)}</option>
               ))}
             </Select>
           </label>
@@ -92,7 +106,8 @@ export function ShareScopePicker({
           : value.visibility === 'PROJECT'
             ? value.teamId
               ? t('docs.access.projectTeamHint')
-              : t('docs.access.projectHint')
+              // Beside a place control the place has its own words; the hint says only who can open the page.
+              : t(placeBeside ? 'docs.access.projectHintBesidePlace' : 'docs.access.projectHint')
             : t('docs.access.workspaceHint')}
       </p>
     </fieldset>

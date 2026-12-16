@@ -65,7 +65,7 @@ describe('a conversation that is not in the list (FEA-196)', () => {
     api.getSpace.mockResolvedValue(space())
     mountChat('gone')
     expect(await screen.findByText('This conversation cannot be opened')).toBeTruthy()
-    expect(screen.getByText('It was deleted, or you do not have access to it.')).toBeTruthy()
+    expect(screen.getByText('It was deleted, or you are no longer in it. To join again, ask a manager of the channel.')).toBeTruthy()
     const back = screen.getByRole('link', { name: 'Back to Chat' })
     expect(back.getAttribute('href')).toBe('/w/w/chat')
     // Not the bare "Not found" of the other screens.

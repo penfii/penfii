@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router'
-import { newIdempotencyKey } from '@penfii/api-client'
+import { newIdempotencyKey, type TransitionExtra } from '@penfii/api-client'
 import type { MovePlacement, ProjectBoard, ProjectMember, ProjectPlanning, BoardTicket, ViewDefinition } from '@penfii/contracts'
 import { api } from '../../api'
 import { EmptyState, useConfirm } from '../../design/ui'
@@ -17,8 +17,13 @@ import { useIsMobile } from '../../design/useIsMobile'
 import { useTicketPanel } from './panelParam'
 import { holdBoardRefresh, noteOwnChange, refreshTicket } from './refresh'
 import { moveErrorKey } from './moveErrors'
+import { useTransitionFlow } from './transition'
 import { allTickets } from './ticketModel'
 import { buildColumns, canReorder, siblingIds } from './viewModel'
+import { useMirrorMoves } from './MirrorCards'
+import { useStateGate } from './statePaths'
+import { useScrollMemory } from './useScrollMemory'
+import { refreshOwn } from './ownWrites'
 
 /**
  * The Board layout of a Project's View. Cards are Tickets; columns come from the View's grouping
@@ -48,7 +53,12 @@ export function BoardLayout({
   const boardKey = queryKeys.projectBoard(projectId)
   const { selectedId, open, openCreate } = useTicketPanel()
   const [moving, setMoving] = useState<Set<string>>(() => new Set())
+  const gate = useStateGate(projectId)
+  const scrollMemory = useScrollMemory('board')
   const [draggingId, setDraggingId] = useState<string | null>(null)
+  // A Mirror card in the air (its source Ticket id). It is placed on this Board only, never moved as a Ticket.
+  const [draggingMirrorId, setDraggingMirrorId] = useState<string | null>(null)
+  const mirrorMoves = useMirrorMoves(projectId)
   const [focusId, setFocusId] = useState<string | null>(null)
   const setMessage = onMessage
   const { workspaceId = '' } = useParams()
@@ -57,9 +67,7 @@ export function BoardLayout({
   const lifecycle = useBulkLifecycle(workspaceId, (outcome) => {
     // What was not processed stays chosen; what was processed has left the Board.
     setChosen(new Set(outcome.items.filter((item) => !item.ok).map((item) => item.ticketId)))
-    void queryClient.invalidateQueries({ queryKey: boardKey })
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) })
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectTrash(projectId) })
+    void refreshOwn(queryClient, [boardKey, queryKeys.projectArchive(projectId), queryKeys.projectTrash(projectId)])
   })
   const selectedIds = useMemo(() => finishedSelection(chosen, data), [chosen, data])
   const finishedStates = useMemo(() => new Set(data.states.filter((state) => state.category === 'DONE' || state.category === 'CANCELED').map((state) => state.id)), [data.states])
@@ -81,9 +89,7 @@ export function BoardLayout({
   const { confirm, dialog: confirmDialog } = useConfirm()
   const mobile = useIsMobile()
   const refreshLifecycle = () => {
-    void queryClient.invalidateQueries({ queryKey: boardKey })
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) })
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectTrash(projectId) })
+    void refreshOwn(queryClient, [boardKey, queryKeys.projectArchive(projectId), queryKeys.projectTrash(projectId)])
   }
   /** Trash is asked about first and can be taken back; the result also stays in the bar until it is dismissed. */
   async function runLifecycle(action: LifecycleAction) {
@@ -161,6 +167,16 @@ export function BoardLayout({
   const initialId = data.states.find((state) => state.isInitial)?.id
   const byOrder = canReorder(definition)
 
+  const flow = useTransitionFlow()
+
+  /** Why the card being dragged cannot go to `column`'s State, if it cannot. */
+  function blockedFor(column: (typeof columns)[number]): string | null {
+    if (!draggingId || column.stateId === null) return null
+    const dragged = allTickets(data).find((item) => item.id === draggingId)
+    if (!dragged || column.stateIds.includes(dragged.statusId)) return null
+    return gate(dragged, column.stateIds[0] ?? '')
+  }
+
   function explain(cause: unknown) {
     setMessage(t(moveErrorKey(cause)))
   }
@@ -182,6 +198,12 @@ export function BoardLayout({
       return
     }
     if (toStatus === undefined && !toSprint && !placement) return
+    // A State the Workflow does not lead to is refused here, with the reason, before the card moves (M43).
+    const blocked = toStatus !== undefined ? gate(ticket, toStatus) : null
+    if (blocked) {
+      setMessage(blocked)
+      return
+    }
     const sprint = toSprint
       ? column.sprintId === null
         ? null
@@ -196,12 +218,27 @@ export function BoardLayout({
     try {
       if (toSprint) noteOwnChange(ticketId, (await api.assignSprint(ticketId, column.sprintId ?? null, newIdempotencyKey())).revisionNo)
       if (toStatus !== undefined || placement) {
-        const moved = await api.moveTicket(
-          ticketId,
-          { ...(toStatus !== undefined ? { expectedRevision: ticket.revisionNo, statusId: toStatus } : {}), ...(placement ?? {}) },
-          newIdempotencyKey(),
-        )
-        noteOwnChange(ticketId, moved.revisionNo)
+        const send = async (extra: TransitionExtra) => {
+          const moved = await api.moveTicket(
+            ticketId,
+            { ...(toStatus !== undefined ? { expectedRevision: ticket.revisionNo, statusId: toStatus } : {}), ...(placement ?? {}), ...extra },
+            newIdempotencyKey(),
+          )
+          noteOwnChange(ticketId, moved.revisionNo)
+        }
+        if (toStatus === undefined) {
+          await send({})
+        } else {
+          // The card stays in its new column while a choice or input is asked for; Cancel puts it back without a message.
+          const outcome = await flow.run({ id: ticket.id, key: ticket.key, title: ticket.title, projectId }, states.get(toStatus)?.name ?? '', send)
+          if (!outcome.ok) {
+            if (outcome.cancelled) {
+              queryClient.setQueryData(boardKey, before)
+              return
+            }
+            throw outcome.cause
+          }
+        }
       }
       // A card that moves without the pointer keeps the keyboard focus, also into an empty column (no placement then).
       if (placement || keepFocus) setFocusId(ticketId)
@@ -259,9 +296,8 @@ export function BoardLayout({
 
   /**
    * "Move to top": a child goes first among the children of its parent; a parent or a card on its
-   * own goes first in the shared order. The server keeps the order and a time, so the card stays on
-   * top of the newest-first parent groups until something more recent happens. Not offered where the
-   * View orders by something else.
+   * own goes first in the shared order, which is what the column shows. Not offered where the View
+   * orders by something else.
    */
   function moveToTopFor(column: (typeof columns)[number], ticket: BoardTicket): (() => void) | null {
     if (!byOrder) return null
@@ -271,7 +307,7 @@ export function BoardLayout({
       const first = siblings[0]
       return first === undefined || first === ticket.id ? null : () => void drop(ticket.id, column, { beforeId: first })
     }
-    if (column.hierarchical && column.rows.findIndex((row) => row.kind === 'ticket' && row.ticket.id === ticket.id) === 0 && !ticket.movedToTopAt) return null
+    if (column.hierarchical && column.rows.findIndex((row) => row.kind === 'ticket' && row.ticket.id === ticket.id) === 0) return null
     if (!column.hierarchical && column.tickets[0]?.id === ticket.id) return null
     return () => void drop(ticket.id, column, { position: 'first' })
   }
@@ -287,6 +323,7 @@ export function BoardLayout({
     }
   }
 
+  const draggingMirror = draggingMirrorId ? (data.columns.flatMap((column) => column.mirrors ?? []).find((card) => card.ticket.id === draggingMirrorId) ?? null) : null
   if (data.columns.length === 0) return <EmptyState title={t('shell.project.work')} body={t('projects.workflowEmpty')} />
   const total = allTickets(data).length
   const stateGrouping = definition.group === 'STATUS'
@@ -303,6 +340,7 @@ export function BoardLayout({
 
   return (
     <>
+      {flow.dialog}
       {hint ? <small className="field-hint board-hint">{hint}</small> : null}
       {message ? <p className="board-error" role="alert">{message}</p> : null}
       {data.canManageWorkflow && (selectedIds.length > 0 || lifecycle.result) ? (
@@ -322,14 +360,24 @@ export function BoardLayout({
         />
       ) : null}
       {confirmDialog}
-      {total === 0 ? <p className="board-empty">{t('work.board.empty')}</p> : null}
-      <div className="board-viewport">
+      {total === 0 && !data.columns.some((column) => (column.mirrors?.length ?? 0) > 0) ? <p className="board-empty">{t('work.board.empty')}</p> : null}
+      <div className="board-viewport" ref={scrollMemory}>
         <div
           className={selectedIds.length > 0 ? 'board is-selecting' : 'board'}
           style={{ ['--board-cols' as string]: columns.length }}
-          onDragStart={(event) => setDraggingId((event.target as HTMLElement).closest<HTMLElement>('[data-ticket-id]')?.dataset.ticketId ?? null)}
-          onDragEnd={() => setDraggingId(null)}
-          onDrop={() => setDraggingId(null)}
+          onDragStart={(event) => {
+            const from = event.target as HTMLElement
+            setDraggingId(from.closest<HTMLElement>('[data-ticket-id]')?.dataset.ticketId ?? null)
+            setDraggingMirrorId(from.closest<HTMLElement>('[data-mirror-ticket-id]')?.dataset.mirrorTicketId ?? null)
+          }}
+          onDragEnd={() => {
+            setDraggingId(null)
+            setDraggingMirrorId(null)
+          }}
+          onDrop={() => {
+            setDraggingId(null)
+            setDraggingMirrorId(null)
+          }}
         >
           {columns.map((column) => (
             <BoardColumn
@@ -347,12 +395,16 @@ export function BoardLayout({
               showCreate={data.canEdit && stateGrouping && column.stateId !== null && column.stateIds.includes(initialId ?? '')}
               dragging={draggingId !== null}
               draggingId={draggingId}
+              dropBlocked={blockedFor(column)}
               groupIds={(ticketId) => {
                 const dragged = allTickets(data).find((item) => item.id === ticketId)
                 return dragged ? siblingIds(column, dragged) : []
               }}
               showSprint={!sprintGrouping}
               showState={!stateGrouping}
+              mirrorColumns={data.columns.map((item) => ({ id: item.stateId, name: item.name }))}
+              mirrorMoves={mirrorMoves}
+              draggingMirror={draggingMirror}
               onCreate={() => openCreate({ projectId })}
               onDropTicket={(ticketId, slot, ids) => onDropTicket(column, ticketId, slot, ids)}
               onOpen={(ticket) => {

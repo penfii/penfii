@@ -1,5 +1,7 @@
 import type { ReferenceKind, ResolvedReference } from '@penfii/contracts'
 
+const RETRIES = 3
+
 type Key = `${ReferenceKind}:${string}`
 const keyOf = (kind: ReferenceKind, id: string): Key => `${kind}:${id}`
 
@@ -17,10 +19,15 @@ export class ReferenceResolver {
   private version = 0
   /** Bumped by `refresh`: an answer to a request made before it is dropped, so a title the reader may no longer see does not come back. */
   private generation = 0
+  /** Items whose request failed (shown as unavailable meanwhile) and how often they were retried. */
+  private failed = new Map<Key, { kind: ReferenceKind; id: string }>()
+  private attempts = 0
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly fetchAll: (items: Array<{ kind: ReferenceKind; id: string }>) => Promise<ResolvedReference[]>,
     private readonly delayMs = 25,
+    private readonly retryDelayMs = 2000,
   ) {}
 
   subscribe = (listener: () => void): (() => void) => {
@@ -48,6 +55,10 @@ export class ReferenceResolver {
   /** Forgets every answer (permissions may have changed) and asks again for what is on screen. */
   refresh(): void {
     this.generation += 1
+    this.failed.clear()
+    this.attempts = 0
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
     const again = [
       ...Array.from(this.cache.values()).map((r) => ({ kind: r.kind, id: r.id })),
       // Asked for before the refresh and not answered yet: asked again, the old answer is dropped.
@@ -61,6 +72,22 @@ export class ReferenceResolver {
     for (const item of again) this.want(item.kind, item.id)
     this.version += 1
     for (const listener of this.listeners) listener()
+  }
+
+  private scheduleRetry(generation: number): void {
+    if (this.retryTimer || this.attempts >= RETRIES) return
+    const wait = this.retryDelayMs * 2 ** this.attempts
+    this.attempts += 1
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      if (generation !== this.generation) return
+      const again = Array.from(this.failed.entries())
+      this.failed.clear()
+      for (const [key] of again) this.cache.delete(key)
+      for (const [, item] of again) this.want(item.kind, item.id)
+      this.version += 1
+      for (const listener of this.listeners) listener()
+    }, wait)
   }
 
   private async flush(): Promise<void> {
@@ -78,10 +105,13 @@ export class ReferenceResolver {
       for (const answer of answers) this.cache.set(keyOf(answer.kind, answer.id), answer)
     } catch {
       if (generation !== this.generation) return
-      // Unanswered items render as unavailable; asking again happens on the next refresh.
+      // Unanswered items render as unavailable meanwhile (a neutral chip, never a stale title); the batch is asked
+      // again a few times with a growing wait, and then on the next refresh.
       for (const [key, item] of batch) {
         if (!this.cache.has(key)) this.cache.set(key, { kind: item.kind, id: item.id, available: false })
+        this.failed.set(key, item)
       }
+      this.scheduleRetry(generation)
     } finally {
       if (generation === this.generation) {
         for (const [key] of batch) this.inflight.delete(key)

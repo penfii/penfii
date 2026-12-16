@@ -1,39 +1,40 @@
 # METHOD	path	STATUS(tool|web|excluded|other)	tool or reason
 DELETE	/v1/channels/{id}/mute	tool	channel_mute_set (muted false)
-DELETE	/v1/drafts	excluded	ends a compose box input session (UI mechanism); draft_delete discards a draft
+DELETE	/v1/drafts	excluded	KEEP-ui: ends a compose box input session of the web page (it only tells the server that the page stopped editing); a tool client has no compose box, and draft_delete discards a draft
 DELETE	/v1/drafts/{id}	tool	draft_delete
 DELETE	/v1/favorite-folders/{id}	tool	favorite_folder_delete
 DELETE	/v1/later/{id}	tool	later_remove
 DELETE	/v1/later/{id}/reminder	tool	later_reminder_cancel
-DELETE	/v1/me/avatar	web	avatar change is done with the upload in the web app
-DELETE	/v1/me/identities/{provider}	web	account security
-DELETE	/v1/me/oauth-grants	web	revoke all MCP access (RecentActor)
-DELETE	/v1/me/oauth-grants/{id}	web	connected apps
-DELETE	/v1/me/password	web	account security
-DELETE	/v1/me/push-subscriptions/{id}	web	Push device registration
-DELETE	/v1/me/sessions	web	account security
-DELETE	/v1/me/sessions/{id}	web	account security
+DELETE	/v1/me/avatar	tool	me_avatar_remove
+DELETE	/v1/me/identities/{provider}	web	KEEP-security: account security (linked sign-in); recent sign-in required, web only
+DELETE	/v1/me/oauth-grants	web	KEEP-security: revokes every connected app and MCP access at once; account security is web-only so that a connection cannot widen or remove its own access (one rule for all /me/oauth-grants routes)
+DELETE	/v1/me/oauth-grants/{id}	web	KEEP-security: revokes one connected app or MCP grant; account security is web-only, a connection must not manage its own grants (the same rule as listing them)
+DELETE	/v1/me/password	web	KEEP-security: account security (password); recent sign-in required
+DELETE	/v1/me/push-subscriptions/{id}	web	KEEP-technical: removes the registration of one browser or device for Web Push; the registration belongs to the browser that made it and has no use for a tool client
+DELETE	/v1/me/sessions	web	KEEP-security: ends the person's sign-in sessions; account security, web only
+DELETE	/v1/me/sessions/{id}	web	KEEP-security: ends one sign-in session; account security, web only
 DELETE	/v1/messages/{id}/subscription	tool	subscription_set (kind THREAD, watching false)
 DELETE	/v1/pins/{id}	other	project domain
 DELETE	/v1/projects/{id}/subscription	tool	subscription_set (kind PROJECT, watching false)
 DELETE	/v1/tickets/{id}/subscription	tool	subscription_set (kind TICKET, watching false)
 DELETE	/v1/workspaces/{id}/favorites/{kind}/{target_id}	tool	favorite_remove
-GET	/v1/drafts	excluded	compose-box restore of one draft by context (UI mechanism); draft_list covers reading
+GET	/v1/drafts	excluded	KEEP-ui: the web compose box restores one draft by its context (channel or thread) when it opens; draft_list returns every draft of the Workspace, so nothing is unreachable
+GET	/v1/drafts/kept	excluded	KEEP-ui: the web page shows its own unsent text of a conversation that the person was removed from; draft_list leaves such drafts out on purpose, a removed member does not read the conversation through its drafts
 GET	/v1/me	tool	me_get
-GET	/v1/me/email-change	web	account security
-GET	/v1/me/identities	web	external sign-in links (account security)
-GET	/v1/me/mfa	web	account security
+GET	/v1/me/email-change	web	KEEP-security: state of an e-mail change; account security, web only
+GET	/v1/me/identities	web	KEEP-security: linked external sign-ins; account security, web only
+GET	/v1/me/mfa	web	KEEP-security: multi-factor state; account security, web only
 GET	/v1/me/muted-channels	tool	channel_mute_list
 GET	/v1/me/notification-preferences	tool	notification_preferences_get
-GET	/v1/me/oauth-grants	web	connected apps; revocation is the person's own security decision
-GET	/v1/me/push-subscriptions	web	Push device registration
-GET	/v1/me/sessions	web	sessions (account security)
+GET	/v1/me/oauth-grants	web	KEEP-security: the list of connected apps and MCP grants; account security is web-only (one rule for all /me/oauth-grants routes): a connection must not enumerate or manage the access of other connections, and the person reviews and revokes them in the web app
+GET	/v1/me/push-subscriptions	web	KEEP-technical: Web Push registrations of the person's browsers; they belong to the browser and have no use for a tool client
+GET	/v1/me/sessions	web	KEEP-security: the person's sign-in sessions; account security, web only
 GET	/v1/messages/{id}/subscription	tool	subscription_get (kind THREAD)
 GET	/v1/projects/{id}/pins	other	project domain (pins are project work)
 GET	/v1/projects/{id}/subscription	tool	subscription_get (kind PROJECT)
-GET	/v1/push/vapid-public-key	web	Push registration is a browser permission flow
+GET	/v1/push/vapid-public-key	web	KEEP-technical: the key a browser needs to register for Web Push (a browser permission flow); a tool client has no browser to register
 GET	/v1/tickets/{id}/subscription	tool	subscription_get (kind TICKET)
-GET	/v1/users/{id}/avatar	excluded	image bytes for the web UI; has_avatar is in me_get
+GET	/v1/users/{id}/avatar	excluded	KEEP-technical: the bytes of an image for the web UI (an img element); me_get says whether a photo exists and member tools name the person, and an MCP answer does not carry image bytes
 GET	/v1/workspaces/{id}/drafts	tool	draft_list
 GET	/v1/workspaces/{id}/favorite-folders	tool	favorite_folder_list
 GET	/v1/workspaces/{id}/favorites	tool	favorite_list
@@ -42,17 +43,17 @@ GET	/v1/workspaces/{id}/later	tool	later_list
 GET	/v1/workspaces/{id}/subscriptions	tool	subscription_list
 PATCH	/v1/favorite-folders/{id}	tool	favorite_folder_rename
 PATCH	/v1/later/{id}	tool	later_update
-PATCH	/v1/me	web	changes e-mail/password (account security)
+PATCH	/v1/me	web	KEEP-security: changes e-mail or password; account security, recent sign-in required (me_update_profile changes the public profile)
 PATCH	/v1/me/profile	tool	me_update_profile
 POST	/v1/inbox/{id}/commands/{command}	tool	inbox_update
-POST	/v1/me/email-change	web	account security
-POST	/v1/me/mfa/disable	web	account security
-POST	/v1/me/mfa/enable	web	account security
-POST	/v1/me/mfa/recovery-codes	web	account security
-POST	/v1/me/mfa/setup	web	account security
-POST	/v1/me/push-subscriptions	web	Push device registration
-POST	/v1/me/reauth/password	web	sign-in re-confirmation
-POST	/v1/me/reauth/{provider}/start	web	sign-in re-confirmation
+POST	/v1/me/email-change	web	KEEP-security: account security (e-mail change)
+POST	/v1/me/mfa/disable	web	KEEP-security: account security (multi-factor)
+POST	/v1/me/mfa/enable	web	KEEP-security: account security (multi-factor)
+POST	/v1/me/mfa/recovery-codes	web	KEEP-security: account security (recovery codes are secrets)
+POST	/v1/me/mfa/setup	web	KEEP-security: account security (multi-factor secret)
+POST	/v1/me/push-subscriptions	web	KEEP-technical: registers a browser or device for Web Push through the browser's permission flow; a tool client has no browser to register
+POST	/v1/me/reauth/password	web	KEEP-security: sign-in re-confirmation by password; the recent sign-in is what the web app asks for before a dangerous action, so an approval in a client cannot replace it
+POST	/v1/me/reauth/{provider}/start	web	KEEP-security: sign-in re-confirmation with an external provider (the same rule as password re-confirmation)
 POST	/v1/projects/{id}/pins	other	project domain
 POST	/v1/workspaces/{id}/favorite-folders	tool	favorite_folder_create
 POST	/v1/workspaces/{id}/inbox/commands/read-all	tool	inbox_read_all
@@ -60,7 +61,7 @@ POST	/v1/workspaces/{id}/later	tool	later_add
 PUT	/v1/channels/{id}/mute	tool	channel_mute_set (muted true)
 PUT	/v1/drafts	tool	draft_save
 PUT	/v1/later/{id}/reminder	tool	later_reminder_set
-PUT	/v1/me/avatar	web	binary image upload
+PUT	/v1/me/avatar	tool	me_avatar_set (takes the fileId of a finished upload of the person, the HTTP route takes the image bytes themselves; the image checks and the 512 KB limit are the same core function)
 PUT	/v1/me/notification-preferences	tool	notification_preferences_set
 PUT	/v1/messages/{id}/subscription	tool	subscription_set (kind THREAD)
 PUT	/v1/projects/{id}/subscription	tool	subscription_set (kind PROJECT)

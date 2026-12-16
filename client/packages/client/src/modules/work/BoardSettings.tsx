@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useLocation, useParams } from 'react-router'
 import type { BoardColumn, ProjectBoard, WorkflowState } from '@penfii/contracts'
 import { api } from '../../api'
 import { Badge, Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
+import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
 import { errorCode, errorDetails } from './ticketModel'
 import { clearProjectDrafts, draftKey, hasProjectDrafts, readDraft, writeDraft } from './workflowDrafts'
+import { refreshOwn } from './ownWrites'
 
 const CATEGORIES: WorkflowState['category'][] = ['NOT_STARTED', 'IN_PROGRESS', 'DONE', 'CANCELED']
 
@@ -21,6 +24,8 @@ type StateDraft = { name: string; category: WorkflowState['category'] }
  */
 export function BoardSettings({ projectId, board, focusStateId = null }: { projectId: string; board: ProjectBoard; focusStateId?: string | null }) {
   const { t } = useI18n()
+  const { workspaceId } = useParams()
+  const location = useLocation()
   const queryClient = useQueryClient()
   const [error, setError] = useState('')
   const manage = board.canManageWorkflow
@@ -32,6 +37,9 @@ export function BoardSettings({ projectId, board, focusStateId = null }: { proje
   const setName = (value: string) => { setNameState(value); remember({ name: value, category }) }
   const setCategory = (value: WorkflowState['category']) => { setCategoryState(value); remember({ name, category: value }) }
   const states = [...board.states].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
+  // Deleting a State also deletes the transitions that start or end in it: the confirmation says how many.
+  const definition = useQuery({ ...queries.projectWorkflow(projectId), enabled: manage })
+  const transitionsOf = (stateId: string) => (definition.data?.transitions ?? []).filter((item) => item.fromStatusId === stateId || item.toStatusId === stateId).length
   const counts = new Map<string, number>(board.columns.flatMap((column: BoardColumn) => column.stateIds.map((id) => [id, column.ticketCount] as const)))
 
   function explain(cause: unknown): string {
@@ -57,7 +65,7 @@ export function BoardSettings({ projectId, board, focusStateId = null }: { proje
   const change = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
     onError: (cause) => setError(explain(cause)),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) }),
+    onSettled: () => refreshOwn(queryClient, [queryKeys.projectBoard(projectId)]),
   })
   const busy = change.isPending
   function run(action: () => Promise<unknown>): Promise<boolean> {
@@ -91,6 +99,7 @@ export function BoardSettings({ projectId, board, focusStateId = null }: { proje
   return (
     <div className="board-settings">
       <p className="hint">{t('workflow.lead')}</p>
+      {workspaceId ? <Link className="btn btn-secondary wfe-open" to={`/w/${workspaceId}/projects/${projectId}/workflow`} state={{ returnTo: `${location.pathname}${location.search}` }}>{t('wfe.open')} <span aria-hidden="true">→</span></Link> : null}
       {restored ? <p className="hint workflow-restored" role="status">{t('workflow.restored')}</p> : null}
       {!manage ? <p className="board-note" role="note">{t('workflow.readOnly')}</p> : null}
       {error ? <p className="board-error" role="alert">{error}</p> : null}
@@ -102,6 +111,7 @@ export function BoardSettings({ projectId, board, focusStateId = null }: { proje
             focused={state.id === focusStateId}
             state={state}
             count={counts.get(state.id) ?? 0}
+            transitions={transitionsOf(state.id)}
             manage={manage}
             busy={busy}
             first={index === 0}
@@ -141,6 +151,7 @@ function StateRow({
   focused,
   state,
   count,
+  transitions,
   manage,
   busy,
   first,
@@ -153,6 +164,8 @@ function StateRow({
   focused: boolean
   state: WorkflowState
   count: number
+  /** How many transitions start or end in this State. */
+  transitions: number
   manage: boolean
   busy: boolean
   first: boolean
@@ -199,7 +212,7 @@ function StateRow({
             {dirty ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { writeDraft(key, undefined); setNameState(state.name); setCategoryState(state.category) }}>{t('workflow.cancel')}</Button> : null}
             {!state.isInitial && state.category === 'NOT_STARTED' ? <Button type="button" variant="ghost" disabled={busy} onClick={() => void onSave({ isInitial: true })}>{t('workflow.makeInitial')}</Button> : null}
             <Button type="button" variant="ghost" disabled={busy} aria-label={`${t('workflow.delete')} ${state.name}`} onClick={() => {
-              void confirm({ title: t('workflow.delete'), body: t('workflow.delete.confirm', { name: state.name }), confirmLabel: t('workflow.delete') }).then((ok) => {
+              void confirm({ title: t('workflow.delete'), body: transitions > 0 ? `${t('workflow.delete.confirm', { name: state.name })} ${t('workflow.delete.transitions', { count: String(transitions) })}` : t('workflow.delete.confirm', { name: state.name }), confirmLabel: t('workflow.delete') }).then((ok) => {
                 if (ok) void onDelete()
               })
             }}>{t('workflow.delete')}</Button>

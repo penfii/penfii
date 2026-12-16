@@ -153,7 +153,7 @@ async fn comments_take_files_of_the_connected_person_only(pool: PgPool) {
         .unwrap()
         .clone();
     assert!(found.to_string().contains(&on_ticket), "{found}");
-    mcp_ok(
+    let doc_comment = mcp_ok(
         &env,
         &token,
         "doc_comment_create",
@@ -204,6 +204,55 @@ async fn comments_take_files_of_the_connected_person_only(pool: PgPool) {
         .unwrap()
         .len();
     assert_eq!(before, after, "a refused comment writes nothing");
+
+    // An edit adds an upload of the connected person, as the web route does, and refuses one already attached.
+    let added = upload(&env, &token).await;
+    let edited = mcp_ok(
+        &env,
+        &token,
+        "ticket_comment_edit",
+        json!({"ticketId": ticket["id"], "commentId": comment["id"], "expectedVersion": comment["version"],
+               "body": {"format": "markdown", "value": format!("see file ![a](penfii:file/{added})")}, "fileIds": [added]}),
+    )
+    .await;
+    assert!(edited.to_string().contains(&added), "{edited}");
+    assert_eq!(
+        mcp_err(
+            &env,
+            &token,
+            "ticket_comment_edit",
+            json!({"ticketId": ticket["id"], "commentId": comment["id"],
+                   "body": {"format": "plain", "value": "again"}, "fileIds": [on_doc]}),
+        )
+        .await,
+        "file_attached"
+    );
+    // A Doc comment's edit does the same (area 4 item 2): it keeps its file, adds an upload, refuses one held elsewhere.
+    let doc_added = upload(&env, &token).await;
+    let doc_edited = mcp_ok(
+        &env,
+        &token,
+        "doc_comment_edit",
+        json!({"docId": page["id"], "commentId": doc_comment["id"],
+               "body": {"format": "markdown", "value": format!("see both ![b](penfii:file/{doc_added})")}, "fileIds": [doc_added]}),
+    )
+    .await;
+    let text = doc_edited.to_string();
+    assert!(
+        text.contains(&doc_added) && text.contains(&on_doc),
+        "{doc_edited}"
+    );
+    assert_eq!(
+        mcp_err(
+            &env,
+            &token,
+            "doc_comment_edit",
+            json!({"docId": page["id"], "commentId": doc_comment["id"],
+                   "body": {"format": "plain", "value": "again"}, "fileIds": [on_ticket]}),
+        )
+        .await,
+        "file_attached"
+    );
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -514,10 +563,18 @@ async fn messages_page_in_both_directions_without_changing_the_default(pool: PgP
 /// The fields the web API takes for the same work, as `(tool, field)`. Dropping one from the catalog fails here:
 /// an omission must be a decision with a reason in `INTENDED_DIFFERENCES`, not an accident.
 const WEB_FIELDS_IN_MCP: &[(&str, &str)] = &[
+    ("doc_create", "content"),
+    ("doc_save", "content"),
+    ("doc_save", "expectedRevision"),
     ("doc_update", "fullWidth"),
     ("doc_comment_create", "fileIds"),
+    ("doc_comment_edit", "expectedVersion"),
     ("ticket_comment", "fileIds"),
+    ("ticket_comment_edit", "fileIds"),
+    ("ticket_copy", "statusId"),
     ("ticket_create", "originMessageId"),
+    ("ticket_create", "derivedFrom"),
+    ("search", "timeZone"),
     ("ticket_create", "fileIds"),
     ("project_create", "teamIds"),
     ("archive_list", "text"),

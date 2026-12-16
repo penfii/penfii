@@ -81,6 +81,15 @@ struct MoveTicketBody {
     after_id: Option<Uuid>,
     before_id: Option<Uuid>,
     position: Option<String>,
+    /// The path to take when the State changes and several paths lead to it.
+    #[serde(default)]
+    transition_id: Option<Uuid>,
+    #[serde(default)]
+    inputs: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    comment: Option<String>,
 }
 
 async fn move_ticket(
@@ -102,13 +111,20 @@ async fn move_ticket(
             ));
         }
     };
-    let (ticket, change) = work::move_ticket(
+    let request = work::TransitionRequest {
+        transition_id: body.transition_id,
+        inputs: body.inputs,
+        reason: body.reason,
+        comment: body.comment,
+    };
+    let (ticket, change) = work::move_ticket_with(
         &state.pool,
         user_id,
         ticket_id,
         body.expected_revision,
         body.status_id,
         placement,
+        &request,
         &key(&headers)?,
     )
     .await?;
@@ -440,6 +456,7 @@ async fn create_sprint(
     // A Sprint is not a Ticket, so no change record carries it: open boards of the Project read everything again.
     state.publish([ChangeNotice::Project {
         project_id: sprint.project_id,
+        write_id: None,
     }]);
     Ok((StatusCode::CREATED, Json(sprint)).into_response())
 }
@@ -480,6 +497,7 @@ async fn update_sprint(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id: sprint.project_id,
+        write_id: None,
     }]);
     Ok(Json(sprint).into_response())
 }
@@ -538,6 +556,7 @@ async fn sprint_command(
     // Start, cancel and complete change the Sprint itself, which no Ticket record says.
     state.publish([ChangeNotice::Project {
         project_id: sprint.project_id,
+        write_id: None,
     }]);
     Ok(Json(sprint).into_response())
 }
@@ -596,6 +615,7 @@ async fn create_milestone(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id: milestone.project_id,
+        write_id: None,
     }]);
     Ok((StatusCode::CREATED, Json(milestone)).into_response())
 }
@@ -633,6 +653,7 @@ async fn update_milestone(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id: milestone.project_id,
+        write_id: None,
     }]);
     Ok(Json(milestone).into_response())
 }
@@ -736,6 +757,9 @@ async fn cancel_archive(
 /// An archive schedule belongs to a Sprint and carries no Ticket record: tell the Project's open boards to read again.
 async fn publish_sprint_project(state: &AppState, sprint_id: Uuid) {
     if let Ok(project_id) = planning::sprint_project_id(&state.pool, sprint_id).await {
-        state.publish([ChangeNotice::Project { project_id }]);
+        state.publish([ChangeNotice::Project {
+            project_id,
+            write_id: None,
+        }]);
     }
 }

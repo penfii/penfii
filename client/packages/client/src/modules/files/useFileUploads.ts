@@ -28,8 +28,8 @@ export function uploadQueue(limit: number) {
   }
 }
 
-/** Why an upload failed: a refusal retrying cannot fix, or a transfer that did not finish. */
-export type UploadFailure = 'tooLarge' | 'rejected' | 'transfer'
+/** Why an upload failed: a refusal retrying cannot fix, a file with nothing in it, or a transfer that did not finish. */
+export type UploadFailure = 'tooLarge' | 'rejected' | 'empty' | 'transfer'
 
 /** A client error other than a timeout or a rate limit means the same request will be refused again. */
 export function failureOf(error: unknown): UploadFailure {
@@ -150,19 +150,23 @@ export function useFileUploads({
 
   function addFiles(files: File[]) {
     if (busy || files.length === 0) return
-    const next = files.map((file): UploadItem => ({
+    const next = files.map((file): UploadItem => {
+      // An empty file is not sent: it says so and can only be removed (CA-13b).
+      const failure: UploadFailure | null = file.size === 0 ? 'empty' : limit !== null && file.size > limit ? 'tooLarge' : null
+      return {
       localId: crypto.randomUUID(),
       file,
       fileId: null,
-      phase: limit !== null && file.size > limit ? 'failed' : 'uploading',
-      failure: limit !== null && file.size > limit ? 'tooLarge' : null,
+      phase: failure ? 'failed' : 'uploading',
+      failure,
       limit,
       progress: 0,
       filename: file.name || 'image',
       byteSize: file.size,
       mime: file.type,
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
-    }))
+      previewUrl: file.type.startsWith('image/') && file.size > 0 ? URL.createObjectURL(file) : null,
+      }
+    })
     setUploads((current) => [...current, ...next])
     for (const item of next) if (item.phase === 'uploading') void start(item)
   }
@@ -185,6 +189,14 @@ export function useFileUploads({
     setUploads([])
   }
 
+  /** These files were sent (with a message, possibly by a retry that did not come from this form): they leave the list and are kept. */
+  function release(fileIds: readonly string[]) {
+    if (fileIds.length === 0) return
+    const sent = new Set(fileIds)
+    for (const item of uploadsRef.current) if (item.fileId && sent.has(item.fileId) && item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+    setUploads((current) => current.filter((item) => !(item.fileId && sent.has(item.fileId))))
+  }
+
   return {
     uploads,
     readyIds: uploads.flatMap((item) => (item.phase === 'available' && item.fileId ? [item.fileId] : [])),
@@ -197,5 +209,6 @@ export function useFileUploads({
     retry: (item: UploadItem) => void start(item, true),
     remove,
     settle,
+    release,
   }
 }

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
+import { focusIsLost, focusMainRegion } from './focusMain'
 import { CloseIcon } from './icons'
 import { useSheetBack } from './sheetHistory'
 import { useScrollLock } from './sheetBehavior'
@@ -26,7 +27,8 @@ export function initials(name: string): string {
   return `${words[0][0]}${words[1][0]}`.toUpperCase()
 }
 
-export function Avatar({ name, userId, hasAvatar, photoKey }: { name: string; userId?: string; hasAvatar?: boolean; photoKey?: string | number }) {
+/** `initial`: one letter, for a circle too small or too overlapped for two (the member stack in a header, CA-19). */
+export function Avatar({ name, userId, hasAvatar, photoKey, initial }: { name: string; userId?: string; hasAvatar?: boolean; photoKey?: string | number; initial?: boolean }) {
   const [failed, setFailed] = useState(false)
   if (userId && hasAvatar && !failed) {
     const version = photoKey === undefined ? '' : `?v=${encodeURIComponent(String(photoKey))}`
@@ -38,7 +40,7 @@ export function Avatar({ name, userId, hasAvatar, photoKey }: { name: string; us
   }
   return (
     <span className="avatar" aria-hidden="true">
-      {initials(name)}
+      {initial ? [...initials(name)][0] : initials(name)}
     </span>
   )
 }
@@ -65,14 +67,78 @@ export function IconButton({
   )
 }
 
-export function Field({ label, hint, badge, children }: { label: string; hint?: string; /** A short mark beside the label (for example "Changed"); decoration only, hidden from assistive technology. */ badge?: string; children: ReactNode }) {
+/**
+ * What a form asks of a field, shown the same way in every form (PFI-089): `required` must be filled, `recommended` helps
+ * others, `optional` may stay empty, `auto` is filled by Penfii unless the person changes it.
+ */
+export type FieldNeed = 'required' | 'recommended' | 'optional' | 'auto'
+
+/**
+ * A labelled form control. `need`, `readOnly` and `error` are the common field states: the mark beside the label, the
+ * read-only look, and an error under the field. The single control inside gets `aria-required`, `aria-invalid`,
+ * `aria-describedby` (state, error) and `readOnly` from them. The error sits outside the label so the control's name
+ * stays the label; the state is read as a description, not as part of the name.
+ */
+export function Field({
+  label,
+  hint,
+  badge,
+  need,
+  readOnly = false,
+  error,
+  children,
+}: {
+  label: string
+  hint?: string
+  /** A short mark beside the label (for example "Changed"); decoration only, hidden from assistive technology. */
+  badge?: string
+  need?: FieldNeed
+  readOnly?: boolean
+  /** Why the value cannot be used; shown under the field and announced. */
+  error?: string | null
+  children: ReactNode
+}) {
+  const { t } = useI18n()
+  const id = useId()
+  const state = [need ? t(`field.need.${need}`) : null, readOnly ? t('field.readOnly') : null].filter(Boolean).join(' · ')
+  const ids = { hint: `${id}-hint`, state: `${id}-state`, error: `${id}-error` }
+  // The hint is inside the label, so it is already part of the name; the state and the error are descriptions.
+  const describedBy = [state ? ids.state : null, error ? ids.error : null].filter(Boolean).join(' ') || undefined
+  let control = children
+  if (isValidElement<FieldControlProps>(children)) {
+    const own = children.props
+    const textEntry = typeof children.type === 'string' && (children.type === 'input' || children.type === 'textarea')
+    control = cloneElement(children, {
+      'aria-required': need === 'required' ? true : own['aria-required'],
+      'aria-invalid': error ? true : own['aria-invalid'],
+      'aria-describedby': [own['aria-describedby'], describedBy].filter(Boolean).join(' ') || undefined,
+      ...(readOnly ? (textEntry ? { readOnly: true } : { 'aria-readonly': true }) : {}),
+    })
+  }
+  const className = ['field', need ? `is-${need}` : null, readOnly ? 'is-readonly' : null, error ? 'is-invalid' : null].filter(Boolean).join(' ')
   return (
-    <label className="field">
-      <span>{label}{badge ? <em className="field-badge" aria-hidden="true">{badge}</em> : null}</span>
-      {children}
-      {hint ? <small className="field-hint">{hint}</small> : null}
-    </label>
+    <>
+      <label className={className}>
+        <span className="field-label">
+          {label}
+          {state ? <small className="field-state" aria-hidden="true">{state}</small> : null}
+          {badge ? <em className="field-badge" aria-hidden="true">{badge}</em> : null}
+        </span>
+        {control}
+        {hint ? <small id={ids.hint} className="field-hint">{hint}</small> : null}
+      </label>
+      {state ? <span id={ids.state} className="visually-hidden">{state}</span> : null}
+      {error ? <small id={ids.error} className="field-error field-error-block" role="alert">{error}</small> : null}
+    </>
   )
+}
+
+type FieldControlProps = {
+  'aria-required'?: boolean
+  'aria-invalid'?: boolean | 'true' | 'false'
+  'aria-describedby'?: string
+  'aria-readonly'?: boolean
+  readOnly?: boolean
 }
 
 export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
@@ -86,12 +152,40 @@ export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
  */
 export type DialogPresentation = 'sheet' | 'full'
 
+/**
+ * How wide a dialog is on a desktop window: `sm` (28.75rem, the default: a confirmation or a short form), `md` (40rem),
+ * `lg` (64rem: a list beside a form) or `full` (the whole window). All sizes stop short of the window and scroll their body
+ * inside a head that stays in view; on a phone `presentation` decides and the size is ignored.
+ */
+export type DialogSize = 'sm' | 'md' | 'lg' | 'full'
+
+const isField = (element: HTMLElement) => {
+  if (element instanceof HTMLInputElement) return element.type !== 'hidden' && !element.disabled && !element.readOnly
+  if (element instanceof HTMLTextAreaElement) return !element.disabled && !element.readOnly
+  if (element instanceof HTMLSelectElement) return !element.disabled
+  return element.getAttribute('contenteditable') === 'true'
+}
+const isFocusable = (element: HTMLElement) =>
+  isField(element) || (element instanceof HTMLButtonElement && !element.disabled) || element.matches('a[href]') || (element.hasAttribute('tabindex') && element.getAttribute('tabindex') !== '-1')
+
+/**
+ * First focus of a dialog: the element that asks for it (`data-autofocus`), else the first enabled form field of the
+ * body (people start typing at once), else the first focusable of the body, else the close button. A confirmation
+ * without fields marks its safe answer with `data-autofocus`.
+ */
+function initialFocus(dialog: HTMLDialogElement) {
+  const all = [...(dialog.querySelector<HTMLElement>('.dialog-body')?.querySelectorAll<HTMLElement>('*') ?? [])].filter((element) => element.closest('[hidden], [aria-hidden="true"]') === null)
+  const target = dialog.querySelector<HTMLElement>('[data-autofocus]') ?? all.find(isField) ?? all.find(isFocusable) ?? dialog.querySelector<HTMLElement>('.dialog-head button')
+  target?.focus()
+}
+
 export function Dialog({
   open,
   title,
   onClose,
   children,
   presentation = 'sheet',
+  size = 'sm',
   closeWithBack = true,
 }: {
   open: boolean
@@ -99,34 +193,47 @@ export function Dialog({
   onClose: () => void
   children: ReactNode
   presentation?: DialogPresentation
+  size?: DialogSize
   /** On a phone the system Back closes the dialog first. A dialog that answers a navigation the router is holding back opts out. */
   closeWithBack?: boolean
 }) {
   const { t } = useI18n()
   const mobile = useIsMobile()
   const ref = useRef<HTMLDialogElement>(null)
-  useScrollLock(open && mobile)
+  // The page behind a modal does not scroll at any width.
+  useScrollLock(open)
   useSheetBack(open && closeWithBack, onClose)
   const titleId = useId()
   // What had focus when the dialog opened. A dialog that closes in place gives focus back by itself; one that
   // is removed while open (callers mount one on demand) would drop it on <body>, so it is given back here.
   const opener = useRef<HTMLElement | null>(null)
+  // Whether it is shown: only a dialog removed while shown has focus to give back. One that was never opened (or was
+  // closed) and goes away with its frame (a resize across the phone width, a closing ticket panel that holds several)
+  // leaves focus where it is (KB-PANEL: the panel gives it back to its opener).
+  const shown = useRef(false)
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
+    shown.current = open
     if (open && !dialog.open) {
-      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      // <body> is not something to go back to (an address that opened the dialog directly).
+      opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
       dialog.showModal()
-      // A confirmation names its safe answer: it, not the dialog's close button, gets the first focus.
-      dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus()
+      initialFocus(dialog)
     }
-    if (!open && dialog.open) dialog.close()
+    if (!open && dialog.open) {
+      dialog.close()
+      if (!opener.current?.isConnected) setTimeout(() => { if (focusIsLost()) focusMainRegion() })
+    }
   }, [open])
   useEffect(() => {
     return () => {
+      if (!shown.current) return
       const back = opener.current
       setTimeout(() => {
-        if (back?.isConnected && (document.activeElement === document.body || document.activeElement === null)) back.focus()
+        if (!focusIsLost()) return
+        if (back?.isConnected) back.focus()
+        else focusMainRegion()
       })
     }
   }, [])
@@ -135,11 +242,14 @@ export function Dialog({
       ref={ref}
       className="dialog"
       data-presentation={presentation}
+      data-size={size}
       aria-labelledby={titleId}
       // `close` and `cancel` do not bubble in the page, but React passes them on to the dialogs around this one: a
       // dialog opened from inside another (signing in again, a confirmation) closing must not close its parent.
+      // The browser fires `close` later, as a task of its own. Input runs first, so the owner may have closed the dialog
+      // and asked again (Esc, Keep editing, Esc) before it arrives: a dialog that is open again is not closed by it.
       onClose={(event) => {
-        if (event.target === ref.current) onClose()
+        if (event.target === ref.current && !ref.current.open) onClose()
       }}
       // A sheet closes when its dimmed backdrop is tapped (the click lands on the dialog element itself).
       onClick={(event) => {
@@ -162,7 +272,8 @@ export function Dialog({
   )
 }
 
-type ConfirmOptions = { title: string; body: string; confirmLabel: string; tone?: 'danger' | 'primary' }
+/** `dismissLabel` replaces "Go back" where the question keeps work going ("Keep editing"); it is never a bare "Cancel" (M45). */
+type ConfirmOptions = { title: string; body: string; confirmLabel: string; tone?: 'danger' | 'primary'; dismissLabel?: string }
 
 /**
  * One confirmation for every destructive action, in place of the browser's `confirm()`.
@@ -186,7 +297,7 @@ export function useConfirm() {
     <Dialog open title={pending.title} onClose={() => answer(false)}>
       <p className="confirm-body">{pending.body}</p>
       <div className="dialog-actions">
-        <Button type="button" variant="secondary" onClick={() => answer(false)}>{t('cancel')}</Button>
+        <Button type="button" variant="secondary" data-autofocus onClick={() => answer(false)}>{pending.dismissLabel ?? t('goBack')}</Button>
         <Button type="button" variant={pending.tone === 'primary' ? 'primary' : 'danger'} onClick={() => answer(true)}>{pending.confirmLabel}</Button>
       </div>
     </Dialog>

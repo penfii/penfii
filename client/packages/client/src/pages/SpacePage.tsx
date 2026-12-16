@@ -1,6 +1,7 @@
+import { ChosenSelect } from '../design/ChosenSelect'
 import { MuteButton } from '../modules/attention/MuteButton'
 import { FavoriteButton } from '../modules/personal/SavedButtons'
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import type { Channel } from '@penfii/contracts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
@@ -20,8 +21,11 @@ import { canChangeChannel, canChangeVisibility, canInviteToChannel, canLeaveChan
 import { ChannelMembersDialog } from '../modules/spaces/ChannelMembersDialog'
 import { LeaveChannelButton } from '../modules/spaces/LeaveChannelButton'
 import { Button, useConfirm } from '../design/ui'
+import { useIsMobile } from '../design/useIsMobile'
 import { ChannelWebhooksButton } from '../modules/conversations/ChannelWebhooks'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
+
+const ChannelDescription = lazy(() => import('../modules/spaces/ChannelDescription'))
 
 export function ConversationFrame() {
   const { t } = useI18n()
@@ -34,6 +38,12 @@ export function ConversationFrame() {
   const workspaceRole = useWorkspaceRole(workspaceId ?? '')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  // On a phone the ☆ sits in the top bar's free corner, so the header needs no row of its own for it (CA-19).
+  const phone = useIsMobile()
+  const [barEnd, setBarEnd] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    setBarEnd(phone ? document.querySelector<HTMLElement>('.mobile-shell:not([data-thread]) > .mobile-bar .mobile-bar-end') : null)
+  }, [phone])
   const [peopleOpen, setPeopleOpen] = useState(false)
   const space = useQuery({ ...queries.space(workspaceId ?? ''), enabled: Boolean(workspaceId) })
 
@@ -64,7 +74,9 @@ export function ConversationFrame() {
     return () => {
       cancelled = true
     }
-  }, [missing, workspaceId, conversationId, confirmedMissing, queryClient])
+  // `user.ready` can invalidate and cancel the confirmation read above. The replacement read updates this timestamp;
+  // run the unavailable check again if its promise was the one that got cancelled.
+  }, [missing, workspaceId, conversationId, confirmedMissing, queryClient, space.dataUpdatedAt])
 
   if (!workspaceId || !conversationId) return <NotFoundState />
   // Who is signed in is not known yet (or could not be read): not a conversation that is missing.
@@ -76,7 +88,7 @@ export function ConversationFrame() {
   const peerName = dm?.peers.map((peer) => peer.displayName).join(', ')
   // A conversation the person cannot read is not in their Space: say so, and where to go, instead of a page stuck on "loading".
   if (!channel && !dm && space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
-  if (missing && confirmedMissing === conversationId) return <ConversationUnavailable workspaceId={workspaceId} projectId={params.projectId} />
+  if (missing && confirmedMissing === conversationId) return <ConversationUnavailable workspaceId={workspaceId} projectId={params.projectId} conversationId={conversationId} />
   if (missing) return <p className="hint" role="status">{t('loading')}</p>
   const title = channel ? `# ${channel.name}` : peerName || (dm ? t('dm.short') : t('loading'))
   const scopeText = channel ? channelScopeLabel(t, channel.visibility, project?.name, team?.name) : null
@@ -98,15 +110,16 @@ export function ConversationFrame() {
           <h1>{title}</h1>
           {subtitle ? <p>{subtitle}</p> : null}
         </div>
-        {dm ? (
+        {dm && !barEnd ? (
           <div className="context-actions">
             <FavoriteButton workspaceId={workspaceId} kind="DM" targetId={dm.conversationId} />
           </div>
         ) : null}
+        {barEnd && (dm || channel) ? createPortal(<FavoriteButton workspaceId={workspaceId} kind={dm ? 'DM' : 'CHANNEL'} targetId={dm ? dm.conversationId : channel!.id} />, barEnd) : null}
         {channel ? (
           <div className="context-actions">
             <MemberStack members={members ?? []} />
-            <FavoriteButton workspaceId={workspaceId} kind="CHANNEL" targetId={channel.id} />
+            {barEnd ? null : <FavoriteButton workspaceId={workspaceId} kind="CHANNEL" targetId={channel.id} />}
             <MuteButton channelId={channel.id} />
             {/* A member who does not run the channel's people still sees them here, and invites when the channel allows it. */}
             {channel.visibility === 'PRIVATE' && !canRunChannelPeople(channel, project) ? (
@@ -177,7 +190,8 @@ function ChannelSettingsPanel({ workspaceId, channel, project, team, workspaceRo
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     panel.current?.focus()
     const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest('dialog[open]')) return
+      // A dialog open over the panel owns Esc, also when focus fell out of it (its form was replaced, CA-16).
+      if ((event.target instanceof Element && event.target.closest('dialog[open]')) || document.querySelector('dialog[open]')) return
       if (event.key === 'Escape') { event.stopPropagation(); closeRef.current(); return }
       if (event.key === 'Tab') {
         const focusable = [...(panel.current?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])') ?? [])]
@@ -200,9 +214,16 @@ function ChannelSettingsPanel({ workspaceId, channel, project, team, workspaceRo
       <aside ref={panel} className="channel-settings-panel" role="dialog" aria-modal="true" aria-label={t('channel.settings')} tabIndex={-1}>
         <header className="channel-settings-head"><div><h2>{t('channel.settings')}</h2><p># {channel.name}</p></div><Button type="button" variant="secondary" onClick={onClose}>{t('close')}</Button></header>
         <div className="channel-settings-body">
-          {canManage ? <section><h3>{t('channel.webhooks')}</h3><ChannelWebhooksButton channelId={channel.id} /></section> : null}
+          <section>
+            <h3>{t('shell.channel.description')}</h3>
+            <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
+              <ChannelDescription channel={channel} canEdit={canManage} onChanged={onChanged} />
+            </Suspense>
+            <small className="field-hint">{t('channel.descriptionHint')}</small>
+          </section>
+          {canManage ? <section><ChannelWebhooksButton channelId={channel.id} /></section> : null}
           {canVisibility ? <section><h3>{t('channel.visibility')}</h3><VisibilitySelect channelId={channel.id} visibility={channel.visibility} inProject={Boolean(channel.projectId)} publicLabel={channelScopeLabel(t, 'PUBLIC', project?.name, team?.name)} onChanged={onChanged} /></section> : null}
-          {canPeople ? <section><h3>{t('channel.addPeople')}</h3><ChannelPeopleButton workspaceId={workspaceId} channelId={channel.id} canAdd={canInviteToChannel(channel, project)} canSetRoles={canSetChannelRoles(channel, project)} canRemove={canRunChannelPeople(channel, project)} canSetInvites={canRunChannelPeople(channel, project)} allowMemberInvites={channel.allowMemberInvites} open={peopleOpen} onOpenChange={onPeopleOpenChange} /></section> : null}
+          {canPeople ? <section><h3>{t('channel.people')}</h3><ChannelPeopleButton workspaceId={workspaceId} channelId={channel.id} canAdd={canInviteToChannel(channel, project)} canSetRoles={canSetChannelRoles(channel, project)} canRemove={canRunChannelPeople(channel, project)} canSetInvites={canRunChannelPeople(channel, project)} allowMemberInvites={channel.allowMemberInvites} open={peopleOpen} onOpenChange={onPeopleOpenChange} /></section> : null}
           {!canManage && !canVisibility && !canPeople ? <p className="hint">{t('channel.settingsReadOnly')}</p> : null}
         </div>
       </aside>
@@ -278,14 +299,15 @@ function VisibilitySelect({
     <>
       {dialog}
       <label className="hint">
-        {t('channel.visibility')}
-        <select
+        {/* The section's title is the visible name; the control keeps it for assistive technology. */}
+        <span className="visually-hidden">{t('channel.visibility')}</span>
+        <ChosenSelect
           value={value}
-          onChange={(event) => void change(event.target.value === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC')}
+          onChoose={(next) => void change(next === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC')}
         >
           <option value="PUBLIC">{publicLabel}</option>
           <option value="PRIVATE">{visibilityLabel(t, 'PRIVATE', inProject)}</option>
-        </select>
+        </ChosenSelect>
         {error ? <span className="form-error">{t('error.generic')}</span> : null}
       </label>
     </>

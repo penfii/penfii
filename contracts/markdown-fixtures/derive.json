@@ -1,0 +1,976 @@
+{
+ "ids": {
+  "user": "11111111-1111-4111-8111-111111111111",
+  "user2": "66666666-6666-4666-8666-666666666666",
+  "user3": "abcdefab-cdef-4bcd-8bcd-efabcdefabcd",
+  "ticket": "22222222-2222-4222-8222-222222222222",
+  "doc": "33333333-3333-4333-8333-333333333333",
+  "file": "44444444-4444-4444-8444-444444444444",
+  "file2": "55555555-5555-4555-8555-555555555555",
+  "workspace": "77777777-7777-4777-8777-777777777777",
+  "record": "88888888-8888-4888-8888-888888888888",
+  "project": "99999999-9999-4999-8999-999999999999"
+ },
+ "defaults": {
+  "excerptMax": 200,
+  "publicOrigin": "https://penfii.example.test"
+ },
+ "cases": [
+  {
+   "id": "plain-text",
+   "context": "any",
+   "markdown": "hello",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "hello",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-basic",
+   "context": "any",
+   "markdown": "Hi [@](penfii:user/11111111-1111-4111-8111-111111111111)!",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "Hi @!",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-same-user-twice",
+   "context": "any",
+   "markdown": "[@](penfii:user/11111111-1111-4111-8111-111111111111) and [@](penfii:user/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     },
+     {
+      "ordinal": 1,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@ and @",
+    "backrefDocs": []
+   },
+   "note": "every occurrence has its own ordinal; notification is once per user"
+  },
+  {
+   "id": "mention-in-code-span",
+   "context": "any",
+   "markdown": "`[@](penfii:user/11111111-1111-4111-8111-111111111111)`",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "[@](penfii:user/11111111-1111-4111-8111-111111111111)",
+    "backrefDocs": []
+   },
+   "note": "inert inside code"
+  },
+  {
+   "id": "mention-in-fenced-code",
+   "context": "any",
+   "markdown": "```\n[@](penfii:user/11111111-1111-4111-8111-111111111111)\n```",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "",
+    "backrefDocs": []
+   },
+   "note": "fenced code is left out of the excerpt"
+  },
+  {
+   "id": "mention-in-list-and-quote",
+   "context": "any",
+   "markdown": "- [@](penfii:user/11111111-1111-4111-8111-111111111111)\n\n> [@](penfii:user/66666666-6666-4666-8666-666666666666)",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     },
+     {
+      "ordinal": 1,
+      "userId": "66666666-6666-4666-8666-666666666666"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@ @",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-escaped-bracket",
+   "context": "any",
+   "markdown": "\\[@](penfii:user/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "[@](penfii:user/11111111-1111-4111-8111-111111111111)",
+    "backrefDocs": []
+   },
+   "note": "a backslash-escaped bracket makes no link"
+  },
+  {
+   "id": "mention-autolink-form-is-not-a-mention",
+   "context": "any",
+   "markdown": "<penfii:user/11111111-1111-4111-8111-111111111111>",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 1,
+    "excerpt": "penfii:user/11111111-1111-4111-8111-111111111111",
+    "backrefDocs": []
+   },
+   "note": "only the [label](url) form mentions; a penfii: autolink is not a mention and is refused on write (M18 F4, reference_invalid)"
+  },
+  {
+   "id": "mention-image-form-is-invalid",
+   "context": "any",
+   "markdown": "![x](penfii:user/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 1,
+    "excerpt": "x",
+    "backrefDocs": []
+   },
+   "note": "an image may only show a file"
+  },
+  {
+   "id": "ticket-ref",
+   "context": "any",
+   "markdown": "See [#](penfii:ticket/22222222-2222-4222-8222-222222222222)",
+   "derived": {
+    "mentions": [],
+    "refs": [
+     {
+      "kind": "ticket",
+      "id": "22222222-2222-4222-8222-222222222222"
+     }
+    ],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "See #",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "doc-ref",
+   "context": "any",
+   "markdown": "See [doc](penfii:doc/33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [
+     {
+      "kind": "doc",
+      "id": "33333333-3333-4333-8333-333333333333"
+     }
+    ],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "See #",
+    "backrefDocs": [
+     "33333333-3333-4333-8333-333333333333"
+    ]
+   }
+  },
+  {
+   "id": "record-ref",
+   "context": "any",
+   "markdown": "[record](penfii:record/88888888-8888-4888-8888-888888888888)",
+   "derived": {
+    "mentions": [],
+    "refs": [
+     {
+      "kind": "record",
+      "id": "88888888-8888-4888-8888-888888888888"
+     }
+    ],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "#",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "label-is-ignored",
+   "context": "any",
+   "markdown": "See [Fix the login bug](penfii:ticket/22222222-2222-4222-8222-222222222222)",
+   "derived": {
+    "mentions": [],
+    "refs": [
+     {
+      "kind": "ticket",
+      "id": "22222222-2222-4222-8222-222222222222"
+     }
+    ],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "See #",
+    "backrefDocs": []
+   },
+   "note": "a stored label is never shown or copied into an excerpt; the reader gets the current title if they may open it"
+  },
+  {
+   "id": "empty-label-mentions",
+   "context": "any",
+   "markdown": "[](penfii:user/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-malformed-id",
+   "context": "any",
+   "markdown": "[@user](penfii:user/not-a-uuid)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 1,
+    "excerpt": "@user",
+    "backrefDocs": []
+   },
+   "note": "a plain link that the renderer shows as unresolvable text"
+  },
+  {
+   "id": "mention-unknown-kind",
+   "context": "any",
+   "markdown": "[@team](penfii:team/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 1,
+    "excerpt": "@team",
+    "backrefDocs": []
+   },
+   "note": "group, team, channel and here mentions do not exist"
+  },
+  {
+   "id": "mention-extra-segment",
+   "context": "any",
+   "markdown": "[@user](penfii:user/11111111-1111-4111-8111-111111111111/x)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 1,
+    "excerpt": "@user",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-uppercase-id",
+   "context": "any",
+   "markdown": "[@](penfii:user/ABCDEFAB-CDEF-4BCD-8BCD-EFABCDEFABCD)",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "abcdefab-cdef-4bcd-8bcd-efabcdefabcd"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@",
+    "backrefDocs": []
+   },
+   "note": "ids are case-insensitive; derived ids are lower case; the stored text is not changed"
+  },
+  {
+   "id": "mention-uppercase-scheme",
+   "context": "any",
+   "markdown": "[@](PENFII:user/11111111-1111-4111-8111-111111111111) [@](Penfii:user/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@ @",
+    "backrefDocs": []
+   },
+   "note": "the scheme and the kind are exactly lower case; anything else is an ordinary link: no mention, no chip"
+  },
+  {
+   "id": "mention-uppercase-kind",
+   "context": "any",
+   "markdown": "[@](penfii:USER/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 1,
+    "excerpt": "@",
+    "backrefDocs": []
+   },
+   "note": "the scheme is penfii: but the kind is not a kind: malformed, never a mention"
+  },
+  {
+   "id": "mention-padded-angle-destination",
+   "context": "any",
+   "markdown": "[@](< penfii:user/11111111-1111-4111-8111-111111111111 >)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@",
+    "backrefDocs": []
+   },
+   "note": "white space inside the destination is part of it, so it is not a reference; the grammar never trims"
+  },
+  {
+   "id": "mention-reference-style",
+   "context": "any",
+   "markdown": "[@][m]\n\n[m]: penfii:user/11111111-1111-4111-8111-111111111111",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-with-title",
+   "context": "any",
+   "markdown": "[@](penfii:user/11111111-1111-4111-8111-111111111111 \"x\")",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-angle-destination",
+   "context": "any",
+   "markdown": "[@](<penfii:user/11111111-1111-4111-8111-111111111111>)",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "mention-html-anchor-is-inert",
+   "context": "any",
+   "markdown": "<a href=\"penfii:user/11111111-1111-4111-8111-111111111111\">x</a>",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "x",
+    "backrefDocs": []
+   },
+   "note": "raw HTML is never rendered and mentions nobody"
+  },
+  {
+   "id": "file-image",
+   "context": "any",
+   "markdown": "![shot](penfii:file/44444444-4444-4444-8444-444444444444)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [
+     "44444444-4444-4444-8444-444444444444"
+    ],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "shot",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "file-link",
+   "context": "any",
+   "markdown": "[spec.pdf](penfii:file/55555555-5555-4555-8555-555555555555)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [
+     "55555555-5555-4555-8555-555555555555"
+    ],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "spec.pdf",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "file-twice",
+   "context": "any",
+   "markdown": "![a](penfii:file/44444444-4444-4444-8444-444444444444)\n\n![b](penfii:file/44444444-4444-4444-8444-444444444444)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [
+     "44444444-4444-4444-8444-444444444444"
+    ],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "a b",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "external-image-is-not-a-file",
+   "context": "any",
+   "markdown": "![x](https://evil.example/p.png)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "x",
+    "backrefDocs": []
+   },
+   "note": "the renderer never requests an external image"
+  },
+  {
+   "id": "legacy-file-url-is-plain-link",
+   "context": "any",
+   "markdown": "[x](/v1/files/44444444-4444-4444-8444-444444444444/content)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "x",
+    "backrefDocs": []
+   },
+   "note": "the old path form is an ordinary link now: no file relation, no attachment"
+  },
+  {
+   "id": "file-https-url",
+   "context": "any",
+   "markdown": "[x](https://chat.example/v1/files/44444444-4444-4444-8444-444444444444/content)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "x",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "file-in-code",
+   "context": "any",
+   "markdown": "`![x](penfii:file/44444444-4444-4444-8444-444444444444)`",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "![x](penfii:file/44444444-4444-4444-8444-444444444444)",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "doc-link",
+   "context": "any",
+   "markdown": "[notes](/w/77777777-7777-4777-8777-777777777777/docs?doc=33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [
+     "33333333-3333-4333-8333-333333333333"
+    ],
+    "invalid": 0,
+    "excerpt": "notes",
+    "backrefDocs": [
+     "33333333-3333-4333-8333-333333333333"
+    ]
+   },
+   "note": "an in-app Doc link counts for back-references (PFI-095) but mentions and notifies nobody"
+  },
+  {
+   "id": "doc-link-with-other-params",
+   "context": "any",
+   "markdown": "[n](/w/77777777-7777-4777-8777-777777777777/docs?x=1&doc=33333333-3333-4333-8333-333333333333#top)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [
+     "33333333-3333-4333-8333-333333333333"
+    ],
+    "invalid": 0,
+    "excerpt": "n",
+    "backrefDocs": [
+     "33333333-3333-4333-8333-333333333333"
+    ]
+   }
+  },
+  {
+   "id": "doc-link-and-doc-ref",
+   "context": "any",
+   "markdown": "[n](/w/77777777-7777-4777-8777-777777777777/docs?doc=33333333-3333-4333-8333-333333333333) [doc](penfii:doc/33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [
+     {
+      "kind": "doc",
+      "id": "33333333-3333-4333-8333-333333333333"
+     }
+    ],
+    "files": [],
+    "docLinks": [
+     "33333333-3333-4333-8333-333333333333"
+    ],
+    "invalid": 0,
+    "excerpt": "n #",
+    "backrefDocs": [
+     "33333333-3333-4333-8333-333333333333"
+    ]
+   },
+   "note": "one back-reference for the same source"
+  },
+  {
+   "id": "doc-link-as-bare-text",
+   "context": "any",
+   "markdown": "/w/77777777-7777-4777-8777-777777777777/docs?doc=33333333-3333-4333-8333-333333333333",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "/w/77777777-7777-4777-8777-777777777777/docs?doc=33333333-3333-4333-8333-333333333333",
+    "backrefDocs": []
+   },
+   "note": "only link syntax counts"
+  },
+  {
+   "id": "doc-link-in-project",
+   "context": "any",
+   "markdown": "[n](/w/77777777-7777-4777-8777-777777777777/projects/99999999-9999-4999-8999-999999999999/docs?doc=33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [
+     "33333333-3333-4333-8333-333333333333"
+    ],
+    "invalid": 0,
+    "excerpt": "n",
+    "backrefDocs": [
+     "33333333-3333-4333-8333-333333333333"
+    ]
+   },
+   "note": "a link copied from a Project's Docs tab counts too"
+  },
+  {
+   "id": "doc-link-absolute-own-origin",
+   "context": "any",
+   "markdown": "[n](https://penfii.example.test/w/77777777-7777-4777-8777-777777777777/docs?doc=33333333-3333-4333-8333-333333333333#top)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [
+     "33333333-3333-4333-8333-333333333333"
+    ],
+    "invalid": 0,
+    "excerpt": "n",
+    "backrefDocs": [
+     "33333333-3333-4333-8333-333333333333"
+    ]
+   },
+   "note": "an absolute link counts when its origin is the instance's public URL (defaults.publicOrigin)"
+  },
+  {
+   "id": "doc-link-absolute-own-origin-in-project",
+   "context": "any",
+   "markdown": "[n](https://penfii.example.test/w/77777777-7777-4777-8777-777777777777/projects/99999999-9999-4999-8999-999999999999/docs?x=1&doc=33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [
+     "33333333-3333-4333-8333-333333333333"
+    ],
+    "invalid": 0,
+    "excerpt": "n",
+    "backrefDocs": [
+     "33333333-3333-4333-8333-333333333333"
+    ]
+   }
+  },
+  {
+   "id": "doc-link-absolute-other-origin",
+   "context": "any",
+   "markdown": "[n](https://elsewhere.example.test/w/77777777-7777-4777-8777-777777777777/docs?doc=33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "n",
+    "backrefDocs": []
+   },
+   "note": "another host is not this instance"
+  },
+  {
+   "id": "doc-link-absolute-other-scheme",
+   "context": "any",
+   "markdown": "[n](http://penfii.example.test/w/77777777-7777-4777-8777-777777777777/docs?doc=33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "n",
+    "backrefDocs": []
+   },
+   "note": "the origin includes the scheme"
+  },
+  {
+   "id": "doc-link-project-not-an-id",
+   "context": "any",
+   "markdown": "[n](/w/77777777-7777-4777-8777-777777777777/projects/abc/docs?doc=33333333-3333-4333-8333-333333333333)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "n",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "external-link",
+   "context": "any",
+   "markdown": "[site](https://example.com)",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "site",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "javascript-link-is-text",
+   "context": "any",
+   "markdown": "[x](javascript:alert(1))",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "x",
+    "backrefDocs": []
+   },
+   "note": "render: not a link"
+  },
+  {
+   "id": "raw-html-block",
+   "context": "any",
+   "markdown": "<script>alert(1)</script>",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "",
+    "backrefDocs": []
+   },
+   "note": "render: nothing runs, nothing is shown as markup"
+  },
+  {
+   "id": "mermaid-fence",
+   "context": "any",
+   "markdown": "```mermaid\ngraph TD; A-->B\n```",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "task-list",
+   "context": "any",
+   "markdown": "- [x] done\n- [ ] todo",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "done todo",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "table-with-mention",
+   "context": "any",
+   "markdown": "| a | b |\n|---|---|\n| [@](penfii:user/11111111-1111-4111-8111-111111111111) | 2 |",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "a b @ 2",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "excerpt-truncation",
+   "context": "any",
+   "markdown": "abcdefghijklmnopqrstuvwxyz",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "abcdefghij…",
+    "backrefDocs": []
+   },
+   "excerptMax": 10
+  },
+  {
+   "id": "crlf-input",
+   "context": "any",
+   "markdown": "a\r\nb",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "a b",
+    "backrefDocs": []
+   },
+   "note": "CRLF is stored as sent"
+  },
+  {
+   "id": "emoji-and-shortcode",
+   "context": "any",
+   "markdown": ":smile: 😀",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": ":smile: 😀",
+    "backrefDocs": []
+   },
+   "note": "a shortcode is rendered as its emoji only by the renderer, never rewritten in storage"
+  },
+  {
+   "id": "mention-in-heading",
+   "context": "any",
+   "markdown": "# Hi [@](penfii:user/11111111-1111-4111-8111-111111111111)",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "Hi @",
+    "backrefDocs": []
+   }
+  },
+  {
+   "id": "autolink-penfii-ticket-is-invalid",
+   "context": "any",
+   "markdown": "<penfii:ticket/22222222-2222-4222-8222-222222222222>",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 1,
+    "excerpt": "penfii:ticket/22222222-2222-4222-8222-222222222222",
+    "backrefDocs": []
+   },
+   "note": "CONTRACT 2.2: an autolink to a penfii: target is never a reference and is refused on write (reference_invalid); other autolinks are plain links"
+  },
+  {
+   "id": "autolink-https-is-a-plain-link",
+   "context": "any",
+   "markdown": "<https://example.com/a>",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "https://example.com/a",
+    "backrefDocs": []
+   },
+   "note": "CONTRACT 2.2: an autolink to a penfii: target is never a reference and is refused on write (reference_invalid); other autolinks are plain links"
+  },
+  {
+   "id": "cjk-bold-mention",
+   "context": "any",
+   "markdown": "**[@](penfii:user/11111111-1111-4111-8111-111111111111)님**에게 확인: **중요(필수)**입니다",
+   "derived": {
+    "mentions": [
+     {
+      "ordinal": 0,
+      "userId": "11111111-1111-4111-8111-111111111111"
+     }
+    ],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "@님에게 확인: **중요(필수)**입니다",
+    "backrefDocs": []
+   },
+   "note": "M54: the client draws emphasis next to Korean, Japanese and Chinese (remark-cjk-friendly); references are found the same on both sides, and the excerpt follows CommonMark on both sides (pulldown-cmark leaves these marks as text)"
+  },
+  {
+   "id": "cjk-strike-ref",
+   "context": "any",
+   "markdown": "~~[#](penfii:ticket/22222222-2222-4222-8222-222222222222) 취소(선)~~된 일",
+   "derived": {
+    "mentions": [],
+    "refs": [
+     {
+      "kind": "ticket",
+      "id": "22222222-2222-4222-8222-222222222222"
+     }
+    ],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "~~# 취소(선)~~된 일",
+    "backrefDocs": []
+   },
+   "note": "M54: the client draws emphasis next to Korean, Japanese and Chinese (remark-cjk-friendly); references are found the same on both sides, and the excerpt follows CommonMark on both sides (pulldown-cmark leaves these marks as text)"
+  },
+  {
+   "id": "cjk-bold-japanese",
+   "context": "any",
+   "markdown": "**「引用」**を見て、**重要（必須）**です",
+   "derived": {
+    "mentions": [],
+    "refs": [],
+    "files": [],
+    "docLinks": [],
+    "invalid": 0,
+    "excerpt": "**「引用」**を見て、**重要（必須）**です",
+    "backrefDocs": []
+   },
+   "note": "M54: the client draws emphasis next to Korean, Japanese and Chinese (remark-cjk-friendly); references are found the same on both sides, and the excerpt follows CommonMark on both sides (pulldown-cmark leaves these marks as text)"
+  }
+ ]
+}

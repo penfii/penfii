@@ -31,7 +31,7 @@
   font-weight: 700;
 }
 .connect-steps li[data-state='current'] .connect-step-mark,
-.connect-steps li[data-state='done'] .connect-step-mark { background: var(--accent); color: #2a2416; }
+.connect-steps li[data-state='done'] .connect-step-mark { background: var(--accent); color: var(--on-accent); }
 
 .login-connect {
   display: grid;

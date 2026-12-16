@@ -1,3 +1,4 @@
+import { ChosenSelect } from '../../design/ChosenSelect'
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CalendarDefinition, CalendarHoliday, CalendarInterval, CalendarWeekday, EstimateUnit, ProjectCalendarView } from '@penfii/contracts'
@@ -9,6 +10,7 @@ import { queries } from '../../queries'
 import { errorCode } from './ticketModel'
 import { timeZones } from './zonedTime'
 import { CloseIcon } from '../../design/icons'
+import { refreshOwn } from './ownWrites'
 
 const UNITS: EstimateUnit[] = ['NONE', 'POINTS', 'HOURS']
 const DAYS: CalendarWeekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -27,15 +29,15 @@ export function EstimateUnitSection({ projectId, unit }: { projectId: string; un
     onSuccess: () => setMessage({ tone: 'ok', text: t('projectSettings.estimate.saved') }),
     onError: (cause) => setMessage({ tone: 'error', text: errorCode(cause) === 'estimate_unit_locked' ? t('projectSettings.estimate.locked') : t('projectSettings.estimate.error') }),
     onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) })
-      await queryClient.invalidateQueries({ queryKey: queryKeys.projectPlanning(projectId) })
+      await refreshOwn(queryClient, [queryKeys.projectBoard(projectId), queryKeys.projectPlanning(projectId)])
     },
   })
 
-  function change(next: EstimateUnit) {
-    if (next === unit) return
+  function change(next: EstimateUnit): Promise<unknown> | undefined {
+    if (next === unit) return undefined
     setMessage(null)
-    save.mutate(next)
+    // The promise ends the hold of the chosen unit exactly when the save ends.
+    return save.mutateAsync(next).catch(() => undefined)
   }
 
   return (
@@ -43,12 +45,12 @@ export function EstimateUnitSection({ projectId, unit }: { projectId: string; un
       <h3 id="estimate-unit-title">{t('projectSettings.estimate.title')}</h3>
       <p>{t('projectSettings.estimate.help')}</p>
       <p className="hint">{t('projectSettings.estimate.rule')}</p>
-      <select aria-label={t('projectSettings.estimate.title')} value={unit} disabled={save.isPending} onChange={(event) => change(UNITS.find((item) => item === event.target.value) ?? unit)}>
+      <ChosenSelect aria-label={t('projectSettings.estimate.title')} value={unit} disabled={save.isPending} holdChosen onChoose={(next) => change(UNITS.find((item) => item === next) ?? unit)}>
         {UNITS.map((item) => (
           <option key={item} value={item}>{t(`work.estimate.unit.${item}`)}</option>
         ))}
-      </select>
-      {message ? <p className={message.tone === 'error' ? 'board-error' : 'hint'} role={message.tone === 'error' ? 'alert' : 'status'}>{message.text}</p> : null}
+      </ChosenSelect>
+      {message && !save.isPending ? <p className={message.tone === 'error' ? 'board-error' : 'hint'} role={message.tone === 'error' ? 'alert' : 'status'}>{message.text}</p> : null}
     </section>
   )
 }
@@ -109,7 +111,7 @@ function CalendarForm({ projectId, view }: { projectId: string; view: ProjectCal
         text: code === 'calendar_version_conflict' ? t('projectSettings.calendar.conflict') : code === 'validation' || code === 'validation_failed' ? t('projectSettings.calendar.invalid') : t('projectSettings.calendar.error'),
       })
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.projectCalendar(projectId) }),
+    onSettled: () => refreshOwn(queryClient, [queryKeys.projectCalendar(projectId)]),
   })
   const busy = put.isPending
 

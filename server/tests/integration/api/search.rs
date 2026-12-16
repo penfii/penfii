@@ -8,7 +8,7 @@ use super::{
     World, call, channel, get_as, invite_member, make_ticket, new_project, send, viewer_cookie,
     workspace,
 };
-use crate::common::{self, doc};
+use crate::common::{self};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -47,6 +47,7 @@ pub(super) async fn search_world(world: &World) -> Option<std::sync::Arc<SearchW
             let config = penfii_core::search::client::OsConfig::with_prefix(&url, &prefix);
             let client = penfii_core::search::client::OsClient::new(config).unwrap();
             let engine = penfii_core::search::SearchEngine::new(world.pool.clone(), client);
+            let _turn = common::SEARCH_INDEX_BUILD.lock().await;
             engine.indexer.delete_everything_for_tests().await;
             engine
                 .indexer
@@ -988,6 +989,71 @@ async fn fea007_word_forms_proper_nouns_and_exact_matches_answer_as_documented(p
     );
 }
 
+/// PR-27: a three-syllable noun is found with each common particle, as Korean is typed ("기획서를" finds "리뉴얼
+/// 기획서"), and a word that only looks like noun + particle does not widen into a different word. L4: the highlight
+/// covers the whole word ("온보딩", not the "보딩" the analyzer keeps), without its particle.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn pr27_l4_korean_nouns_are_found_with_particles_and_highlighted_as_whole_words(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let ws = workspace(world, &format!("pr27-{}", Uuid::new_v4())).await;
+    let owner = world.owner_cookie.clone();
+    for (title, text) in [
+        ("[PR] 리뉴얼 기획서", "화면 구성을 정리한 문서"),
+        ("회의 기록", "다음 주 일정을 정했다"),
+        ("온보딩 안내", "새로 온 사람은 온보딩을 먼저 읽는다"),
+    ] {
+        make_doc_with(world, &owner, ws, title, json!([para(text)]), json!({})).await;
+    }
+    index_now(&sw, ws).await;
+    let mut report = String::new();
+    for particle in [
+        "", "을", "를", "이", "가", "은", "는", "의", "에", "에서", "으로", "로", "와", "과", "도",
+        "만", "에게", "까지", "부터", "처럼", "보다",
+    ] {
+        let q = format!("기획서{particle}");
+        let (s, b) = find(&sw, &owner, ws, &q, "doc").await;
+        assert_eq!(s, StatusCode::OK, "{q}: {b}");
+        let found = titles(&b);
+        let ok = found == vec!["[PR] 리뉴얼 기획서".to_owned()];
+        report.push_str(&format!(
+            "{} {q:?} -> {found:?}\n",
+            if ok { "OK  " } else { "MISS" }
+        ));
+    }
+    eprintln!("PR27-REPORT\n{report}");
+    assert!(
+        !report.contains("MISS"),
+        "particle forms that do not answer:\n{report}"
+    );
+    // "회의" is not "회" + "의": nothing widens it into every page with "회".
+    let (_, b) = find(&sw, &owner, ws, "회의", "doc").await;
+    assert_eq!(titles(&b), vec!["회의 기록"], "{b}");
+
+    // L4: the marked part of the snippet is the whole word.
+    let (_, b) = find(&sw, &owner, ws, "온보딩", "doc").await;
+    assert_eq!(titles(&b), vec!["온보딩 안내"], "{b}");
+    let hits: Vec<String> = b["results"][0]["snippet"]
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter(|part| part["hit"] == true)
+                .map(|part| part["text"].as_str().unwrap_or("").to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(!hits.is_empty(), "a highlight is shown: {b}");
+    assert!(
+        hits.iter().all(|hit| hit == "온보딩"),
+        "whole words, no particle: {hits:?}"
+    );
+}
+
 /// FEA-007: an index made with an older mapping keeps answering, is rebuilt by `ensure` +
 /// backfill, and then has the new mapping version (the upgrade from mapping 1 adds English stems).
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -1214,7 +1280,7 @@ async fn t1_t2_t5_t6_t11_t12_t20_docs_are_found_by_title_body_and_comments_and_f
         "POST",
         &owner,
         &format!("/v1/docs/{deploy}/comments"),
-        Some(json!({"body": doc("롤백 기준 추가")})),
+        Some(json!({"bodyMd": "롤백 기준 추가"})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED);
@@ -1464,7 +1530,7 @@ async fn t17_t18_docs_work_without_search_and_catch_up_and_recover_from_dead_del
         "POST",
         &owner,
         &format!("/v1/docs/{id}/comments"),
-        Some(json!({"body": doc("장애단어 댓글")})),
+        Some(json!({"bodyMd": "장애단어 댓글"})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED);
@@ -1617,12 +1683,9 @@ async fn t19_a_rebuild_of_a_thousand_pages_keeps_counts_equal_and_search_working
     let owner = world.owner_cookie.clone();
     // 1 200 pages straight into PostgreSQL (the shape the API writes).
     sqlx::query(
-        "INSERT INTO penfii.doc_pages(id,workspace_id,title,visibility,position,content,content_schema_version,content_hash,created_by)
-         SELECT gen_random_uuid(), $1, '대량문서 ' || g, 'WORKSPACE', g,
-                jsonb_build_object('schema','penfii.doc','version',1,'blocks',jsonb_build_array(
-                  jsonb_build_object('id','b'||g,'type','paragraph','props','{}'::jsonb,
-                    'content',jsonb_build_array(jsonb_build_object('type','text','text','대량본문 ' || g,'styles','{}'::jsonb)),'children','[]'::jsonb))),
-                1, md5(g::text), $2
+        "INSERT INTO penfii.doc_pages(id,workspace_id,title,visibility,position,content,content_md,content_schema_version,content_hash,created_by)
+         SELECT gen_random_uuid(), $1, '대량문서 ' || g, 'WORKSPACE', g, '{}'::jsonb, '대량본문 ' || g,
+                2, md5(g::text), $2
          FROM generate_series(1,1200) g",
     )
     .bind(ws).bind(world.owner_id).execute(&world.pool).await.unwrap();
@@ -1687,7 +1750,7 @@ async fn gap_h1_holds_for_the_comment_read_and_for_a_delete_of_a_page(pool: PgPo
     };
     // The comment is part of the page's document and is read in the same snapshot.
     let old = build().await;
-    let (s, v) = api(world, "POST", &owner, &format!("/v1/docs/{id}/comments"), Some(json!({"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"zetacomment"}]}]}}))).await;
+    let (s, v) = api(world, "POST", &owner, &format!("/v1/docs/{id}/comments"), Some(json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"zetacomment"}]}]}), false)}))).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let new = build().await;
     assert!(new[0].version > old[0].version);
@@ -2253,7 +2316,7 @@ async fn a_deleted_ticket_comment_does_not_come_back_as_a_search_snippet(pool: P
         world,
         &project_id,
         "c5-1",
-        json!({"title": "snippet ticket", "description": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"plain description"}]}]}}),
+        json!({"title": "snippet ticket", "descriptionMd": crate::common::md_doc(&json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"plain description"}]}]}), false)}),
     )
     .await;
     let ticket_id = ticket["id"].as_str().unwrap().to_owned();
@@ -2264,7 +2327,7 @@ async fn a_deleted_ticket_comment_does_not_come_back_as_a_search_snippet(pool: P
         &format!("/v1/tickets/{ticket_id}/comments"),
         Some(&owner),
         None,
-        Some(json!({"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"quokkasecretphrase"}]}]}})),
+        Some(json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"quokkasecretphrase"}]}]}), false)})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{comment}");
@@ -2298,4 +2361,338 @@ async fn a_deleted_ticket_comment_does_not_come_back_as_a_search_snippet(pool: P
             .contains("quokkasecretphrase"),
         "{b}"
     );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn searching_a_previous_key_finds_a_moved_ticket(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let ws = workspace(world, &format!("mv-s1-{}", Uuid::new_v4())).await;
+    let (a, _) = new_project(world, ws, "Source").await;
+    let (b, _) = new_project(world, ws, "Target").await;
+    let (_, ticket) = make_ticket(
+        world,
+        &a,
+        "mv-k1",
+        json!({"title": "wanderer", "hierarchyKind": "TASK"}),
+    )
+    .await;
+    let old_key = ticket["key"].as_str().unwrap().to_owned();
+    let (s, moved, _) = call(
+        &world.app,
+        "POST",
+        &format!(
+            "/v1/tickets/{}/commands/move-to-project",
+            ticket["id"].as_str().unwrap()
+        ),
+        Some(&world.owner_cookie),
+        Some("mv-k1-move"),
+        Some(json!({"targetProjectId": b, "expectedRevision": ticket["revisionNo"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{moved}");
+    index_now(&sw, ws).await;
+    let (s, found) = find(&sw, &world.owner_cookie, ws, &old_key, "ticket").await;
+    assert_eq!(s, StatusCode::OK, "{found}");
+    assert_eq!(titles(&found), vec!["wanderer"], "{found}");
+    assert_eq!(
+        found["results"][0]["fields"]["key"], moved["ticket"]["key"],
+        "{found}"
+    );
+}
+
+/// A ticket's Markdown description and comments are what is indexed and shown: found by their words, shown as the text a
+/// reader sees (syntax removed, a reference as its sigil), never as the stored Markdown (CONTRACT 4.5).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_ticket_is_found_by_the_words_of_its_markdown_description_and_comments(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let ws = workspace(world, &format!("md-{}", Uuid::new_v4())).await;
+    let (project_id, _) = new_project(world, ws, "MdSearch").await;
+    let (_, other) = make_ticket(world, &project_id, "md-0", json!({"title": "other"})).await;
+    let other_id = other["id"].as_str().unwrap().to_owned();
+    let (s, ticket) = make_ticket(
+        world,
+        &project_id,
+        "md-1",
+        json!({"title": "markdown ticket", "descriptionMd": format!("## Plan\n\nThe **walrusdescription** idea, see [other](penfii:ticket/{other_id})")}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{ticket}");
+    let ticket_id = ticket["id"].as_str().unwrap().to_owned();
+    let owner = world.owner_cookie.clone();
+    let (s, comment, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/tickets/{ticket_id}/comments"),
+        Some(&owner),
+        None,
+        Some(json!({"bodyMd": "a `quokkamarkdown` *comment*"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{comment}");
+    index_now(&sw, ws).await;
+    let (_, b) = find(&sw, &owner, ws, "walrusdescription", "ticket").await;
+    assert_eq!(titles(&b), vec!["markdown ticket"], "{b}");
+    let snippet = b["results"][0]["snippet"].to_string();
+    assert!(!snippet.contains("**"), "syntax is not shown: {snippet}");
+    assert!(
+        !snippet.contains(&other_id),
+        "no id in a snippet: {snippet}"
+    );
+    let (_, b) = find(&sw, &owner, ws, "quokkamarkdown", "ticket").await;
+    assert_eq!(titles(&b), vec!["markdown ticket"], "{b}");
+}
+
+/// Every source document of `kind` indexed for the Workspace, as JSON text.
+async fn indexed_sources(
+    sw: &SearchWorld,
+    kind: &str,
+    workspace_id: Uuid,
+) -> Vec<(String, String)> {
+    penfii_core::search::refresh_all(&sw.engine).await.unwrap();
+    let (_, body) = sw
+        .engine
+        .indexer
+        .client
+        .admin(
+            penfii_core::search::client::Method::GET,
+            &format!("/{}/_search", sw.engine.indexer.client.alias(kind)),
+            Some(&json!({"size": 100, "query": {"term": {"workspaceId": workspace_id}}})),
+        )
+        .await
+        .unwrap();
+    body["hits"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| {
+            (
+                hit["_id"].as_str().unwrap().to_owned(),
+                hit["_source"].to_string(),
+            )
+        })
+        .collect()
+}
+
+/// What the index holds of a Markdown body is its plain text (CONTRACT 4.5): no syntax, no `penfii:` address, no id of
+/// a person, Ticket or Doc it names, and nothing of a Doc the reader may not open. Snippets are the same plain text for
+/// each reader, from that reader's own view of the body, for messages, Ticket descriptions and Doc pages alike.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_index_and_snippets_hold_the_plain_text_of_markdown_and_no_link_or_hidden_id(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let ws = workspace(world, &format!("md-index-{}", Uuid::new_v4())).await;
+    let owner = world.owner_cookie.clone();
+    let (reader_id, reader) = member(world, ws, "md-index-reader").await;
+    let (project_id, _) = new_project(world, ws, "MdIndex").await;
+    // A page only its maker may open; its title must never reach anyone else through a link to it.
+    let hidden = make_doc_with(
+        world,
+        &owner,
+        ws,
+        "zebrasecret",
+        json!([para("hidden body")]),
+        json!({"visibility": "RESTRICTED"}),
+    )
+    .await;
+    let (s, linked) = make_ticket(world, &project_id, "mdi-0", json!({"title": "linked"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{linked}");
+    let linked = linked["id"].as_str().unwrap().to_owned();
+    let body = format!(
+        "## Heading\n\nThe **ocelotword** plan, see [doc](penfii:doc/{hidden}) and [#](penfii:ticket/{linked}), \
+         ask [@](penfii:user/{reader_id}) or read [the guide](https://example.com/guide) `codeword`"
+    );
+
+    let general = channel(world, ws, "md-index", "PUBLIC").await;
+    let (s, joined, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{general}/join"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert!(s.is_success(), "{joined}");
+    let (s, message, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/conversations/{general}/messages"),
+        Some(&owner),
+        Some(&Uuid::new_v4().to_string()),
+        Some(json!({"bodyMd": body})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{message}");
+    let (s, ticket) = make_ticket(
+        world,
+        &project_id,
+        "mdi-1",
+        json!({"title": "md index ticket", "descriptionMd": body}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{ticket}");
+    let (s, page) = api(
+        world,
+        "POST",
+        &owner,
+        &format!("/v1/workspaces/{ws}/docs"),
+        Some(json!({"title": "md index page", "visibility": "WORKSPACE", "contentMd": body})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{page}");
+    index_now(&sw, ws).await;
+
+    let never = |text: &str, what: &str| {
+        for bad in [
+            "penfii:",
+            "**",
+            "](",
+            "##",
+            "restricted",
+            "zebrasecret",
+            hidden.as_str(),
+            linked.as_str(),
+            &reader_id.to_string(),
+        ] {
+            assert!(!text.contains(bad), "{what} holds {bad:?}: {text}");
+        }
+    };
+    for kind in ["message", "ticket", "doc"] {
+        let sources: Vec<_> = indexed_sources(&sw, kind, ws)
+            .await
+            .into_iter()
+            .filter(|(id, _)| *id != hidden && *id != linked)
+            .collect();
+        assert_eq!(sources.len(), 1, "{kind}: {sources:?}");
+        let (_, source) = &sources[0];
+        // A mention is kept as the id of the person named (the "mentions" filter), never in the text.
+        let mut fields: Value = serde_json::from_str(source).unwrap();
+        if let Some(mentioned) = fields.as_object_mut().unwrap().remove("mentionedUserIds") {
+            assert_eq!(mentioned, json!([reader_id]), "{kind}");
+        }
+        let source = &fields.to_string();
+        // The words are there (also those in code), so the absence below is about the links and the syntax.
+        assert!(
+            source.contains("ocelotword")
+                && source.contains("codeword")
+                && source.contains("the guide"),
+            "{source}"
+        );
+        never(source, &format!("the {kind} index"));
+    }
+
+    // Searching for what a link names finds nothing by it.
+    for query in [hidden.as_str(), linked.as_str(), "penfii", "zebrasecret"] {
+        for kind in ["message", "ticket"] {
+            let (s, found) = find(&sw, &owner, ws, query, kind).await;
+            assert_eq!(s, StatusCode::OK, "{found}");
+            assert!(titles(&found).is_empty(), "{query} in {kind}: {found}");
+        }
+        let (_, found) = find(&sw, &owner, ws, query, "doc").await;
+        assert!(
+            !titles(&found).iter().any(|title| title == "md index page"),
+            "{query}: {found}"
+        );
+    }
+
+    // Snippets, for the owner (who may open the hidden page) and for a reader (who may not).
+    for (who, cookie, kinds) in [
+        ("owner", &owner, vec!["message", "ticket", "doc"]),
+        ("reader", &reader, vec!["message", "doc"]),
+    ] {
+        for kind in kinds {
+            let (s, found) = find(&sw, cookie, ws, "ocelotword", kind).await;
+            assert_eq!(s, StatusCode::OK, "{found}");
+            let results = found["results"].as_array().unwrap();
+            assert_eq!(results.len(), 1, "{who} {kind}: {found}");
+            let snippet: String = results[0]["snippet"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part["text"].as_str().unwrap_or(""))
+                .collect();
+            assert!(snippet.contains("ocelotword"), "{who} {kind}: {snippet}");
+            // L23: a snippet names what this person may open: the owner made the hidden page, so it
+            // is named by its title for them (and the Ticket by its key); the reader never sees it.
+            let snippet = if who == "owner" {
+                assert!(
+                    snippet.contains("see zebrasecret and MDI-"),
+                    "{who} {kind}: {snippet}"
+                );
+                snippet.replace("zebrasecret", "")
+            } else {
+                snippet
+            };
+            never(&snippet, &format!("the {kind} snippet for the {who}"));
+        }
+    }
+}
+
+/// M50: a webhook's message says so in search, so a webhook named after a person is not taken for them.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_webhook_message_is_marked_as_an_integration_in_search(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let workspace_id = workspace(world, &format!("m50-{}", Uuid::new_v4())).await;
+    let room = channel(world, workspace_id, "m50-room", "PUBLIC").await;
+    let (status, hook, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{room}/webhooks"),
+        Some(&world.owner_cookie),
+        None,
+        Some(json!({"name": "m50", "authMode": "URL_SECRET", "displayName": "Owner Lookalike"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hook}");
+    let secret = hook["secret"].as_str().unwrap();
+    let (status, posted, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/hooks/{secret}"),
+        None,
+        None,
+        Some(json!({"text": "lookalikeword from the hook"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{posted}");
+    send(
+        world,
+        &world.owner_cookie,
+        room,
+        "lookalikeword from a person",
+        None,
+        None,
+    )
+    .await;
+    index_now(&sw, workspace_id).await;
+
+    let (status, body) = find(
+        &sw,
+        &world.owner_cookie,
+        workspace_id,
+        "lookalikeword",
+        "message",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{body}");
+    for result in results {
+        let from_hook = result["id"] == posted["id"];
+        let expected = if from_hook { "INTEGRATION" } else { "HUMAN" };
+        assert_eq!(result["fields"]["authorKind"], expected, "{result}");
+    }
 }

@@ -32,6 +32,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/v1/projects/{id}/pins", get(project_pins).post(add_pin))
         .route("/v1/pins/{id}", delete(remove_pin))
+        .route("/v1/projects/{id}/pins/order", post(move_pin))
         .route(
             "/v1/projects/{id}/members/{user_id}/designation",
             put(set_designation),
@@ -126,7 +127,10 @@ async fn update_project(
         &body.estimate_unit,
     )
     .await?;
-    state.publish([ChangeNotice::Project { project_id }]);
+    state.publish([ChangeNotice::Project {
+        project_id,
+        write_id: None,
+    }]);
     Ok(Json(project).into_response())
 }
 
@@ -162,7 +166,10 @@ async fn put_project_calendar(
         body.definition,
     )
     .await?;
-    state.publish([ChangeNotice::Project { project_id }]);
+    state.publish([ChangeNotice::Project {
+        project_id,
+        write_id: None,
+    }]);
     let status = if body.expected_version == 0 {
         StatusCode::CREATED
     } else {
@@ -202,6 +209,7 @@ struct AddPinBody {
     ticket_id: Option<Uuid>,
     url: Option<String>,
     title: Option<String>,
+    doc_id: Option<Uuid>,
 }
 
 async fn project_pins(
@@ -225,9 +233,34 @@ async fn add_pin(
         body.ticket_id,
         body.url,
         body.title,
+        body.doc_id,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(pins)).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MovePinBody {
+    pin_id: Uuid,
+    before_pin_id: Option<Uuid>,
+}
+
+async fn move_pin(
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Actor(user_id): Actor,
+    Body(body): Body<MovePinBody>,
+) -> Result<Response, ApiError> {
+    let pins = personal::move_pin(
+        &state.pool,
+        user_id,
+        project_id,
+        body.pin_id,
+        body.before_pin_id,
+    )
+    .await?;
+    Ok(Json(pins).into_response())
 }
 
 async fn remove_pin(
@@ -290,7 +323,8 @@ async fn set_project_grant(
     let role = body
         .role
         .ok_or_else(|| penfii_core::CoreError::validation("role is required"))?;
-    project_access::set_grant(&state.pool, user_id, id, target, &role).await?;
+    let notices = project_access::set_grant(&state.pool, user_id, id, target, &role).await?;
+    state.publish(notices);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

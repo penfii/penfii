@@ -198,6 +198,11 @@ export type Project = {
   participating?: boolean
   /** Whether the person is a Project admin (settings, workflow, trash, channels). */
   canManage?: boolean
+  /** Whether the person may create and edit Tickets in it (Project editor or admin); a viewer reads only. */
+  canEdit?: boolean
+  /** When the Project was archived; an archived Project takes no new Docs. */
+  archivedAt?: string | null
+  createdAt?: string
 }
 
 export type PrefixStatus = { value: string; valid: boolean; available: boolean }
@@ -261,7 +266,8 @@ export type Ticket = {
   channelId: string | null
   key: string
   title: string
-  description: RichTextDoc | Record<string, unknown>
+  /** Markdown, exactly as written. */
+  descriptionMd: string
   hierarchyKind: HierarchyKind
   parentId: string | null
   statusId: string
@@ -289,13 +295,20 @@ export type Ticket = {
   archivedAt?: string | null
   /** The chat message the Ticket was made from: only in the single Ticket read, and only when that message can be read. */
   origin?: TicketOrigin
+  /** Who made the Ticket, and who asked for the work (the creator until someone changes it). */
+  creatorId?: string | null
+  creatorName?: string | null
+  requesterId?: string | null
+  requesterName?: string | null
+  /** The Ticket this one was copied from: only in the single Ticket read, and only when that Ticket can be read. */
+  copiedFrom?: TicketRef
 }
 
 /**
- * A Ticket as the Board lists it: every field but `description`, which no card or row shows. A Ticket that needs its
+ * A Ticket as the Board lists it: every field but `descriptionMd`, which no card or row shows. A Ticket that needs its
  * description (the panel, an edit) is read on its own; a missing description here never means an empty one.
  */
-export type BoardTicket = Omit<Ticket, 'description'>
+export type BoardTicket = Omit<Ticket, 'descriptionMd'>
 
 /** Where a Ticket made from chat came from: the message (a reply keeps its own id) and its thread. */
 export type TicketOrigin = { messageId: string; conversationId: string; threadRootId: string | null }
@@ -322,7 +335,27 @@ export type BoardColumn = {
   ticketCount: number
   wipLimit: number | null
   tickets: BoardTicket[]
+  /** Mirror cards this viewer may see in the column. Not tickets: no count or WIP limit includes them. */
+  mirrorCount?: number
+  mirrors?: MirrorCard[]
 }
+
+export type MirrorProject = { id: string; name: string; prefix: string }
+export type MirrorStatus = { id: string; name: string; category: string }
+/** One Mirror on a Board: the source Ticket as the viewer reads it, shown in another Project's column. */
+export type MirrorCard = {
+  mirrorId: string
+  ticket: BoardTicket
+  sourceProject: MirrorProject
+  sourceStatus: MirrorStatus
+  placementStatusId: string
+  sortKey: string
+  version: number
+  canPlace: boolean
+  canRemove: boolean
+}
+/** One placement of a Ticket, as its detail lists it. */
+export type TicketMirror = { id: string; project: MirrorProject; status: MirrorStatus; version: number; canPlace: boolean; canRemove: boolean; sourceArchived: boolean }
 
 export type ProjectBoard = {
   projectId: string
@@ -336,11 +369,13 @@ export type ProjectBoard = {
 }
 
 export type TicketComment = {
+  version: number
   id: string
   ticketId: string
   authorId: string
   authorName: string | null
-  body: RichTextDoc | Record<string, unknown>
+  /** Markdown, exactly as written. */
+  bodyMd: string
   createdAt: string
   editedAt: string | null
   attachments: TicketAttachment[]
@@ -493,7 +528,8 @@ export type Message = {
   authorKind: 'HUMAN' | 'INTEGRATION'
   version: number
   deleted: boolean
-  body: RichTextDoc | null
+  /** Markdown; null when the message is deleted. */
+  bodyMd: string | null
   createdAt: string
   editedAt: string | null
   replyCount: number
@@ -557,7 +593,7 @@ export type Draft = {
 
 export type MessageVersion = {
   version: number
-  body: RichTextDoc | null
+  bodyMd: string
   editedAt: string | null
 }
 
@@ -566,8 +602,7 @@ export type MessageHistory = {
 }
 
 export type SendMessageRequest = {
-  bodySchemaVersion: 1
-  body: RichTextDoc
+  bodyMd: string
   threadRootId: string | null
   replyToId: string | null
   fileIds?: string[]
@@ -575,7 +610,7 @@ export type SendMessageRequest = {
 
 export type EditMessageRequest = {
   expectedVersion: number
-  body: RichTextDoc
+  bodyMd: string
 }
 
 export type ReactionRequest = Schema<'ReactionRequest'>
@@ -624,8 +659,9 @@ export type ServerFrame =
   | { v: 1; type: 'resync_required' }
 
 export type DraftPayload = {
-  schemaVersion: 1
-  body: RichTextDoc
+  schemaVersion: 2
+  /** Markdown. */
+  body: string
 }
 
 export type DraftRecord = {
@@ -659,6 +695,8 @@ export type ReferenceCandidate = {
   context: string | null
   status: string | null
   restricted: boolean
+  /** When a Doc last changed (none for a Ticket). */
+  updatedAt: string | null
 }
 /** Each kind is bounded; `more*` says only whether more readable items match, never how many. */
 export type ReferenceCandidates = { tickets: ReferenceCandidate[]; moreTickets: boolean; docs: ReferenceCandidate[]; moreDocs: boolean }
@@ -949,7 +987,12 @@ export type SavedRef = {
   conversationId?: string | null
   threadRootId?: string | null
   messageId?: string | null
+  /** For a Message: where it was written. */
+  place?: MessagePlace
 }
+
+/** Where a message was written: a channel by name, or a DM, and whether it is a thread reply. */
+export type MessagePlace = { kind: 'CHANNEL' | 'DM'; name: string | null; thread: boolean }
 
 type SavedRefBase = Omit<SavedRef, 'kind'>
 export type FavoriteItem = SavedRefBase & { kind: SavedKind; position: number; createdAt: string; folderId?: string | null }
@@ -970,10 +1013,12 @@ export type LaterItem = SavedRefBase & {
 
 export type PinItem = {
   id: string
-  kind: 'TICKET' | 'URL'
+  kind: 'TICKET' | 'URL' | 'DOC'
   title: string
   url: string | null
   ticket: TicketRef | null
+  /** A key doc: the page's live title, present only for someone who may read it. */
+  doc?: { id: string; title: string } | null
   position: number
   pinnedBy: string
   createdAt: string
@@ -1051,6 +1096,8 @@ export type InboxKind =
   | 'sprint.closed'
   | 'reminder.due'
   | 'channel.invited'
+  | 'automation.rule_suspended'
+  | 'automation.notice'
 export type InboxLink =
   | { type: 'ticket'; ticketId: string; projectId: string | null }
   | { type: 'message'; messageId: string; conversationId: string | null; threadRootId: string | null }
@@ -1065,10 +1112,13 @@ export type InboxItem = {
   archivedAt: string | null
   createdAt: string
   version: number
-  actor: { id: string; name: string } | null
+  /** `kind` is `INTEGRATION` for a webhook, whose name is chosen by whoever made it. */
+  actor: { id: string; name: string; kind?: 'HUMAN' | 'INTEGRATION' } | null
   subject: { kind: 'TICKET' | 'MESSAGE' | 'PROJECT' | 'FILE' | 'DOC'; id: string; title: string }
   params: Record<string, unknown>
   link: InboxLink
+  /** For a message, or a file shared in one: where it was written. */
+  place?: MessagePlace
 }
 export type InboxPage = { items: InboxItem[]; nextCursor: string | null; unreadCount: number; unreadCapped: boolean }
 
@@ -1159,8 +1209,8 @@ export type DocPage = {
   scopeProjectId: string | null
   scopeTeamId: string | null
   position: number
-  /** The saved content. */
-  content: DocContent
+  /** The saved content, Markdown. */
+  contentMd: string
   /** The concurrency token Save compares. Unrelated to `latestVersionNo`. */
   revisionNo: number
   /** Only in the answer to a create sent with an Idempotency-Key: the revision the page was created at. `revisionNo` above it means someone has saved since. */
@@ -1191,25 +1241,29 @@ export type DocVersionSummary = {
   /** The saved page equals this Version right now. */
   isCurrent: boolean
 }
-export type DocVersion = DocVersionSummary & { content: DocContent }
+export type DocVersion = DocVersionSummary & { contentMd: string }
 
 export type DocParticipant = { userId: string; name: string; role: DocAccessRole }
 
 export type DocComment = {
+  version: number
   id: string
   pageId: string
   authorId: string
   authorName: string
-  body: RichTextDoc
+  bodyMd: string
   createdAt: string
   editedAt: string | null
   attachments?: MessageAttachment[]
 }
 
-export type DocTemplate = { id: string; name: string; createdBy: string }
+/** `version` is what an edit names (`expectedVersion`); absent from an older server. */
+export type DocTemplate = { id: string; name: string; createdBy: string; version?: number }
+/** A template with its content, for the preview before a page is made from it. */
+export type DocTemplateDetail = DocTemplate & { contentMd: string }
 
 /** `RECORD` is read only: a page written before Databases were removed may still hold one (it resolves as unavailable). */
-export type ReferenceKind = 'TICKET' | 'DOC' | 'RECORD' | 'USER'
+export type ReferenceKind = 'TICKET' | 'DOC' | 'RECORD' | 'USER' | 'FILE'
 export type ResolvedReference = {
   kind: ReferenceKind
   id: string
@@ -1220,6 +1274,15 @@ export type ResolvedReference = {
   projectId?: string
   /** On readable Tickets. Archived Tickets remain readable. */
   archived?: boolean
+  filename?: string
+  fileKind?: 'image' | 'video' | 'audio' | 'file'
+  mime?: string | null
+  byteSize?: number
+}
+
+export type MarkdownConversion = {
+  markdown: string
+  losses: Array<{ kind: string; count: number }>
 }
 
 export type TicketReference = {
@@ -1229,6 +1292,18 @@ export type TicketReference = {
   context: { projectId?: string | null; parentTitlePath?: string[] }
   updatedAt: string
 }
+
+/** One Doc or Ticket that names a Doc (PFI-095). Tickets carry their key. */
+export type DocBackrefItem = {
+  sourceKind: 'DOC' | 'TICKET'
+  sourceId: string
+  title: string
+  key?: string
+  context: { projectId?: string | null; parentTitlePath?: string[] }
+  updatedAt: string
+}
+/** A page of one group: `count` is every source the viewer may read, not only this page. */
+export type DocBackrefPage = { items: DocBackrefItem[]; nextCursor: string | null; count: number }
 
 /** One working interval of a day, `HH:MM` in the calendar's zone (`24:00` ends at midnight). */
 export type CalendarInterval = Schema<'CalendarInterval'>
@@ -1500,3 +1575,118 @@ export type ManagerRecovery = Schema<'ManagerRecovery'>
 export type DocWithoutManager = Schema<'DocWithoutManager'>
 /** A private channel of a Project as its admin sees it, readable or not: names and counts, never messages. */
 export type ManagedChannel = Schema<'ManagedChannel'>
+
+/** What a copy carries besides title and text. */
+export type CopyInclude = { priority: boolean; ticketType: boolean; labels: boolean; assignee: boolean; estimate: boolean; schedule: boolean; attachments: boolean }
+export type CopyExcluded = { field: string; reason: string; detail?: string }
+export type CopyTicketResult = { ticket: Ticket; excluded: CopyExcluded[]; source: TicketRef }
+
+export type MoveTicketInput = {
+  targetProjectId: string
+  expectedRevision: number
+  hierarchyMode?: 'SUBTREE' | 'DETACH'
+  statusMap?: Record<string, string>
+  typeMap?: Record<string, string | null>
+  labelMap?: Record<string, string | null>
+  estimate?: 'CLEAR' | 'KEEP_VALUE'
+  assignee?: 'CLEAR'
+  acknowledgeLoss?: boolean
+  dryRun?: boolean
+}
+export type MoveNeed = { kind: 'status' | 'type' | 'label' | 'estimate' | 'assignee'; sourceId: string | null; name: string; options: { id: string | null; name: string }[]; suggested: string | null; ticketKeys?: string[] }
+export type MoveLoss = { kind: 'sprint' | 'milestone' | 'pin'; ticketKey: string; name: string | null }
+export type MoveTicketResult = {
+  dryRun: boolean
+  sourceProjectId: string
+  targetProjectId: string
+  tickets: { id: string; oldKey: string; newKey: string; title: string }[]
+  needs: MoveNeed[]
+  loss: MoveLoss[]
+  notes: string[]
+  ticket: Ticket | null
+}
+
+export type TicketWatcher = { userId: string; displayName: string; mode: 'AUTO' | 'EXPLICIT' }
+export type TicketWatchers = { ticketId: string; watchers: TicketWatcher[]; myMode: 'AUTO' | 'EXPLICIT' | 'OPT_OUT' | 'NONE'; canManage: boolean }
+
+export type TicketFieldGroupKey = 'basic' | 'stakeholders' | 'planning' | 'record'
+export type TicketFieldSetting = { key: string; visible: boolean; locked: boolean }
+export type TicketFieldGroup = { key: TicketFieldGroupKey; fields: TicketFieldSetting[] }
+export type TicketFieldSettings = { version: number; groups: TicketFieldGroup[] }
+
+/** What I did with a page: opened, edited or commented. */
+export type DocRecentKind = 'VIEWED' | 'EDITED' | 'COMMENTED'
+export type DocRecentItem = {
+  docId: string
+  title: string
+  projectId: string | null
+  projectName: string | null
+  path: Array<{ id: string; title: string }>
+  pathTruncated: boolean
+  lastAt: string
+  kinds: Array<{ kind: DocRecentKind; at: string }>
+}
+export type DocActivityKind = 'CREATED' | 'EDITED' | 'COMMENTED' | 'VERSION'
+export type DocActivityItem = {
+  kind: DocActivityKind
+  docId: string
+  title: string
+  projectId: string | null
+  projectName: string | null
+  actorId: string | null
+  actorName: string | null
+  at: string
+  firstAt: string
+  count: number
+  detail: { commentId?: string; versionNo?: number } | null
+}
+export type DocFeedPage<T> = { items: T[]; nextCursor: string | null }
+export type DocHomeProject = {
+  projectId: string
+  name: string
+  docCount: number
+  latest: { docId: string; title: string; at: string } | null
+  keyDocs: Array<{ pinId: string; docId: string; title: string }>
+}
+export type DocHome = { projects: DocHomeProject[]; unassigned: { docCount: number; latest: { docId: string; title: string; at: string } | null } | null }
+/** What a move does or would do. */
+export type DocMovePlan = { pages: number; fromProjectId: string | null; toProjectId: string | null; changesProject: boolean; newParentId: string | null }
+export type DocMovePreview = { ok: true; plan: DocMovePlan } | { ok: false; code: string; message: string }
+
+/** A page whose Project differs from its parent's (a tree made before a tree was kept to one Project). */
+export type DocProjectConflict = {
+  id: string
+  title: string
+  projectId: string | null
+  parentId: string
+  parentTitle: string
+  parentProjectId: string | null
+  subtreeSize: number
+  canAdopt: boolean
+}
+
+export type AutomationRuleSummary = Schema<'AutomationRuleSummary'>
+export type AutomationApprovalInfo = Schema<'AutomationApprovalInfo'>
+export type AutomationScope = Schema<'AutomationScope'>
+export type AutomationVersionInfo = Schema<'AutomationVersionInfo'>
+export type AutomationDefinition = Schema<'AutomationDefinition'>
+export type AutomationRuleDetail = Schema<'AutomationRuleDetail'>
+export type AutomationProblem = Schema<'AutomationProblem'>
+export type AutomationValidation = Schema<'AutomationValidation'>
+export type CreateAutomationRuleRequest = Schema<'CreateAutomationRuleRequest'>
+export type UpdateAutomationRuleRequest = Schema<'UpdateAutomationRuleRequest'>
+export type AutomationManualRule = Schema<'AutomationManualRule'>
+export type AutomationManualRuns = Schema<'AutomationManualRuns'>
+export type RunAutomationRuleRequest = Schema<'RunAutomationRuleRequest'>
+export type AutomationRunsAccepted = Schema<'AutomationRunsAccepted'>
+export type AutomationRunSummary = Schema<'AutomationRunSummary'>
+export type AutomationRunStep = Schema<'AutomationRunStep'>
+export type AutomationRunDetail = Schema<'AutomationRunDetail'>
+export type AutomationRunList = Schema<'AutomationRunList'>
+export type AutomationPreview = Schema<'AutomationPreview'>
+export type AutomationExampleEvent = Schema<'AutomationExampleEvent'>
+export type AutomationPreviewAction = Schema<'AutomationPreviewAction'>
+export type AutomationTemplate = Schema<'AutomationTemplate'>
+export type AutomationTemplates = Schema<'AutomationTemplates'>
+export type AutomationOwnerCandidate = Schema<'AutomationOwnerCandidate'>
+export type CreateFromTemplateRequest = Schema<'CreateFromTemplateRequest'>

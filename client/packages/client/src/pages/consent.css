@@ -59,7 +59,7 @@
   border-radius: var(--radius-md);
   background: var(--warning-soft);
 }
-.consent-notice-ok { background: color-mix(in srgb, #2f8a57 12%, var(--bg-elevated)); }
+.consent-notice-ok { background: color-mix(in srgb, var(--success-mark) 12%, var(--bg-elevated)); }
 
 .consent-section-title { margin: var(--space-2) 0 0; font-size: 1rem; }
 .consent-section-title .field-hint { font-weight: 400; margin-left: var(--space-1); }
@@ -123,8 +123,7 @@
 .consent-row-label { overflow-wrap: anywhere; }
 .consent-row-meta { display: flex; flex-wrap: wrap; gap: 2px var(--space-2); align-items: center; }
 .consent-card code { color: var(--text-muted); font-size: 0.78rem; }
-.consent-included { color: #2f7a4f; font-size: 0.78rem; font-weight: 600; }
-:root[data-theme='dark'] .consent-included { color: #8fd3a8; }
+.consent-included { color: var(--success); font-size: 0.78rem; font-weight: 600; }
 .consent-tag { flex: none; white-space: nowrap; }
 
 .consent-risky { display: grid; gap: var(--space-1); }
@@ -165,9 +164,8 @@
   background: var(--danger-soft);
   color: var(--danger);
 }
-.consent-inclusions { color: #2f7a4f; font-size: 0.82rem; }
+.consent-inclusions { color: var(--success); font-size: 0.82rem; }
 .consent-inclusions::first-letter { text-transform: uppercase; }
-:root[data-theme='dark'] .consent-inclusions { color: #8fd3a8; }
 
 /* A focused row is never left under the decision bar. */
 .consent-card input,

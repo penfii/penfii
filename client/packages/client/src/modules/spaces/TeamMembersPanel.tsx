@@ -1,8 +1,9 @@
+import { ChosenSelect } from '../../design/ChosenSelect'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TeamMember, TeamRole, WorkspacePerson } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button, Select, useConfirm } from '../../design/ui'
+import { Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
@@ -144,17 +145,18 @@ export function TeamMembersPanel({
                   </td>
                   <td className="cell-nowrap" data-label={t('teamPage.col.teamRole')}>
                     {editable ? (
-                      <Select
+                      <ChosenSelect
                         aria-label={`${member.displayName}: ${t('admin.teams.role')}`}
                         value={member.role}
                         disabled={busy}
-                        onChange={(event) => {
-                          const role = event.target.value as TeamRole
+                        holdChosen
+                        onChoose={(next) => {
+                          const role = next as TeamRole
                           void perform(() => api.addTeamMember(workspaceId, teamId, member.userId, role), refresh)
                         }}
                       >
                         {TEAM_ROLES.map((role) => <option key={role} value={role}>{t(`team.role.${role}`)}</option>)}
-                      </Select>
+                      </ChosenSelect>
                     ) : t(`team.role.${member.role as TeamRole}`)}
                   </td>
                   <td data-label={t('teamPage.col.other')}>{known ? (others.length > 0 ? others.map((team) => team.name).join(', ') : t('teamPage.none')) : t('loading')}</td>

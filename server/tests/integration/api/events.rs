@@ -662,19 +662,30 @@ async fn a_worker_that_keeps_dying_cannot_go_on_for_ever(pool: PgPool) {
     let world = &World::new(pool).await;
     let mut dying = Step::new(false, false);
     dying.hang = true;
+    let entered = dying.entered.clone();
     let consumer = Arc::new(Scripted::new(vec![dying]));
     let (registry, _, event_id) = one_scripted_receipt(world, &consumer).await;
     let dyn_consumer: Arc<dyn penfii_core::events::ExternalConsumer> = consumer.clone();
 
     // max_attempts is 3: three claims run the handler, and each time the worker dies (its run is
-    // dropped while the handler hangs) and its lease runs out.
+    // dropped once the handler has been entered, so the claim is committed, and while it hangs) and its
+    // lease runs out.
     for claim in 1..=3 {
+        let run = penfii_core::events::run_external_consumer(&world.pool, &registry, &dyn_consumer);
         let died = tokio::time::timeout(
-            std::time::Duration::from_millis(300),
-            penfii_core::events::run_external_consumer(&world.pool, &registry, &dyn_consumer),
+            // A hang guard only: the order comes from the handler saying it was entered.
+            std::time::Duration::from_secs(60),
+            async {
+                tokio::select! {
+                    biased;
+                    () = entered.notified() => true,
+                    _ = run => false,
+                }
+            },
         )
-        .await;
-        assert!(died.is_err(), "the handler never answers");
+        .await
+        .expect("the handler is entered");
+        assert!(died, "the handler never answers, so the run cannot end");
         let (state, attempts, _, _) = receipt(&world.pool, event_id).await;
         assert_eq!((state.as_str(), attempts), ("RUNNING", claim));
         expire_lease(&world.pool, event_id).await;

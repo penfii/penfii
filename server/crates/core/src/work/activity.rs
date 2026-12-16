@@ -19,6 +19,7 @@ use crate::work_history::{self, RESTORABLE_FIELDS};
 /// Normalized field views for the given revisions of one Ticket.
 async fn revision_views(
     conn: &mut PgConnection,
+    actor: Uuid,
     ticket_id: Uuid,
     revisions: &[i64],
     names: &HashMap<Uuid, String>,
@@ -33,13 +34,84 @@ async fn revision_views(
     .bind(revisions)
     .fetch_all(&mut *conn)
     .await?;
-    rows.into_iter()
-        .map(|row| {
-            let revision: i64 = row.try_get("revision_no")?;
-            let snapshot: Value = row.try_get("snapshot")?;
-            Ok((revision, work_history::view(&snapshot, names)))
-        })
-        .collect()
+    let mut snapshots = Vec::new();
+    for row in rows {
+        snapshots.push((row.try_get("revision_no")?, row.try_get("snapshot")?));
+    }
+    views_of(conn, actor, ticket_id, snapshots, names).await
+}
+
+/// The field view of one revision of a Ticket.
+async fn revision_view(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ticket_id: Uuid,
+    revision: i64,
+    snapshot: &Value,
+    names: &HashMap<Uuid, String>,
+) -> Result<Vec<work_history::FieldView>, CoreError> {
+    let mut views = views_of(
+        conn,
+        actor,
+        ticket_id,
+        vec![(revision, snapshot.clone())],
+        names,
+    )
+    .await?;
+    Ok(views.remove(&revision).unwrap_or_default())
+}
+
+async fn views_of(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ticket_id: Uuid,
+    snapshots: Vec<(i64, Value)>,
+    names: &HashMap<Uuid, String>,
+) -> Result<HashMap<i64, Vec<work_history::FieldView>>, CoreError> {
+    // Each revision's description as this person may read it.
+    let mut described = Vec::new();
+    for (revision, snapshot) in snapshots {
+        let viewer = match snapshot["description"].as_str() {
+            Some(source) => Some(
+                crate::restricted::viewer_text(
+                    conn,
+                    actor,
+                    crate::restricted::Body::new("ticket_revision", ticket_id, revision),
+                    source,
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        described.push((revision, snapshot, viewer));
+    }
+    // L23: the people, Tickets and Docs the previews name, looked up once.
+    let workspace_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT workspace_id FROM penfii.tickets WHERE id = $1")
+            .bind(ticket_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let texts: Vec<&str> = described
+        .iter()
+        .filter_map(|(_, _, v)| v.as_deref())
+        .collect();
+    let labels = match workspace_id {
+        Some(workspace_id) if !texts.is_empty() => {
+            crate::message_view::Labels::for_bodies(conn, actor, workspace_id, &texts).await?
+        }
+        _ => crate::message_view::Labels::default(),
+    };
+    let mut views = HashMap::new();
+    for (revision, snapshot, viewer) in described {
+        let mut fields = work_history::view(&snapshot, names);
+        if let Some(viewer) = viewer
+            && let Some(field) = fields.iter_mut().find(|field| field.field == "description")
+        {
+            field.display = work_history::description_text(labels.excerpt(&viewer, usize::MAX));
+        }
+        views.insert(revision, fields);
+    }
+    Ok(views)
 }
 
 fn with_previous(revisions: impl Iterator<Item = i64>) -> Vec<i64> {
@@ -239,7 +311,7 @@ pub async fn ticket_activity(
     }
     let revisions = with_previous(with_revision.into_iter());
     let names = status_names(&mut tx, access.project_id).await?;
-    let views = revision_views(&mut tx, ticket_id, &revisions, &names).await?;
+    let views = revision_views(&mut tx, actor_id, ticket_id, &revisions, &names).await?;
     let clients = mcp_clients(&mut tx, &activity_keys(&rows)?).await?;
     tx.commit().await?;
     let next_cursor = if more {
@@ -295,7 +367,7 @@ pub async fn activity(
 ) -> Result<Vec<TicketActivity>, CoreError> {
     let mut tx = pool.begin().await?;
     let _ = require_project_role(&mut tx, project_id, actor_id, false).await?;
-    let rows=sqlx::query("SELECT a.id,a.ticket_id,a.origin_channel_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.occurred_at FROM penfii.activity_entries a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.trashed_at IS NULL AND t.purged_at IS NULL LEFT JOIN penfii.users u ON u.id=a.actor_user_id WHERE a.origin_project_id=$1 ORDER BY a.occurred_at DESC,a.id DESC LIMIT 100").bind(project_id).fetch_all(&mut *tx).await?;
+    let rows=sqlx::query("SELECT a.id,a.ticket_id,a.origin_channel_id,a.ticket_revision_no,a.actor_user_id,u.display_name AS actor_name,a.activity_kind,a.data,a.command_id,a.occurred_at FROM penfii.activity_entries a JOIN penfii.tickets t ON t.id=a.ticket_id AND t.trashed_at IS NULL AND t.purged_at IS NULL LEFT JOIN penfii.users u ON u.id=a.actor_user_id WHERE a.origin_project_id=$1 AND (t.project_id=a.origin_project_id OR a.activity_kind='ticket.moved_out') ORDER BY a.occurred_at DESC,a.id DESC LIMIT 100").bind(project_id).fetch_all(&mut *tx).await?;
     let clients = mcp_clients(&mut tx, &activity_keys(&rows)?).await?;
     let mut out = Vec::new();
     for row in rows {
@@ -355,7 +427,7 @@ pub async fn revisions(
     }
     let numbers = with_previous(listed.into_iter());
     let names = status_names(&mut tx, access.project_id).await?;
-    let views = revision_views(&mut tx, ticket_id, &numbers, &names).await?;
+    let views = revision_views(&mut tx, actor_id, ticket_id, &numbers, &names).await?;
     let keys = rows
         .iter()
         .map(|row| {
@@ -428,16 +500,25 @@ pub async fn revision_detail(
     .ok_or(CoreError::NotFound)?;
     let snapshot: Value = row.try_get("snapshot")?;
     let names = status_names(&mut tx, access.project_id).await?;
-    let previous = revision_views(&mut tx, ticket_id, &[revision_no - 1], &names).await?;
-    let at_revision = work_history::view(&snapshot, &names);
+    let previous = revision_views(&mut tx, actor_id, ticket_id, &[revision_no - 1], &names).await?;
+    let at_revision =
+        revision_view(&mut tx, actor_id, ticket_id, revision_no, &snapshot, &names).await?;
     let changes_from_previous = match previous.get(&(revision_no - 1)) {
         Some(before) => work_history::diff(before, &at_revision),
         None => Vec::new(),
     };
     let current = live_ticket(&mut tx, ticket_id, actor_id).await?;
     let current_snapshot = snapshot_value(&mut tx, &current).await?;
-    let changes_to_current =
-        work_history::diff(&at_revision, &work_history::view(&current_snapshot, &names));
+    let current_view = revision_view(
+        &mut tx,
+        actor_id,
+        ticket_id,
+        current.revision_no,
+        &current_snapshot,
+        &names,
+    )
+    .await?;
+    let changes_to_current = work_history::diff(&at_revision, &current_view);
     let mut restorable = Vec::new();
     for change in &changes_to_current {
         if !RESTORABLE_FIELDS.contains(&change.field.as_str()) {

@@ -5,7 +5,6 @@ use super::docs::{api, indexed_count, make_doc_with, para};
 use super::inbox::member;
 use super::search::{SearchWorld, find, index_now, search_world, titles};
 use super::{World, call, channel, grant, make_ticket, new_project, send, workspace};
-use crate::common::doc;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -28,7 +27,7 @@ async fn new_file(world: &World, ws: Uuid, name: &str) -> Uuid {
 
 fn file_block(file: Uuid, name: &str) -> Value {
     json!({"id": Uuid::new_v4().to_string(), "type":"file",
-        "props":{"url": penfii_core::docs::content::file_url(file), "name": name}, "children":[]})
+        "props":{"url": format!("/v1/files/{file}/content"), "name": name}, "children":[]})
 }
 
 /// Saves the page's body as the owner and returns the new revision.
@@ -39,7 +38,7 @@ async fn save_body(world: &World, page: &str, revision: i64, blocks: Value) -> i
         &world.owner_cookie,
         &format!("/v1/docs/{page}/content"),
         Some(json!({"expectedRevisionNo": revision, "title": "page",
-            "content": {"schema":"penfii.doc","version":1,"blocks": blocks}})),
+            "contentMd": crate::common::md_doc(&json!({"schema":"penfii.doc","version":1,"blocks": blocks}), true)})),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -125,7 +124,7 @@ async fn files_in_a_doc_body_and_on_doc_comments_are_found_by_the_pages_readers_
         "POST",
         &owner,
         &format!("/v1/docs/{page}/comments"),
-        Some(json!({"body": doc("minutes attached"), "fileIds": [comment_file]})),
+        Some(json!({"bodyMd": "minutes attached", "fileIds": [comment_file]})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{comment}");
@@ -481,7 +480,7 @@ async fn showing_a_page_of_results_reads_postgres_the_same_number_of_times_for_5
             world,
             &project,
             &format!("sf-c-{n}"),
-            json!({"title": format!("sfcount task {n}"), "description": doc("sfcount details")}),
+            json!({"title": format!("sfcount task {n}"), "descriptionMd": "sfcount details"}),
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{t}");
@@ -523,7 +522,7 @@ async fn showing_a_page_of_results_reads_postgres_the_same_number_of_times_for_5
                     "POST",
                     &owner,
                     &format!("/v1/docs/{page}/comments"),
-                    Some(json!({"body": doc("a file"), "fileIds": [file]})),
+                    Some(json!({"bodyMd": "a file", "fileIds": [file]})),
                 )
                 .await;
                 assert_eq!(s, StatusCode::CREATED, "{v}");

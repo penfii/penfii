@@ -13,6 +13,7 @@ export const EMOJI_CATEGORIES: EmojiCategory[] = [
     id: 'smileys',
     emojis: [
       { emoji: '😀', name: 'grin smile' },
+      { emoji: '😄', name: 'smile' },
       { emoji: '😁', name: 'beam smile' },
       { emoji: '😂', name: 'joy laugh' },
       { emoji: '🤣', name: 'rofl laugh' },
@@ -85,5 +86,11 @@ export function filterEmoji(query: string): EmojiEntry[] {
   const needle = query.trim().toLowerCase()
   const all = EMOJI_CATEGORIES.flatMap((category) => category.emojis)
   if (needle.length === 0) return all
-  return all.filter((entry) => entry.name.includes(needle) || entry.emoji.includes(needle))
+  // A name that starts with the letters comes first, then one with a word that does, then any other match (CC-26).
+  const rank = (entry: EmojiEntry) => (entry.name.startsWith(needle) ? 0 : entry.name.split(' ').some((word) => word.startsWith(needle)) ? 1 : 2)
+  return all
+    .filter((entry) => entry.name.includes(needle) || entry.emoji.includes(needle))
+    .map((entry, index) => ({ entry, index, rank: rank(entry) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ entry }) => entry)
 }

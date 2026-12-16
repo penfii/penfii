@@ -5,7 +5,7 @@ import { createPenfiiClient, getAuthEpoch, isApiError } from '@penfii/api-client
 import { dropReturn, peekReturn, rememberReturn, takeReturn } from './returnTo'
 import { adoptUser, completeUserSessionClear, endUserSession, holdUserReads, lastUserId, purgeUserStorage } from './userBoundary'
 import { openLiveSocket } from '../realtime/liveSocket'
-import { highlightGeneration, readHighlight, storeHighlight } from '../richtext/highlightCache'
+import { highlightGeneration, readHighlight, storeHighlight } from '../markdown/highlightCache'
 
 describe('the boundary between two people on one browser', () => {
   beforeEach(() => {

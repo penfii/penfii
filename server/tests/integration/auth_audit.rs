@@ -1,6 +1,6 @@
 //! FEA-145: the audit entries of sign-in and session events hold no secret and cannot grow without
 //! bound from failures of strangers. Feature tests of CSRF, cookies, sockets and fetchers live with
-//! their features (sessions.rs, external_login.rs, mcp_oauth.rs, collab.rs ...).
+//! their features (sessions.rs, external_login.rs, mcp_oauth.rs ...).
 
 use axum::http::StatusCode;
 use serde_json::json;

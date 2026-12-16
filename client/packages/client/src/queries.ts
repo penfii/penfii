@@ -3,6 +3,7 @@ import type { ArchiveSort, LaterState, ProjectSchedule, ScopeLens, TrashSort, Wa
 import { withSignal } from '@penfii/api-client'
 import { api } from './api'
 import { queryKeys } from './queryKeys'
+import { readFilled } from './modules/docs/feedPages'
 
 const SCHEDULE_PAGES_MAX = 5
 
@@ -144,5 +145,17 @@ export const queries = {
   docVersion: (docId: string, versionNo: number) => queryOptions({ queryKey: queryKeys.docVersion(docId, versionNo), queryFn: ({ signal }) => withSignal(signal, () => api.getDocVersion(docId, versionNo)) }),
   docParticipants: (docId: string) => queryOptions({ queryKey: queryKeys.docParticipants(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocParticipants(docId)) }),
   docComments: (docId: string) => queryOptions({ queryKey: queryKeys.docComments(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocComments(docId)) }),
+  docConflicts: (workspaceId: string) =>
+    queryOptions({ queryKey: queryKeys.docConflicts(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocProjectConflicts(workspaceId)) }),
+  docHome: (workspaceId: string, projectId?: string | null) =>
+    queryOptions({ queryKey: queryKeys.docHome(workspaceId, projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocHome(workspaceId, projectId ?? undefined)) }),
+  docRecent: (workspaceId: string, projectId?: string | null, limit = 8) =>
+    queryOptions({ queryKey: [...queryKeys.docRecent(workspaceId, projectId), limit], queryFn: ({ signal }) => withSignal(signal, () => readFilled((cursor) => api.getDocRecent(workspaceId, { projectId: projectId ?? undefined, limit, cursor }))) }),
+  docActivity: (workspaceId: string, projectId?: string | null, limit = 8) =>
+    queryOptions({ queryKey: [...queryKeys.docActivity(workspaceId, projectId), limit], queryFn: ({ signal }) => withSignal(signal, () => readFilled((cursor) => api.getDocActivity(workspaceId, { projectId: projectId ?? undefined, limit, cursor }))) }),
+  docTemplate: (workspaceId: string, templateId: string) =>
+    queryOptions({ queryKey: queryKeys.docTemplate(workspaceId, templateId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocTemplate(workspaceId, templateId)) }),
   docTemplates: (workspaceId: string) => queryOptions({ queryKey: queryKeys.docTemplates(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocTemplates(workspaceId)) }),
+  ticketWatchers: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketWatchers(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketWatchers(ticketId)) }),
+  ticketFieldSettings: (workspaceId: string) => queryOptions({ queryKey: queryKeys.ticketFieldSettings(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketFieldSettings(workspaceId)) }),
 }

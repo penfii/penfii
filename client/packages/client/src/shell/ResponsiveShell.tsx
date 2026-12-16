@@ -1,6 +1,7 @@
 import { useCallback, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useParams } from 'react-router'
+import { focusMainRegion } from '../design/focusMain'
 import { useIsMobile } from '../design/useIsMobile'
 import { CommandPalette } from '../modules/attention/CommandPalette'
 import { useUserSocket } from '../modules/attention/useUserSocket'
@@ -9,8 +10,9 @@ import { usePushNavigation } from '../modules/push/registerServiceWorker'
 import { RichTextEnvProvider } from '../modules/references/RichTextEnvProvider'
 import { HomeShortcuts } from '../mobile/RootScreens'
 import { MobileShell } from '../mobile/MobileShell'
-import { resolveScreen } from '../mobile/routes'
+import { resolveScreen, showsPageOnPhone } from '../mobile/routes'
 import { VaultScreen } from '../mobile/VaultScreen'
+import { WorkspaceUnavailable } from './WorkspaceUnavailable'
 import { NotFoundState } from '../ui/NotFoundState'
 import { useActiveWorkspace } from './account'
 import { CreateProvider } from './create'
@@ -18,6 +20,9 @@ import { DetailPanel } from './DetailPanel'
 import { usePaneWidth } from './usePaneWidth'
 import { useSlotElements } from './stableSlots'
 import { WorkspaceShell, type ShellSection } from './WorkspaceShell'
+import { NAV_AREAS, activeArea } from './navAreas'
+import { useDocumentTitle } from './documentTitle'
+import { useI18n } from '../i18n/I18nProvider'
 
 /**
  * The application shell. It owns everything that must outlive the window being resized across the phone width: the
@@ -42,7 +47,10 @@ export function ResponsiveShell({
   const location = useLocation()
   const phone = useIsMobile() && !desktopOnly
   const slots = useSlotElements()
-  const { space, notFound } = useActiveWorkspace(workspaceId)
+  const { workspace, space, notFound } = useActiveWorkspace(workspaceId)
+  const { t } = useI18n()
+  const area = NAV_AREAS.find((item) => item.id === activeArea(section, location.pathname))
+  useDocumentTitle(workspaceId, workspace?.name ?? null, area ? t(area.label) : null)
   useUserSocket()
   usePushNavigation()
 
@@ -52,29 +60,31 @@ export function ResponsiveShell({
   }, [])
   const ticketPane = usePaneWidth('ticket', { threadOpen: false, panel: null, onTooNarrow: () => closeDetail.current() })
 
-  if (!workspaceId || notFound) return <NotFoundState escape />
+  if (!workspaceId) return <NotFoundState escape />
+  // SI-06/M53: removed from the Workspace (or it is gone): say so and keep what was being typed.
+  if (notFound) return <WorkspaceUnavailable />
 
-  // On a phone a root screen shows its list instead of the page, and the vault its own screen.
   const screen = resolveScreen(workspaceId, section, location.pathname, location.search)
-  const phoneShowsList = phone && screen.root && screen.area !== 'home'
   const phoneRoot = phone && screen.root && screen.area === 'home'
 
   return (
     <ShortcutHelpProvider>
       <RichTextEnvProvider workspaceId={workspaceId} space={space.data}>
         <CreateProvider workspaceId={workspaceId} space={space.data}>
+          {/* The first Tab stop (X2-03): straight to the page's work, past the rail and the side list. Shown when focused. */}
+          <a href="#main" className="skip-link" onClick={(event) => { event.preventDefault(); focusMainRegion() }}>{t('shell.skipToMain')}</a>
           {phone ? (
             <MobileShell section={section} workspaceId={workspaceId} slots={slots} />
           ) : (
             <WorkspaceShell section={section} workspaceId={workspaceId} slots={slots} ticketPane={ticketPane} />
           )}
-          {phoneShowsList ? null : createPortal(
+          {!phone || showsPageOnPhone(screen) ? createPortal(
             <>
               {phoneRoot ? <HomeShortcuts workspaceId={workspaceId} /> : null}
               {phone && screen.vault ? <VaultScreen /> : children}
             </>,
             slots.page,
-          )}
+          ) : null}
           {createPortal(<DetailPanel ticketPane={phone ? undefined : ticketPane} bindClose={phone ? undefined : bindDetailClose} />, slots.detail)}
           <CommandPalette workspaceId={workspaceId} />
         </CreateProvider>

@@ -1,0 +1,358 @@
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
+
+const api = vi.hoisted(() => ({
+  listAutomationRules: vi.fn(),
+  previewAutomationRule: vi.fn(),
+  search: vi.fn(),
+  getAutomationRule: vi.fn(),
+  updateAutomationRule: vi.fn(),
+  validateAutomationRule: vi.fn(),
+  activateAutomationRule: vi.fn(),
+  getSpace: vi.fn(),
+  listWorkspaces: vi.fn(),
+  getProjectBoard: vi.fn(),
+  getProjectLabels: vi.fn(),
+  listPeople: vi.fn(),
+  me: vi.fn(),
+  getProjectCalendar: vi.fn(),
+}))
+vi.mock('../../api', () => ({ api }))
+
+import { AutomationScreen } from './AutomationScreen'
+import { CONTEXTS, MULTI_CONTEXTS, PARENT_TARGET_ACTIONS, emptyDefinition, missingForActivation, normalize, retarget, variablesFor, type Definition } from './model'
+import { describeBranch, describeCondition, describeParams } from './summary'
+import { VariableText } from './VariableField'
+import { renderWithProviders } from '../../test/renderWithProviders'
+
+const summary = (over: Record<string, unknown> = {}) => ({
+  id: 'r1', workspaceId: 'w', scopeKind: 'PROJECT', projectId: 'p1', name: 'Escalate', description: null, ownerUserId: 'u', ownerName: 'Owner',
+  state: 'DRAFT', suspendedReason: null, activeVersionNo: null, triggerKind: 'EVENT', draftRevision: 1, hasUnpublishedChanges: false, updatedAt: '2026-12-09T00:00:00Z', ...over,
+})
+const detail = (over: Record<string, unknown> = {}) => ({
+  ...summary(over),
+  draft: { schema: 1, trigger: { kind: 'EVENT', eventKind: 'ticket.status_changed' }, branches: [{ name: '', actions: [{ kind: 'comment', params: { text: 'hi' } }] }], scope: { projectIds: ['p1'], channelIds: [], disclosureChannelIds: [] } },
+  activeVersion: null, approval: null, approvalValid: null,
+})
+
+// A rule the person may not open ends in a message with the way back, not "loading" for ever (QA review: a Viewer opening an
+// admin's rule by its address saw 불러오는 중 indefinitely after the 403).
+describe('a rule that cannot be opened', () => {
+  it.each([403, 404])('says so after %i and offers the list', async (status) => {
+    api.getAutomationRule.mockRejectedValue(new ApiError(status, status === 403 ? 'forbidden' : 'not_found', 'no'))
+    renderAt('/w/w/automation/r1')
+    expect((await screen.findByRole('alert')).textContent).toContain('This rule cannot be opened')
+    expect(screen.getByRole('link', { name: '← List' })).toBeTruthy()
+    expect(screen.queryByRole('status', { name: /loading/i })).toBeNull()
+  })
+})
+
+function renderAt(path: string) {
+  return renderWithProviders(
+    <Routes>
+      <Route path="/w/:workspaceId/automation" element={<AutomationScreen />} />
+      <Route path="/w/:workspaceId/automation/:ruleId" element={<AutomationScreen />} />
+    </Routes>,
+    { route: path },
+  )
+}
+
+beforeEach(() => {
+  localStorage.setItem('penfii.locale', 'en-US')
+  for (const fn of Object.values(api)) fn.mockReset()
+  api.listAutomationRules.mockResolvedValue({ rules: [summary(), summary({ id: 'r2', name: 'Weekly', state: 'SUSPENDED', suspendedReason: 'APPROVAL_LOST' })] })
+  api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p1', name: 'Alpha', teamIds: [], canManage: true }], channels: [], dms: [] })
+  api.listWorkspaces.mockResolvedValue([{ id: 'w', name: 'W', role: 'OWNER' }])
+  api.getProjectBoard.mockResolvedValue({ projectId: 'p1', states: [], columns: [], canEdit: true, canManageWorkflow: true, workflowVersion: 1 })
+  api.getProjectLabels.mockResolvedValue([])
+  api.listPeople.mockResolvedValue([])
+})
+afterEach(cleanup)
+
+describe('Automation rule list', () => {
+  it('lists the rules with their state and why a suspended one stopped', async () => {
+    renderAt('/w/w/automation')
+    expect(await screen.findByText('Escalate')).toBeTruthy()
+    expect(screen.getAllByText('Suspended').some((el) => el.classList.contains('badge'))).toBe(true)
+    expect(screen.getByText(/the approver lost the authority/)).toBeTruthy()
+  })
+})
+
+describe('Rule Builder', () => {
+  it('suggests the account and the project calendar time zone first for a schedule (PFI-067 #8)', async () => {
+    api.getAutomationRule.mockResolvedValue({ ...detail(), draft: { ...detail().draft, trigger: { kind: 'SCHEDULE', every: { kind: 'DAILY' }, time: '09:00' } } })
+    api.me.mockResolvedValue({ id: 'u', displayName: 'Mina', timeZone: 'Asia/Seoul' })
+    api.getProjectCalendar.mockResolvedValue({ calendar: { version: 1, timeZone: 'Europe/Berlin' }, suggestion: null, canManage: true })
+    renderAt('/w/w/automation/r1')
+    fireEvent.click(await screen.findByRole('tab', { name: /Settings/ }))
+    const zone = (await screen.findByLabelText(/^Time zone/)) as HTMLInputElement
+    await screen.findByRole('button', { name: 'Project calendar: Europe/Berlin' })
+    expect(zone.placeholder).toBe('Asia/Seoul')
+    const listed = [...document.querySelectorAll('#automation-time-zones option')].map((option) => (option as HTMLOptionElement).value)
+    expect(listed.slice(0, 2)).toEqual(['Asia/Seoul', 'Europe/Berlin'])
+    expect(listed.filter((value) => value === 'Asia/Seoul')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Project calendar: Europe/Berlin' }))
+    expect(zone.value).toBe('Europe/Berlin')
+    expect(api.getProjectCalendar).toHaveBeenCalledWith('p1')
+  })
+
+
+  it('opens a rule just made with the focus in its name, not on the page', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    renderWithProviders(
+      <MemoryRouter initialEntries={[{ pathname: '/w/w/automation/r1', state: { focusName: true } }]}>
+        <Routes><Route path="/w/:workspaceId/automation/:ruleId" element={<AutomationScreen />} /></Routes>
+      </MemoryRouter>,
+    )
+    const name = (await screen.findByLabelText('Name')) as HTMLInputElement
+    await waitFor(() => expect(document.activeElement).toBe(name))
+  })
+
+  it('does not take the focus to the name when the rule is opened any other way', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    renderAt('/w/w/automation/r1')
+    const name = (await screen.findByLabelText('Name')) as HTMLInputElement
+    expect(document.activeElement).not.toBe(name)
+  })
+
+  it('keeps the focus on Save draft after saving, and says it was saved', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.updateAutomationRule.mockResolvedValue(detail({ name: 'Escalate faster' }))
+    renderAt('/w/w/automation/r1')
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Escalate faster' } })
+    const save = screen.getByRole('button', { name: 'Save draft' })
+    save.focus()
+    fireEvent.click(save)
+    expect((await screen.findByRole('status', { name: '' })).textContent).toMatch(/saved/i)
+    expect(document.activeElement).toBe(save)
+    expect(save.getAttribute('aria-disabled')).toBe('true')
+    // Nothing is unsaved now: pressing it again sends nothing.
+    fireEvent.click(save)
+    expect(api.updateAutomationRule).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts the focus in the first field of an action just added', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    renderAt('/w/w/automation/r1')
+    fireEvent.click(await screen.findByRole('tab', { name: /Then/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add action' }))
+    const items = document.querySelectorAll('.automation-action')
+    expect(items).toHaveLength(2)
+    await waitFor(() => expect(items[1]!.contains(document.activeElement) && document.activeElement !== items[1]).toBe(true))
+    expect(['TEXTAREA', 'INPUT', 'SELECT']).toContain(document.activeElement!.tagName)
+  })
+
+  it('keeps the draft when the save conflicts and says so, and never changes the active version by saving', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.updateAutomationRule.mockRejectedValue(new ApiError(409, 'version_conflict', 'stale'))
+    renderAt('/w/w/automation/r1')
+    const name = (await screen.findByLabelText('Name')) as HTMLInputElement
+    fireEvent.change(name, { target: { value: 'Escalate faster' } })
+    expect(screen.getByText('Unsaved changes')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    expect(await screen.findByText(/Someone saved first/)).toBeTruthy()
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Escalate faster')
+    expect(api.updateAutomationRule.mock.calls[0]![1]).toMatchObject({ expectedDraftRevision: 1, name: 'Escalate faster' })
+    expect(api.activateAutomationRule).not.toHaveBeenCalled()
+  })
+
+  it('shows the server\'s problems on the step they belong to', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.validateAutomationRule.mockResolvedValue({ valid: false, problems: [{ pointer: '/branches/0/actions/0/params', code: 'x', message: 'add a text' }], scope: { projectIds: ['p1'], channelIds: [], disclosureChannelIds: [] }, scopeHash: 'h' })
+    api.updateAutomationRule.mockResolvedValue(detail())
+    renderAt('/w/w/automation/r1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Validate' }))
+    fireEvent.click(await screen.findByRole('tab', { name: /Then/ }))
+    expect(await screen.findByText('add a text')).toBeTruthy()
+  })
+
+  it('asks the approver to confirm the scope before it activates, with the hash it was shown', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.validateAutomationRule.mockResolvedValue({ valid: true, problems: [], scope: { projectIds: ['p1'], channelIds: [], disclosureChannelIds: [] }, scopeHash: 'hash-1' })
+    api.activateAutomationRule.mockResolvedValue(detail({ state: 'ACTIVE', activeVersionNo: 1 }))
+    renderAt('/w/w/automation/r1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Activate' }))
+    expect(await screen.findByText('Confirm what you approve')).toBeTruthy()
+    expect(api.activateAutomationRule).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve this scope and activate', hidden: true }))
+    await waitFor(() => expect(api.activateAutomationRule).toHaveBeenCalledWith('r1', 'hash-1'))
+  })
+})
+
+describe('editor model', () => {
+  it('keeps a leaf valid when its field or operator changes', () => {
+    const leaf = retarget({ field: 'priority', operator: 'is', value: 'HIGH' }, { field: 'dueOn' })
+    expect(leaf.operator).toBe('before')
+    expect(leaf.value).toBeUndefined()
+    const none = retarget({ field: 'title', operator: 'equals', value: 'x' }, { operator: 'isEmpty' })
+    expect(none.value).toBeUndefined()
+    const many = retarget({ field: 'priority', operator: 'is', value: 'HIGH' }, { operator: 'in' })
+    expect(many.value).toEqual(['HIGH'])
+  })
+
+  it('offers only the variables the trigger can give', () => {
+    expect(variablesFor({ kind: 'EVENT', eventKind: 'ticket.updated' })).toContain('event.before.status')
+    expect(variablesFor({ kind: 'SCHEDULE', every: { kind: 'DAILY' }, time: '09:00', missed: 'RUN_ONCE' })).not.toContain('ticket.key')
+    expect(variablesFor({ kind: 'MANUAL', targetKind: 'TICKET', runnableBy: 'EDITOR', maxTargets: 1, variables: [{ name: 'note', valueType: 'TEXT', required: true }] })).toContain('input.note')
+  })
+
+  it('offers the search variables only when the rule has a search', () => {
+    const trigger = { kind: 'SCHEDULE', every: { kind: 'DAILY' }, time: '09:00', missed: 'RUN_ONCE' } as const
+    expect(variablesFor(trigger)).not.toContain('search.count')
+    expect(variablesFor(trigger, true)).toEqual(expect.arrayContaining(['search.count', 'search.list', 'search.more']))
+  })
+
+  it('knows the Mirror and Matching contexts as multi-ticket contexts, and which actions can work on the parent', () => {
+    expect(CONTEXTS).toEqual(expect.arrayContaining(['MIRROR_PLACEMENTS', 'MATCHING']))
+    expect(MULTI_CONTEXTS.has('MATCHING')).toBe(true)
+    expect(PARENT_TARGET_ACTIONS.has('change_status')).toBe(true)
+    expect(PARENT_TARGET_ACTIONS.has('send_channel_message')).toBe(false)
+  })
+
+  it('keeps the search of a saved draft', () => {
+    const search = { filter: { op: 'all', children: [] }, limit: 5 }
+    expect(normalize({ trigger: { kind: 'EVENT', eventKind: 'ticket.updated' }, search }, ['p']).search).toEqual(search)
+  })
+
+  it('fills a new rule\'s empty draft', () => {
+    expect(normalize({}, ['p']).scope.projectIds).toEqual(['p'])
+  })
+
+  it('fills the keys a draft written through the API may leave out, as the server does', () => {
+    const draft = normalize({
+      trigger: { kind: 'MANUAL', targetKind: 'TICKET', variables: undefined },
+      branches: [{ when: null, actions: [{ kind: 'archive' }] }],
+    }, ['p'])
+    expect(draft.trigger).toEqual({ kind: 'MANUAL', targetKind: 'TICKET', runnableBy: 'EDITOR', variables: [], maxTargets: 1 })
+    expect(draft.branches[0]).toEqual({ name: '', when: null, actions: [{ kind: 'archive', params: {} }] })
+    expect(variablesFor(draft.trigger)).toEqual(expect.any(Array))
+    const schedule = normalize({ trigger: { kind: 'SCHEDULE', every: { kind: 'HOURLY' }, time: '09:00' } }, ['p']).trigger
+    expect(schedule).toMatchObject({ every: { kind: 'HOURLY', n: 1 }, missed: 'RUN_ONCE' })
+  })
+})
+
+describe('summary wording', () => {
+  const t = (key: string, vars?: Record<string, string>) => `${key}${vars ? JSON.stringify(vars) : ''}`
+  const def = (n: number) => ({ branches: Array.from({ length: n }, () => ({ actions: [{ kind: 'comment', params: {} }] })) }) as unknown as Definition
+
+  it('names a condition\'s field by its label, not its key', () => {
+    const text = describeCondition({ field: 'description', operator: 'contains', value: 'deploy now' } as never, t as never)
+    expect(text).toContain('"field":"automation.field.description","op":"automation.op.contains","value":"deploy now"')
+  })
+
+  it('says "no condition" for a branch without one, never "if always"', () => {
+    const text = describeBranch({ actions: [{ kind: 'comment', params: {} }] } as never, 0, def(1), t as never)
+    expect(text).toContain('automation.sentence.noCondition')
+    expect(text).not.toContain('automation.sentence.if')
+    expect(text).not.toContain('always')
+  })
+
+  it('shows action parameters as label and value, not JSON', () => {
+    const rows = describeParams({ text: 'hello', priority: 'HIGH', empty: '', format: 'markdown' }, t as never)
+    expect(rows).toEqual([
+      { label: 'automation.param.text', value: 'hello' },
+      { label: 'automation.field.priority', value: 'HIGH' },
+      { label: 'automation.param.format', value: 'markdown' },
+    ])
+    const named = (key: string) => ({ 'automation.format.plain': 'Plain text', 'automation.param.format': 'Text format' } as Record<string, string>)[key] ?? key
+    expect(describeParams({ format: 'plain' }, named as never)).toEqual([{ label: 'Text format', value: 'Plain text' }])
+  })
+})
+
+describe('A new rule and its sentence (PR-20)', () => {
+  const urgent = { op: 'all', children: [{ field: 'priority', operator: 'is', value: 'URGENT' }] }
+  const assign = { kind: 'assign', params: { assigneeId: 'u2' } }
+
+  it('starts blank: no trigger and no action, and says what is missing before it can be activated', async () => {
+    const blank = emptyDefinition(['p1'])
+    expect(blank.trigger).toEqual({ kind: 'EVENT', eventKind: '' })
+    expect(blank.branches).toEqual([{ name: '', actions: [] }])
+    expect(missingForActivation(blank)).toBe('trigger')
+    expect(missingForActivation({ ...blank, trigger: { kind: 'EVENT', eventKind: 'ticket.created' } })).toBe('actions')
+    expect(missingForActivation({ ...blank, trigger: { kind: 'EVENT', eventKind: 'ticket.created' }, branches: [{ name: '', actions: [assign] }] })).toBeNull()
+    api.getAutomationRule.mockResolvedValue({ ...detail(), draft: { ...blank } })
+    renderAt('/w/w/automation/r1')
+    const activate = (await screen.findByRole('button', { name: 'Activate' })) as HTMLButtonElement
+    expect(activate.disabled).toBe(true)
+    expect(screen.getByText('Choose when the rule runs before you activate it.')).toBeTruthy()
+    expect(document.querySelector('.automation-sentence')?.textContent).toBe('Choose when the rule runs, then what it does.')
+  })
+
+  it('reads the rule back as a sentence with the values and the actions named', async () => {
+    api.getAutomationRule.mockResolvedValue({ ...detail(), draft: { ...detail().draft, branches: [{ name: '', when: urgent, actions: [assign] }] } })
+    renderAt('/w/w/automation/r1')
+    await screen.findByRole('button', { name: 'Activate' })
+    expect(document.querySelector('.automation-sentence')?.textContent).toBe('When status changes, if Priority is Urgent, run: Assign.')
+    cleanup()
+    localStorage.setItem('penfii.locale', 'ko-KR')
+    renderAt('/w/w/automation/r1')
+    await screen.findByRole('button', { name: '활성화' })
+    expect(document.querySelector('.automation-sentence')?.textContent).toBe('상태가 바뀌면, 우선순위가 긴급이면 담당자 지정을 실행합니다.')
+  })
+
+  it('names a chosen status, and says what the trigger filters on', async () => {
+    const status = '0b8f2c1e-1111-4222-8333-944455556666'
+    const when = { op: 'all', children: [{ field: 'status', operator: 'is', value: status }] }
+    api.getProjectBoard.mockResolvedValue({ projectId: 'p1', states: [{ id: status, name: 'In Progress' }], columns: [], canEdit: true, canManageWorkflow: true, workflowVersion: 1 })
+    const draft = { ...detail().draft, branches: [{ name: '', when, actions: [assign] }] }
+    api.getAutomationRule.mockResolvedValue({ ...detail(), draft })
+    renderAt('/w/w/automation/r1')
+    await waitFor(() => expect(document.querySelector('.automation-sentence')?.textContent).toBe('When status changes, if Status is In Progress, run: Assign.'))
+    cleanup()
+    api.getAutomationRule.mockResolvedValue({ ...detail(), draft: { ...draft, trigger: { kind: 'EVENT', eventKind: 'ticket.status_changed', filter: urgent }, branches: [{ name: '', actions: [assign] }] } })
+    localStorage.setItem('penfii.locale', 'ko-KR')
+    renderAt('/w/w/automation/r1')
+    await screen.findByRole('button', { name: '활성화' })
+    expect(document.querySelector('.automation-sentence')?.textContent).toBe('상태가 바뀌면, 우선순위가 긴급일 때만 담당자 지정을 실행합니다.')
+  })
+
+  it('never shows a placeholder or a bare id for a value without a name', () => {
+    const missing = (key: string, vars?: Record<string, string>) => (key.startsWith('automation.value.') ? undefined : `${key}${vars ? JSON.stringify(vars) : ''}`)
+    const leaf = { field: 'status', operator: 'is', value: '0b8f2c1e-1111-4222-8333-944455556666' }
+    expect(describeCondition(leaf as never, missing as never)).toContain('"value":"automation.sentence.chosen"')
+    expect(describeCondition({ field: 'title', operator: 'equals', value: 'x' } as never, missing as never)).toContain('"value":"x"')
+  })
+
+  it('puts a variable where the cursor is and goes on behind it', () => {
+    function Box() {
+      const [text, setText] = useState('Hello , welcome')
+      return <VariableText label="Text" value={text} variables={['ticket.key']} multiline onChange={setText} />
+    }
+    renderWithProviders(<Box />)
+    const area = screen.getByLabelText('Text') as HTMLTextAreaElement
+    area.focus()
+    area.setSelectionRange(6, 6)
+    fireEvent.change(screen.getByLabelText('Insert variable'), { target: { value: 'ticket.key' } })
+    expect(area.value).toBe('Hello {{ticket.key}}, welcome')
+    expect(document.activeElement).toBe(area)
+    expect(area.selectionStart).toBe('Hello {{ticket.key}}'.length)
+  })
+
+  it('leads back to the project of a project rule', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    renderAt('/w/w/automation/r1')
+    const back = await screen.findByRole('link', { name: '← Alpha' })
+    expect(back.getAttribute('href')).toBe('/w/w/projects/p1/settings')
+  })
+})
+
+describe('Preview', () => {
+  it('renders each action as readable text', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.search.mockResolvedValue({ results: [{ id: 't1', title: 'Fix login', kind: 'ticket' }] })
+    api.previewAutomationRule.mockResolvedValue({
+      ticketKey: 'PFI-1', outcome: 'WOULD_RUN', note: null, branches: [],
+      actions: [{ branch: 0, stepNo: 1, kind: 'comment', params: { text: 'Escalated by Ann' }, problem: null }],
+    })
+    renderAt('/w/w/automation/r1')
+    fireEvent.click(await screen.findByRole('tab', { name: /Preview/ }))
+    fireEvent.change(await screen.findByLabelText(/Find a ticket/), { target: { value: 'login' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix login' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(await screen.findByText('Escalated by Ann')).toBeTruthy()
+    expect(screen.queryByText(/\{"text"/)).toBeNull()
+  })
+})

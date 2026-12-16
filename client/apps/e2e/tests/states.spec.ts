@@ -28,7 +28,7 @@ test.describe('FEA-097: a failed load says so and can be retried', () => {
     // A failed list is not an empty one: no "create the first page" invitation next to the error.
     await expect(page.getByText('Create the first page')).toHaveCount(0)
     await retry.click()
-    await expect(page.getByRole('tree', { name: 'Docs' })).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByRole('navigation', { name: 'Document list' })).toBeVisible({ timeout: 20_000 })
   })
 })
 
@@ -40,7 +40,7 @@ test.describe('FEA-098: a modal takes the keyboard and gives it back', () => {
     await page.goto(`/w/${workspaceId}`)
     const account = page.getByRole('button', { name: accountA.name })
     await account.click()
-    await page.getByRole('button', { name: 'Set a status' }).click()
+    await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'Set a status' }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
 

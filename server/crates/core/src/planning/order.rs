@@ -33,11 +33,13 @@ impl Placement {
     }
 }
 
+/// The Project row lock that serializes a Project's writers. `FOR NO KEY UPDATE`, like the change feed's lock: it never
+/// waits for another writer's foreign-key (key-share) lock on the row, which could deadlock.
 pub(crate) async fn lock_project(
     conn: &mut PgConnection,
     project_id: Uuid,
 ) -> Result<(), CoreError> {
-    sqlx::query("SELECT id FROM penfii.projects WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM penfii.projects WHERE id=$1 FOR NO KEY UPDATE")
         .bind(project_id)
         .fetch_one(&mut *conn)
         .await?;

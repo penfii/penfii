@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import type { TicketComment } from '@penfii/contracts'
 
 const api = vi.hoisted(() => ({
@@ -12,10 +13,21 @@ const api = vi.hoisted(() => ({
   deleteFile: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
+// What this file checks is who may edit and delete, and the edit flow: not how a body is rendered from Markdown. Building the
+// Markdown pipeline the first time costs hundreds of milliseconds of the first test (and several times that on a busy machine),
+// so a comment's body is shown as its text here. The renderer has its own tests (markdown/).
+vi.mock('./TicketMarkdown', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./TicketMarkdown')>()),
+  TicketMarkdownView: ({ source }: { source: string }) => <p>{source}</p>,
+}))
+// The editor is a lazy chunk: the first test that edits would load it inside the test, which is not what that test checks.
+beforeAll(async () => {
+  await import('../markdown-editor/MarkdownEditor')
+})
 
 import { CommentComposer, CommentList } from './CommentsTab'
 import { renderWithProviders } from '../../test/renderWithProviders'
-import { replaceTextIn } from '../../test/richEditor'
+import { RouterProvider, createMemoryRouter } from 'react-router'
 
 function CommentsTab({ ticketId, workspaceId }: { ticketId: string; workspaceId: string }) {
   return (
@@ -26,13 +38,13 @@ function CommentsTab({ ticketId, workspaceId }: { ticketId: string; workspaceId:
   )
 }
 
-const text = (value: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: value }] }] })
 const comment = (id: string, value: string, rights: Partial<TicketComment> = {}): TicketComment => ({
   id,
+  version: 5,
   ticketId: 't1',
   authorId: 'u1',
   authorName: 'Alice',
-  body: text(value),
+  bodyMd: value,
   createdAt: '2026-10-29T00:00:00Z',
   editedAt: null,
   attachments: [],
@@ -71,11 +83,53 @@ describe('Ticket comment edit and delete', () => {
     api.getTicketComments.mockResolvedValue([comment('c1', 'after', { canEdit: true, canDelete: true, editedAt: '2026-10-29T01:00:00Z' })])
     view()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    replaceTextIn(screen.getByRole('textbox', { name: 'Edit' }), 'after')
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Edit' }), { target: { value: 'after' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledWith('t1', 'c1', text('after')))
+    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledWith('t1', 'c1', 'after', 5, []))
     expect(await screen.findByText('after')).toBeTruthy()
     expect(screen.getByText(/edited/)).toBeTruthy()
+  })
+
+  it('asks before Escape drops a changed edit, and leaves an unchanged one at once', async () => {
+    api.getTicketComments.mockResolvedValue([comment('c1', 'before', { canEdit: true })])
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Edit' })
+    fireEvent.change(box, { target: { value: 'changed' } })
+    fireEvent.keyDown(box, { key: 'Escape', code: 'Escape', keyCode: 27 })
+    const question = await screen.findByRole('dialog', { name: 'Leave the comment edit?' })
+    fireEvent.click(within(question).getByRole('button', { name: 'Keep editing' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Leave the comment edit?' })).toBeNull())
+    expect(box.value).toBe('changed')
+    fireEvent.keyDown(box, { key: 'Escape', code: 'Escape', keyCode: 27 })
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the comment edit?' })).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
+    expect(api.editTicketComment).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Edit' }), { key: 'Escape', code: 'Escape', keyCode: 27 })
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('M63: keeps a stale edit as written; re-applying it carries the reference as the newer token', async () => {
+    const initial = 'a\n\nb\n\nref [restricted](penfii:restricted/old-token)'
+    api.getTicketComments.mockResolvedValueOnce([comment('c1', initial, { canEdit: true })])
+    api.getTicketComments.mockResolvedValue([comment('c1', 'a\n\nb latest\n\nref [restricted](penfii:restricted/new-token)', { canEdit: true, version: 6 })])
+    api.editTicketComment.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'stale')).mockResolvedValueOnce({})
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Edit' })
+    fireEvent.change(box, { target: { value: initial.replace('a', 'a mine') } })
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    const reapply = await screen.findByRole('button', { name: 'Re-apply on the latest' })
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(box.value).toContain('old-token')
+    fireEvent.click(reapply)
+    const merged = 'a mine\n\nb latest\n\nref [restricted](penfii:restricted/new-token)'
+    await waitFor(() => expect(box.value).toBe(merged))
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(api.editTicketComment).toHaveBeenLastCalledWith('t1', 'c1', merged, 6, []))
   })
 
   it('deletes only after the person confirms', async () => {
@@ -83,7 +137,7 @@ describe('Ticket comment edit and delete', () => {
     api.deleteTicketComment.mockResolvedValue(undefined)
     view()
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Go back' }))
     expect(api.deleteTicketComment).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     const dialog = await screen.findByRole('dialog')
@@ -96,11 +150,11 @@ describe('Ticket comment edit and delete', () => {
     api.editTicketComment.mockRejectedValue(new Error('403'))
     view()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    replaceTextIn(screen.getByRole('textbox', { name: 'Edit' }), 'changed')
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Edit' }), { target: { value: 'changed' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toBeTruthy()
     // The box and what was typed in it stay for another try.
-    expect(screen.getByRole('textbox', { name: 'Edit' }).textContent).toBe('changed')
+    expect((screen.getByRole('textbox', { name: 'Edit' }) as HTMLTextAreaElement).value).toBe('changed')
   })
 })
 
@@ -132,5 +186,61 @@ describe('Ticket comment list when long', () => {
     view()
     await screen.findByText('comment 9')
     expect(screen.queryByRole('separator')).toBeNull()
+  })
+})
+
+describe('Leaving a changed comment edit through the history (PFI-049)', () => {
+  it('asks on Back as Escape does; Keep editing keeps the panel and the text, Discard goes back', async () => {
+    api.getTicketComments.mockResolvedValue([comment('c1', 'before', { canEdit: true })])
+    const panel = '/w/w1/projects/p/work?panel=ticket%3At1'
+    const router = createMemoryRouter([{ path: '/w/:workspaceId/projects/:projectId/work', element: <CommentsTab ticketId="t1" workspaceId="w1" /> }], { initialEntries: ['/w/w1/projects/p/work', panel], initialIndex: 1 })
+    renderWithProviders(<RouterProvider router={router} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Edit' })
+    fireEvent.change(box, { target: { value: 'changed' } })
+    void router.navigate(-1)
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the comment edit?' })).getByRole('button', { name: 'Keep editing' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Leave the comment edit?' })).toBeNull())
+    expect(router.state.location.search).toBe('?panel=ticket%3At1')
+    expect(box.value).toBe('changed')
+    void router.navigate(-1)
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the comment edit?' })).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+    expect(api.editTicketComment).not.toHaveBeenCalled()
+  })
+})
+
+describe('Ticket comment offline (SI-11)', () => {
+  function setOnline(value: boolean) {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value })
+    window.dispatchEvent(new Event(value ? 'online' : 'offline'))
+  }
+  afterEach(() => setOnline(true))
+
+  it('a comment refused while offline is not left as a failure once the connection is back; the text stays', async () => {
+    api.getTicketComments.mockResolvedValue([])
+    api.createTicketComment.mockRejectedValueOnce(new ApiError(0, 'offline', 'You are offline'))
+    view()
+    const box = await screen.findByRole('textbox', { name: 'Write a comment' })
+    fireEvent.change(box, { target: { value: 'kept while offline' } })
+    setOnline(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Could not post the comment/)
+    setOnline(true)
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect((screen.getByRole('textbox', { name: 'Write a comment' }) as HTMLTextAreaElement).value).toBe('kept while offline')
+  })
+
+  it('a failure the server gave stays after reconnecting', async () => {
+    api.getTicketComments.mockResolvedValue([])
+    api.createTicketComment.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'))
+    view()
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Write a comment' }), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    await screen.findByRole('alert')
+    setOnline(false)
+    setOnline(true)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(screen.getByRole('alert')).toBeTruthy()
   })
 })

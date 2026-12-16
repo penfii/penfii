@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::doc;
 use crate::mcp_oauth::{
     Env, add_member, error_code, modern_call, modern_list, rest, setup, structured, token_for,
     tool_names,
@@ -20,10 +19,7 @@ async fn call(env: &Env, token: &str, tool: &str, args: Value) -> Value {
 }
 
 fn text_of(message: &Value) -> String {
-    message["body"]["content"][0]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("")
-        .to_string()
+    message["body"].as_str().unwrap_or("").to_string()
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -72,8 +68,7 @@ async fn a_channel_conversation_runs_through_mcp_like_the_web_routes(pool: PgPoo
     assert_eq!(members["items"].as_array().unwrap().len(), 2);
 
     // Send with a retry key: the second call returns the first message.
-    let args =
-        json!({"conversationId": channel_id, "body": "hello there", "idempotencyKey": "m-1"});
+    let args = json!({"conversationId": channel_id, "body": {"format": "plain", "value": "hello there"}, "idempotencyKey": "m-1"});
     let first = mcp_ok(&env, &owner, "message_send", args.clone()).await;
     let again = mcp_ok(&env, &owner, "message_send", args).await;
     assert_eq!(first["id"], again["id"]);
@@ -92,7 +87,7 @@ async fn a_channel_conversation_runs_through_mcp_like_the_web_routes(pool: PgPoo
         &env,
         &mia,
         "message_send",
-        json!({"conversationId": channel_id, "threadRootId": root_id, "body": doc("a reply")}),
+        json!({"conversationId": channel_id, "threadRootId": root_id, "body": {"format": "plain", "value": "a reply"}}),
     )
     .await;
     mcp_ok(
@@ -256,7 +251,7 @@ async fn a_channel_conversation_runs_through_mcp_like_the_web_routes(pool: PgPoo
         &env,
         &owner,
         "message_edit",
-        json!({"messageId": root_id, "expectedVersion": first["version"], "body": "hello again"}),
+        json!({"messageId": root_id, "expectedVersion": first["version"], "body": {"format": "plain", "value": "hello again"}}),
     )
     .await;
     assert_eq!(edited["version"], 2);
@@ -264,7 +259,7 @@ async fn a_channel_conversation_runs_through_mcp_like_the_web_routes(pool: PgPoo
         &env,
         &owner,
         "message_edit",
-        json!({"messageId": root_id, "expectedVersion": 1, "body": "x"}),
+        json!({"messageId": root_id, "expectedVersion": 1, "body": {"format": "plain", "value": "x"}}),
     )
     .await;
     assert_eq!(stale, "version_conflict");
@@ -272,7 +267,7 @@ async fn a_channel_conversation_runs_through_mcp_like_the_web_routes(pool: PgPoo
         &env,
         &mia,
         "message_edit",
-        json!({"messageId": root_id, "expectedVersion": 2, "body": "x"}),
+        json!({"messageId": root_id, "expectedVersion": 2, "body": {"format": "plain", "value": "x"}}),
     )
     .await;
     assert_eq!(other, "forbidden");
@@ -343,7 +338,7 @@ async fn private_channels_dms_and_removal_are_enforced_by_core(pool: PgPool) {
         &env,
         &owner,
         "message_send",
-        json!({"conversationId": cid, "body": "classified"}),
+        json!({"conversationId": cid, "body": {"format": "plain", "value": "classified"}}),
     )
     .await;
 
@@ -364,7 +359,7 @@ async fn private_channels_dms_and_removal_are_enforced_by_core(pool: PgPool) {
             &env,
             &mia,
             "message_send",
-            json!({"conversationId": cid, "body": "hi"})
+            json!({"conversationId": cid, "body": {"format": "plain", "value": "hi"}})
         )
         .await,
         "not_found"
@@ -481,7 +476,7 @@ async fn private_channels_dms_and_removal_are_enforced_by_core(pool: PgPool) {
             &env,
             &ned,
             "message_send",
-            json!({"conversationId": cid, "body": "x"})
+            json!({"conversationId": cid, "body": {"format": "plain", "value": "x"}})
         )
         .await,
         "not_found"
@@ -551,7 +546,7 @@ async fn private_channels_dms_and_removal_are_enforced_by_core(pool: PgPool) {
         &env,
         &mia,
         "message_send",
-        json!({"conversationId": dm_id, "body": "psst"}),
+        json!({"conversationId": dm_id, "body": {"format": "plain", "value": "psst"}}),
     )
     .await;
     assert_eq!(
@@ -618,7 +613,7 @@ async fn scopes_and_policy_gate_conversation_tools(pool: PgPool) {
             &env,
             &full,
             "message_send",
-            json!({"conversationId": cid, "body": "x"})
+            json!({"conversationId": cid, "body": {"format": "plain", "value": "x"}})
         )
         .await,
         "policy_denied"
@@ -667,10 +662,10 @@ async fn messages_keep_the_core_rules_for_files_threads_and_size(pool: PgPool) {
             &env,
             &owner,
             "message_send",
-            json!({"conversationId": cid, "body": "  "})
+            json!({"conversationId": cid, "body": {"format": "plain", "value": "  "}})
         )
         .await,
-        "invalid_arguments"
+        "body_empty"
     );
     let unknown_file = mcp_err(
         &env,
@@ -685,7 +680,7 @@ async fn messages_keep_the_core_rules_for_files_threads_and_size(pool: PgPool) {
             &env,
             &owner,
             "message_send",
-            json!({"conversationId": cid, "body": "x", "threadRootId": Uuid::new_v4()})
+            json!({"conversationId": cid, "body": {"format": "plain", "value": "x"}, "threadRootId": Uuid::new_v4()})
         )
         .await
         .is_empty()
@@ -695,7 +690,7 @@ async fn messages_keep_the_core_rules_for_files_threads_and_size(pool: PgPool) {
         &env,
         &owner,
         "message_send",
-        json!({"conversationId": cid, "body": huge}),
+        json!({"conversationId": cid, "body": {"format": "plain", "value": huge}}),
     )
     .await;
     assert_eq!(sent["isError"], false);
@@ -704,21 +699,21 @@ async fn messages_keep_the_core_rules_for_files_threads_and_size(pool: PgPool) {
         &env,
         &owner,
         "message_send",
-        json!({"conversationId": cid, "body": "root"}),
+        json!({"conversationId": cid, "body": {"format": "plain", "value": "root"}}),
     )
     .await;
     let reply = mcp_ok(
         &env,
         &owner,
         "message_send",
-        json!({"conversationId": cid, "body": "r", "threadRootId": root["id"]}),
+        json!({"conversationId": cid, "body": {"format": "plain", "value": "r"}, "threadRootId": root["id"]}),
     )
     .await;
     let nested = call(
         &env,
         &owner,
         "message_send",
-        json!({"conversationId": cid, "body": "n", "threadRootId": reply["id"]}),
+        json!({"conversationId": cid, "body": {"format": "plain", "value": "n"}, "threadRootId": reply["id"]}),
     )
     .await;
     assert_eq!(nested["isError"], true);
@@ -728,7 +723,7 @@ async fn messages_keep_the_core_rules_for_files_threads_and_size(pool: PgPool) {
             &env,
             &owner,
             "message_send",
-            json!({"conversationId": cid, "body": format!("m{n}")}),
+            json!({"conversationId": cid, "body": {"format": "plain", "value": format!("m{n}")}}),
         )
         .await;
     }

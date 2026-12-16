@@ -147,8 +147,29 @@ async fn a_session_ended_for_idling_in_a_transaction_is_unavailable_and_the_pool
     )
     .await;
     let mut tx = short.begin().await.unwrap();
-    sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    // The server ends the session once it has idled for 200 ms; the test goes on once it is gone (the
+    // bound is a hang guard only).
+    let gone = async {
+        loop {
+            let alive: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = $1)")
+                    .bind(pid)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            if !alive {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), gone)
+        .await
+        .expect("the server ends the idle session");
     let error = sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap_err();
     let error = classified(error);
     assert!(
@@ -165,13 +186,21 @@ async fn a_session_ended_for_idling_in_a_transaction_is_unavailable_and_the_pool
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn no_connection_within_the_wait_is_unavailable(pool: PgPool) {
-    let tiny = PgPoolOptions::new()
+    // The one connection is opened and held without the short limit (the 5 s is a hang guard only) ...
+    let room = PgPoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(Duration::from_millis(150))
+        .acquire_timeout(Duration::from_secs(5))
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    let held = tiny.acquire().await.unwrap();
+    let held = room.acquire().await.unwrap();
+    // ... and a pool that shares its one slot (sqlx's child pool, as `sqlx::test` makes its own pools)
+    // waits 150 ms for it and gives up: no connection was free within the wait, however fast it opens.
+    let tiny = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(150))
+        .parent(room.clone())
+        .connect_lazy_with((*pool.connect_options()).clone());
     let error = tiny.acquire().await.expect_err("no second connection");
     unavailable(&classified(error), "pool_timeout");
     drop(held);
@@ -287,7 +316,10 @@ async fn a_cancelled_statement_is_a_plain_500_not_db_unavailable(pool: PgPool) {
     let boot = common::setup(&pool).await;
     // Only the statement timeout is set, so the wait for the lock ends as `57014`.
     let app = app_with(&pool, &["SET statement_timeout = '150ms'"]).await;
-    let cookie = common::sign_in(&app, common::OWNER_EMAIL, common::OWNER_PASSWORD).await;
+    // Sign in without the timeout: on a slow runner a sign-in statement can take longer than 150 ms by itself, and
+    // only the request that waits for the lock may hit it. The session is in the database, so `app` accepts it.
+    let plain = app_with(&pool, &[]).await;
+    let cookie = common::sign_in(&plain, common::OWNER_EMAIL, common::OWNER_PASSWORD).await;
     let mut holder = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE penfii.channels IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *holder)

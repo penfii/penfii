@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({
   moveTicket: vi.fn(), getProjectViews: vi.fn(), createProjectView: vi.fn(), updateProjectView: vi.fn(), deleteProjectView: vi.fn(),
   getProjectPlanning: vi.fn(), getTicketDependencies: vi.fn(), addTicketDependency: vi.fn(), removeDependency: vi.fn(), waiveDependency: vi.fn(), restoreDependency: vi.fn(),
   assignSprint: vi.fn(), setTicketMilestones: vi.fn(), updateWorkflowState: vi.fn(), createSprint: vi.fn(), sprintCommand: vi.fn(),
-  createMilestone: vi.fn(), updateMilestone: vi.fn(), createWorkflowState: vi.fn(), deleteWorkflowState: vi.fn(),
+  createMilestone: vi.fn(), updateMilestone: vi.fn(), updateSprint: vi.fn(), createWorkflowState: vi.fn(), deleteWorkflowState: vi.fn(),
   getSprintArchiveSchedule: vi.fn(), getProjectVelocity: vi.fn(), getSprintReport: vi.fn(), bulkTickets: vi.fn(), listProjectArchive: vi.fn(), archiveTicket: vi.fn(), unarchiveTicket: vi.fn(), rescheduleSprintArchive: vi.fn(), cancelSprintArchive: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
@@ -60,6 +60,7 @@ beforeEach(() => {
   api.getLater.mockResolvedValue([])
   api.getProjectPins.mockResolvedValue({ canManage: false, pins: [] })
   api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [], milestones: [] })
+  api.getProjectWorkflow.mockResolvedValue({ projectId: 'p', version: 4, mode: 'FLEXIBLE', canManage: true, draft: null, states: [], transitions: [] })
   api.getTicketDependencies.mockResolvedValue({ ticketId: 'a', blockedBy: [], blocks: [], related: [], canEdit: true, canWaive: false })
 })
 afterEach(cleanup)
@@ -88,6 +89,8 @@ describe('Views on the Board', () => {
     mount(`${BOARD_PATH}?v=v1`)
     await screen.findByText('API login')
     fireEvent.change(screen.getByLabelText('Search title or key'), { target: { value: 'page' } })
+    // The address follows the box when typing rests or the box loses the focus (X2-02).
+    fireEvent.blur(screen.getByLabelText('Search title or key'))
     expect(screen.queryByText('API login')).toBeNull()
     expect(screen.getByText('You have unsaved changes.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
@@ -101,6 +104,7 @@ describe('Views on the Board', () => {
     mount(`${BOARD_PATH}?v=v1`)
     await screen.findByText('API login')
     fireEvent.change(screen.getByLabelText('Search title or key'), { target: { value: 'api' } })
+    fireEvent.blur(screen.getByLabelText('Search title or key'))
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Save as new view' })).toBeTruthy()
   })
@@ -204,7 +208,7 @@ describe('bulk archive and trash on the Board', () => {
     await trashTwo()
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/Move the 2 selected tickets to the trash\?/)).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Go back' }))
     expect(api.bulkTickets).not.toHaveBeenCalled()
     expect(screen.getByText('2 completed/canceled selected')).toBeTruthy()
   })
@@ -290,7 +294,8 @@ describe('archived tickets', () => {
     mount(`${BOARD_PATH}?panel=ticket:x`)
     expect(await screen.findByText(/This ticket is archived/)).toBeTruthy()
     expect(screen.queryByLabelText('Title')).toBeNull()
-    expect((document.querySelector('select.ticket-status') as HTMLSelectElement).disabled).toBe(true)
+    // Read-only: the State is shown, with no menu to change it.
+    expect(screen.queryByRole('button', { name: /^Change state: / })).toBeNull()
     // Nothing can be added either: no comment box.
     expect(screen.queryByPlaceholderText(/Write a comment/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Unarchive' }))
@@ -315,14 +320,14 @@ describe('ordering, blocking and WIP on the Board', () => {
     expect(api.moveTicket).toHaveBeenCalledWith('a', { afterId: 'b' }, expect.any(String))
   })
 
-  it('does not change the shared order when a parent or a lone card is nudged', async () => {
+  it('moves a lone card past the next top-level card in the shared order, as it is shown', async () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', key: 'PFI-001', title: 'First' }), ticket({ id: 'b', key: 'PFI-002', title: 'Second' })]))
+    api.moveTicket.mockResolvedValue(ticket({ id: 'a' }))
     mount(BOARD_PATH)
     const open = (await screen.findByText('First')).closest('article')?.querySelector('button')
     if (!open) throw new Error('card button missing')
     fireEvent.keyDown(open, { key: 'ArrowDown', altKey: true })
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(api.moveTicket).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('a', { afterId: 'b' }, expect.any(String)))
   })
 
   it('keeps the card where it was and explains when a predecessor blocks completing it', async () => {
@@ -391,7 +396,7 @@ describe('children of a Done or archived parent (FEA-126)', () => {
     const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
     expect(await within(panel).findByText(/1 child ticket\(s\) are open again\. The parent stays Completed/)).toBeTruthy()
     expect(within(panel).getByText('1 open again. The parent is still Completed.')).toBeTruthy()
-    expect((document.querySelector('select.ticket-status') as HTMLSelectElement).value).toBe('s-done')
+    expect(within(panel).getByRole('button', { name: 'Change state: Done' })).toBeTruthy()
   })
 
   it('says nothing about open children when every child is finished', async () => {
@@ -639,6 +644,19 @@ describe('Workflow', () => {
     expect(api.deleteWorkflowState).toHaveBeenCalledWith('p', 's-done', 4)
   })
 
+  it('says in the delete confirmation how many transitions go with the State', async () => {
+    api.getProjectBoard.mockResolvedValue(board(true))
+    api.getProjectWorkflow.mockResolvedValue({ projectId: 'p', version: 4, mode: 'FLEXIBLE', canManage: true, draft: null, states: fixtureStates, transitions: [
+      { id: 'a', name: 'Finish', fromStatusId: 's-doing', toStatusId: 's-done', typeIds: null, hierarchyKinds: null, rules: [] },
+      { id: 'b', name: 'Reopen', fromStatusId: 's-done', toStatusId: 's-todo', typeIds: null, hierarchyKinds: null, rules: [] },
+      { id: 'c', name: 'Start', fromStatusId: 's-todo', toStatusId: 's-doing', typeIds: null, hierarchyKinds: null, rules: [] }] })
+    mount(BOARD_PATH)
+    await openSettings()
+    await waitFor(() => expect(api.getProjectWorkflow).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Done' }))
+    expect((await screen.findByRole('dialog', { name: 'Delete' })).textContent).toContain('2 transition(s) that start or end in it are deleted too.')
+  })
+
   it('keeps an unsaved rename when the popover closes by itself and brings it back; Cancel forgets it', async () => {
     api.getProjectBoard.mockResolvedValue(board(true))
     mount(BOARD_PATH)
@@ -762,6 +780,49 @@ describe('Planning page', () => {
     await waitFor(() => expect(api.sprintCommand).toHaveBeenCalledWith('s9', 'start', 1, expect.any(String)))
   })
 
+  async function realEditor() {
+    return waitFor(() => {
+      const found = document.querySelector<HTMLTextAreaElement>('textarea.md-textarea')
+      if (!found) throw new Error('editor not loaded')
+      return found
+    })
+  }
+
+  it('reads a Sprint goal as Markdown and edits it in place with the Sprint version (PFI-106)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    const sprint = { id: 's1', projectId: 'p', name: 'Sprint 1', goal: 'Ship the **login**', state: 'ACTIVE', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 2, startedAt: null, endedAt: null }
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [sprint], milestones: [] })
+    api.getSprintResults.mockResolvedValue({ sprint, baselineCount: 0, baselineRecordedAt: null, results: [] })
+    api.updateSprint.mockResolvedValue({ ...sprint, goal: 'New goal', version: 3 })
+    mountPlanning()
+    expect((await screen.findByText('login')).tagName).toBe('STRONG')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    const box = await realEditor()
+    expect(box.value).toBe('Ship the **login**')
+    fireEvent.input(box, { target: { value: 'New goal' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.updateSprint).toHaveBeenCalledWith('s1', { expectedVersion: 2, goal: 'New goal' }))
+  })
+
+  it('shows a Milestone description and lets only a manager edit it (PFI-106)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    const milestone = { id: 'm1', projectId: 'p', name: 'Launch', description: 'Public *beta*', targetOn: '2026-11-10', state: 'OPEN', reachedAt: null, version: 5 }
+    api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [], milestones: [milestone] })
+    mountPlanning()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Milestones' }))
+    expect((await screen.findByText('beta')).tagName).toBe('EM')
+    expect(screen.queryByRole('button', { name: 'Edit description' })).toBeNull()
+    cleanup()
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [], milestones: [milestone] })
+    api.updateMilestone.mockResolvedValue({ ...milestone, description: null, version: 6 })
+    mountPlanning()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Milestones' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit description' }))
+    fireEvent.input(await realEditor(), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.updateMilestone).toHaveBeenCalledWith('m1', { expectedVersion: 5, description: null }))
+  })
+
   it('says why a Sprint cannot start while another is active', async () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
     const base = { projectId: 'p', goal: null, startsOn: '2026-11-02', endsOn: '2026-11-13', version: 1, startedAt: null, endedAt: null }
@@ -770,6 +831,31 @@ describe('Planning page', () => {
     mountPlanning()
     expect((await screen.findByRole('button', { name: 'Start' })).hasAttribute('disabled')).toBe(true)
     expect(screen.getByText(/Sprint A is already active/)).toBeTruthy()
+  })
+
+  it('names the object a cancel button cancels, and keeps "Go back" apart from it (M45)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    const base = { projectId: 'p', goal: null, startsOn: '2026-11-02', endsOn: '2026-11-13', version: 4, startedAt: null, endedAt: null }
+    api.getProjectPlanning.mockResolvedValue({
+      canManage: true,
+      sprints: [{ ...base, id: 'b', name: 'Sprint B', state: 'PLANNED' }],
+      milestones: [{ id: 'm1', projectId: 'p', name: 'Launch', description: null, targetOn: '2026-11-10', state: 'OPEN', reachedAt: null, version: 1 }],
+    })
+    api.sprintCommand.mockResolvedValue(undefined)
+    mountPlanning()
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel sprint' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Cancel Sprint' })
+    expect(within(dialog).queryByRole('button', { name: 'Cancel' })).toBeNull()
+    const action = within(dialog).getByRole('button', { name: 'Cancel sprint' })
+    expect(action.className).toContain('btn-danger')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Go back' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Cancel Sprint' })).toBeNull())
+    expect(api.sprintCommand).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sprint' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Cancel Sprint' })).getByRole('button', { name: 'Cancel sprint' }))
+    await waitFor(() => expect(api.sprintCommand).toHaveBeenCalledWith('b', 'cancel', 4, expect.any(String)))
+    fireEvent.click(screen.getByRole('tab', { name: /Milestone/ }))
+    expect(await screen.findByRole('button', { name: 'Cancel milestone' })).toBeTruthy()
   })
 
   describe('State changes in the Sprint and Milestone lists', () => {
@@ -946,6 +1032,22 @@ describe('Planning page', () => {
     await waitFor(() => expect(api.cancelSprintArchive).toHaveBeenCalledWith('s1', 4))
   })
 
+  it('names the final report of an ended Sprint, and creates a Milestone the way a Sprint is created (PR-12)', async () => {
+    const closed = { id: 's1', projectId: 'p', name: 'Sprint 1', goal: null, state: 'COMPLETED', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 3, startedAt: null, endedAt: '2026-11-13T00:00:00Z' }
+    const planned = { ...closed, id: 's2', name: 'Sprint 2', state: 'PLANNED', endedAt: null }
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([]))
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [closed, planned], milestones: [] })
+    mountPlanning()
+    expect(await screen.findByRole('button', { name: 'Show report' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show tickets' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Milestones' }))
+    expect(screen.queryByRole('textbox', { name: 'Milestone name' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Create a Milestone' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Create a Milestone' })
+    expect(within(dialog).getByRole('textbox', { name: 'Milestone name' })).toBeTruthy()
+  })
+
   it('lists a closed Sprint from its recorded results, not from a filter', async () => {
     const closed = { id: 's1', projectId: 'p', name: 'Sprint 1', goal: null, state: 'COMPLETED', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 3, startedAt: null, endedAt: '2026-11-13T00:00:00Z' }
     api.getProjectBoard.mockResolvedValue(fixtureBoard([]))
@@ -956,7 +1058,7 @@ describe('Planning page', () => {
       results: [row('PFI-1', 'Shipped', 'DONE'), row('PFI-2', 'Moved on', 'NOT_DONE', { carriedTo: { id: 's2', name: 'Sprint 2', state: 'PLANNED', startsOn: '2026-11-16' } }), row('PFI-3', 'Hidden after', 'NOT_DONE', { needsNextAssignment: true, inBaseline: false })],
     })
     mountPlanning()
-    fireEvent.click(await screen.findByRole('button', { name: 'Show tickets' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show report' }))
     expect(await screen.findByText('Shipped')).toBeTruthy()
     expect(screen.getByText('Not done → Sprint 2')).toBeTruthy()
     expect(screen.getByText('needs next assignment')).toBeTruthy()
@@ -987,20 +1089,22 @@ describe('move to top', () => {
     ticket({ id: 'z', key: 'PFI-020', title: 'Lone card', updatedAt: '2026-10-19T12:00:00Z' }),
   ]
 
-  it('puts a parent first in the shared order and moves its group on top at once', async () => {
+  it('puts a card first in the shared order and shows it on top at once, the group of a parent staying whole', async () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard(group))
     api.moveTicket.mockImplementation(() => {
-      // The server now holds the stamp, so the next fetch agrees with the card's new place.
-      api.getProjectBoard.mockResolvedValue(fixtureBoard(group.map((item) => (item.id === 'p1' ? { ...item, movedToTopAt: new Date().toISOString() } : item))))
-      return Promise.resolve(ticket({ id: 'p1' }))
+      // The server now holds the new order, so the next fetch agrees with the card's new place.
+      api.getProjectBoard.mockResolvedValue(fixtureBoard([group[3]!, ...group.slice(0, 3)]))
+      return Promise.resolve(ticket({ id: 'z' }))
     })
     mount(BOARD_PATH)
     await screen.findByText('Lone card')
     const order = () => [...document.querySelectorAll('section.board-col[aria-label="Todo"] .ticket-card-title')].map((node) => node.textContent)
-    expect(order()).toEqual(['Lone card', 'Parent', 'First', 'Second'])
-    fireEvent.click(screen.getByRole('button', { name: 'Move PFI-010 to top' }))
-    await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('p1', { position: 'first' }, expect.any(String)))
-    await waitFor(() => expect(order()).toEqual(['Parent', 'First', 'Second', 'Lone card']))
+    // The shared order, whatever was updated last; the card already first offers no Move to top.
+    expect(order()).toEqual(['Parent', 'First', 'Second', 'Lone card'])
+    expect(screen.queryByRole('button', { name: 'Move PFI-010 to top' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Move PFI-020 to top' }))
+    await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('z', { position: 'first' }, expect.any(String)))
+    await waitFor(() => expect(order()).toEqual(['Lone card', 'Parent', 'First', 'Second']))
   })
 
   it('puts a child first among its siblings, and offers nothing for the one already first', async () => {
@@ -1017,10 +1121,10 @@ describe('move to top', () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard(group))
     api.moveTicket.mockResolvedValue(ticket({ id: 'p1' }))
     mount(BOARD_PATH)
-    const open = (await screen.findByText('Parent', { selector: '.ticket-card-title' })).closest('article')?.querySelector('button')
+    const open = (await screen.findByText('Lone card', { selector: '.ticket-card-title' })).closest('article')?.querySelector('button')
     if (!open) throw new Error('card button missing')
     fireEvent.keyDown(open, { key: 'Home', altKey: true })
-    await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('p1', { position: 'first' }, expect.any(String)))
+    await waitFor(() => expect(api.moveTicket).toHaveBeenCalledWith('z', { position: 'first' }, expect.any(String)))
   })
 
   it('is not offered where the View orders by something else, nor to a read-only member', async () => {

@@ -40,6 +40,32 @@ function writeLastView(key: string, id: string | null) {
   }
 }
 
+const LAST_QUERY_KEY = 'penfii.work.query.'
+
+/** What of the address is the person's way of looking (View, filter, search, sort, layout): not an open panel, a form or full screen. */
+export function lastingQuery(params: URLSearchParams): string {
+  const kept = new URLSearchParams()
+  for (const [name, value] of params) if (name !== 'panel' && name !== 'full' && !name.startsWith('new')) kept.append(name, value)
+  return kept.toString()
+}
+
+/** The Work query of a Project for this browser tab's session (M46): a tab link without one opens the last one again. */
+function readLastQuery(key: string): string | null {
+  try {
+    return sessionStorage.getItem(LAST_QUERY_KEY + key)
+  } catch {
+    return null
+  }
+}
+
+function writeLastQuery(key: string, query: string) {
+  try {
+    sessionStorage.setItem(LAST_QUERY_KEY + key, query)
+  } catch {
+    // Without storage the tab opens with all work, as before.
+  }
+}
+
 function viewError(cause: unknown): ViewSaveError {
   const code = errorCode(cause)
   if (code === 'view_name_taken') return 'nameTaken'
@@ -132,7 +158,17 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
   useEffect(() => {
     if (!views.isSuccess || restored.current) return
     restored.current = true
-    if (params.get('v') !== null || params.get('layout') !== null || definitionFromParams(params) !== null) return
+    if (lastingQuery(params) !== '') return
+    // In a Project the whole query of this session comes back first: the search, filter and View the person left (M46).
+    const lastQuery = target.kind === 'PROJECT' ? readLastQuery(key) : null
+    if (lastQuery) {
+      setParams((current) => {
+        const next = new URLSearchParams(lastQuery)
+        for (const [name, value] of current) if (lastingQuery(new URLSearchParams([[name, value]])) === '') next.append(name, value)
+        return next
+      }, { replace: true })
+      return
+    }
     const last = readLastView(key)
     if (last && views.data.some((view) => view.id === last)) {
       setParams((current) => {
@@ -141,7 +177,13 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
         return next
       }, { replace: true })
     }
-  }, [views.isSuccess, views.data, key, params, setParams])
+  }, [views.isSuccess, views.data, key, params, setParams, target.kind])
+
+  // Every change of the way of looking is the one to come back to in this session; not before the check above has run.
+  useEffect(() => {
+    if (!restored.current || target.kind !== 'PROJECT') return
+    writeLastQuery(key, lastingQuery(new URLSearchParams(paramText)))
+  }, [paramText, key, target.kind, views.isSuccess])
 
   // A View deleted elsewhere falls back to all work instead of showing nothing.
   useEffect(() => {

@@ -1,9 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Link, useParams } from 'react-router'
-import { useQuery } from '@tanstack/react-query'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { Link, useLocation, useParams } from 'react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
-import type { DocContent, Ticket } from '@penfii/contracts'
-import { Button, Tabs } from '../../design/ui'
+import type { Ticket, TicketAttachment } from '@penfii/contracts'
+import { Button, Dialog, Tabs } from '../../design/ui'
 import { ResizeHandle, type PaneControls } from '../../shell/ResizeHandle'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -15,33 +15,50 @@ import { DependenciesSection } from './DependenciesSection'
 import { HierarchySection } from './HierarchySection'
 import { TrashTicketButton } from '../admin/TrashTicketButton'
 import { ArchiveTicketButton } from './ArchiveTicketButton'
+import { CopyTicketDialog } from './CopyTicketDialog'
+import { MoveTicketDialog } from './MoveTicketDialog'
+import { MirrorTicketDialog } from './MirrorTicketDialog'
+import { MirrorSection } from './MirrorSection'
+import { ActionMenu } from '../../design/ActionMenu'
+import { TicketWatchers } from './TicketWatchers'
+import { useFieldLayout } from './fieldLayout'
 import { OpenChildrenNote, ParentArchivedNote } from './ParentNotices'
 import { ReferencedBy } from '../docs/ReferencedBy'
 import { messageHref } from '../conversations/messageHref'
 import { HistoryTab } from './HistoryTab'
 import { ScheduleSection } from './PlanFields'
 import { SavedButtons } from '../personal/SavedButtons'
-import { Sheet, SheetRow } from '../../design/Sheet'
 import { useIsMobile } from '../../design/useIsMobile'
 import { WatchButton } from '../attention/WatchButton'
 import { TicketPlanning, TicketProperties } from './TicketProperties'
 import { useProjectContext } from './useProjectContext'
 import type { ProjectContext } from './projectContext'
-import { descriptionText, formatDue, isPriority } from './ticketModel'
-import { ticketDescriptionToDocContent } from './ticketDescriptionContent'
+import { formatDue, isPriority, markdownFits } from './ticketModel'
+import { api } from '../../api'
+import { queryKeys } from '../../queryKeys'
+import { useShortConflict } from '../markdown-editor/conflict'
+import { useUnsent } from '../../app/unsent'
+import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase } from '../../app/keptEdit'
+import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
+import { TicketUnsent, ticketTexts } from './TicketUnsent'
+import { useSession } from '../identity/useSession'
+import { AccessEnded } from '../../ui/AccessEnded'
+import { TicketMarkdownEditor, TicketMarkdownView, useTicketMarkdownUploads } from './TicketMarkdown'
 import { FileDropZone } from '../files/FileDropZone'
 import { TicketAttachments, type TicketAttachmentHandle } from './TicketAttachments'
-import { useTicketEditor } from './useTicketEditor'
+import { useTicketEditor, type TicketConflict } from './useTicketEditor'
 import { TicketTitle } from './TicketTitle'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from '../../design/icons'
+import { useTicketAutomationActions } from '../automation/ManualRun'
 import { TicketActionsMenu } from './TicketActionsMenu'
+import { useTransitionFlow } from './transition'
 import { useClipboardCopy } from '../../ui/clipboard'
+import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
+import { TICKET_PANEL, leavesTicketPanel } from './panelParam'
+import { StateMenu } from './StateMenu'
 
 /** Below this panel width Favorite, Later and Pin fold into one More menu; Watch and Previous / Next stay. */
 const NARROW_PANEL = 600
-const TicketDescriptionEditor = lazy(() => import('./TicketDescriptionEditor').then((module) => ({ default: module.TicketDescriptionEditor })))
-const TicketDescriptionRead = lazy(() => import('./TicketDescriptionEditor').then((module) => ({ default: module.TicketDescriptionRead })))
-// The comment box and list use the rich text editor (tiptap), which stays out of the first load like the description editor.
 const CommentList = lazy(() => import('./CommentsTab').then((module) => ({ default: module.CommentList })))
 const CommentComposer = lazy(() => import('./CommentsTab').then((module) => ({ default: module.CommentComposer })))
 
@@ -64,9 +81,19 @@ type TabId = 'comments' | 'activity' | 'history'
  * Ticket detail beside the Board. The Board stays visible and the panel is addressed by the URL,
  * so the back button, a shared link and a refresh all return to the same Ticket.
  */
+/** The question a changed description asks before it is left, by Esc or by a navigation. */
+const DESCRIPTION_LEAVE: UnsavedCopy = {
+  title: 'work.description.leave.title',
+  body: 'work.description.leave.body',
+  keep: 'work.description.leave.keep',
+  leave: 'work.description.leave.discard',
+  saveAndLeave: 'work.description.leave.discard',
+}
+
 export function TicketPanel({ ticketId, onClose, onOpenTicket, pane }: { ticketId: string; onClose: () => void; onOpenTicket: (id: string) => void; pane?: PaneControls }) {
   const { t } = useI18n()
   const ticketQuery = useQuery(queries.ticket(ticketId))
+  const session = useSession()
   const projectId = ticketQuery.data?.projectId ?? ''
   const { board, context: projectContext } = useProjectContext(projectId)
   const enabled = projectId.length > 0
@@ -74,15 +101,18 @@ export function TicketPanel({ ticketId, onClose, onOpenTicket, pane }: { ticketI
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     // Escape in a dialog opened from the panel (the description's reference picker) closes that dialog only.
     if (event.target instanceof Element && event.target.closest('dialog[open]')) return
-    if (event.key === 'Escape' && !event.defaultPrevented) onClose()
+    if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) onClose()
   }
 
   let content
   if (ticketQuery.isPending || (enabled && board.isPending)) {
     content = <p className="hint" role="status">{t('work.panel.loading')}</p>
   } else if (ticketQuery.isError) {
-    content = isApiError(ticketQuery.error) && ticketQuery.error.status === 404
-      ? <p className="hint" role="alert">{t('work.panel.notFound')}</p>
+    content = isApiError(ticketQuery.error) && (ticketQuery.error.status === 404 || ticketQuery.error.status === 403)
+      // M53: what the person typed in this Ticket stays readable and copyable; nothing else of it is shown.
+      ? <AccessEnded title={t('work.panel.notFound')} body={t('work.panel.notFound.next')} texts={ticketTexts(ticketId, session.data?.id)}>
+          <Button variant="secondary" onClick={onClose}>{t('work.panel.notFound.back')}</Button>
+        </AccessEnded>
       : (
         <p className="hint" role="alert">
           {t('work.panel.error')} <Button variant="secondary" onClick={() => void ticketQuery.refetch()}>{t('work.panel.retry')}</Button>
@@ -140,25 +170,24 @@ function SiblingNav({ ticket, ctx, onOpen }: { ticket: Ticket; ctx: ProjectConte
   )
 }
 
-/** On a phone the State is chosen from a bottom sheet instead of a native menu. */
-function StatusSheet({ states, currentId, disabled, onPick }: { states: Array<{ id: string; name: string; position: number }>; currentId: string; disabled: boolean; onPick: (id: string) => void }) {
+/**
+ * The one way from the panel to the Ticket's place in its Project (PFI-107): a Ticket opened over a conversation never moves
+ * the person there by itself. Not shown where the page already is that Project's work.
+ */
+function OpenInProject({ ticket, workspaceId, block }: { ticket: Ticket; workspaceId: string; block?: boolean }) {
   const { t } = useI18n()
-  const [open, setOpen] = useState(false)
-  const current = states.find((state) => state.id === currentId)
+  const { pathname } = useLocation()
+  const to = `/w/${workspaceId}/projects/${ticket.projectId}/work?panel=${TICKET_PANEL}:${ticket.id}`
+  if (pathname.startsWith(`/w/${workspaceId}/projects/${ticket.projectId}`) && !pathname.includes('/chat/')) return null
   return (
-    <>
-      <button type="button" className="btn btn-secondary ticket-status-button" disabled={disabled} aria-haspopup="dialog" aria-label={t('work.panel.status')} onClick={() => setOpen(true)}>{current?.name ?? '—'} <span aria-hidden="true">▾</span></button>
-      <Sheet open={open} title={t('work.panel.status')} onClose={() => setOpen(false)}>
-        {[...states].sort((a, b) => a.position - b.position).map((state) => (
-          <SheetRow key={state.id} selected={state.id === currentId} onClick={() => { setOpen(false); if (state.id !== currentId) onPick(state.id) }}>{state.name}</SheetRow>
-        ))}
-      </Sheet>
-    </>
+    <Link className={block ? 'btn btn-secondary open-in-project open-in-project-block' : 'btn btn-ghost open-in-project'} to={to}>{t('work.panel.openInProject')} <span aria-hidden="true">↗</span></Link>
   )
 }
 
 /** The panel's top bar: key (click to copy), State, sibling navigation, watch and saved buttons. */
-function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, toTop, onStatus, onClose, onOpenTicket }: {
+function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, toTop, onStatus, onClose, onOpenTicket, headingRef }: {
+  /** The heading that takes the focus when the ticket opens. */
+  headingRef: RefObject<HTMLHeadingElement | null>
   ticket: Ticket
   ctx: ProjectContext
   workspaceId: string
@@ -175,6 +204,12 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
   const canEdit = ctx.board.canEdit && !ticket.archivedAt
   const mobile = useIsMobile()
   const [copied, setCopied] = useState(false)
+  const [copyOpen, setCopyOpen] = useState(false)
+  const [moveOpen, setMoveOpen] = useState(false)
+  const [mirrorOpen, setMirrorOpen] = useState(false)
+  // Copy, Move and Mirror make or change Tickets in a Project: an editor's actions.
+  const automation = useTicketAutomationActions(workspaceId, ticket.projectId, ticket.id, ctx.board.canEdit)
+  const transferActions = ctx.board.canEdit ? [{ key: 'copy', label: t('work.copy.button'), onSelect: () => setCopyOpen(true) }, { key: 'move', label: t('work.move.button'), onSelect: () => setMoveOpen(true) }, { key: 'mirror', label: t('work.mirror.button'), onSelect: () => setMirrorOpen(true) }, ...automation.actions] : []
   const clipboard = useClipboardCopy()
   const headRef = useRef<HTMLElement>(null)
   const narrow = useNarrowWidth(headRef, NARROW_PANEL)
@@ -188,6 +223,10 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
   return (
     <>
       <header ref={headRef} className="ticket-panel-head">
+        {/* The panel's heading, named by the ticket: it takes the focus when a ticket opens, so a screen reader says which
+            one and Tab goes on from the top of the panel (KB-PANEL). The key and title are shown below it already; while
+            it has the keyboard's focus the row is outlined. */}
+        <h2 ref={headingRef} className="visually-hidden ticket-panel-heading" tabIndex={-1}>{ticket.key} {ticket.title}</h2>
         <div className="head-cluster">
           <button type="button" className="btn btn-ghost panel-back" onClick={onClose}>← {t('work.panel.back')}</button>
           <div className="ticket-id">
@@ -195,13 +234,16 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
             <button type="button" className="key-button" onClick={() => void copyKey()} title={t('work.panel.keyCopy')}>
               {copied ? t('work.panel.keyCopied') : ticket.key}
             </button>
-            {mobile ? (
-              <StatusSheet states={ctx.board.states} currentId={ticket.statusId} disabled={!canEdit || busy} onPick={onStatus} />
-            ) : (
-              <select className="ticket-status" aria-label={t('work.panel.status')} value={ticket.statusId} disabled={!canEdit || busy} onChange={(event) => onStatus(event.target.value)}>
-                {ctx.board.states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
-              </select>
-            )}
+            {/* One State control everywhere: the List's and Table's menu, a sheet on a phone. A State is saved only when the person
+                chooses it, never while browsing with the arrow keys as a native select did (X2-08). */}
+            <StateMenu
+              ticket={{ id: ticket.id, key: ticket.key, projectId: ticket.projectId, statusId: ticket.statusId, hierarchyKind: ticket.hierarchyKind, ticketType: ticket.ticketType, stateName, stateCategory: ctx.board.states.find((state) => state.id === ticket.statusId)?.category ?? 'NOT_STARTED' }}
+              known={ctx.board.states}
+              disabled={!canEdit}
+              name={`${t('work.panel.status')}: ${stateName}`}
+              // The control stays while a save runs, so the focus stays on it; a second choice then waits for none.
+              onPick={(id) => { if (!busy) onStatus(id) }}
+            />
           </div>
           {titleHidden ? (
             <button type="button" className="compact-title" title={ticket.title} onClick={toTop}>
@@ -211,22 +253,28 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
           ) : null}
         </div>
         <div className="ticket-head-tools">
+          {mobile ? null : <OpenInProject ticket={ticket} workspaceId={workspaceId} />}
           {mobile ? null : <SiblingNav ticket={ticket} ctx={ctx} onOpen={onOpenTicket} />}
           {narrow && !mobile ? (
             <>
               <span className="ticket-saved"><WatchButton kind="TICKET" targetId={ticket.id} /></span>
-              <TicketActionsMenu workspaceId={workspaceId} ticketId={ticket.id} projectId={ticket.projectId} />
+              <TicketActionsMenu workspaceId={workspaceId} ticketId={ticket.id} projectId={ticket.projectId} actions={transferActions} />
             </>
           ) : (
             <span className="ticket-saved">
               <WatchButton kind="TICKET" targetId={ticket.id} />
               <SavedButtons workspaceId={workspaceId} ticketId={ticket.id} projectId={ticket.projectId} />
+              <ActionMenu label={t('work.panel.more')} items={transferActions.map((action) => ({ key: action.key, label: action.label, onSelect: action.onSelect }))} />
             </span>
           )}
           <button type="button" className="icon-button panel-close" aria-label={t('work.panel.close')} onClick={onClose}><CloseIcon /></button>
         </div>
       </header>
       {clipboard.fallback}
+      {automation.dialog}
+      {moveOpen ? <MoveTicketDialog ticket={ticket} workspaceId={workspaceId} onClose={() => setMoveOpen(false)} /> : null}
+      {mirrorOpen ? <MirrorTicketDialog ticket={ticket} workspaceId={workspaceId} sourceStatusName={stateName} onClose={() => setMirrorOpen(false)} /> : null}
+      {copyOpen ? <CopyTicketDialog ticket={ticket} workspaceId={workspaceId} onClose={() => setCopyOpen(false)} /> : null}
     </>
   )
 }
@@ -240,8 +288,14 @@ function failureMessageKey(failure: NonNullable<ReturnType<typeof useTicketEdito
     case 'blocked': return 'work.move.blocked'
     case 'blockedCanceled': return 'work.move.blockedCanceled'
     case 'parentArchived': return 'work.move.parentArchived'
+    case 'transitionNotAllowed': return 'work.move.transitionNotAllowed'
+    case 'transitionForbidden': return 'work.move.transitionForbidden'
+    case 'transitionInvalid': return 'work.move.transitionInvalid'
+    case 'transitionValidation': return 'work.move.transitionValidation'
     case 'move': return 'work.move.error'
     case 'invalidValue': return 'work.panel.invalidValue'
+    case 'accessEnded': return 'work.panel.accessEnded'
+    case 'notEditable': return 'work.panel.notEditable'
     case 'save':
     default: return 'work.panel.saveError'
   }
@@ -249,37 +303,60 @@ function failureMessageKey(failure: NonNullable<ReturnType<typeof useTicketEdito
 
 function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ctx: ProjectContext; onClose: () => void; onOpenTicket: (id: string) => void }) {
   const { t, locale } = useI18n()
+  const mobile = useIsMobile()
   const { workspaceId = '' } = useParams()
   // An archived Ticket is read-only for everyone.
   const canEdit = ctx.board.canEdit && !ticket.archivedAt
-  const editor = useTicketEditor(ticket)
+  const transitionFlow = useTransitionFlow()
+  const editor = useTicketEditor(ticket, transitionFlow.run, (stateId) => ctx.board.states.find((state) => state.id === stateId)?.name ?? '')
+  const layout = useFieldLayout(ticket.workspaceId)
   const [tab, setTab] = useState<TabId>('comments')
   const [titleDraft, setTitleDraft] = useState(ticket.title)
   const [titleSaveFailed, setTitleSaveFailed] = useState(false)
   // Any other save (or a retry) starts by clearing the failure, which also ends the title's own failure note.
   useEffect(() => { if (!editor.failure) setTitleSaveFailed(false) }, [editor.failure])
   const lastTitle = useRef(ticket.title)
+  // The ticket as it was when the title field last matched it: a title typed over another person's change is saved against
+  // this revision, so the answer is the conflict (both titles shown) and not a silent replacement of their title.
+  const titleBase = useRef({ title: ticket.title, revisionNo: ticket.revisionNo })
   const [descriptionResets, setDescriptionResets] = useState(0)
   const [propsOpen, setPropsOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  // Opening a ticket, or another one in the same panel, puts the focus on its heading: not in the comment box at the end,
+  // and not on the Board behind (KB-PANEL). A mouse user's typing then lands in no field either.
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    headingRef.current?.focus({ preventScroll: true })
+  }, [ticket.id])
   const [commentView, setCommentView] = useState<{ total: number; shown: number } | null>(null)
   const onCommentView = useCallback((view: { total: number; shown: number }) => setCommentView(view), [])
   const sectionIds = ['ticket-description', 'ticket-attachments', 'ticket-children', 'ticket-deps', 'ticket-comments']
   const attachmentsRef = useRef<TicketAttachmentHandle>(null)
   const scroll = useTicketScroll(rootRef, ticket.id, sectionIds)
   const commentCount = useQuery(queries.ticketComments(ticket.id)).data?.length
-  const attachmentCount = useQuery(queries.ticketAttachments(ticket.id)).data?.length
+  const attachments = useQuery(queries.ticketAttachments(ticket.id)).data
+  const attachmentCount = attachments?.length
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const parentTicket = useQuery({
     ...queries.ticket(ticket.parentId ?? ''),
     enabled: ticket.parentId !== null,
   })
 
-  // A title changed elsewhere replaces the field only while it has no edit of its own.
+  useUnsent(`ticket:${ticket.id}`, 'title', titleDraft !== ticket.title ? titleDraft : null)
+
+  // A title changed elsewhere replaces the field only while it has no edit of its own. The title it is compared with is
+  // read here: React may run the updater only at the next render (when the panel already has another update waiting,
+  // such as the comment count of the same re-read), and by then the ref holds the new title (MU-1).
   useEffect(() => {
-    setTitleDraft((draft) => (draft === lastTitle.current ? ticket.title : draft))
-    lastTitle.current = ticket.title
+    const previous = lastTitle.current
+    const next = ticket.title
+    lastTitle.current = next
+    setTitleDraft((draft) => (draft === previous ? next : draft))
   }, [ticket.title])
+  // While the field shows the saved title (nothing typed over it) the base moves with the ticket.
+  useEffect(() => {
+    if (titleDraft === ticket.title) titleBase.current = { title: ticket.title, revisionNo: ticket.revisionNo }
+  }, [titleDraft, ticket.title, ticket.revisionNo])
 
   const channel = ticket.channelId ? space.data?.channels.find((item) => item.id === ticket.channelId) : undefined
   const project = space.data?.projects.find((item) => item.id === ticket.projectId)
@@ -292,6 +369,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
 
   return (
     <>
+      {transitionFlow.dialog}
       <TicketHead
         ticket={ticket}
         ctx={ctx}
@@ -303,6 +381,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
         onStatus={(statusId) => void editor.changeStatus(statusId)}
         onClose={onClose}
         onOpenTicket={onOpenTicket}
+        headingRef={headingRef}
       />
       <nav className="section-chips" aria-label={t('work.panel.sections')}>
         {[
@@ -321,13 +400,12 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
       <div className="ticket-body" ref={rootRef} tabIndex={-1}>
       <div className="ticket-title-block">
       {ticket.archivedAt ? <p className="board-note" role="note">{t('archive.banner')}</p> : !canEdit ? <p className="board-note" role="note">{t('work.panel.readOnly')}</p> : null}
+      {!canEdit ? <TicketUnsent ticketId={ticket.id} /> : null}
       <ParentArchivedNote ticket={ticket} parent={parentTicket.data} canManage={ctx.board.canManageWorkflow} onOpenTicket={onOpenTicket} />
       {ticket.hierarchyKind !== 'SUBTASK' && ctx.board.states.find((state) => state.id === ticket.statusId)?.category === 'DONE' ? <OpenChildrenNote summary={ticket.childSummary} /> : null}
       {editor.conflict ? (
         <ConflictBanner conflict={editor.conflict} ticket={ticket} ctx={ctx} busy={editor.busy} onReapply={() => {
-          // The server stores the description in its canonical form, so the echo never equals the draft: a
-          // description that went through starts the section over from what was saved.
-          const description = editor.conflict !== null && 'description' in editor.conflict.patch
+          const description = editor.conflict?.patch.descriptionMd !== undefined
           void editor.reapply().then((ok) => { if (ok && description) setDescriptionResets((count) => count + 1) })
         }} onDiscard={() => {
           setTitleDraft(ticket.title)
@@ -342,10 +420,16 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
         canEdit={canEdit}
         draft={titleDraft}
         onDraft={setTitleDraft}
-        onSave={(title) => editor.save({ title }).then((ok) => { setTitleSaveFailed(!ok); return ok })}
+        onSave={(title) => editor.save({ title }, titleBase.current.title !== ticket.title ? titleBase.current.revisionNo : undefined).then((ok) => { setTitleSaveFailed(!ok); return ok })}
         failed={titleFailure}
         onDismissFailure={editor.clearFailure}
       />
+      {titleDraft !== titleBase.current.title && titleDraft !== ticket.title && titleBase.current.title !== ticket.title ? (
+        <p className="hint" role="status">
+          {t('work.field.changedElsewhere', { value: ticket.title })}{' '}
+          <Button type="button" variant="ghost" onClick={() => setTitleDraft(ticket.title)}>{t('work.field.useTheirs')}</Button>
+        </p>
+      ) : null}
       </div>
 
       <div className="ticket-columns">
@@ -357,16 +441,26 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
             {ticket.dueOn ? <span className="ticket-due">{formatDue(ticket.dueOn, locale)}</span> : null}
             <button type="button" aria-expanded={propsOpen} onClick={() => setPropsOpen((open) => !open)}>{t('work.panel.allProps')}</button>
           </div>
-          <TicketProperties ticket={ticket} ctx={ctx} canEdit={canEdit} busy={editor.busy} onSave={(patch) => void editor.save(patch)} onStatus={(statusId) => void editor.changeStatus(statusId)} />
-          <div className="side-extra">
-            <TicketPlanning ticket={ticket} ctx={ctx} canEdit={canEdit} busy={editor.busy} onPlan={(action) => void editor.perform(action)} />
-            <ScheduleSection ticket={ticket} workspaceId={workspaceId} canManageProject={ctx.board.canManageWorkflow} canEdit={canEdit} busy={editor.busy} save={editor.save} />
-          </div>
+          <TicketProperties
+            ticket={ticket}
+            ctx={ctx}
+            canEdit={canEdit}
+            busy={editor.busy}
+            onSave={(patch, revisionNo) => void editor.save(patch, revisionNo)}
+            onStatus={(statusId) => void editor.changeStatus(statusId)}
+            extra={(
+              <div className="side-extra">
+                {layout.shown('watchers') ? <TicketWatchers ticketId={ticket.id} members={ctx.members} /> : null}
+                <TicketPlanning ticket={ticket} ctx={ctx} canEdit={canEdit} busy={editor.busy} onPlan={(action) => void editor.perform(action)} />
+                {layout.shown('schedule') ? <ScheduleSection ticket={ticket} workspaceId={workspaceId} canManageProject={ctx.board.canManageWorkflow} canEdit={canEdit} busy={editor.busy} save={editor.save} /> : null}
+              </div>
+            )}
+          />
         </div>
         <div className="ticket-main">
           <FileDropZone className="ticket-file-surface" disabled={!canEdit} onFiles={(files) => attachmentsRef.current?.addFiles(files)}>
             <div id="ticket-description">
-              <DescriptionSection key={`description-${String(descriptionResets)}`} ticket={ticket} canEdit={canEdit} busy={editor.busy} save={editor.save} conflicting={editor.conflict !== null} />
+              <DescriptionSection key={`description-${String(descriptionResets)}`} ticket={ticket} attachments={attachments} canEdit={canEdit} busy={editor.busy} save={editor.save} conflict={editor.conflict} clearConflict={editor.discard} />
             </div>
             <TicketAttachments ref={attachmentsRef} ticket={ticket} canEdit={canEdit} canManageProject={ctx.board.canManageWorkflow} />
           </FileDropZone>
@@ -381,6 +475,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
               onOpen={onOpenTicket}
             />
           </div>
+          <MirrorSection ticketId={ticket.id} workspaceId={workspaceId} sourceStatusName={stateName} />
           <div id="ticket-deps">
             <DependenciesSection ticket={ticket} ctx={ctx} onOpen={onOpenTicket} />
           </div>
@@ -408,7 +503,8 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
           <footer className="ticket-meta-foot">
             {project ? <Link to={`/w/${workspaceId}/projects/${project.id}/work`}>{project.name}</Link> : null}
             <span>{channel ? `#${channel.name}` : t('work.channel.project')}</span>
-            <span>{t('work.field.created')} {formatStamp(ticket.createdAt, locale)}</span>
+            {layout.shown('createdAt') ? <span>{t('work.field.created')} {formatStamp(ticket.createdAt, locale)}</span> : null}
+            {ticket.copiedFrom ? <span>{t('work.copiedFrom', { key: ticket.copiedFrom.key })}</span> : null}
             {ctx.board.canManageWorkflow ? <ArchiveTicketButton ticketId={ticket.id} ticketKey={ticket.key} projectId={ticket.projectId} archived={Boolean(ticket.archivedAt)} /> : null}
             {ctx.board.canManageWorkflow ? <TrashTicketButton ticketId={ticket.id} ticketKey={ticket.key} projectId={ticket.projectId} onDone={onClose} /> : null}
           </footer>
@@ -416,6 +512,8 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
       </div>
       </div>
     </div>
+      {/* On a phone the way to the Project is the last thing of the detail (design 11), not a crowded top bar. */}
+      {mobile ? <div className="open-in-project-row"><OpenInProject ticket={ticket} workspaceId={ticket.workspaceId} block /></div> : null}
       {scroll.scrolled || (tab === 'comments' && commentView && commentView.shown < commentView.total) ? (
         <div className="scroll-hint">
           {tab === 'comments' && commentView && commentView.shown < commentView.total ? <span>{t('work.comments.viewing', { total: String(commentView.total), shown: String(commentView.shown) })}</span> : <span />}
@@ -433,77 +531,153 @@ function clickTogglesDescription(target: EventTarget): boolean {
   return window.getSelection()?.isCollapsed ?? true
 }
 
-function DescriptionSection({
+export function DescriptionSection({
   ticket,
+  attachments,
   canEdit,
   busy,
   save,
-  conflicting,
+  conflict,
+  clearConflict,
 }: {
   ticket: Ticket
+  attachments?: TicketAttachment[]
   canEdit: boolean
   busy: boolean
-  save: (patch: { description: unknown }) => Promise<boolean>
-  conflicting: boolean
+  save: (patch: { descriptionMd: string }, revisionNo?: number) => Promise<boolean>
+  conflict: TicketConflict | null
+  clearConflict: () => void
 }) {
   const { t } = useI18n()
-  const text = descriptionText(ticket.description)
-  const savedContent = ticketDescriptionToDocContent(ticket.description)
-  const savedContentKey = JSON.stringify(savedContent)
-  const [draft, setDraft] = useState<DocContent | null>(null)
-  const [expanded, setExpanded] = useState(false)
-  const [editorSeed, setEditorSeed] = useState(0)
-  // Kept open while a conflict is unresolved so what was typed is never lost.
-  const editing = draft !== null
-
-  // A server echo that matches the saved blocks ends the edit session.
+  const queryClient = useQueryClient()
+  const saved = ticket.descriptionMd ?? ''
+  const [draft, setDraft] = useState<string | null>(null)
+  useUnsent(`ticket:${ticket.id}`, 'description', draft !== null && draft !== saved ? draft : null)
+  const [base, setBase] = useState({ revisionNo: ticket.revisionNo, markdown: saved })
+  // C-5: the unsaved description edit, kept per tab with the revision it started from (it ends with the edit, saved or cancelled).
+  const keptBase = keptEditBase(useSession().data?.id, 'ticket-description', ticket.id)
   useEffect(() => {
-    setDraft((current) => current !== null && JSON.stringify(current) === savedContentKey ? null : current)
-  }, [savedContentKey])
+    if (draft !== null) keepEdit(keptBase, { text: draft, initial: base.markdown, version: base.revisionNo })
+  }, [draft, base, keptBase])
+  /** The edit ends (saved, cancelled or dropped): nothing is kept. Said where it ends, not from an effect: the section can be drawn again by the save. */
+  function endEdit() {
+    dropKeptEdit(keptBase)
+    setDraft(null)
+  }
+  const [expanded, setExpanded] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  const saving = useRef(false)
+  const files = useTicketMarkdownUploads(ticket.workspaceId, async (id) => {
+    await api.attachTicketFile(ticket.id, id)
+    void queryClient.invalidateQueries({ queryKey: queryKeys.ticketAttachments(ticket.id) })
+  })
+  const editing = draft !== null
+  // A description is merged, never sent whole over the latest: the Editor offers the same merge as a Doc, hidden references
+  // carried (M63). The banner leaves the description to it.
+  const shortConflict = useShortConflict()
+  const descriptionInConflict = conflict?.patch.descriptionMd !== undefined && draft !== null
+  const canSave = canEdit && !conflict && !busy && !files.blocking && draft !== null && markdownFits(draft) && !shortConflict.marked(draft)
 
-  async function commit() {
-    if (draft === null) return
-    if (JSON.stringify(draft) === JSON.stringify(savedContent)) {
-      setDraft(null)
-      return
-    }
-    const ok = await save({ description: draft })
-    if (ok) setDraft(null)
+  function reload(markdown: string) {
+    clearConflict()
+    setBase({ revisionNo: ticket.revisionNo, markdown: saved })
+    setDraft(markdown)
   }
 
-  const long = text.split('\n').length > 8 || text.length > 600
-  const changeDraft = useCallback((next: DocContent) => setDraft(next), [])
+  async function commit() {
+    if (!canSave || saving.current || draft === null) return
+    if (draft === base.markdown) {
+      endEdit()
+      return
+    }
+    saving.current = true
+    try {
+      if (await save({ descriptionMd: draft }, base.revisionNo)) endEdit()
+    } finally {
+      saving.current = false
+    }
+  }
+
+  const long = saved.split('\n').length > 8 || saved.length > 600
+  function cancelByKey() {
+    if (conflict || busy || draft === null) return
+    if (draft === base.markdown && !files.blocking) { files.discard(); endEdit() }
+    else setLeaving(true)
+  }
 
   return (
     <section className="ticket-section description">
-      <h3>{t('work.field.description')}</h3>
+      {/* Edit and More sit on the heading's line, so the text starts right below it (fix2). */}
+      <div className="ticket-section-head">
+        <h3>{t('work.field.description')}</h3>
+        {!editing && canEdit ? <Button type="button" variant="secondary" disabled={busy} onClick={() => { if (focusKeptEdit(keptBase)) return; setBase({ revisionNo: ticket.revisionNo, markdown: saved }); setDraft(saved) }}>{t('work.description.edit')}</Button> : null}
+        {!editing && long ? <button type="button" className="more-button" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>{expanded ? t('work.less') : t('work.more')}</button> : null}
+      </div>
+      {!editing && canEdit ? <KeptEditOffer base={keptBase} onContinue={(kept) => { setBase({ revisionNo: kept.version, markdown: kept.initial }); setDraft(kept.text) }} /> : null}
       {editing ? (
-        <div className="description-edit">
-          <Suspense fallback={<p className="hint">{t('loading')}</p>}>
-            <TicketDescriptionEditor key={editorSeed} content={draft} workspaceId={ticket.workspaceId} projectId={ticket.projectId} onChange={changeDraft} editable={!busy} onCancel={() => { if (!conflicting) setDraft(null) }} onSave={() => void commit()} />
-          </Suspense>
+        <div
+          className="description-edit"
+          onKeyDown={(event) => {
+            // Escape on the Preview tab, the toolbar or Save/Cancel leaves the edit as in the text box (PFI-049):
+            // it never reaches the panel, which would close the Ticket and drop the draft.
+            if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+            if (event.target instanceof Element && event.target.closest('dialog[open]')) return
+            event.preventDefault()
+            cancelByKey()
+          }}
+        >
+          <TicketMarkdownEditor
+            value={draft}
+            workspaceId={ticket.workspaceId}
+            context="ticket-description"
+            toolbar="full"
+            label={t('work.field.description')}
+            autoFocus
+            disabled={!canEdit || busy}
+            onChange={setDraft}
+            onCancel={cancelByKey}
+            onSubmit={() => void commit()}
+            attachments={attachments}
+            files={files.provider}
+            onUploadsChange={files.onUploadsChange}
+            conflict={descriptionInConflict ? {
+              onReapply: () => {
+                const merged = shortConflict.reapply(base.markdown, draft ?? '', saved)
+                reload(merged.text)
+                return merged
+              },
+              onDiscard: () => reload(saved),
+            } : null}
+          />
           <div className="dialog-actions">
-            <Button type="button" variant="secondary" disabled={busy || conflicting} onClick={() => setDraft(null)}>{t('work.description.cancel')}</Button>
-            <Button type="button" disabled={busy} onClick={() => void commit()}>{t('work.description.save')}</Button>
+            <Button type="button" variant="secondary" disabled={busy || conflict !== null} onClick={() => { files.discard(); endEdit() }}>{t('work.description.cancel')}</Button>
+            <Button type="button" disabled={!canSave} onClick={() => void commit()}>{t('work.description.save')}</Button>
           </div>
+          {/* Back, Forward or an in-app navigation that closes the panel asks the same question as Esc (PFI-049). */}
+          <UnsavedBlocker active={draft !== base.markdown || files.blocking} copy={DESCRIPTION_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" onLeave={() => { files.discard(); dropKeptEdit(keptBase) }} />
+          <Dialog open={leaving} title={t('work.description.leave.title')} onClose={() => setLeaving(false)} closeWithBack={false}>
+            <p className="confirm-body">{t('work.description.leave.body')}</p>
+            <div className="dialog-actions">
+              <Button type="button" variant="secondary" data-autofocus onClick={() => setLeaving(false)}>{t('work.description.leave.keep')}</Button>
+              <Button type="button" variant="danger" onClick={() => { setLeaving(false); files.discard(); endEdit() }}>{t('work.description.leave.discard')}</Button>
+            </div>
+          </Dialog>
         </div>
       ) : (
         <>
-          <div className="ticket-description-read-row">
-            {canEdit ? <Button type="button" variant="secondary" disabled={busy} onClick={() => { setEditorSeed((seed) => seed + 1); setDraft(savedContent) }}>{t('work.description.edit')}</Button> : null}
-            {long ? <button type="button" className="more-button" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>{expanded ? t('work.less') : t('work.more')}</button> : null}
-          </div>
+          {/* The text holds links and checkboxes, so it is not a button itself (axe: nested-interactive): a real button expands and
+              folds it, and a click on the text itself still does. */}
           <div
-            className={`ticket-description-read${long && !expanded ? ' clamped' : ''}${text ? '' : ' empty'}`}
-            role={long ? 'button' : undefined}
-            tabIndex={long ? 0 : undefined}
-            aria-expanded={long ? expanded : undefined}
-            aria-label={long ? t(expanded ? 'work.less' : 'work.more') : undefined}
+            className={`ticket-description-read${long && !expanded ? ' clamped' : ''}${saved ? '' : ' empty'}`}
             onClick={(event) => { if (long && clickTogglesDescription(event.target)) setExpanded((open) => !open) }}
-            onKeyDown={(event) => { if (long && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setExpanded((open) => !open) } }}
           >
-            {text ? <Suspense fallback={<p className="hint">{text}</p>}><TicketDescriptionRead key={`${ticket.id}-${ticket.revisionNo}`} content={savedContent} workspaceId={ticket.workspaceId} /></Suspense> : <p className="description-view empty">{t('work.value.empty')}</p>}
+            {saved ? <TicketMarkdownView source={saved} attachments={attachments} /> : <p className="description-view empty">{t('work.value.empty')}</p>}
           </div>
+          {long ? (
+            <button type="button" className="link-button description-toggle" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+              {t(expanded ? 'work.less' : 'work.more')}
+            </button>
+          ) : null}
         </>
       )}
     </section>

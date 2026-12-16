@@ -40,7 +40,7 @@ async fn channel(env: &Env, by: &Person, name: &str, visibility: &str) -> String
 }
 
 async fn doc(env: &Env, by: &Person, title: &str, visibility: &str, extra: Value) -> String {
-    let mut body = json!({"title": title, "visibility": visibility, "content": page(title)});
+    let mut body = json!({"title": title, "visibility": visibility, "contentMd": crate::common::md_doc(&(page(title)), true)});
     for (key, value) in extra.as_object().unwrap() {
         body[key] = value.clone();
     }

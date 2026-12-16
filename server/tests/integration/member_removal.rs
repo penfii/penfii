@@ -36,7 +36,7 @@ async fn doc(env: &Env, by: &Person, title: &str, visibility: &str, participants
             by,
             "POST",
             &format!("/v1/workspaces/{}/docs", env.ws),
-            Some(json!({"title": title, "visibility": visibility, "content": page(title), "participants": participants})),
+            Some(json!({"title": title, "visibility": visibility, "contentMd": crate::common::md_doc(&(page(title)), true), "participants": participants})),
         )
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
@@ -921,4 +921,137 @@ async fn migration_0003_cleans_the_leftovers_of_people_removed_before_it(pool: P
         before_audit + 1 + 1,
         "one cleanup entry and the recovery entry"
     );
+}
+
+/// PFI-103 (consumers.md, Recovery): the three recovery lists name what lost its manager or admin and carry none of
+/// its text: no Doc body, no message, no Ticket description, under any field name.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn recovery_lists_name_what_is_left_without_a_manager_and_carry_no_body(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    // A workspace admin, since a channel is made by one; the removal takes every right away all the same.
+    let lead = env.person("lead", "ADMIN").await;
+    // A restricted Doc whose only manager is the lead, with a body.
+    let made = env
+        .call(
+            &lead,
+            "POST",
+            &format!("/v1/workspaces/{}/docs", env.ws),
+            Some(json!({"title": "Handbook", "visibility": "RESTRICTED", "contentMd": "## quartz-doc-body\n\nsecret", "participants": []})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let page = made.body["id"].as_str().unwrap().to_owned();
+    // A private channel whose only manager is the lead, with a message.
+    let channel = env
+        .call(
+            &lead,
+            "POST",
+            &format!("/v1/workspaces/{}/channels", env.ws),
+            Some(json!({"name": "quiet-room", "visibility": "PRIVATE"})),
+        )
+        .await;
+    assert_eq!(channel.status, StatusCode::CREATED, "{}", channel.body);
+    let channel = channel.body["id"].as_str().unwrap().to_owned();
+    let sent = env
+        .call(
+            &lead,
+            "POST",
+            &format!("/v1/conversations/{channel}/messages"),
+            Some(json!({"bodyMd": "quartz-chat-body"})),
+        )
+        .await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    // A Project without an admin, holding a Ticket with a description.
+    let orphan = project(&env, "Orphan").await;
+    let made = env
+        .call(
+            &env.owner,
+            "POST",
+            &format!("/v1/projects/{orphan}/tickets"),
+            Some(json!({"title": "Task", "hierarchyKind": "TASK", "descriptionMd": "quartz-ticket-body"})),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    sqlx::query("DELETE FROM penfii.project_user_grants WHERE project_id = $1")
+        .bind(orphan)
+        .execute(&pool)
+        .await
+        .unwrap();
+    admin::remove_member(&pool, env.owner.id, env.ws, lead.id)
+        .await
+        .unwrap();
+
+    /// Any key a body could travel under, at any depth.
+    fn body_keys(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    let lower = key.to_ascii_lowercase();
+                    if [
+                        "content",
+                        "body",
+                        "description",
+                        "excerpt",
+                        "snippet",
+                        "preview",
+                        "message",
+                        "text",
+                    ]
+                    .iter()
+                    .any(|word| lower.contains(word))
+                    {
+                        found.push(key.clone());
+                    }
+                    body_keys(inner, found);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| body_keys(item, found)),
+            _ => {}
+        }
+    }
+    for (path, id, name_key, name) in [
+        ("docs-without-manager", page.clone(), "title", "Handbook"),
+        (
+            "channels-without-manager",
+            channel.clone(),
+            "name",
+            "quiet-room",
+        ),
+        (
+            "projects-without-admin",
+            orphan.to_string(),
+            "name",
+            "Orphan",
+        ),
+    ] {
+        let listed = env
+            .call(
+                &env.owner,
+                "GET",
+                &format!("/v1/workspaces/{}/{path}", env.ws),
+                None,
+            )
+            .await;
+        assert_eq!(listed.status, StatusCode::OK, "{path}: {}", listed.body);
+        let item = listed.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == json!(id))
+            .unwrap_or_else(|| panic!("{path} lists {id}: {}", listed.body))
+            .clone();
+        assert_eq!(item[name_key], name, "{path}: named");
+        let mut found = Vec::new();
+        body_keys(&listed.body, &mut found);
+        assert!(
+            found.is_empty(),
+            "{path} has body-like fields {found:?}: {}",
+            listed.body
+        );
+        assert!(
+            !listed.body.to_string().contains("quartz"),
+            "{path}: {}",
+            listed.body
+        );
+    }
 }

@@ -110,3 +110,28 @@ export function groupByDay(items: InboxItem[], at: (item: InboxItem) => string, 
   }
   return groups
 }
+
+/**
+ * M48: the new-message items of one DM conversation are one row, its newest item, with the others behind it. Other kinds
+ * (a mention in that DM too) keep a row of their own. `items` is newest first, so the first item of a conversation leads.
+ */
+export function collapseConversations(items: InboxItem[]): { rows: InboxItem[]; behind: Map<string, InboxItem[]> } {
+  const rows: InboxItem[] = []
+  const behind = new Map<string, InboxItem[]>()
+  const lead = new Map<string, string>()
+  for (const item of items) {
+    const conversation = item.kind === 'dm.message' && item.link.type === 'message' && item.link.threadRootId === null ? item.link.conversationId : null
+    const leader = conversation ? lead.get(conversation) : undefined
+    if (leader) {
+      behind.get(leader)?.push(item)
+      continue
+    }
+    if (conversation) {
+      lead.set(conversation, item.id)
+      behind.set(item.id, [])
+    }
+    rows.push(item)
+  }
+  for (const [id, others] of behind) if (others.length === 0) behind.delete(id)
+  return { rows, behind }
+}

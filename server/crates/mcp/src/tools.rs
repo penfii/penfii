@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::McpContext;
 use crate::catalog::{Operation, WorkspaceResolver};
+use crate::content_input::{Feedback, TEXT_LIMITS, Target};
 
 /// A tool-level failure: reported as `isError: true` with a stable code, never as a protocol
 /// error (the model can often act on it).
@@ -19,6 +20,9 @@ pub struct Failure {
     pub message: String,
     /// The scopes the call needs that the connection does not have (insufficient_scope only).
     pub needed_scopes: Vec<String>,
+    /// What to send instead, where the failure has one fixed answer (`content_format_required`, `representation_removed`).
+    pub hint: Option<&'static str>,
+    pub details: serde_json::Map<String, Value>,
 }
 
 impl Failure {
@@ -27,7 +31,19 @@ impl Failure {
             code,
             message: message.into(),
             needed_scopes: Vec::new(),
+            hint: None,
+            details: serde_json::Map::new(),
         }
+    }
+
+    pub(crate) fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    pub(crate) fn with_details(mut self, details: serde_json::Map<String, Value>) -> Self {
+        self.details = details;
+        self
     }
 
     /// The connection lacks these scopes: all of them at once, so one new consent is enough.
@@ -64,7 +80,22 @@ impl From<CoreError> for Failure {
             CoreError::Unauthenticated => Self::new("not_found", "not found"),
             CoreError::Forbidden(message) => Self::new("forbidden", message),
             CoreError::Validation(message) => Self::new("invalid_arguments", message),
-            CoreError::Rule { code, message } => Self::new(code, message),
+            CoreError::Rule {
+                code,
+                message,
+                extra,
+            }
+            | CoreError::Denied {
+                code,
+                message,
+                extra,
+            } if !extra.is_empty() => {
+                let extra = mcp_names(extra);
+                Self::new(code, format!("{message} {}", json!(extra))).with_details(extra)
+            }
+            CoreError::Rule { code, message, .. } | CoreError::Denied { code, message, .. } => {
+                Self::new(code, message)
+            }
             // Facts that come with a conflict (`currentRevision`, ...) let the model read again and
             // merge, so they are part of the message.
             CoreError::Conflict {
@@ -72,7 +103,8 @@ impl From<CoreError> for Failure {
                 message,
                 extra,
             } if !extra.is_empty() => {
-                Self::new(code, format!("{message} {}", Value::Object(extra)))
+                let extra = mcp_names(extra);
+                Self::new(code, format!("{message} {}", json!(extra))).with_details(extra)
             }
             CoreError::Conflict { code, message, .. } => Self::new(code, message),
             CoreError::ReauthRequired { .. } => {
@@ -97,6 +129,17 @@ impl From<CoreError> for Failure {
                 Self::new("internal_error", "internal error")
             }
         }
+    }
+}
+
+/// The facts that come with a refusal, under the names MCP uses for text (`body`, not the HTTP
+/// `bodyMd`), as a success answer has them.
+fn mcp_names(extra: serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let mut value = Value::Object(extra);
+    markdown_keys(&mut value);
+    match value {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
     }
 }
 
@@ -280,6 +323,24 @@ pub async fn member_workspace(
         .map(|_| workspace_id)
 }
 
+/// Step 2 of the Authorization Model: the scopes the operation needs (and the ones its arguments need as well, so that one new
+/// consent is enough).
+pub fn require_scopes(principal: &Principal, op: &Operation, args: &Value) -> Result<(), Failure> {
+    let lacked = |needed: &&str| !scopes::grants(&principal.scopes, needed);
+    let mut missing: Vec<&str> = op.scopes.iter().copied().filter(lacked).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    missing.extend(
+        crate::domains::argument_scope(op.id, args)
+            .filter(lacked)
+            .filter(|extra| !op.scopes.contains(extra)),
+    );
+    Err(Failure::insufficient_scope(
+        missing.into_iter().map(str::to_string).collect(),
+    ))
+}
+
 /// Steps 2 to 3 of the Authorization Model: scope, grant restriction, membership, Workspace
 /// policy. Returns the Workspace the operation targets, if any.
 pub async fn authorize(
@@ -288,19 +349,7 @@ pub async fn authorize(
     op: &Operation,
     args: &Value,
 ) -> Result<Option<Uuid>, Failure> {
-    let lacked = |needed: &&str| !scopes::grants(&principal.scopes, needed);
-    let mut missing: Vec<&str> = op.scopes.iter().copied().filter(lacked).collect();
-    if !missing.is_empty() {
-        // Name what the arguments need as well, so that one new consent is enough.
-        missing.extend(
-            crate::domains::argument_scope(op.id, args)
-                .filter(lacked)
-                .filter(|extra| !op.scopes.contains(extra)),
-        );
-        return Err(Failure::insufficient_scope(
-            missing.into_iter().map(str::to_string).collect(),
-        ));
-    }
+    require_scopes(principal, op, args)?;
     let Some(workspace_id) = resolve_workspace(ctx, op, args).await? else {
         return Ok(None);
     };
@@ -386,8 +435,10 @@ pub async fn run(
         "ticket.get" => {
             let ticket_id = uuid_arg(args, "ticketId")?;
             let ticket = work::get_ticket(&ctx.pool, user, ticket_id).await?;
+            let mut value = to_value(&ticket)?;
+            markdown_output(&mut value, "descriptionMd", "description");
             Ok(Done {
-                value: to_value(&ticket)?,
+                value,
                 resource_type: Some("ticket"),
                 resource_id: Some(ticket_id.to_string()),
                 resource_revision: None,
@@ -396,8 +447,10 @@ pub async fn run(
         "ticket.comments" => {
             let ticket_id = uuid_arg(args, "ticketId")?;
             let comments = work::comments(&ctx.pool, user, ticket_id).await?;
+            let mut comments = to_value(&comments)?;
+            markdown_items(&mut comments, "bodyMd", "body");
             Ok(Done {
-                value: json!({"comments": to_value(&comments)?}),
+                value: json!({"comments": comments}),
                 resource_type: Some("ticket"),
                 resource_id: Some(ticket_id.to_string()),
                 resource_revision: None,
@@ -405,9 +458,10 @@ pub async fn run(
         }
         "workflow.get" => {
             let project_id = uuid_arg(args, "projectId")?;
-            let (version, states) = work::workflow(&ctx.pool, project_id, user).await?;
+            let definition =
+                work::workflow_definition::definition(&ctx.pool, project_id, user).await?;
             Ok(Done {
-                value: json!({"projectId": project_id, "version": version, "states": to_value(&states)?}),
+                value: to_value(&definition)?,
                 resource_type: Some("project"),
                 resource_id: Some(project_id.to_string()),
                 resource_revision: None,
@@ -418,9 +472,8 @@ pub async fn run(
         "ticket.change_status" => ticket_change_status(ctx, principal, args).await,
         "ticket.comment" => {
             let ticket_id = uuid_arg(args, "ticketId")?;
-            reject_markdown_argument(args, "body")?;
-            let body = rich_text(args.get("body"), "body")?
-                .ok_or_else(|| Failure::invalid("body is required"))?;
+            let mut feedback = Feedback::default();
+            let body = required_body(args, &mut feedback)?;
             let key = match args.get("idempotencyKey") {
                 None | Some(Value::Null) => None,
                 Some(_) => Some(idempotency(args)?),
@@ -436,23 +489,25 @@ pub async fn run(
             .await?;
             // A retry that found its comment already made has no change: the first call announced it.
             announce(ctx, change);
-            Ok(Done {
-                value: to_value(&comment)?,
-                resource_type: Some("ticket_comment"),
-                resource_id: Some(comment.id.to_string()),
-                resource_revision: None,
-            })
+            let mut value = to_value(&comment)?;
+            markdown_output(&mut value, "bodyMd", "body");
+            Ok(feedback.apply(Done::about(value, "ticket_comment", comment.id)))
         }
         "project.create" => {
             let workspace_id = uuid_arg(args, "workspaceId")?;
             let name = string_arg(args, "name").unwrap_or("");
-            let project = organization::create_project(
+            let key = match args.get("idempotencyKey") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(idempotency(args)?),
+            };
+            let project = organization::create_project_keyed(
                 &ctx.pool,
                 user,
                 workspace_id,
                 name,
                 &uuid_list(args, "teamIds")?.unwrap_or_default(),
                 string_arg(args, "ticketPrefix"),
+                key.as_deref(),
             )
             .await?;
             Ok(Done {
@@ -474,7 +529,10 @@ pub async fn run(
             // The route tells open boards of the Project to look again; so does this.
             announce(
                 ctx,
-                Some(penfii_core::platform::ChangeNotice::Project { project_id }),
+                Some(penfii_core::platform::ChangeNotice::Project {
+                    project_id,
+                    write_id: None,
+                }),
             );
             Ok(Done {
                 value: json!({"version": version}),
@@ -499,64 +557,89 @@ pub(crate) fn done(value: Value) -> Done {
     }
 }
 
+/// CONTRACT 6.2: a read returns the Markdown under the key names the tool always had (`body`, `description`,
+/// `content`) with `format: "markdown"` and `contentVersion: 2` beside them; the HTTP names (`bodyMd`, ...) stop here.
+pub(crate) fn markdown_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let mut renamed = false;
+            for (from, to) in [
+                ("bodyMd", "body"),
+                ("descriptionMd", "description"),
+                ("contentMd", "content"),
+            ] {
+                if let Some(text) = map.remove(from) {
+                    map.insert(to.to_string(), text);
+                    renamed = true;
+                }
+            }
+            if renamed {
+                map.entry("format").or_insert_with(|| json!("markdown"));
+                map.entry("contentVersion").or_insert_with(|| json!(2));
+            }
+            for inner in map.values_mut() {
+                markdown_keys(inner);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(markdown_keys),
+        _ => {}
+    }
+}
+
 pub(crate) fn to_value<T: serde::Serialize>(value: &T) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(|e| CoreError::Internal(e.to_string()).into())
 }
 
-/// Rich text input, for every tool that writes a description, message or comment.
-///
-/// A string is plain text (a paragraph per blank line) and a root object (`{type:"doc",...}`) goes
-/// to `core`, which validates rich text exactly as it does for the web app; both are the original
-/// behaviour. An object with `format` or `value` is the input wrapper `{format, value}`: `plain`
-/// and `markdown` take a string, `richtext` the same root object as before. The wrapper is
-/// converted here and never stored. Absent or `null` is `None`, whatever the tool makes of that.
-pub(crate) fn rich_text(value: Option<&Value>, name: &str) -> Result<Option<Value>, Failure> {
-    rich_text_as(value, name, false)
-}
-
-/// A ticket description. The web editor stores a description as a Doc (`penfii.doc`, blocks), and
-/// older descriptions (the plain string, ProseMirror JSON) are converted to it by the browser each
-/// time they are opened. So Markdown is written as the Doc it will become: task lists stay check
-/// items and `---` a divider instead of the text `[ ] ` and `---`, and nothing is converted twice.
-/// Plain text and rich-text JSON are kept as they were.
-pub(crate) fn description_text(
-    value: Option<&Value>,
-    name: &str,
-) -> Result<Option<Value>, Failure> {
-    rich_text_as(value, name, true)
-}
-
-fn rich_text_as(
-    value: Option<&Value>,
-    name: &str,
-    markdown_as_doc: bool,
-) -> Result<Option<Value>, Failure> {
-    use crate::markdown::{
-        Content, check_rich_source, is_wrapper, markdown_to_doc, parse_wrapper,
-        rich_text_from_markdown, rich_text_from_plain,
-    };
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => rich_text_from_plain(text, name).map(Some),
-        Some(Value::Object(object)) if is_wrapper(object) => match parse_wrapper(object, name)? {
-            Content::Plain(text) => rich_text_from_plain(text, name).map(Some),
-            Content::Markdown(text) if markdown_as_doc => {
-                check_rich_source(text, name)?;
-                markdown_to_doc(text).map(Some)
-            }
-            Content::Markdown(text) => rich_text_from_markdown(text, name).map(Some),
-            Content::Richtext(root) => Ok(Some(Value::Object(root.clone()))),
-        },
-        Some(object @ Value::Object(_)) => Ok(Some(object.clone())),
-        Some(_) => Err(Failure::invalid(format!(
-            "{name} must be text, a document object or a {{format, value}} object"
-        ))),
+/// Expose a Core Markdown field under its stable MCP name with the content version.
+pub(crate) fn markdown_output(value: &mut Value, core_key: &str, mcp_key: &str) {
+    if let Some(object) = value.as_object_mut()
+        && let Some(text) = object.remove(core_key)
+    {
+        object.insert(mcp_key.into(), text);
+        object.insert("format".into(), json!("markdown"));
+        object.insert("contentVersion".into(), json!(2));
     }
 }
 
-/// `markdown` is not an argument of the tools that take `{format, value}` content. The MCP layer
-/// does not reject unknown arguments, so without this a call that only passes `markdown` would
-/// look like a successful no-op.
+pub(crate) fn markdown_items(items: &mut Value, core_key: &str, mcp_key: &str) {
+    if let Some(items) = items.as_array_mut() {
+        for item in items {
+            markdown_output(item, core_key, mcp_key);
+        }
+    }
+}
+
+pub(crate) fn required_body(args: &Value, feedback: &mut Feedback) -> Result<String, Failure> {
+    required_body_within(args, feedback, TEXT_LIMITS)
+}
+
+/// The size of a chat message body: the configured `PENFII_MESSAGE_BODY_MAX_BYTES`, the same limit
+/// the Web applies to send and edit, so a message written on one side can be edited on the other.
+/// (Without the setting core refuses with `message_limit_unconfigured`; the ordinary limit stands in
+/// until then so the text still gets read.)
+pub(crate) fn message_limits(ctx: &McpContext) -> crate::content_input::Limits {
+    crate::content_input::Limits {
+        max_bytes: ctx
+            .services
+            .limits
+            .message_body_max_bytes
+            .and_then(|max| usize::try_from(max).ok())
+            .filter(|max| *max > 0)
+            .unwrap_or(TEXT_LIMITS.max_bytes),
+    }
+}
+
+pub(crate) fn required_body_within(
+    args: &Value,
+    feedback: &mut Feedback,
+    limits: crate::content_input::Limits,
+) -> Result<String, Failure> {
+    reject_markdown_argument(args, "body")?;
+    feedback
+        .read(args.get("body"), "body", Target::Conversation, limits)?
+        .ok_or_else(|| Failure::invalid("body is required"))
+}
+
 pub(crate) fn reject_markdown_argument(args: &Value, field: &str) -> Result<(), Failure> {
     if args.get("markdown").is_some() {
         return Err(Failure::invalid(format!(
@@ -567,6 +650,14 @@ pub(crate) fn reject_markdown_argument(args: &Value, field: &str) -> Result<(), 
 }
 
 /// Retry key: the caller's, else a fresh one (no replay protection, and the tool says so).
+/// The key of a call that may carry one (`None` when the argument is absent or null).
+pub(crate) fn optional_idempotency(args: &Value) -> Result<Option<String>, Failure> {
+    match args.get("idempotencyKey") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => idempotency(args).map(Some),
+    }
+}
+
 pub(crate) fn idempotency(args: &Value) -> Result<String, Failure> {
     match args.get("idempotencyKey") {
         None | Some(Value::Null) => Ok(format!("mcp-{}", Uuid::new_v4())),
@@ -612,6 +703,20 @@ pub(crate) fn uuid_list(args: &Value, name: &str) -> Result<Option<Vec<Uuid>>, F
     }
 }
 
+/// `derivedFrom {docId, commentId?}` of a Ticket made from text of a Doc (or one of its comments); the same declaration the web app sends.
+pub(crate) fn parse_derived_from(
+    value: &Value,
+) -> Option<penfii_core::docs::ticket_source::DerivedFrom> {
+    let object = value.as_object()?;
+    Some(penfii_core::docs::ticket_source::DerivedFrom {
+        doc_id: parse_uuid(object.get("docId")?)?,
+        comment_id: match object.get("commentId") {
+            None | Some(Value::Null) => None,
+            Some(id) => Some(parse_uuid(id)?),
+        },
+    })
+}
+
 pub(crate) fn parse_estimate(value: &Value) -> Option<penfii_core::plan_fields::EstimateInput> {
     let object = value.as_object()?;
     Some(penfii_core::plan_fields::EstimateInput {
@@ -645,6 +750,44 @@ pub(crate) fn parse_date(value: &Value) -> Option<chrono::NaiveDate> {
     value.as_str().and_then(|raw| raw.parse().ok())
 }
 
+/// The optional transition part of a status change: `transitionId`, `inputs`, `reason`, `comment`.
+/// A description input may be given as `{format, value}` like any description argument.
+pub(crate) fn transition_request(
+    args: &Value,
+    feedback: &mut Feedback,
+) -> Result<work::TransitionRequest, Failure> {
+    let mut inputs = match args.get("inputs") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => return Err(Failure::invalid("inputs must be an object")),
+    };
+    if let Some(text) = feedback.read(
+        inputs.get("description"),
+        "inputs.description",
+        Target::Conversation,
+        TEXT_LIMITS,
+    )? {
+        inputs.insert("description".into(), Value::String(text));
+    }
+
+    // The comment is stored as a Ticket comment (Markdown). `{format, value}` is read like any comment body; a bare
+    // string keeps the meaning it always had here, plain text, so it is never reinterpreted as Markdown.
+    let comment = match args.get("comment") {
+        Some(Value::String(plain)) => Some(penfii_core::legacy_markdown::plain_to_markdown(
+            plain,
+            penfii_core::legacy_markdown::MarkdownContext::Conversation,
+        )),
+        other => feedback.read(other, "comment", Target::Conversation, TEXT_LIMITS)?,
+    };
+    Ok(work::TransitionRequest {
+        transition_id: optional_uuid(args, "transitionId")?,
+        inputs,
+        // The reason is a short Markdown field: a bare string is plain text and shows as typed.
+        reason: feedback.read_short(args, "reason")?.flatten(),
+        comment,
+    })
+}
+
 pub(crate) fn revision_arg(args: &Value) -> Result<i64, Failure> {
     args.get("expectedRevision")
         .and_then(Value::as_i64)
@@ -671,7 +814,9 @@ pub(crate) fn ticket_done(
     change: Option<penfii_core::ChangeNotice>,
 ) -> Result<Done, Failure> {
     announce(ctx, change);
-    Ok(Done::about(to_value(&ticket)?, "ticket", ticket.id))
+    let mut value = to_value(&ticket)?;
+    markdown_output(&mut value, "descriptionMd", "description");
+    Ok(Done::about(value, "ticket", ticket.id))
 }
 
 async fn ticket_create(
@@ -682,10 +827,17 @@ async fn ticket_create(
     let project_id = uuid_arg(args, "projectId")?;
     reject_markdown_argument(args, "description")?;
     let title = string_arg(args, "title").ok_or_else(|| Failure::invalid("title is required"))?;
+    let mut feedback = Feedback::default();
     let input = TicketInput {
         title: title.to_string(),
-        description: description_text(args.get("description"), "description")?
-            .unwrap_or(Value::Null),
+        description: feedback
+            .read(
+                args.get("description"),
+                "description",
+                Target::Conversation,
+                TEXT_LIMITS,
+            )?
+            .unwrap_or_default(),
         hierarchy_kind: string_arg(args, "hierarchyKind")
             .unwrap_or("TASK")
             .to_string(),
@@ -693,6 +845,7 @@ async fn ticket_create(
         channel_id: nullable(args, "channelId", parse_uuid)?.flatten(),
         status_id: nullable(args, "statusId", parse_uuid)?.flatten(),
         assignee_id: nullable(args, "assigneeId", parse_uuid)?.flatten(),
+        requester_id: nullable(args, "requesterId", parse_uuid)?.flatten(),
         priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?.flatten(),
         due_on: nullable(args, "dueOn", parse_date)?.flatten(),
         label_ids: uuid_list(args, "labelIds")?.unwrap_or_default(),
@@ -701,6 +854,7 @@ async fn ticket_create(
         schedule: nullable(args, "schedule", parse_schedule)?.flatten(),
         file_ids: uuid_list(args, "fileIds")?.unwrap_or_default(),
         origin_message_id: nullable(args, "originMessageId", parse_uuid)?.flatten(),
+        derived_from: nullable(args, "derivedFrom", parse_derived_from)?.flatten(),
     };
     let (ticket, change) = work::create_ticket(
         &ctx.pool,
@@ -710,7 +864,7 @@ async fn ticket_create(
         &idempotency(args)?,
     )
     .await?;
-    ticket_done(ctx, ticket, change)
+    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
 }
 
 async fn ticket_update(
@@ -720,10 +874,17 @@ async fn ticket_update(
 ) -> Result<Done, Failure> {
     let ticket_id = uuid_arg(args, "ticketId")?;
     reject_markdown_argument(args, "description")?;
+    let mut feedback = Feedback::default();
     let update = TicketUpdate {
         title: string_arg(args, "title").map(str::to_string),
-        description: description_text(args.get("description"), "description")?,
+        description: feedback.read(
+            args.get("description"),
+            "description",
+            Target::Conversation,
+            TEXT_LIMITS,
+        )?,
         assignee_id: nullable(args, "assigneeId", parse_uuid)?,
+        requester_id: nullable(args, "requesterId", parse_uuid)?.flatten(),
         priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?,
         due_on: nullable(args, "dueOn", parse_date)?,
         label_ids: uuid_list(args, "labelIds")?,
@@ -742,7 +903,7 @@ async fn ticket_update(
         &idempotency(args)?,
     )
     .await?;
-    ticket_done(ctx, ticket, change)
+    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
 }
 
 async fn ticket_change_status(
@@ -751,14 +912,16 @@ async fn ticket_change_status(
     args: &Value,
 ) -> Result<Done, Failure> {
     let expected = revision_arg(args)?;
-    let (ticket, change) = work::change_status(
+    let mut feedback = Feedback::default();
+    let (ticket, change) = work::transition_ticket(
         &ctx.pool,
         principal.user_id,
         uuid_arg(args, "ticketId")?,
         expected,
         uuid_arg(args, "statusId")?,
+        &transition_request(args, &mut feedback)?,
         &idempotency(args)?,
     )
     .await?;
-    ticket_done(ctx, ticket, change)
+    ticket_done(ctx, ticket, change).map(|done| feedback.apply(done))
 }

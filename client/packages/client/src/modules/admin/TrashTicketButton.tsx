@@ -6,6 +6,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { holdTicketReadsForTrash, refreshTicket } from '../work/refresh'
 import { useAdminAction } from './useAdminAction'
+import { refreshOwn } from '../work/ownWrites'
 
 /** "Move to trash" on a Ticket, shown to the Project admin; the Ticket can be restored from Project settings. */
 export function TrashTicketButton({ ticketId, ticketKey, projectId, onDone }: { ticketId: string; ticketKey: string; projectId: string; onDone: () => void }) {
@@ -26,8 +27,7 @@ export function TrashTicketButton({ ticketId, ticketKey, projectId, onDone }: { 
         // Closing is asynchronous. Release the detail reads when the button actually unmounts.
         onDone()
         await queryClient.invalidateQueries({ queryKey: queryKeys.ticket(ticketId), refetchType: 'none' })
-        await queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) })
-        await queryClient.invalidateQueries({ queryKey: queryKeys.projectTrash(projectId) })
+        await refreshOwn(queryClient, [queryKeys.projectBoard(projectId), queryKeys.projectTrash(projectId)])
       },
     )
     if (!done) {

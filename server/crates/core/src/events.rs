@@ -70,12 +70,16 @@ pub struct NewEvent<'a> {
 
 /// Writes the event and its outbox row. The caller owns the transaction.
 pub async fn emit(conn: &mut PgConnection, event: NewEvent<'_>) -> Result<Uuid, CoreError> {
-    let actor_kind = if event.actor_user_id.is_some() {
-        "USER"
-    } else {
-        "SYSTEM"
+    // Inside an automation run, the command's actor is the rule's approver: the event records the logical
+    // `AUTOMATION` actor and keeps the approver as the initiator.
+    let (actor_kind, actor, initiated_by) = match event.actor_user_id {
+        Some(actor) => {
+            let (kind, actor, initiated_by) = crate::origin::recorded_actor(actor);
+            (kind, Some(actor), Some(initiated_by))
+        }
+        None => ("SYSTEM", None, None),
     };
-    emit_with_kind(conn, event, actor_kind).await
+    insert_event(conn, event, actor_kind, actor, initiated_by).await
 }
 
 /// `emit` with an explicit `actor_kind`. Human commands stay on [`emit`] (`USER` / `SYSTEM`).
@@ -85,10 +89,21 @@ pub async fn emit_with_kind(
     event: NewEvent<'_>,
     actor_kind: &str,
 ) -> Result<Uuid, CoreError> {
+    let actor = event.actor_user_id;
+    insert_event(conn, event, actor_kind, actor, actor).await
+}
+
+async fn insert_event(
+    conn: &mut PgConnection,
+    event: NewEvent<'_>,
+    actor_kind: &str,
+    actor_user_id: Option<Uuid>,
+    initiated_by: Option<Uuid>,
+) -> Result<Uuid, CoreError> {
     let event_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO penfii.domain_events(event_id,workspace_id,target_kind,target_id,target_version,event_kind,actor_kind,actor_user_id,initiated_by_user_id,command_id,schema_version,facts,security_context)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,1,$10,$11)",
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$12,$9,1,$10,$11)",
     )
     .bind(event_id)
     .bind(event.workspace_id)
@@ -97,10 +112,11 @@ pub async fn emit_with_kind(
     .bind(event.target_version)
     .bind(event.kind)
     .bind(actor_kind)
-    .bind(event.actor_user_id)
+    .bind(actor_user_id)
     .bind(crate::origin::command_id(event.command_id))
-    .bind(event.facts)
+    .bind(crate::origin::event_facts(event.facts))
     .bind(event.security_context)
+    .bind(initiated_by)
     .execute(&mut *conn)
     .await?;
     sqlx::query!("INSERT INTO penfii.outbox(event_id) VALUES($1)", event_id)
@@ -268,7 +284,9 @@ fn code_of(error: &CoreError) -> String {
         CoreError::Unauthenticated => "unauthenticated".into(),
         CoreError::Validation(_) => "validation".into(),
         CoreError::Forbidden(_) => "forbidden".into(),
-        CoreError::Conflict { code, .. } | CoreError::Rule { code, .. } => (*code).into(),
+        CoreError::Conflict { code, .. }
+        | CoreError::Rule { code, .. }
+        | CoreError::Denied { code, .. } => (*code).into(),
         CoreError::ReauthRequired { .. } => "reauth_required".into(),
         CoreError::MfaRequired => "mfa_required".into(),
         CoreError::MfaCodeInvalid => "mfa_code_invalid".into(),

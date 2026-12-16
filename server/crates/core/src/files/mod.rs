@@ -14,7 +14,9 @@ use crate::access;
 use crate::error::CoreError;
 use crate::limits::Limits;
 
-pub(crate) use binding::{bound_anywhere, bound_outside_docs, claim_unbound, retire};
+pub(crate) use binding::{
+    bound_anywhere, bound_outside_docs, claim_unbound, retire, validate_markdown_uploads,
+};
 pub use cleanup::consumer as storage_consumer;
 pub use store::{ObjectStore, StoreError, WriteGate};
 
@@ -384,6 +386,37 @@ pub async fn locate_owned(
     })
 }
 
+/// The file `file_id` for someone who may read it where it is used: a Doc page's file (as [`locate_owned`]), their own
+/// pending upload, or a file attached to a message, a Ticket or a Doc comment they can read. The attachment routes
+/// (`/v1/attachments/{id}/content`) decide each of the last three; this is the same decision found from the file's id,
+/// for a download link of a file that is too large for an inline MCP read. A file nobody attached that the person did not
+/// upload, or one they may no longer read, is `NotFound`, as for the attachment routes.
+pub async fn locate_readable(
+    pool: &PgPool,
+    actor_id: Uuid,
+    file_id: Uuid,
+) -> Result<FileSource, CoreError> {
+    match locate_owned(pool, actor_id, file_id).await {
+        Err(CoreError::NotFound) => {}
+        other => return other,
+    }
+    let attachments: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.message_attachments WHERE file_id = $1
+         UNION ALL SELECT id FROM penfii.ticket_attachments WHERE file_id = $1
+         UNION ALL SELECT id FROM penfii.doc_comment_files WHERE file_id = $1",
+    )
+    .bind(file_id)
+    .fetch_all(pool)
+    .await?;
+    for attachment in attachments {
+        match locate_attachment(pool, actor_id, attachment).await {
+            Err(CoreError::NotFound) => {}
+            other => return other,
+        }
+    }
+    Err(CoreError::NotFound)
+}
+
 /// A file the actor may read: what the response needs to name it, and where its bytes are.
 pub struct FileSource {
     pub filename: String,
@@ -551,6 +584,50 @@ pub async fn attachments_for(
             },
         )
         .collect())
+}
+
+/// A copy of an available file for a new owner (a copied Ticket): a new file row and a new object with the same
+/// bytes, created by `actor`. The object is written before the row, inside the caller's transaction; the caller
+/// removes the returned key if its transaction then fails. Returns the new file id and the key written.
+pub(crate) async fn copy_available(
+    conn: &mut PgConnection,
+    store: &ObjectStore,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    source_file_id: Uuid,
+) -> Result<(Uuid, String), CoreError> {
+    let file = load_file(conn, source_file_id)
+        .await?
+        .filter(|file| {
+            file.workspace_id == workspace_id && file.state == "AVAILABLE" && !file.deleted
+        })
+        .ok_or_else(|| CoreError::validation("file is not available"))?;
+    let bytes = store
+        .get(&file.storage_key)
+        .await
+        .map_err(|error| CoreError::Internal(format!("file copy failed: {error:?}")))?;
+    let id = Uuid::new_v4();
+    let key = cleanup::legacy_key(workspace_id, id, 1);
+    store
+        .put(&key, bytes::Bytes::from(bytes))
+        .await
+        .map_err(CoreError::Internal)?;
+    sqlx::query(
+        "INSERT INTO penfii.files
+            (id, workspace_id, storage_key, filename, byte_size, detected_mime, state, generation, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'QUARANTINED', 1, $7)",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .bind(&key)
+    .bind(&file.filename)
+    .bind(file.byte_size)
+    .bind(&file.detected_mime)
+    .bind(actor_id)
+    .execute(&mut *conn)
+    .await?;
+    settle_intake(conn, id, 1, &key).await?;
+    Ok((id, key))
 }
 
 async fn settle_intake(

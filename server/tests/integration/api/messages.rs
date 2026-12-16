@@ -1,7 +1,6 @@
 //! Messages, conversations, Channels, direct messages and read state through the API.
 
 use super::{World, call, channel, get_as, invite_member, send, workspace};
-use crate::common::doc;
 use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
@@ -32,8 +31,7 @@ async fn idempotency_key_replays_and_conflicts(pool: PgPool) {
     let conversation_id = channel(world, workspace_id, "general", "PUBLIC").await;
     let key = Uuid::new_v4().to_string();
     let payload = json!({
-        "bodySchemaVersion": 1,
-        "body": doc("same"),
+        "bodyMd": "same",
         "threadRootId": null,
         "replyToId": null
     });
@@ -67,8 +65,7 @@ async fn idempotency_key_replays_and_conflicts(pool: PgPool) {
         Some(&world.owner_cookie),
         Some(&key),
         Some(json!({
-            "bodySchemaVersion": 1,
-            "body": doc("different"),
+            "bodyMd": "different",
             "threadRootId": null,
             "replyToId": null
         })),
@@ -197,15 +194,14 @@ async fn blank_messages_and_edits_are_rejected_by_the_api(pool: PgPool) {
             Some(&world.owner_cookie),
             Some(&Uuid::new_v4().to_string()),
             Some(json!({
-                "bodySchemaVersion": 1,
-                "body": body,
+                "bodyMd": crate::common::md_doc(&(body), false),
                 "threadRootId": null,
                 "replyToId": null
             })),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
-        assert_eq!(rejected["code"], "validation");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{rejected}");
+        assert_eq!(rejected["code"], "body_empty");
     }
     assert_eq!(count_messages(&world.pool, conversation_id).await, 0);
 
@@ -226,11 +222,11 @@ async fn blank_messages_and_edits_are_rejected_by_the_api(pool: PgPool) {
         &format!("/v1/messages/{message_id}"),
         Some(&world.owner_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"expectedVersion": 1, "body": blank})),
+        Some(json!({"expectedVersion": 1, "bodyMd": crate::common::md_doc(&(blank), false)})),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
-    assert_eq!(rejected["code"], "validation");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{rejected}");
+    assert_eq!(rejected["code"], "body_empty");
     let (status, listed, _) = call(
         &world.app,
         "GET",
@@ -241,10 +237,7 @@ async fn blank_messages_and_edits_are_rejected_by_the_api(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(
-        listed[0]["body"]["content"][0]["content"][0]["text"],
-        "keep this body"
-    );
+    assert_eq!(listed[0]["bodyMd"], "keep this body");
     assert_eq!(listed[0]["version"], 1);
 }
 
@@ -348,7 +341,7 @@ async fn deleted_root_hides_body_and_history(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{deleted}");
     assert_eq!(deleted["deleted"], true);
-    assert!(deleted["body"].is_null());
+    assert!(deleted["bodyMd"].is_null());
 
     let (status, thread, _) = call(
         &world.app,
@@ -363,11 +356,8 @@ async fn deleted_root_hides_body_and_history(pool: PgPool) {
     let items = thread.as_array().unwrap();
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["deleted"], true);
-    assert!(items[0]["body"].is_null());
-    assert_eq!(
-        items[1]["body"]["content"][0]["content"][0]["text"],
-        "still-here"
-    );
+    assert!(items[0]["bodyMd"].is_null());
+    assert_eq!(items[1]["bodyMd"], "still-here");
 
     let (status, hidden, _) = call(
         &world.app,
@@ -391,10 +381,7 @@ async fn deleted_root_hides_body_and_history(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{history}");
-    assert_eq!(
-        history["versions"][0]["body"]["content"][0]["content"][0]["text"],
-        "root-body"
-    );
+    assert_eq!(history["versions"][0]["bodyMd"], "root-body");
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -493,16 +480,13 @@ async fn edit_rejects_stale_version_then_records_history(pool: PgPool) {
         &format!("/v1/messages/{message_id}"),
         Some(&world.owner_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"expectedVersion": 9, "body": doc("nope")})),
+        Some(json!({"expectedVersion": 9, "bodyMd": "nope"})),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
     assert_eq!(conflict["code"], "version_conflict");
     assert_eq!(conflict["version"], 1);
-    assert_eq!(
-        conflict["body"]["content"][0]["content"][0]["text"],
-        "original"
-    );
+    assert_eq!(conflict["bodyMd"], "original");
 
     let (status, listed, _) = call(
         &world.app,
@@ -514,10 +498,7 @@ async fn edit_rejects_stale_version_then_records_history(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(
-        listed[0]["body"]["content"][0]["content"][0]["text"],
-        "original"
-    );
+    assert_eq!(listed[0]["bodyMd"], "original");
     assert_eq!(listed[0]["version"], 1);
 
     let (status, edited, _) = call(
@@ -526,7 +507,7 @@ async fn edit_rejects_stale_version_then_records_history(pool: PgPool) {
         &format!("/v1/messages/{message_id}"),
         Some(&world.owner_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"expectedVersion": 1, "body": doc("revised")})),
+        Some(json!({"expectedVersion": 1, "bodyMd": "revised"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{edited}");
@@ -543,10 +524,7 @@ async fn edit_rejects_stale_version_then_records_history(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{history}");
     assert_eq!(history["versions"][0]["version"], 1);
-    assert_eq!(
-        history["versions"][0]["body"]["content"][0]["content"][0]["text"],
-        "original"
-    );
+    assert_eq!(history["versions"][0]["bodyMd"], "original");
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -583,7 +561,7 @@ async fn another_member_cannot_edit_or_delete_the_author_message(pool: PgPool) {
         &format!("/v1/messages/{message_id}"),
         Some(&member_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"expectedVersion": 1, "body": doc("changed by another member")})),
+        Some(json!({"expectedVersion": 1, "bodyMd": "changed by another member"})),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{rejected}");
@@ -608,10 +586,7 @@ async fn another_member_cannot_edit_or_delete_the_author_message(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(
-        listed[0]["body"]["content"][0]["content"][0]["text"],
-        "author body"
-    );
+    assert_eq!(listed[0]["bodyMd"], "author body");
     assert_eq!(listed[0]["deleted"], false);
 }
 
@@ -1214,4 +1189,463 @@ async fn message_location_is_found_only_where_it_can_be_read(pool: PgPool) {
         );
         assert_eq!(body["code"], "not_found");
     }
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn markdown_restricted_message_conflict_returns_fresh_viewer_text(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, "qa-markdown-message").await;
+    let (member_id, member_cookie) = invite_member(world, ws, "MEMBER").await;
+    let owner = &world.owner_cookie;
+    let conversation = channel(world, ws, "qa-markdown-message", "PUBLIC").await;
+    let (status, value, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{conversation}/join"),
+        Some(&member_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{value}");
+    let (status, hidden, _) = call(
+        &world.app, "POST", &format!("/v1/workspaces/{ws}/docs"), Some(owner), None,
+        Some(json!({"title":"Hidden", "visibility":"RESTRICTED", "participants":[{"userId":member_id, "role":"VIEWER"}]})),
+    ).await;
+    assert_eq!(status, StatusCode::CREATED, "{hidden}");
+    let target = hidden["id"].as_str().unwrap();
+    let original = format!("[doc](penfii:doc/{target})");
+    let (status, message) = send(world, &member_cookie, conversation, &original, None, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{message}");
+    let (status, updated, _) = call(
+        &world.app,
+        "PUT",
+        &format!("/v1/docs/{target}/participants"),
+        Some(owner),
+        None,
+        Some(json!({"participants":[{"userId":world.owner_id, "role":"MANAGER"}]})),
+    )
+    .await;
+    assert!(status.is_success(), "{updated}");
+    let path = format!("/v1/messages/{}", message["id"].as_str().unwrap());
+    let (status, conflict, _) = call(
+        &world.app,
+        "PATCH",
+        &path,
+        Some(&member_cookie),
+        Some("stale-restricted"),
+        Some(json!({"expectedVersion":0, "bodyMd":"[restricted](penfii:restricted/forged)"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(conflict["code"], "version_conflict");
+    let fresh = conflict["bodyMd"].as_str().expect("current viewer text");
+    assert!(
+        fresh.starts_with("[restricted](penfii:restricted/"),
+        "{fresh}"
+    );
+    assert!(!conflict.to_string().contains(target));
+    let (status, edited, _) = call(
+        &world.app,
+        "PATCH",
+        &path,
+        Some(&member_cookie),
+        Some("keep-restricted"),
+        Some(json!({"expectedVersion":1, "bodyMd":format!("Edit {fresh}")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["version"], 2);
+    assert!(!edited.to_string().contains(target));
+    let body: String = sqlx::query_scalar("SELECT body_md FROM penfii.messages WHERE id=$1")
+        .bind(Uuid::parse_str(message["id"].as_str().unwrap()).unwrap())
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(body, format!("Edit {original}"));
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn markdown_message_files_require_a_relation_to_the_message(pool: PgPool) {
+    let world = &World::new(pool.clone()).await;
+    let ws = world.workspace_id;
+    let owner = &world.owner_cookie;
+    let conversation = channel(world, ws, "qa-markdown-files", "PUBLIC").await;
+    let file = Uuid::new_v4();
+    sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,'inline.png',5,'image/png','AVAILABLE',$4)")
+        .bind(file).bind(ws).bind(file.to_string()).bind(world.owner_id).execute(&pool).await.unwrap();
+    let text = format!("![inline](penfii:file/{file})");
+    let (status, ignored) = send(world, owner, conversation, &text, None, None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{ignored}");
+    assert_eq!(ignored["code"], "file_unusable");
+    assert_eq!(ignored["index"], 0);
+    let path = format!("/v1/conversations/{conversation}/messages");
+    let (status, saved, _) = call(
+        &world.app,
+        "POST",
+        &path,
+        Some(owner),
+        Some("inline-file-bind"),
+        Some(json!({
+            "bodyMd":text, "fileIds":[file]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["bodyMd"], text);
+    let (status, other) = send(world, owner, conversation, "Another message", None, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    let edit = format!("/v1/messages/{}", other["id"].as_str().unwrap());
+    let (status, refused, _) = call(
+        &world.app,
+        "PATCH",
+        &edit,
+        Some(owner),
+        Some("inline-file-foreign"),
+        Some(json!({
+            "expectedVersion":1, "bodyMd":text
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["code"], "file_unusable");
+    // An edit of the message the file is attached to may keep (and move) its link.
+    let own = format!("Edited\n\n{text} again");
+    let (status, kept, _) = call(
+        &world.app,
+        "PATCH",
+        &format!("/v1/messages/{}", saved["id"].as_str().unwrap()),
+        Some(owner),
+        Some("inline-file-own"),
+        Some(json!({"expectedVersion": saved["version"], "bodyMd": own})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["bodyMd"], own);
+    assert_eq!(kept["attachments"][0]["fileId"], file.to_string());
+}
+
+/// A file `who` uploads through the API (stored bytes, state AVAILABLE), not yet attached to anything.
+async fn upload(world: &World, who: &str, workspace_id: Uuid, name: &str, content: &[u8]) -> Uuid {
+    let (status, created, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{workspace_id}/files"),
+        Some(who),
+        None,
+        Some(json!({"filename": name, "byteSize": content.len()})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/files/{id}/content"))
+        .header("x-penfii-client", "1")
+        .header("content-type", "application/octet-stream")
+        .header("content-length", content.len())
+        .header("cookie", who)
+        .body(axum::body::Body::from(content.to_vec()))
+        .unwrap();
+    let put = crate::common::send(&world.app, request).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    assert_eq!(put.body["state"], "AVAILABLE");
+    id.parse().unwrap()
+}
+
+/// What the chat client needs to open a file link in a message for another member: the message carries
+/// the attachment (id, file id, name, type), the attachment route is the one that gives that member the
+/// bytes, and the file's own content route (made for Doc pages and a writer's pending upload) does not.
+/// Someone who cannot read the conversation gets 404 from the attachment route, as for the message itself.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_file_link_in_a_message_is_opened_by_another_member_through_the_attachment(pool: PgPool) {
+    let world = &World::with_objects(pool.clone()).await;
+    let ws = world.workspace_id;
+    let owner = &world.owner_cookie;
+    let conversation = channel(world, ws, "qa-markdown-file-reader", "PUBLIC").await;
+    let (_, reader) = invite_member(world, ws, "MEMBER").await;
+    let content = b"%PDF-1.4\n%qa-file-reader\n";
+    let file = upload(world, owner, ws, "report.pdf", content).await;
+    let text = format!("see [the report](penfii:file/{file})");
+    let (status, sent, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/conversations/{conversation}/messages"),
+        Some(owner),
+        Some("qa-file-reader"),
+        Some(json!({"bodyMd": text, "fileIds": [file]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+    let (status, page) = get_as(
+        world,
+        &reader,
+        &format!("/v1/conversations/{conversation}/messages"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let message = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == sent["id"])
+        .expect("the message");
+    assert_eq!(message["bodyMd"], text);
+    let attachment = &message["attachments"][0];
+    assert_eq!(attachment["fileId"], file.to_string());
+    assert_eq!(attachment["filename"], "report.pdf");
+    assert_eq!(attachment["mime"], "application/pdf");
+
+    // The route the client uses for a message's file gives this member the stored bytes.
+    let by_attachment = format!(
+        "/v1/attachments/{}/content",
+        attachment["id"].as_str().unwrap()
+    );
+    let read = |cookie: &str| {
+        crate::common::send(
+            &world.app,
+            crate::common::request("GET", &by_attachment, Some(cookie), None, None),
+        )
+    };
+    let opened = read(&reader).await;
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+    assert_eq!(opened.bytes, content);
+    // The file's own address is not for message files: a member that is not the uploader gets nothing from it.
+    let (status, _, _) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/files/{file}/content"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Someone of another Workspace knows the attachment id and still gets nothing.
+    let elsewhere = workspace(world, &format!("qa-file-elsewhere-{}", Uuid::new_v4())).await;
+    let (_, stranger) = invite_member(world, elsewhere, "MEMBER").await;
+    assert_eq!(read(&stranger).await.status, StatusCode::NOT_FOUND);
+    // Nor does a member of this Workspace who is not in the private Channel the file was sent to.
+    let private = channel(world, ws, "qa-markdown-file-private", "PRIVATE").await;
+    let secret = upload(world, owner, ws, "secret.pdf", content).await;
+    let (status, hidden, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/conversations/{private}/messages"),
+        Some(owner),
+        Some("qa-file-private"),
+        Some(json!({"bodyMd": format!("[secret](penfii:file/{secret})"), "fileIds": [secret]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hidden}");
+    let hidden_attachment = hidden["attachments"][0]["id"]
+        .as_str()
+        .expect("the private attachment");
+    let hidden_route = format!("/v1/attachments/{hidden_attachment}/content");
+    let (status, _, _) = call(&world.app, "GET", &hidden_route, Some(&reader), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(&world.app, "GET", &hidden_route, Some(owner), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    // Without a session there is no file at all.
+    let (status, _, _) = call(&world.app, "GET", &by_attachment, None, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Once the message is deleted its file is gone for the member as well.
+    let (status, deleted, _) = call(
+        &world.app,
+        "DELETE",
+        &format!("/v1/messages/{}", sent["id"].as_str().unwrap()),
+        Some(owner),
+        Some("qa-file-reader-delete"),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status} {deleted}");
+    assert_eq!(read(&reader).await.status, StatusCode::NOT_FOUND);
+}
+
+/// CONTRACT 4 and 5.6 in chat: the text is stored exactly as sent (no trim, CRLF kept) on send and on edit,
+/// and once the author can no longer open a Doc their messages name, every read they make of the message, a
+/// thread reply and the earlier versions (edit history is the author's) shows a placeholder, never the id;
+/// the Doc's manager still sees the link.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn chat_reads_keep_the_exact_text_and_hide_what_the_reader_cannot_open(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let owner = &world.owner_cookie;
+    let conversation = channel(world, ws, "qa-chat-restricted", "PUBLIC").await;
+    let (reader_id, reader) = invite_member(world, ws, "MEMBER").await;
+    let (status, joined, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{conversation}/join"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{joined}");
+    let (status, hidden, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/docs"),
+        Some(owner),
+        None,
+        Some(
+            json!({"title": "qa-chat-hidden", "visibility": "RESTRICTED",
+            "participants": [{"userId": reader_id, "role": "VIEWER"}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hidden}");
+    let target = hidden["id"].as_str().unwrap().to_string();
+    let link = format!("[doc](penfii:doc/{target})");
+
+    let first = format!("  first {link}\r\n\r\n- item  ");
+    let (status, root) = send(world, &reader, conversation, &first, None, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{root}");
+    assert_eq!(root["bodyMd"], first, "stored and answered exactly as sent");
+    let root_id: Uuid = root["id"].as_str().unwrap().parse().unwrap();
+    let reply_text = format!("reply {link}\r\n");
+    let (status, reply) = send(
+        world,
+        &reader,
+        conversation,
+        &reply_text,
+        Some(root_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    assert_eq!(reply["bodyMd"], reply_text);
+    let edited_text = format!("edited {link}  \r\n");
+    let (status, edited, _) = call(
+        &world.app,
+        "PATCH",
+        &format!("/v1/messages/{root_id}"),
+        Some(&reader),
+        Some("qa-chat-restricted-edit"),
+        Some(json!({"expectedVersion": root["version"], "bodyMd": edited_text})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["bodyMd"], edited_text);
+    let stored: String = sqlx::query_scalar("SELECT body_md FROM penfii.messages WHERE id = $1")
+        .bind(root_id)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, edited_text);
+
+    // The author loses the Doc.
+    let (status, updated, _) = call(
+        &world.app,
+        "PUT",
+        &format!("/v1/docs/{target}/participants"),
+        Some(owner),
+        None,
+        Some(json!({"participants": [{"userId": world.owner_id, "role": "MANAGER"}]})),
+    )
+    .await;
+    assert!(status.is_success(), "{updated}");
+
+    let list = format!("/v1/conversations/{conversation}/messages");
+    let thread = format!("/v1/messages/{root_id}/thread");
+    let history = format!("/v1/messages/{root_id}/history");
+    for path in [&list, &thread, &history] {
+        let (status, seen) = get_as(world, &reader, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {seen}");
+        let text = seen.to_string();
+        assert!(
+            !text.contains(&target),
+            "{path} names the hidden Doc: {seen}"
+        );
+        assert!(text.contains("penfii:restricted/"), "{path}: {seen}");
+    }
+    for path in [&list, &thread] {
+        let (status, own) = get_as(world, owner, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {own}");
+        assert!(own.to_string().contains(&link), "{path}: {own}");
+    }
+    // The placeholder replaces only the link: the rest of the text is the stored text.
+    let (_, page) = get_as(world, &reader, &list).await;
+    let seen = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == root["id"])
+        .unwrap();
+    let body = seen["bodyMd"].as_str().unwrap();
+    assert!(
+        body.starts_with("edited [restricted](penfii:restricted/"),
+        "{body}"
+    );
+    assert!(body.ends_with(")  \r\n"), "{body}");
+}
+
+/// CA-03: "unread from here" makes that message unread too, so the side list counts it.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn unread_from_a_message_counts_that_message(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let workspace_id = workspace(world, &format!("unread-from-{}", Uuid::new_v4())).await;
+    let conversation_id = channel(world, workspace_id, "unread-from", "PUBLIC").await;
+    let (_, reader) = super::inbox::member(world, workspace_id, "unread-from").await;
+    let (status, _, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{conversation_id}/join"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert!(status.is_success());
+    let mut seqs = Vec::new();
+    for text in ["one", "two", "three"] {
+        let sent = super::inbox::send_doc(
+            world,
+            &world.owner_cookie,
+            conversation_id,
+            json!(text),
+            None,
+            None,
+        )
+        .await;
+        seqs.push(sent["streamSeq"].as_i64().unwrap());
+    }
+    super::inbox::read_through(
+        world,
+        &reader,
+        &format!("/v1/conversations/{conversation_id}/read"),
+        seqs[2],
+    )
+    .await;
+    let (status, marked, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/conversations/{conversation_id}/manual-unread"),
+        Some(&reader),
+        Some(&Uuid::new_v4().to_string()),
+        Some(json!({"fromSeq": seqs[1]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{marked}");
+    let (_, space) = get_as(
+        world,
+        &reader,
+        &format!("/v1/workspaces/{workspace_id}/space"),
+    )
+    .await;
+    let row = space["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["conversationId"] == json!(conversation_id) || c["id"] == json!(conversation_id)
+        })
+        .cloned()
+        .unwrap();
+    assert_eq!(row["unreadCount"], 2, "two and three: {row}");
 }

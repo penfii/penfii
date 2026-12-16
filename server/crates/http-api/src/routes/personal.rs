@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_core::drafts;
 use penfii_core::personal;
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/v1/drafts",
             put(save_draft).get(load_draft).delete(close_draft),
         )
+        .route("/v1/drafts/kept", get(kept_draft))
         .route("/v1/drafts/{id}", delete(delete_draft))
         .route("/v1/workspaces/{id}/drafts", get(list_drafts))
         .route(
@@ -241,7 +242,7 @@ struct SaveDraftBody {
 #[serde(rename_all = "camelCase")]
 struct SaveDraftPayload {
     schema_version: i16,
-    body: Value,
+    body: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -256,7 +257,7 @@ async fn save_draft(
     Actor(user_id): Actor,
     Body(body): Body<SaveDraftBody>,
 ) -> Result<Response, ApiError> {
-    if body.payload.schema_version != 1 {
+    if body.payload.schema_version != 2 {
         return Err(ApiError::validation("unsupported draft schema version"));
     }
     let (draft, created) = drafts::save_draft(
@@ -287,6 +288,21 @@ async fn load_draft(
             .await?
         {
             Some(draft) => Json(draft).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        },
+    )
+}
+
+/// The caller's own unsent text of a box whose conversation they may no longer open (M53): `{"text"}` only, or 204.
+async fn kept_draft(
+    State(state): State<AppState>,
+    extract::Q(query): extract::Q<DraftContextQuery>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    Ok(
+        match drafts::kept_text(&state.pool, user_id, &query.context_kind, query.context_id).await?
+        {
+            Some(text) => Json(serde_json::json!({ "text": text })).into_response(),
             None => StatusCode::NO_CONTENT.into_response(),
         },
     )

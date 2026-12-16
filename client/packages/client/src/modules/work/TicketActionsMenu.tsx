@@ -4,12 +4,14 @@ import { MoreIcon } from '../../design/icons'
 import { useDismiss } from '../../design/ui'
 import { useFavorite, useFavoriteLabel, useLater, usePin } from '../personal/SavedButtons'
 
+export type TicketAction = { key: string; label: string; onSelect: () => void }
+
 /**
  * The ticket panel's other object actions (Favorite, Later, Pin) behind one "More" button, for a
  * panel too narrow to show them in a row. Watch is the one that stays visible beside it. Each row says what it will do and whether it is on; the
  * result is announced by the shared notice, exactly as with the separate buttons.
  */
-export function TicketActionsMenu({ workspaceId, ticketId, projectId }: { workspaceId: string; ticketId: string; projectId: string }) {
+export function TicketActionsMenu({ workspaceId, ticketId, projectId, actions = [] }: { workspaceId: string; ticketId: string; projectId: string; /** Copy, Move and Mirror, offered to an editor. */ actions?: TicketAction[] }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -21,7 +23,7 @@ export function TicketActionsMenu({ workspaceId, ticketId, projectId }: { worksp
   useDismiss(open, () => setOpen(false), root)
 
   useEffect(() => {
-    if (open) root.current?.querySelector<HTMLElement>('[role="menuitemcheckbox"]:not(:disabled)')?.focus()
+    if (open) root.current?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)')?.focus()
   }, [open])
 
   const items = [
@@ -44,7 +46,7 @@ export function TicketActionsMenu({ workspaceId, ticketId, projectId }: { worksp
       close()
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      const rows = [...root.current!.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:not(:disabled)')]
+      const rows = [...root.current!.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)')]
       const at = rows.indexOf(document.activeElement as HTMLElement)
       const step = event.key === 'ArrowDown' ? 1 : -1
       rows[(at + step + rows.length) % rows.length]?.focus()
@@ -64,6 +66,12 @@ export function TicketActionsMenu({ workspaceId, ticketId, projectId }: { worksp
             <button key={key} type="button" role="menuitemcheckbox" aria-checked={state.on} className="ticket-more-item" disabled={state.pending} onClick={() => { state.toggle(); close() }}>
               <span className="ticket-more-check" aria-hidden="true">{state.on ? '✓' : ''}</span>
               {label}
+            </button>
+          ))}
+          {actions.map((action) => (
+            <button key={action.key} type="button" role="menuitem" className="ticket-more-item" onClick={() => { close(); action.onSelect() }}>
+              <span className="ticket-more-check" aria-hidden="true" />
+              {action.label}
             </button>
           ))}
         </div>

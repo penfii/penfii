@@ -421,6 +421,11 @@ pub async fn recover_manager(
     user_id: Uuid,
 ) -> Result<(ManagerRecovery, Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Conversation(channel_id),
+    )
+    .await?;
     let channel: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         "SELECT c.workspace_id, ch.visibility, ch.project_id, ch.team_id
          FROM penfii.channels ch JOIN penfii.conversations c ON c.id = ch.id

@@ -81,13 +81,13 @@ const dialog = () => screen.getByRole('dialog')
 const deleteButton = () => within(dialog()).getByRole('button', { name: '삭제' }) as HTMLButtonElement
 
 describe('the delete question', () => {
-  it('has a danger Delete, the first focus on Cancel, and says the page cannot be restored', async () => {
+  it('has a danger Delete, the first focus on 돌아가기 (M45), and says the page cannot be restored', async () => {
     tree = [doc('a', null, '회의록')]
     mount()
     await ask('회의록')
     expect(await screen.findByText('“회의록” 1개를 삭제합니다.')).toBeTruthy()
     expect(deleteButton().className).toContain('btn-danger')
-    expect(document.activeElement).toBe(within(dialog()).getByRole('button', { name: '취소' }))
+    expect(document.activeElement).toBe(within(dialog()).getByRole('button', { name: '돌아가기' }))
     expect(screen.getByText('삭제한 문서는 지금 제품에서 되살릴 수 없습니다.')).toBeTruthy()
   })
 
@@ -243,7 +243,7 @@ describe('focus after the question', () => {
     mount()
     await ask('기획')
     await screen.findByText('“기획” 1개를 삭제합니다.')
-    fireEvent.click(within(dialog()).getByRole('button', { name: '취소' }))
+    fireEvent.click(within(dialog()).getByRole('button', { name: '돌아가기' }))
     await waitFor(() => expect(document.activeElement?.id).toBe('doc-row-a'))
   })
 })

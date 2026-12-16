@@ -41,7 +41,8 @@ describe('ticket prefix field', () => {
   it('asks for a typed prefix when the name gives no suggestion', async () => {
     api.checkProjectPrefix.mockResolvedValue({ suggestion: null, prefix: null })
     const { result } = renderHook(() => useTicketPrefix('w', '페니파이'), { wrapper })
-    await waitFor(() => expect(result.current.hint).toContain('Type your own'))
+    await waitFor(() => expect(result.current.hint).toContain('e.g. MSG'))
+    expect(result.current.need).toBe('required')
     expect(result.current.usable).toBe(false)
   })
 })

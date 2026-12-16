@@ -1,0 +1,60 @@
+/* The transition dialog and the Workflow editor (PFI-063/064). Tokens come from design/tokens.css. */
+
+.transition-dialog { display: flex; flex-direction: column; gap: var(--space-3); }
+.transition-dialog fieldset { border: 1px solid var(--border); border-radius: var(--radius-md, 0.5rem); padding: var(--space-2) var(--space-3); margin: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.transition-dialog legend { padding-inline: var(--space-1); font-weight: 600; }
+.transition-path { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h, 2.25rem); }
+.transition-inputs { margin: 0; font-size: 1rem; }
+.transition-failures { margin: 0; padding-inline-start: 1.25rem; color: var(--danger); }
+
+/* ---- Workflow editor: one full-area screen with a sticky head and one scroll owner ---- */
+.wfe { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; overflow: auto; padding: 0 var(--gutter, 1rem) var(--space-4); }
+.wfe-head { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-3) 0; background: var(--bg); border-bottom: 1px solid var(--border); }
+.wfe-head h2 { margin: 0; font-size: 1.125rem; }
+.wfe-status { color: var(--text-muted); font-size: 0.875rem; }
+.wfe-actions { margin-inline-start: auto; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.wfe-note { margin: var(--space-2) 0 0; }
+.wfe-tabs { display: flex; gap: var(--space-1); margin: var(--space-3) 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.wfe-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: var(--space-2) var(--space-3); cursor: pointer; color: inherit; white-space: nowrap; }
+.wfe-tabs button.active { border-bottom-color: var(--accent); font-weight: 600; }
+.wfe-body { container-type: inline-size; display: grid; gap: var(--space-4); grid-template-columns: minmax(0, 1fr); align-items: start; }
+/* The transition panel: below the list in a narrow container (no handle), beside it from 56rem at the width the person set
+   (`ResizablePanel`, `--pane-width`). */
+.wfe-editor > .resize-handle { display: none; }
+@container (min-width: 56rem) {
+  .wfe-body:has(.wfe-editor) { grid-template-columns: minmax(0, 1fr) auto; }
+  .wfe-body > .wfe-editor { width: var(--pane-width, 28rem); }
+  .wfe-body > .wfe-editor > .resize-handle { display: block; }
+}
+.wfe-main { min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.wfe-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.wfe-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.6fr) auto; gap: var(--space-3); text-align: start; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg-elevated); cursor: pointer; color: inherit; }
+.wfe-row.active { border-color: var(--accent); }
+.wfe-row-name { font-weight: 600; overflow-wrap: anywhere; }
+.wfe-row-path { color: var(--text-muted); overflow-wrap: anywhere; }
+.wfe-row-rules { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.wfe-editor { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg-elevated); min-width: 0; }
+.wfe-editor-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.wfe-editor-head h3 { margin: 0; }
+.wfe-editor fieldset, .wfe-settings fieldset { border: 1px solid var(--border); border-radius: 0.5rem; margin: 0; padding: var(--space-2) var(--space-3); display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.wfe-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--space-2); }
+.wfe-check, .wfe-mode { display: flex; align-items: flex-start; gap: var(--space-2); min-height: var(--control-h, 2.25rem); align-items: center; }
+.wfe-mode { align-items: flex-start; }
+.wfe-mode span { display: flex; flex-direction: column; }
+.wfe-cond { display: flex; flex-wrap: wrap; gap: var(--space-1); align-items: center; }
+.wfe-adds { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.wfe-issues { margin: 0; padding-inline-start: 1.25rem; color: var(--danger); }
+.wfe-graph-wrap { overflow-x: auto; }
+.wfe-graph { min-width: 40rem; max-width: 64rem; color: var(--text-muted); }
+.wfe-edge { cursor: pointer; }
+.wfe-edge.active { color: var(--accent); }
+.wfe-node { fill: var(--bg-elevated); stroke: var(--border); }
+.wfe-graph text { fill: var(--text); font-size: 13px; }
+.wfe-review { display: flex; flex-direction: column; gap: var(--space-3); }
+.wfe-warning, .wfe-finals { border: 1px solid var(--border); border-radius: 0.5rem; padding: var(--space-2) var(--space-3); }
+.wfe-warning p, .wfe-finals p { margin: 0 0 var(--space-1); }
+
+/* A required field of the transition dialog: a marker after the label, drawn by CSS so the accessible name stays the label. */
+.field-required > span::after, fieldset.field-required > legend::after { content: ' *'; color: var(--danger); }
+.wfe-checks { --cell-min: 11rem; gap: 0 var(--space-3); }
+.wfe-edge-label { font-size: 11px; fill: var(--text-muted); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }

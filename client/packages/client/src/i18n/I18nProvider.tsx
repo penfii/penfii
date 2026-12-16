@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { loadCatalog, loadedCatalog } from './catalog'
+import { loadCatalog, loadCatalogPart, loadedCatalog, partLoaded, type PartName } from './catalog'
 import { initialLocale, saveLocale } from './locale'
 import type { Locale, MessageKey } from './messages'
 
@@ -60,7 +60,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         if (loadedCatalog(next)) apply()
         else void loadCatalog(next).then(apply, () => undefined)
       },
-      t: (key, vars) => format(catalog[key], vars),
+      // A key of a part that is not loaded yet shows as itself rather than breaking; a screen asks for its part first (`useCatalogPart`).
+      t: (key, vars) => format(catalog[key] ?? key, vars),
       has: (key): key is MessageKey => key in catalog,
     }
   }, [catalog, locale])
@@ -82,6 +83,23 @@ export function useI18n(): I18nValue {
   const value = useContext(I18nContext)
   if (!value) throw new Error('I18nProvider is required')
   return value
+}
+
+/**
+ * Loads the texts of a screen that is not the first screen (a catalog part) and says when they are in: the screen draws
+ * nothing (or a wait) until then. The fetch starts at once, and again for the language chosen later.
+ */
+export function useCatalogPart(name: PartName): boolean {
+  const { locale } = useI18n()
+  const [, setTick] = useState(0)
+  const ready = partLoaded(locale, name)
+  useEffect(() => {
+    if (ready) return undefined
+    let live = true
+    void loadCatalogPart(locale, name).then(() => { if (live) setTick((count) => count + 1) }, () => undefined)
+    return () => { live = false }
+  }, [ready, locale, name])
+  return ready
 }
 
 export function LocaleToggle() {

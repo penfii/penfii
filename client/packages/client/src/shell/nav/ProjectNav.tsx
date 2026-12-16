@@ -1,4 +1,4 @@
-import { DocTree } from '../../modules/docs/DocTree'
+import { LazyDocTree as DocTree } from '../../modules/docs/LazyDocTree'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Channel, Project } from '@penfii/contracts'

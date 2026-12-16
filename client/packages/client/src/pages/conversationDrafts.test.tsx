@@ -47,7 +47,7 @@ describe('Drafts of a conversation', () => {
   it('are not requested in a public channel the person has not joined, where the server would answer 404', async () => {
     api.getSpace.mockResolvedValue(space([channel({ joined: false, role: null })]))
     mount()
-    await screen.findByRole('button', { name: /join/i })
+    await screen.findByRole('button', { name: /^join$/i })
     expect(api.getDraft).not.toHaveBeenCalled()
   })
 })

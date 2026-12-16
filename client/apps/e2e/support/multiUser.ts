@@ -48,6 +48,8 @@ export class Actor {
     /Service Worker registration blocked by Playwright/,
     /Viewport argument key "interactive-widget" not recognized/,
     /scroll-linked positioning effect/,
+    // Playwright reports an intentional WebSocket close as a socket error when a later navigation replaces the route.
+    /CLOSE_NORMAL/,
   ]
   private allowed: RegExp[] = [...Actor.always]
   private lastNavigation = 0
@@ -90,6 +92,11 @@ export class Actor {
   private watch(page: Page) {
     page.on('request', (request) => {
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) this.lastNavigation = Date.now()
+    })
+    // React Router changes history without a document request. Reads owned by the old screen can be aborted after
+    // that same-document route change too, so treat it as navigation when classifying those expected cancellations.
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) this.lastNavigation = Date.now()
     })
     page.on('console', (message) => {
       if (message.type() !== 'error' && message.type() !== 'warning') return
@@ -223,6 +230,29 @@ export function projectSocketReady(page: Page, timeout = 15_000): Promise<void> 
 /** Resolves when the page's user socket has said `user.ready`. Call it before the navigation that opens the socket. */
 export function userSocketReady(page: Page, timeout = 15_000): Promise<void> {
   return socketReady(page, '/v1/ws/user', 'user.ready', timeout)
+}
+
+/** Resolves when the page has opened the selected Conversation socket and sent its read cursor. */
+export function conversationSocketReady(page: Page, conversationId: string, timeout = 15_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      page.off('websocket', onSocket)
+      reject(new Error(`the socket for conversation ${conversationId} did not send hello`))
+    }, timeout)
+    const onSocket = (socket: import('@playwright/test').WebSocket) => {
+      const url = new URL(socket.url())
+      if (url.pathname !== '/v1/ws' || url.searchParams.get('conversationId') !== conversationId) return
+      const onFrame = (frame: { payload: string | Buffer }) => {
+        if (typeof frame.payload !== 'string' || !frame.payload.includes('"type":"hello"')) return
+        clearTimeout(timer)
+        page.off('websocket', onSocket)
+        socket.off('framesent', onFrame)
+        resolve()
+      }
+      socket.on('framesent', onFrame)
+    }
+    page.on('websocket', onSocket)
+  })
 }
 
 function socketReady(page: Page, path: string, ready: string, timeout: number): Promise<void> {

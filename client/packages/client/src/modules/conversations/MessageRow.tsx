@@ -1,5 +1,5 @@
-import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { Message, MessageVersion, RichTextDoc } from '@penfii/contracts'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import type { Message, MessageVersion } from '@penfii/contracts'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, isNotFound, isVersionConflict, newIdempotencyKey } from '@penfii/api-client'
@@ -9,13 +9,21 @@ import { queries } from '../../queries'
 import { formatStamp } from '../../format'
 import { displayedMinute } from './group'
 import { useI18n } from '../../i18n/I18nProvider'
-import { isBlankDoc, mentionedUserIds, plainText, RichTextEditor, RichTextView, type DisplayNames } from '../../richtext'
-import { useMentionNameOf } from '../../richtext/env'
-import { useReferenceText } from '../../richtext/useReferenceText'
+import type { DisplayNames } from '../../markdown/env'
+import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
+import { hasRestricted } from '../markdown-editor/restricted'
+import type { FileProvider } from '../markdown-editor/types'
+import { useShortConflict } from '../markdown-editor/conflict'
+import { ChatBody, copyableMarkdown, isBlankMarkdown, markdownBytes, useChatMentions } from './chatMarkdown'
+import { useMentionNameOf } from '../../markdown/env'
+import { useReferenceText } from '../../markdown/useReferenceText'
 import { MentionSearchContext } from './useMentionSearch'
 import { errorText } from '../../ui/errorText'
+import { isOfflineRefusal, useClearWhenOnline } from '../../app/offlineWrites'
+import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase, type KeptEdit } from '../../app/keptEdit'
+import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
 import { Avatar, Button, useConfirm } from '../../design/ui'
-import { AuthorCard } from '../people/AuthorCard'
+import { AuthorCard, IntegrationAvatar } from '../people/AuthorCard'
 import { BookmarkIcon, MoreIcon, ThreadIcon } from '../../design/icons'
 import { MessageBody } from './MessageBody'
 import { prefillFromMessage, rememberPrefill } from '../work/fromChat'
@@ -24,6 +32,7 @@ import { MessageReference } from './ReplyQuote'
 import { presentMessage } from './messages'
 import { REACTION_EMOJI, reactionCount, reactionPressed, withToggledReaction } from './reactions'
 import { useShown } from './useShown'
+import { EDIT_MESSAGE_EVENT, type EditMessageDetail } from './editLast'
 import { Sheet } from '../../design/Sheet'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useLongPress } from '../../design/useLongPress'
@@ -56,6 +65,7 @@ export function MessageRow({
   onComment,
   commentActive,
   compact = false,
+  readOnly = false,
 }: {
   message: Message
   currentUserId: string
@@ -79,21 +89,28 @@ export function MessageRow({
   onComment?: () => void
   commentActive?: boolean
   compact?: boolean
+  /** The channel is read-only (its Team is archived): the actions that write (react, reply, comment, edit, delete) are not offered. */
+  readOnly?: boolean
 }) {
   const { locale, t } = useI18n()
   const nameOf = useMentionNameOf(names)
   const referenceUrl = useReferenceText('url')
   const searchMentions = useContext(MentionSearchContext)
   const ref = useShown(scrollRoot, message.streamSeq, onVisible)
-  const [editDoc, setEditDoc] = useState<RichTextDoc | null>(null)
+  const [editText, setEditText] = useState<string | null>(null)
+  const noFilesInEdit = useMemo<FileProvider>(() => ({ canAttach: { reason: t('edit.noFiles') }, upload: () => Promise.reject(new Error(t('edit.noFiles'))) }), [t])
   const editBox = useRef<HTMLDivElement>(null)
-  const editing = editDoc !== null
+  const editing = editText !== null
   // On a phone the composer sits right under the list: bring the whole edit form, with its buttons, into view.
   useEffect(() => {
     if (editing) editBox.current?.scrollIntoView?.({ block: 'nearest' })
   }, [editing])
   const [expectedVersion, setExpectedVersion] = useState(message.version)
-  const [conflictBody, setConflictBody] = useState<RichTextDoc | null | undefined>(undefined)
+  const [conflictBody, setConflictBody] = useState<string | null | undefined>(undefined)
+  /** Hidden references of the text being edited that a newer version could not keep (decision I3): the way on is not chosen yet. */
+  const [stale, setStale] = useState<number | null>(null)
+  const mentions = useChatMentions(searchMentions)
+  const maxBytes = useQuery(queries.serverInfo()).data?.limits.messageBodyMaxBytes
   const [history, setHistory] = useState<MessageVersion[] | null>(null)
   const { confirm, dialog: confirmDialog } = useConfirm()
   const [more, setMore] = useState(false)
@@ -127,27 +144,36 @@ export function MessageRow({
   const { workspaceId = '', conversationId = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 && conversationId.length > 0 })
-  /** Opens the Ticket form beside the chat, starting from this message's own text. */
-  function makeTicket() {
-    const channel = space.data?.channels.find((item) => item.conversationId === conversationId)
-    const known: Record<string, string> = { ...names }
-    for (const id of message.body ? mentionedUserIds(message.body) : []) {
-      const name = nameOf(id)
-      if (name) known[id] = name
+  /**
+   * Opens the Ticket form beside the chat, starting from this message's own text. The menu is closed by `done` only after
+   * the address has moved: on a phone the sheet owns a history entry and steps back off it when it closes, so a sheet that
+   * closes first (while the form is still being prepared) has its Back run after the form's push and undoes it (S2, WebKit).
+   */
+  async function makeTicket(done: () => void) {
+    try {
+      const channel = space.data?.channels.find((item) => item.conversationId === conversationId)
+      const known: Record<string, string> = { ...names }
+      const { parseRefs } = await import('../../markdown/excerpt')
+      for (const ref of parseRefs(message.bodyMd ?? '')) {
+        const name = ref.kind === 'user' ? nameOf(ref.id) : undefined
+        if (name) known[ref.id] = name
+      }
+      rememberPrefill(message.id, await prefillFromMessage(message, known))
+      const next = new URLSearchParams(searchParams)
+      for (const key of CREATE_KEYS) next.delete(key)
+      next.set('panel', CREATE_PANEL)
+      if (channel?.projectId) {
+        next.set('newProject', channel.projectId)
+        next.set('newChannel', channel.id)
+      }
+      next.set('newAssignee', currentUserId)
+      next.set('newFromConv', conversationId)
+      next.set('newFromMsg', message.id)
+      next.set('newFromRoot', message.threadRootId ?? message.id)
+      setSearchParams(next)
+    } finally {
+      done()
     }
-    rememberPrefill(message.id, prefillFromMessage(message, known, referenceUrl))
-    const next = new URLSearchParams(searchParams)
-    for (const key of CREATE_KEYS) next.delete(key)
-    next.set('panel', CREATE_PANEL)
-    if (channel?.projectId) {
-      next.set('newProject', channel.projectId)
-      next.set('newChannel', channel.id)
-    }
-    next.set('newAssignee', currentUserId)
-    next.set('newFromConv', conversationId)
-    next.set('newFromMsg', message.id)
-    next.set('newFromRoot', message.threadRootId ?? message.id)
-    setSearchParams(next)
   }
   const queryClient = useQueryClient()
   const [laterNote, setLaterNote] = useState('')
@@ -163,35 +189,115 @@ export function MessageRow({
   }
   const [busyEmoji, setBusyEmoji] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const clearOffline = useCallback(() => setError((now) => (now === t('offline.write') ? null : now)), [t])
+  useClearWhenOnline(error === t('offline.write'), clearOffline)
+  // The refusal "the channel became read-only" is true only while it is: when the Team is restored the line goes, the typed text stays, and any other error is left as it is.
+  const wasReadOnly = useRef(readOnly)
+  useEffect(() => {
+    if (wasReadOnly.current && !readOnly) setError((now) => (now === t('message.readOnlyRefused') ? null : now))
+    wasReadOnly.current = readOnly
+  }, [readOnly, t])
   const clipboard = useClipboardCopy()
   const mine = message.authorId === currentUserId
+  const editable = mine && !message.deleted && Boolean(message.bodyMd)
+  // Where the focus goes when the edit ends (CA-10): the place the person started it from. `actions` is this row's
+  // actions button, which is drawn again only after the edit closes.
+  const returnTo = useRef<HTMLElement | 'actions' | null>(null)
+  const moreButton = useRef<HTMLButtonElement>(null)
+  const editStart = useRef('')
+  const shortConflict = useShortConflict()
+  const [askUseServer, setAskUseServer] = useState(false)
+  // C-5: the unsaved text of this edit, kept per tab with the version it started from, so a reload or a closed panel loses nothing.
+  const keptBase = keptEditBase(currentUserId, 'message', message.id)
+  function continueKept(kept: KeptEdit) {
+    returnTo.current = null
+    editStart.current = kept.initial
+    setEditText(kept.text)
+    // Saving goes against the version the edit started from: a message changed meanwhile gives the conflict view.
+    setExpectedVersion(kept.version)
+    setConflictBody(undefined)
+    setStale(null)
+  }
+  useEffect(() => {
+    if (editText !== null) keepEdit(keptBase, { text: editText, initial: editStart.current, version: expectedVersion })
+  }, [editText, expectedVersion, keptBase])
+  function startEdit(from: HTMLElement | 'actions' | null) {
+    if (!message.bodyMd) return
+    // An unsaved edit waits for a choice (continue or discard) instead of being replaced by an empty one.
+    if (focusKeptEdit(keptBase)) return
+    returnTo.current = from
+    // The stored text ends with a line break; the box shows the text without an empty last line.
+    const start = message.bodyMd.replace(/\n+$/, '')
+    editStart.current = start
+    setEditText(start)
+    setExpectedVersion(message.version)
+    setConflictBody(undefined)
+    setStale(null)
+  }
+  function endEdit() {
+    dropKeptEdit(keptBase)
+    setEditText(null)
+    setConflictBody(undefined)
+    setStale(null)
+    const target = returnTo.current
+    returnTo.current = null
+    requestAnimationFrame(() => {
+      const element = target === 'actions' ? (moreButton.current ?? toggleRef.current) : target
+      if (element?.isConnected) element.focus({ preventScroll: true })
+    })
+  }
+  // Escape keeps a changed text unless the person chooses to drop it.
+  async function cancelByKey() {
+    if (editText === editStart.current) { endEdit(); return }
+    const drop = await confirm({ title: t('message.editLeave.title'), body: t('message.editLeave.body'), confirmLabel: t('message.editLeave.discard'), dismissLabel: t('message.editLeave.keep') })
+    if (drop) endEdit()
+  }
+  // ArrowUp in an empty composer (CC-27).
+  const latestStart = useRef(startEdit)
+  latestStart.current = startEdit
+  useEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const listener = (event: Event) => latestStart.current((event as CustomEvent<EditMessageDetail>).detail.returnTo)
+    element.addEventListener(EDIT_MESSAGE_EVENT, listener)
+    return () => element.removeEventListener(EDIT_MESSAGE_EVENT, listener)
+  }, [ref])
+
+  /** The text of a refused write: a channel that turned read-only says why in the person's language (the edit box keeps the text). */
+  function writeError(caught: unknown): string {
+    if (isApiError(caught) && caught.status === 409 && caught.code === 'channel_read_only') return t('message.readOnlyRefused')
+    if (isOfflineRefusal(caught)) return t('offline.write')
+    return errorText(caught, t('error.generic'), t('error.dbUnavailable'))
+  }
 
   async function saveEdit() {
     setError(null)
     try {
-      if (!editDoc || isBlankDoc(editDoc)) return
+      if (editText === null || isBlankMarkdown(editText) || stale !== null || shortConflict.marked(editText)) return
       const updated = await api.editMessage(
         message.id,
-        { expectedVersion, body: editDoc },
+        { expectedVersion, bodyMd: editText },
         newIdempotencyKey(),
       )
-      setEditDoc(null)
-      setConflictBody(undefined)
+      endEdit()
       onMessage(presentMessage(updated))
     } catch (caught) {
       if (isVersionConflict(caught)) {
         const details = isApiError(caught) && isRecord(caught.details) ? caught.details : null
         const version = details && typeof details.version === 'number' ? details.version : null
-        if (details && version !== null && 'body' in details) {
-          setConflictBody(details.body as RichTextDoc | null)
+        if (details && version !== null && 'bodyMd' in details) {
+          setConflictBody(typeof details.bodyMd === 'string' ? details.bodyMd : null)
           setExpectedVersion(version)
+          // The newer text has its own hidden-reference tokens; the ones in this text were issued for the older version, so this
+          // text cannot be saved as it is. It stays as written and the Editor offers the merge, references carried (M63).
+          if (editText !== null && hasRestricted(editText)) setStale(1)
           return
         }
         setError(t('edit.conflict'))
         return
       }
       if (isNotFound(caught)) onNotFound()
-      else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      else setError(writeError(caught))
     }
   }
 
@@ -200,10 +306,10 @@ export function MessageRow({
     setError(null)
     try {
       await api.deleteMessage(message.id, newIdempotencyKey())
-      onMessage({ ...message, deleted: true, body: null })
+      onMessage({ ...message, deleted: true, bodyMd: null })
     } catch (caught) {
       if (isNotFound(caught)) onNotFound()
-      else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      else setError(writeError(caught))
     }
   }
 
@@ -222,14 +328,14 @@ export function MessageRow({
     } catch (caught) {
       onMessage(previous)
       if (isNotFound(caught)) onNotFound()
-      else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      else setError(writeError(caught))
     } finally {
       setBusyEmoji(null)
     }
   }
 
   async function copyText() {
-    const text = message.body ? plainText(message.body, nameOf, referenceUrl) : ''
+    const text = message.bodyMd ? await copyableMarkdown(message.bodyMd, nameOf, referenceUrl, t('mention.unknown')) : ''
     closeMenu()
     if (!(await clipboard.copy(text))) setError(t('message.copyFailed'))
   }
@@ -241,7 +347,7 @@ export function MessageRow({
       setHistory(versions.versions)
     } catch (caught) {
       if (isNotFound(caught)) onNotFound()
-      else setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      else setError(writeError(caught))
     }
   }
 
@@ -279,12 +385,12 @@ export function MessageRow({
   const menuItems = (
     <>
     {threadHref ? <Link role="menuitem" to={threadHref} onClick={() => closeMenu()}>{t('message.openThread')}</Link> : null}
-    {onComment ? (
+    {onComment && !readOnly ? (
       <button type="button" role="menuitem" aria-pressed={commentActive ?? false} onClick={() => { closeMenu(); onComment() }}>
         {t('message.threadReply')}
       </button>
     ) : null}
-    {onReply ? (
+    {onReply && !readOnly ? (
       <button type="button" role="menuitem" aria-pressed={replyActive ?? false} onClick={() => { closeMenu(); onReply() }}>
         {t('message.threadReply')}
       </button>
@@ -293,7 +399,7 @@ export function MessageRow({
       {t('message.copy')}
     </button>
     {conversationId && !message.deleted ? (
-      <button type="button" role="menuitem" onClick={() => { closeMenu(); makeTicket() }}>
+      <button type="button" role="menuitem" onClick={() => { void makeTicket(closeMenu) }}>
         {t('message.makeTicket')}
       </button>
     ) : null}
@@ -305,25 +411,24 @@ export function MessageRow({
     </button>
     {mine ? (
       <>
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            if (!message.body) return
-            setEditDoc(message.body)
-            closeMenu()
-            setExpectedVersion(message.version)
-            setConflictBody(undefined)
-          }}
-        >
-          {t('message.edit')}
-        </button>
+        {readOnly ? null : (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              closeMenu()
+              startEdit('actions')
+            }}
+          >
+            {t('message.edit')}
+          </button>
+        )}
         <button type="button" role="menuitem" onClick={() => { closeMenu(); void showHistory() }}>
           {t('message.history')}
         </button>
       </>
     ) : null}
-    {canDeleteMessage(message, currentUserId, channelRole) ? (
+    {!readOnly && canDeleteMessage(message, currentUserId, channelRole) ? (
       <>
         <hr className="menu-separator" />
         <button type="button" role="menuitem" className="menu-danger" onClick={() => { closeMenu(); void remove() }}>
@@ -341,18 +446,20 @@ export function MessageRow({
       aria-current={targeted ? 'location' : undefined}
       data-stream-seq={message.streamSeq}
       data-message-id={message.id}
+      data-mine={mine || undefined}
+      data-editable={editable || undefined}
       onMouseLeave={() => setMore(false)}
       {...press}
     >
       <div className="message-gutter">
-        {compact ? null : <Avatar name={names[message.authorId] || message.authorDisplayName || message.authorId} />}
+        {compact ? null : message.authorKind === 'INTEGRATION' ? <IntegrationAvatar /> : <Avatar name={names[message.authorId] || message.authorDisplayName || message.authorId} />}
       </div>
       <div className="message-main">
       {compact ? null : <header className="message-meta">
         <AuthorCard workspaceId={workspaceId} userId={message.authorId} name={names[message.authorId] || message.authorDisplayName || message.authorId} authorKind={message.authorKind} />
         <span aria-hidden="true">·</span>
         <time dateTime={message.createdAt} title={formatStamp(message.createdAt, locale)}>
-          {displayedMinute(message.createdAt) ?? message.createdAt}
+          {displayedMinute(message.createdAt, locale) ?? message.createdAt}
         </time>
         {editedLink}
       </header>}
@@ -363,53 +470,103 @@ export function MessageRow({
           onOpen={referenced && onOpenReference ? () => onOpenReference(referenced.id) : undefined}
         />
       ) : null}
-      {editDoc ? null : <MessageBody message={message} names={names} />}
+      {editing ? null : <MessageBody message={message} names={names} />}
       {/* A grouped (compact) row has no header, so the marker follows the text; otherwise an edit would show nowhere. */}
-      {compact && !editDoc ? editedLink : null}
+      {compact && !editing ? editedLink : null}
       {conflictBody !== undefined ? (
         <div className="conflict">
           <p>{t('edit.conflict')}</p>
           <div>
             <h4>{t('edit.server')}</h4>
-            <MessageBody message={{ deleted: conflictBody == null, body: conflictBody }} names={names} />
+            <MessageBody message={{ deleted: conflictBody == null, bodyMd: conflictBody }} names={names} linkFiles={message.attachments} />
           </div>
           <div>
             <h4>{t('edit.local')}</h4>
-            {editDoc ? <RichTextView doc={editDoc} names={names} /> : null}
+            {editText !== null ? <ChatBody source={editText} names={names} attachments={message.attachments} /> : null}
           </div>
           <div className="conflict-actions">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                // Take the server copy: the edit is dropped and the row shows what the server has.
-                onMessage({ ...message, body: conflictBody, deleted: conflictBody == null, version: expectedVersion })
-                setEditDoc(null)
-                setConflictBody(undefined)
-              }}
-            >
-              {t('edit.useServer')}
-            </Button>
-            <Button type="button" onClick={() => void saveEdit()}>{t('edit.keepMine')}</Button>
+            {askUseServer ? (
+              <>
+                <p>{t('edit.useServerAsk')}</p>
+                <Button type="button" variant="ghost" onClick={() => setAskUseServer(false)}>{t('edit.back')}</Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  autoFocus
+                  onClick={() => {
+                    // Take the server copy: the edit is dropped and the row shows what the server has.
+                    setAskUseServer(false)
+                    onMessage({ ...message, bodyMd: conflictBody, deleted: conflictBody == null, version: expectedVersion })
+                    endEdit()
+                  }}
+                >
+                  {t('edit.useServerConfirm')}
+                </Button>
+              </>
+            ) : (
+              // M63: dropping the edit is said by the button and asked once more.
+              <Button type="button" variant="secondary" onClick={() => setAskUseServer(true)}>{t('edit.useServer')}</Button>
+            )}
+            <Button type="button" disabled={stale !== null} onClick={() => void saveEdit()}>{t('edit.keepMine')}</Button>
           </div>
         </div>
       ) : null}
-      {editDoc ? (
+      {editText === null && editable ? <KeptEditOffer base={keptBase} onContinue={continueKept} /> : null}
+      {editText !== null ? (
         <div className="edit-box" ref={editBox}>
-          <RichTextEditor value={editDoc} baseline={message.body} onChange={setEditDoc} label={t('edit.local')} autoFocus mentions={searchMentions ? { search: searchMentions } : undefined} />
-          <Button type="button" onClick={() => void saveEdit()}>
-            {t('message.save')}
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setEditDoc(null)
-              setConflictBody(undefined)
-            }}
-          >
-            {t('message.cancel')}
-          </Button>
+          <MarkdownEditor
+            value={editText}
+            onChange={setEditText}
+            context="message-edit"
+            // As in every edit (PFI-102): Enter breaks the line, Ctrl or ⌘ with Enter saves. A message edit takes text only, and a
+            // pasted, dropped or picked file says so instead of being ignored.
+            submit="mod-enter"
+            files={noFilesInEdit}
+            onSubmit={() => void saveEdit()}
+            onCancel={() => void cancelByKey()}
+            toolbar="compact"
+            label={t('edit.local')}
+            autoFocus
+            mentions={mentions}
+            renderPreview={(text) => <ChatBody source={text} names={names} attachments={message.attachments} />}
+            maxBytes={typeof maxBytes === 'number' ? maxBytes : null}
+            conflict={stale !== null ? {
+              onReapply: () => {
+                // A message deleted meanwhile has nothing to re-apply on: only dropping the edit is offered then.
+                if (conflictBody == null || editText === null) return null
+                const latest = conflictBody.replace(/\n+$/, '')
+                const merged = shortConflict.reapply(editStart.current, editText, latest)
+                onMessage({ ...message, bodyMd: conflictBody, version: expectedVersion })
+                editStart.current = latest
+                setEditText(merged.text)
+                setConflictBody(undefined)
+                setStale(null)
+                return merged
+              },
+              onDiscard: () => {
+              // Edit the newer text (it carries its own hidden-reference tokens); what was typed here is dropped. A message that
+              // was deleted meanwhile has nothing to edit: the row shows that.
+              if (conflictBody == null) {
+                onMessage({ ...message, bodyMd: null, deleted: true, version: expectedVersion })
+                setEditText(null)
+              } else {
+                onMessage({ ...message, bodyMd: conflictBody, version: expectedVersion })
+                editStart.current = conflictBody
+                setEditText(conflictBody)
+              }
+                setConflictBody(undefined)
+                setStale(null)
+              },
+            } : null}
+            send={(
+              <>
+                <Button type="button" variant="secondary" onClick={endEdit}>{t('edit.cancel')}</Button>
+                <Button type="button" disabled={stale !== null || (typeof maxBytes === 'number' && editText !== null && markdownBytes(editText) > maxBytes)} onClick={() => void saveEdit()}>
+                  {t('message.save')}
+                </Button>
+              </>
+            )}
+          />
         </div>
       ) : null}
       {message.replyCount > 0 && threadHref ? (
@@ -431,6 +588,7 @@ export function MessageRow({
               key={reaction.emoji}
               type="button"
               aria-pressed={reactionPressed(reaction, currentUserId)}
+              disabled={readOnly}
               onClick={() => void toggleReaction(reaction.emoji)}
             >
               {reaction.emoji} {reactionCount(reaction)}
@@ -438,9 +596,10 @@ export function MessageRow({
           ))}
         </div>
       ) : null}
-      {!message.deleted ? (
+      {!message.deleted && editText === null ? (
+        // Not while editing: the bar would cover the edit box (CA-10).
         <div className="hover-actions">
-          {reactionBar()}
+          {readOnly ? null : reactionBar()}
           {threadHref ? (
             <Link
               className="thread-open"
@@ -468,13 +627,13 @@ export function MessageRow({
       ) : null}
       {mobile && !message.deleted ? (
         // There is no hover on a phone: this is the visible way to the actions (a long press does the same).
-        <button type="button" className="message-more" aria-haspopup="dialog" aria-label={t('message.more')} onClick={() => setSheet(true)}>
+        <button ref={moreButton} type="button" className="message-more" aria-haspopup="dialog" aria-label={t('message.more')} onClick={() => setSheet(true)}>
           <MoreIcon />
         </button>
       ) : null}
       {sheet ? (
         <Sheet open title={t('message.more')} onClose={closeMenu}>
-          <div className="m-sheet-reactions">{reactionBar(closeMenu)}</div>
+          {readOnly ? null : <div className="m-sheet-reactions">{reactionBar(closeMenu)}</div>}
           <div className="m-sheet-menu" role="menu" aria-label={t('message.more')}>{menuItems}</div>
         </Sheet>
       ) : null}
@@ -485,12 +644,12 @@ export function MessageRow({
           {history.map((version) => (
             <div key={version.version}>
               <span>v{version.version}</span>
-              <MessageBody message={{ deleted: version.body == null, body: version.body }} names={names} />
+              <MessageBody message={{ deleted: version.bodyMd == null, bodyMd: version.bodyMd }} names={names} linkFiles={message.attachments} />
             </div>
           ))}
         </div>
       ) : null}
-      {error ? <p className="form-error">{error}</p> : null}
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
       {clipboard.fallback}
       </div>
       {confirmDialog}

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Conversation, ConversationChange, Message, ServerFrame } from '@penfii/contracts'
+import { ApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { openLiveSocket, type LiveSocket } from '../../realtime/liveSocket'
 import { readAllChanges } from './realtime'
@@ -154,6 +155,12 @@ export function ConversationLiveProvider({
           hello: () => ({ v: 1, type: 'hello', afterChangeSeq: afterRef.current }),
           probe: () => api.getConversation(conversationId),
           onFrame,
+          // The person lost this conversation (removed from the channel or the Project): a normal end, said as "cannot
+          // open" like a refused read, with no failed request.
+          onStop: (status) => {
+            if (closed || generation.current !== epoch) return
+            setSnapshotError(new ApiError(status, 'not_found', 'not found'))
+          },
         })
       })
       .catch((caught: unknown) => {

@@ -73,7 +73,7 @@ export function PhoneBulk({
             {locked ? <p className="field-hint">{t('bulk.oneProject')}</p> : null}
             {options.length === 0 && !locked ? <p className="field-hint">{t('bulk.noOptions')}</p> : null}
             {options.map((option) => (
-              <SheetRow key={option.value} selected={picked && option.value === value} onClick={() => { setValue(option.value); setPicked(true) }}>{option.label}</SheetRow>
+              <SheetRow key={option.value} selected={picked && option.value === value} disabled={option.blocked !== undefined} hint={option.blocked} onClick={() => { setValue(option.value); setPicked(true) }}>{option.label}</SheetRow>
             ))}
             {bulk.isError ? <p className="board-error" role="alert">{t('bulk.error')}</p> : null}
             <button type="button" className="btn btn-primary m-sheet-apply" disabled={!ready || !picked || bulk.isPending} onClick={apply}>{t('bulk.applyTo', { count: String(selected.length) })}</button>

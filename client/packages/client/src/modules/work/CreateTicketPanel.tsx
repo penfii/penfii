@@ -1,8 +1,10 @@
-import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react'
 import { UNSAFE_DataRouterContext, useBlocker, useNavigate, useParams } from 'react-router'
+import { useOpenEdit } from '../../app/openEdits'
+import { sessionIsOver } from '../../app/userBoundary'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, newIdempotencyKey } from '@penfii/api-client'
-import type { DocContent, HierarchyKind, ProjectBoard, Ticket } from '@penfii/contracts'
+import type { HierarchyKind, ProjectBoard, Ticket } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Dialog } from '../../design/ui'
 import { notify } from '../../design/notices'
@@ -12,15 +14,17 @@ import { ResizeHandle, type PaneControls } from '../../shell/ResizeHandle'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
-import { AssigneeField, DueDateField, LabelField, ParentField, PriorityField, PropRow, TypeField } from './fields'
-import { CREATE_PANEL, type CreateContext } from './panelParam'
-import { clearTicketDraft, readTicketDraft, restorable, ticketDraftKey, writeTicketDraft, type TicketDraft } from './ticketDraft'
+import { AssigneeField, DueDateField, LabelField, ParentField, PriorityField, PropRow, RequesterField, TypeField } from './fields'
+import { CREATE_PANEL, setDocSourceParams, type CreateContext } from './panelParam'
+import { forgetDocSource, readCarried, withoutDerived } from './fromDoc'
+import { DocSourceBar, useDocDerived } from './DocSourceBar'
+import { clearTicketDraft, discardTicketDraft, findOtherTicketDraft, readTicketDraft, restorable, takeTicketDraft, ticketDraftKey, writeTicketDraft, type OtherTicketDraft, type TicketDraft } from './ticketDraft'
 import { isEstimateText, normalizeEstimateText } from './planValues'
 import { recallPrefill } from './fromChat'
 import { refreshTicket } from './refresh'
 import { boardTicket } from './boardMoves'
-import { allTickets, parentCandidates, parentKind } from './ticketModel'
-import { docContentSignature, textToDocContent, trimmedDocContent } from './ticketDescriptionContent'
+import { allTickets, markdownFits, parentCandidates, parentKind } from './ticketModel'
+import { TicketMarkdownEditor, useTicketMarkdownUploads } from './TicketMarkdown'
 import { useProjectContext } from './useProjectContext'
 import { CloseIcon } from '../../design/icons'
 import { AttachButton } from '../files/AttachButton'
@@ -28,17 +32,15 @@ import { UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
 
-// The description editor (BlockNote) stays out of the first load, as it does in the Ticket panel.
-const TicketDescriptionEditor = lazy(() => import('./TicketDescriptionEditor').then((module) => ({ default: module.TicketDescriptionEditor })))
-
 type Form = {
   title: string
-  /** In the Docs model, as the Ticket panel edits it, so the formatting made here is what is created. */
-  description: DocContent
+  descriptionMd: string
   kind: HierarchyKind
   parentId: string | null
   channelId: string | null
   assigneeId: string | null
+  /** Who asked for the work; null is the person creating. Not kept in a draft. */
+  requesterId: string | null
   priority: string | null
   dueOn: string | null
   typeId: string | null
@@ -47,19 +49,23 @@ type Form = {
   estimate: string
 }
 
+const NO_DOC_SOURCE = { docId: '', selKey: '' }
+
 function initialForm(context: CreateContext, board: ProjectBoard | undefined): Form {
   const parent = context.parentId && board ? allTickets(board).find((item) => item.id === context.parentId) : undefined
   const kind: HierarchyKind = context.kind ?? (parent ? (parent.hierarchyKind === 'EPIC' ? 'TASK' : 'SUBTASK') : 'TASK')
   const prefill = context.source ? recallPrefill(context.source.messageId) : null
+  // A Ticket made from a Doc starts with what was typed before the target changed; the Doc's own part comes later, once the target is known to be safe for it.
+  const carried = context.docSource ? readCarried(context.docSource.selKey) : null
   return {
-    title: prefill?.title ?? '',
-    // A chat message gives plain text: one paragraph per line.
-    description: textToDocContent(prefill?.description ?? ''),
+    title: prefill?.title ?? carried?.title ?? '',
+    descriptionMd: prefill?.descriptionMd ?? carried?.descriptionMd ?? '',
     kind,
     parentId: parent?.id ?? null,
     // A Subtask stays in its parent's channel; otherwise the channel comes from where Create was opened.
     channelId: kind === 'EPIC' ? null : kind === 'SUBTASK' && parent ? parent.channelId : (context.channelId ?? null),
     assigneeId: context.assigneeId ?? null,
+    requesterId: null,
     priority: null,
     dueOn: null,
     typeId: null,
@@ -71,11 +77,12 @@ function initialForm(context: CreateContext, board: ProjectBoard | undefined): F
 function formFromDraft(draft: TicketDraft): Form {
   return {
     title: draft.title,
-    description: draft.description,
+    descriptionMd: draft.descriptionMd,
     kind: draft.kind,
     parentId: draft.parentId,
     channelId: draft.channelId,
     assigneeId: draft.assigneeId,
+    requesterId: null,
     priority: draft.priority,
     dueOn: draft.dueOn,
     typeId: draft.typeId,
@@ -86,7 +93,7 @@ function formFromDraft(draft: TicketDraft): Form {
 
 /** Equal forms give equal text; used to tell an edit from no edit. */
 function formSignature(form: Form, attachments: number): string {
-  return JSON.stringify([form.title.trim(), docContentSignature(form.description), form.kind, form.parentId, form.channelId, form.assigneeId, form.priority, form.dueOn, form.typeId, [...form.labelIds].sort(), form.estimate.trim(), attachments > 0])
+  return JSON.stringify([form.title.trim(), form.descriptionMd, form.kind, form.parentId, form.channelId, form.assigneeId, form.requesterId, form.priority, form.dueOn, form.typeId, [...form.labelIds].sort(), form.estimate.trim(), attachments > 0])
 }
 
 function withBoardAdded(board: ProjectBoard, created: Ticket): ProjectBoard {
@@ -153,6 +160,7 @@ export function CreateTicketPanel({
   } else {
     body = (
       <CreateForm
+        key={context.projectId}
         projectId={context.projectId}
         context={context}
         ctx={project}
@@ -173,7 +181,7 @@ export function CreateTicketPanel({
   return (
     <aside className="detail-panel ticket-panel create-panel" aria-label={t('work.create.title')} onKeyDown={(event) => {
       // A question asked inside the panel (its own dialog) answers its own Esc.
-      if (event.key === 'Escape' && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest('dialog'))) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229 && !(event.target instanceof Element && event.target.closest('dialog'))) {
         // The close may open a question; the browser's own Esc handling must not answer it in the same keypress.
         event.preventDefault()
         requestClose()
@@ -209,32 +217,72 @@ function CreateForm({
   onOpenTicket?: (ticket: Ticket) => void
 }) {
   const { t, locale } = useI18n()
+  const session = useSession()
   const { workspaceId = '' } = useParams()
   const navigate = useNavigate()
-  const draftKey = userId ? ticketDraftKey(userId, workspaceId, projectId, { messageId: context.source?.messageId, parentId: context.parentId }) : null
+  const draftKey = userId ? ticketDraftKey(userId, workspaceId, projectId, { messageId: context.source?.messageId, docSelKey: context.docSource?.selKey, parentId: context.parentId }) : null
   // What the form starts with when nothing is kept; the draft is compared against it and Discard returns to it.
   const baseline = useRef<Form>(initialForm(context, ctx.board))
-  // The kept draft of this person and place, read once when the form opens.
+  /** What a kept draft may still hold: ids that exist where the form is opened. */
+  const validNow = () => ({
+    labelIds: new Set(ctx.labels.map((item) => item.id)),
+    memberIds: new Set(ctx.members.map((item) => item.userId)),
+    typeIds: new Set(ctx.types.map((item) => item.id)),
+    ticketIds: new Set(allTickets(ctx.board).map((item) => item.id)),
+    channelIds: new Set(channels.map((item) => item.id)),
+  })
+  // This tab's own kept draft of this person and place (a reload of the tab keeps it), read once when the form opens.
   const [restored, setRestored] = useState(() => {
     const kept = draftKey ? readTicketDraft(draftKey) : null
-    if (!kept) return null
-    const valid = {
-      labelIds: new Set(ctx.labels.map((item) => item.id)),
-      memberIds: new Set(ctx.members.map((item) => item.userId)),
-      typeIds: new Set(ctx.types.map((item) => item.id)),
-      ticketIds: new Set(allTickets(ctx.board).map((item) => item.id)),
-      channelIds: new Set(channels.map((item) => item.id)),
-    }
-    return restorable(kept, valid)
+    return kept ? restorable(kept, validNow()) : null
   })
+  // A tab without a draft of its own is offered the newest one a closed tab left (PR-M6): it starts empty, and takes the
+  // other draft only when asked, so nothing is put over what is typed here and nothing is lost.
+  const [offered, setOffered] = useState<OtherTicketDraft | null>(null)
+  useEffect(() => {
+    if (!draftKey || restored) return
+    let live = true
+    void findOtherTicketDraft(draftKey).then((found) => { if (live) setOffered(found) })
+    return () => { live = false }
+    // Once, when the form opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey])
   const [form, setForm] = useState<Form>(() => (restored ? formFromDraft(restored.draft) : baseline.current))
+  const legacy = restored?.draft.legacy
+  const [conversionFailed, setConversionFailed] = useState(false)
+  const [conversionAttempt, setConversionAttempt] = useState(0)
+  useEffect(() => {
+    if (!legacy || !draftKey || !restored) return
+    const controller = new AbortController()
+    setConversionFailed(false)
+    // StrictMode discards its first effect before the request needs to be sent.
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return
+      void api.convertMarkdown(legacy.from, legacy.value, 'conversation', controller.signal).then(({ markdown }) => {
+        if (controller.signal.aborted) return
+        const converted = { ...restored.draft, legacy: undefined, descriptionMd: markdown }
+        writeTicketDraft(draftKey, converted)
+        setRestored({ ...restored, draft: converted })
+        setForm((current) => ({ ...current, descriptionMd: markdown }))
+      }).catch(() => {
+        if (!controller.signal.aborted) setConversionFailed(true)
+      })
+    })
+    return () => controller.abort()
+  }, [conversionAttempt, draftKey, legacy, restored])
+
   const [another, setAnother] = useState(false)
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const inlineFiles = useTicketMarkdownUploads(workspaceId)
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
   const [error, setError] = useState('')
   const [created, setCreated] = useState<Ticket | null>(null)
   const [titleTouched, setTitleTouched] = useState(false)
-  const attachments = uploads.filter((item) => item.phase !== 'failed').length
+  // Leaving the title says it is missing only once the person typed in it since the form was (re)started (PR-08): an
+  // emptied form for the next Ticket blames nobody until Create is tried.
+  const titleTyped = useRef(false)
+  const attachments = uploads.filter((item) => item.phase !== 'failed').length + inlineFiles.uploads.length + Number(inlineFiles.blocking)
   // Draft keeping: what is on disk now (so a restored draft that is not edited keeps its age), whether storage accepted it,
   // and whether the form is done with it (created, or navigating on after the person chose to leave).
   const savedSignature = useRef(formSignature(restored ? formFromDraft(restored.draft) : baseline.current, 0))
@@ -244,9 +292,11 @@ function CreateForm({
   const [confirm, setConfirm] = useState<'files' | 'noStorage' | null>(null)
   const [discarding, setDiscarding] = useState(false)
   const changed = formSignature(form, attachments) !== formSignature(baseline.current, 0)
-  // The description editor starts from its content once; a new seed starts it over (Discard, Create another).
+  // A fresh form opens the editor on Write again and clears its upload error state.
   const [editorSeed, setEditorSeed] = useState(0)
-  const changeDescription = useCallback((description: DocContent) => setForm((current) => ({ ...current, description })), [])
+  const reseed = useCallback(() => setEditorSeed((seed) => seed + 1), [])
+  const docDerived = useDocDerived({ source: context.docSource ?? NO_DOC_SOURCE, projectId, form, setForm, reseed, enabled: context.docSource !== undefined })
+  const changeDescription = useCallback((descriptionMd: string) => setForm((current) => ({ ...current, descriptionMd })), [])
   const latest = useRef({ form, attachments })
   latest.current = { form, attachments }
 
@@ -256,6 +306,7 @@ function CreateForm({
     const { form: current, attachments: files } = latest.current
     const signature = formSignature(current, files)
     if (signature === savedSignature.current) return true
+    if (legacy) return false
     if (signature === formSignature(baseline.current, 0)) {
       clearTicketDraft(draftKey)
       savedSignature.current = signature
@@ -322,6 +373,7 @@ function CreateForm({
       next.set('newFromMsg', context.source.messageId)
       next.set('newFromRoot', context.source.threadRootId)
     }
+    if (context.docSource) setDocSourceParams(next, context.docSource)
     void navigate(`${window.location.pathname}?${next.toString()}`)
   }
 
@@ -341,13 +393,31 @@ function CreateForm({
   }
   closeGuard.current = requestClose
 
+  function takeOffered() {
+    if (!offered || !draftKey) return
+    takeTicketDraft(draftKey, offered.tab)
+    const next = restorable(offered.draft, validNow())
+    const nextForm = formFromDraft(next.draft)
+    savedSignature.current = formSignature(nextForm, 0)
+    setOffered(null)
+    setRestored(next)
+    setForm(nextForm)
+    setEditorSeed((seed) => seed + 1)
+  }
+  function discardOffered() {
+    if (offered && draftKey) discardTicketDraft(draftKey, offered.tab)
+    setOffered(null)
+  }
+
   function discard() {
     if (draftKey) clearTicketDraft(draftKey)
     savedSignature.current = formSignature(baseline.current, attachments)
     setRestored(null)
+    inlineFiles.discard()
     setForm(baseline.current)
     setEditorSeed((seed) => seed + 1)
     setTitleTouched(false)
+    titleTyped.current = false
     setDiscarding(false)
     setStorageFailed(false)
     setTimeout(() => titleRef.current?.focus())
@@ -362,7 +432,7 @@ function CreateForm({
   const titleMissing = !form.title.trim()
   const estimateWanted = form.kind === 'TASK' && (ctx.board.estimateUnit ?? 'NONE') !== 'NONE'
   const estimateInvalid = estimateWanted && form.estimate.trim() !== '' && !isEstimateText(form.estimate)
-  const canSubmit = !titleMissing && !subtaskNeedsParent && !estimateInvalid && !busy && !blocking && initialState !== undefined
+  const canSubmit = !titleMissing && !subtaskNeedsParent && !estimateInvalid && !busy && !blocking && !inlineFiles.blocking && !legacy && markdownFits(form.descriptionMd) && initialState !== undefined
   const optionsOpen = Boolean(context.parentId || context.kind || context.channelId)
 
   function patch(next: Partial<Form>) {
@@ -381,24 +451,29 @@ function CreateForm({
 
   async function submit() {
     setTitleTouched(true)
-    if (!canSubmit || !initialState) return
+    if (!canSubmit || !initialState || submitting.current) return
+    submitting.current = true
+    const fileIds = [...readyIds, ...inlineFiles.readyIds()]
     const body = {
       title: form.title.trim(),
-      description: trimmedDocContent(form.description) ?? undefined,
+      descriptionMd: form.descriptionMd,
       hierarchyKind: form.kind,
       parentId: form.parentId,
       channelId: form.kind === 'EPIC' ? null : form.channelId,
       statusId: initialState.id,
       assigneeId: form.assigneeId,
+      requesterId: form.requesterId ?? undefined,
       priority: form.priority,
       dueOn: form.dueOn,
       labelIds: form.labelIds,
       typeId: form.typeId,
       estimate: estimateWanted && form.estimate.trim() !== '' ? { value: normalizeEstimateText(form.estimate) } : undefined,
       // The files are created with the Ticket, in the same request.
-      fileIds: readyIds.length > 0 ? readyIds : undefined,
+      fileIds: fileIds.length > 0 ? fileIds : undefined,
       // Made from a chat message: every Ticket of this form (Create another included) remembers it.
       originMessageId: context.source?.messageId,
+      // Made from a Doc: told to the server only while the form holds text from it, which the server then checks again.
+      derivedFrom: docDerived.derivedFrom,
     }
     // A retry of the same form reuses its key, so a lost response cannot create twice.
     const signature = JSON.stringify(body)
@@ -409,7 +484,9 @@ function CreateForm({
     try {
       const ticket = await api.createTicket(projectId, body, keyRef.current.key)
       keyRef.current = null
+      if (context.docSource) forgetDocSource(context.docSource.selKey)
       settle()
+      inlineFiles.settle()
       // The Ticket exists: its draft is done with, wherever the form goes next.
       if (draftKey) clearTicketDraft(draftKey)
       setRestored(null)
@@ -422,24 +499,33 @@ function CreateForm({
         setEditorSeed((seed) => seed + 1)
         setCreated(ticket)
         setTitleTouched(false)
+        titleTyped.current = false
         titleRef.current?.focus()
       } else {
         finished.current = true
         bypass.current = true
       }
       onCreated(ticket, another)
-    } catch {
+    } catch (failure) {
       // The server's own message (English, technical) is not shown; what was typed stays and the draft keeps it.
-      setError(t('work.create.error'))
+      if (isApiError(failure) && failure.code === 'audience_wider') {
+        docDerived.refuse('wider')
+        setError(t('work.create.fromDoc.refused'))
+      } else if (isApiError(failure) && (failure.status === 400 || failure.code === 'reference_forbidden') && body.derivedFrom) {
+        // The Doc can no longer be read: its link is refused as a reference, or the source as unreadable.
+        docDerived.refuse('gone')
+        setError(t('work.create.fromDoc.refused'))
+      } else setError(t('work.create.error'))
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLFormElement>) {
     // The description editor answers its own Ctrl+Enter (and marks it handled); the form must not submit a second time.
-    if (event.defaultPrevented) return
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+    if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('.md-editor'))) return
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault()
       void submit()
     }
@@ -468,6 +554,31 @@ function CreateForm({
         ))}
       </div>
       <small className="field-hint">{t('work.create.kindHint')}</small>
+      {/* A subtask cannot be made without its parent, so it is asked here, not under More properties (PR-09). */}
+      {parentWanted ? (
+        <div className="prop-grid create-parent">
+        <PropRow label={t('work.field.parent')}>
+          <div>
+            <ParentField
+              label={t('work.field.parent')}
+              value={form.parentId}
+              options={parents}
+              allowNone={form.kind === 'TASK'}
+              disabled={busy}
+              onChange={changeParent}
+            />
+            {subtaskNeedsParent ? <small className="field-hint">{t('work.parent.subtaskRequired')}</small> : null}
+          </div>
+        </PropRow>
+        </div>
+      ) : null}
+      {offered && !restored && !changed ? (
+        <div className="draft-restored" role="status">
+          <span>{t('work.draft.otherTab', { time: formatStamp(new Date(offered.draft.updatedAt).toISOString(), locale), title: offered.draft.title.trim() || '—' })}</span>
+          <button type="button" className="link-button" disabled={busy} onClick={takeOffered}>{t('work.draft.useOther')}</button>
+          <button type="button" className="link-button" disabled={busy} onClick={discardOffered}>{t('work.draft.discardOther')}</button>
+        </div>
+      ) : null}
       {restored ? (
         <div className="draft-restored" role="status">
           <span>
@@ -478,8 +589,26 @@ function CreateForm({
           <button type="button" className="link-button" disabled={busy} onClick={() => setDiscarding(true)}>{t('work.draft.discard')}</button>
         </div>
       ) : null}
+      {legacy ? <div role="status" className="draft-restored">
+        {conversionFailed ? <>
+          <span>{t('work.draft.conversionFailed')}</span>
+          <button type="button" className="link-button" onClick={() => setConversionAttempt((attempt) => attempt + 1)}>{t('work.panel.retry')}</button>
+        </> : t('loading')}
+      </div> : null}
       {storageFailed ? <p className="board-error" role="alert">{t('work.draft.storageFailed')}</p> : null}
       {context.source ? <p className="create-for" role="note">{t('work.create.fromChat')}</p> : null}
+      {context.docSource ? (
+        <DocSourceBar
+          source={context.docSource}
+          projectId={projectId}
+          state={docDerived.state}
+          onRetake={docDerived.retake}
+          onRecheck={docDerived.recheck}
+          typed={() => (docDerived.record ? withoutDerived(form, docDerived.record.derived) : form)}
+          beforeSwitch={() => { finished.current = true; bypass.current = true }}
+          sourceTitle={docDerived.held ? (docDerived.record?.docTitle ?? null) : null}
+        />
+      ) : null}
       {parent ? <p className="create-for" role="note">{t('work.create.forParent', { key: parent.key, title: parent.title })}</p> : null}
       <label className="field">
         <span>{t('work.field.title')} *</span>
@@ -491,8 +620,13 @@ function CreateForm({
           aria-invalid={titleTouched && titleMissing}
           placeholder={t('work.quick.placeholder')}
           value={form.title}
-          onChange={(event) => patch({ title: event.target.value })}
-          onBlur={() => setTitleTouched(true)}
+          onChange={(event) => {
+            titleTyped.current = true
+            patch({ title: event.target.value })
+          }}
+          onBlur={() => {
+            if (titleTyped.current) setTitleTouched(true)
+          }}
         />
         {titleTouched && titleMissing ? <small className="field-error" role="alert">{t('work.create.titleRequired')}</small> : null}
       </label>
@@ -500,20 +634,21 @@ function CreateForm({
         <div className="field">
           <span>{t('work.field.description')}</span>
           <div className="create-description">
-            <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
-              <TicketDescriptionEditor
-                key={editorSeed}
-                content={form.description}
-                workspaceId={workspaceId}
-                projectId={projectId}
-                label={t('work.field.description')}
-                autoFocus={false}
-                editable={!busy}
-                onChange={changeDescription}
-                onCancel={requestClose}
-                onSave={() => void submit()}
-              />
-            </Suspense>
+            <TicketMarkdownEditor
+              key={editorSeed}
+              value={form.descriptionMd}
+              workspaceId={workspaceId}
+              context="ticket-create"
+              toolbar="full"
+              label={t('work.field.description')}
+              disabled={busy || Boolean(legacy)}
+              onChange={changeDescription}
+              onSubmit={() => void submit()}
+              onCancel={() => titleRef.current?.focus()}
+              files={inlineFiles.provider}
+              uploads={inlineFiles.uploads}
+              onUploadsChange={inlineFiles.onUploadsChange}
+            />
           </div>
         </div>
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
@@ -523,10 +658,13 @@ function CreateForm({
 
       <div className="prop-grid">
         <PropRow label={t('work.field.assignee')}>
-          <AssigneeField value={form.assigneeId} members={ctx.members} disabled={busy} onChange={(assigneeId) => patch({ assigneeId })} />
+          <AssigneeField draft value={form.assigneeId} members={ctx.members} disabled={busy} onChange={(assigneeId) => patch({ assigneeId })} />
+        </PropRow>
+        <PropRow label={t('work.field.requester')}>
+          <RequesterField draft value={form.requesterId ?? session.data?.id ?? null} members={ctx.members} disabled={busy} onChange={(requesterId) => patch({ requesterId })} />
         </PropRow>
         <PropRow label={t('work.field.priority')}>
-          <PriorityField value={form.priority} disabled={busy} onChange={(priority) => patch({ priority })} />
+          <PriorityField draft value={form.priority} disabled={busy} onChange={(priority) => patch({ priority })} />
         </PropRow>
       </div>
 
@@ -534,7 +672,7 @@ function CreateForm({
         <summary>{t('work.create.more')}</summary>
         <div className="prop-grid">
           <PropRow label={t('work.field.type')}>
-            <TypeField value={form.typeId} types={ctx.types} disabled={busy} onChange={(typeId) => patch({ typeId })} />
+            <TypeField draft value={form.typeId} types={ctx.types} disabled={busy} onChange={(typeId) => patch({ typeId })} />
           </PropRow>
           <PropRow label={t('work.field.status')}>
             <div>
@@ -565,21 +703,6 @@ function CreateForm({
                 />
                 <span className="estimate-unit" aria-hidden="true">{ctx.board.estimateUnit === 'HOURS' ? 'h' : 'pt'}</span>
                 {estimateInvalid ? <small className="field-error" role="alert">{t('work.estimate.invalid')}</small> : null}
-              </div>
-            </PropRow>
-          ) : null}
-          {parentWanted ? (
-            <PropRow label={t('work.field.parent')}>
-              <div>
-                <ParentField
-                  label={t('work.field.parent')}
-                  value={form.parentId}
-                  options={parents}
-                  allowNone={form.kind === 'TASK'}
-                  disabled={busy}
-                  onChange={changeParent}
-                />
-                {subtaskNeedsParent ? <small className="field-hint">{t('work.parent.subtaskRequired')}</small> : null}
               </div>
             </PropRow>
           ) : null}
@@ -618,9 +741,9 @@ function CreateForm({
           <input type="checkbox" checked={another} onChange={(event) => setAnother(event.target.checked)} />
           {t('work.create.another')}
         </label>
-        <small className="field-hint create-shortcut">{t('work.create.hint')}</small>
+        <small className="field-hint create-shortcut keyboard-hint">{t('work.create.hint')}</small>
         <span className="create-buttons">
-          <Button type="button" variant="secondary" onClick={requestClose}>{t('work.description.cancel')}</Button>
+          <Button type="button" variant="secondary" onClick={requestClose}>{t('goBack')}</Button>
           <Button type="submit" disabled={!canSubmit}>{busy ? t('loading') : t('work.create.submit')}</Button>
         </span>
       </div>
@@ -669,6 +792,7 @@ function LeaveBlocker(props: LeaveBlockerProps) {
 }
 
 function Blocking({ active, kind, bypass, count, onLeave }: LeaveBlockerProps) {
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => active && !bypass.current && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search))
+  useOpenEdit(active)
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => active && !bypass.current && !sessionIsOver() && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search))
   return <CloseDialog open={blocker.state === 'blocked'} kind={kind} count={count} onKeep={() => blocker.reset?.()} onLeave={() => onLeave(() => blocker.proceed?.())} />
 }

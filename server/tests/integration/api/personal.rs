@@ -3,9 +3,9 @@
 use super::access::{grant_project, grant_user};
 use super::inbox::{attention_now, inbox, kinds, member};
 use super::{
-    World, call, channel, get_as, make_ticket, new_project, send, viewer_cookie, workspace,
+    World, call, channel, get_as, invite_member, make_ticket, new_project, send, viewer_cookie,
+    workspace,
 };
-use crate::common::doc;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -338,17 +338,14 @@ async fn a_draft_that_holds_only_a_mention_is_stored_and_previewed_by_name(pool:
     let workspace_id = world.workspace_id;
     let owner = world.owner_cookie.clone();
     let channel_id = channel(world, workspace_id, "mention only", "PUBLIC").await;
-    let mention = json!({"type":"doc","content":[{"type":"paragraph","content":[
-        {"type":"mention","attrs":{"occurrenceId":Uuid::new_v4(),"kind":"USER","userId":world.owner_id}},
-        {"type":"text","text":" "}
-    ]}]});
+    let mention = format!("[@](penfii:user/{}) ", world.owner_id);
     let (s, saved, _) = call(
         &world.app,
         "PUT",
         "/v1/drafts",
         Some(&owner),
         None,
-        Some(json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":1,"body":mention}})),
+        Some(json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":2,"body":mention}})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "a mention is content: {saved}");
@@ -367,7 +364,7 @@ async fn a_draft_that_holds_only_a_mention_is_stored_and_previewed_by_name(pool:
         "/v1/drafts",
         Some(&owner),
         None,
-        Some(json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"expectedVersion":1,"payload":{"schemaVersion":1,"body":{"type":"doc","content":[{"type":"paragraph"}]}}})),
+        Some(json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"expectedVersion":1,"payload":{"schemaVersion":2,"body":" "}})),
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{blank}");
@@ -386,18 +383,18 @@ async fn drafts_follow_the_person_and_stay_private(pool: PgPool) {
         async move { call(&app, "PUT", "/v1/drafts", Some(&cookie), None, Some(body)).await }
     };
 
-    let (s, created, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":1,"body":doc("half written")}})).await;
+    let (s, created, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":2,"body": "half written"}})).await;
     assert_eq!(s, StatusCode::CREATED, "{created}");
     assert_eq!(created["version"], 1);
-    let (s, updated, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"expectedVersion":1,"payload":{"schemaVersion":1,"body":doc("more written")}})).await;
+    let (s, updated, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"expectedVersion":1,"payload":{"schemaVersion":2,"body": "more written"}})).await;
     assert_eq!(s, StatusCode::OK, "{updated}");
     assert_eq!(updated["version"], 2);
-    let (s, stale, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"expectedVersion":1,"payload":{"schemaVersion":1,"body":doc("from an old tab")}})).await;
+    let (s, stale, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"expectedVersion":1,"payload":{"schemaVersion":2,"body": "from an old tab"}})).await;
     assert_eq!(s, StatusCode::CONFLICT, "{stale}");
     assert_eq!(stale["code"], "draft_conflict");
-    let (s, blank, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":1,"body":{"type":"doc","content":[]}}})).await;
+    let (s, blank, _) = put(owner.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":2,"body":" "}})).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{blank}");
-    let (s, kind, _) = put(owner.clone(), json!({"contextKind":"DM_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":1,"body":doc("x")}})).await;
+    let (s, kind, _) = put(owner.clone(), json!({"contextKind":"DM_COMPOSE","contextId":channel_id,"generation":session(1),"payload":{"schemaVersion":2,"body": "x"}})).await;
     assert_eq!(
         s,
         StatusCode::OK,
@@ -413,10 +410,7 @@ async fn drafts_follow_the_person_and_stay_private(pool: PgPool) {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{loaded}");
-    assert_eq!(
-        loaded["payload"]["body"]["content"][0]["content"][0]["text"],
-        "x"
-    );
+    assert_eq!(loaded["payload"]["body"], "x");
     let (s, list) = get_as(
         world,
         &owner,
@@ -449,7 +443,7 @@ async fn drafts_follow_the_person_and_stay_private(pool: PgPool) {
     )
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "no draft of their own there");
-    let (s, v, _) = put(other.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":private_id,"generation":session(1),"payload":{"schemaVersion":1,"body":doc("sneak")}})).await;
+    let (s, v, _) = put(other.clone(), json!({"contextKind":"CHANNEL_COMPOSE","contextId":private_id,"generation":session(1),"payload":{"schemaVersion":2,"body": "sneak"}})).await;
     assert_eq!(
         s,
         StatusCode::NOT_FOUND,
@@ -1071,7 +1065,7 @@ async fn a_save_of_a_finished_input_session_never_brings_the_draft_back(pool: Pg
     let put = |generation: Uuid, version: Option<i64>, text: &str| {
         let app = world.app.clone();
         let cookie = owner.clone();
-        let mut body = json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":generation,"payload":{"schemaVersion":1,"body":doc(text)}});
+        let mut body = json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":generation,"payload":{"schemaVersion":2,"body": text}});
         if let Some(version) = version {
             body["expectedVersion"] = json!(version);
         }
@@ -1115,10 +1109,7 @@ async fn a_save_of_a_finished_input_session_never_brings_the_draft_back(pool: Pg
     assert_eq!(s, StatusCode::CONFLICT, "{late}");
     assert_eq!(late["code"], "draft_closed");
     let (_, now) = loaded().await;
-    assert_eq!(
-        now["payload"]["body"]["content"][0]["content"][0]["text"],
-        "second message"
-    );
+    assert_eq!(now["payload"]["body"], "second message");
 
     // Ended with a save in flight that carries a version: refused as well.
     let (s, saved, _) = put(session(20), Some(version), "second message, more").await;
@@ -1148,10 +1139,7 @@ async fn a_save_of_a_finished_input_session_never_brings_the_draft_back(pool: Pg
     assert_eq!(s, StatusCode::CONFLICT, "{late}");
     assert_eq!(late["code"], "draft_closed");
     let (_, now) = loaded().await;
-    assert_eq!(
-        now["payload"]["body"]["content"][0]["content"][0]["text"],
-        "typed in the other tab"
-    );
+    assert_eq!(now["payload"]["body"], "typed in the other tab");
 
     // A draft discarded from the Drafts list stays discarded against a save that was on its way.
     let id = now["id"].as_str().unwrap().to_owned();
@@ -1203,7 +1191,7 @@ async fn two_first_saves_of_one_box_at_once_leave_one_draft(pool: PgPool) {
         let app = world.app.clone();
         let cookie = owner.clone();
         async move {
-            call(&app, "PUT", "/v1/drafts", Some(&cookie), None, Some(json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":generation,"payload":{"schemaVersion":1,"body":doc(text)}}))).await
+            call(&app, "PUT", "/v1/drafts", Some(&cookie), None, Some(json!({"contextKind":"CHANNEL_COMPOSE","contextId":channel_id,"generation":generation,"payload":{"schemaVersion":2,"body": text}}))).await
         }
     };
     let ((first, a, _), (second, b, _)) =
@@ -1228,4 +1216,238 @@ async fn two_first_saves_of_one_box_at_once_leave_one_draft(pool: PgPool) {
     .await;
     // The newer session wins whichever arrived first.
     assert_eq!(now["generation"], json!(session(60)));
+}
+
+/// FEA-094: the message and the end of the Draft it was typed in are one command, so nothing the client still has to do
+/// after the answer (empty the box, end the session) can be lost to a reload or a closed tab.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn sending_a_message_ends_the_draft_it_was_typed_in(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let workspace_id = world.workspace_id;
+    let owner = world.owner_cookie.clone();
+    let channel_id = channel(world, workspace_id, "drafts send", "PUBLIC").await;
+    let put = |kind: &'static str, context: Uuid, generation: Uuid, text: &'static str| {
+        let app = world.app.clone();
+        let cookie = owner.clone();
+        async move {
+            call(&app, "PUT", "/v1/drafts", Some(&cookie), None, Some(json!({"contextKind":kind,"contextId":context,"generation":generation,"payload":{"schemaVersion":2,"body":text}}))).await
+        }
+    };
+    let post = |conversation: Uuid, text: &'static str, thread: Option<Uuid>, draft: Value| {
+        let app = world.app.clone();
+        let cookie = owner.clone();
+        async move {
+            call(&app, "POST", &format!("/v1/conversations/{conversation}/messages"), Some(&cookie), Some(&Uuid::new_v4().to_string()), Some(json!({"bodyMd":text,"threadRootId":thread,"replyToId":null,"expectedDraft":draft}))).await
+        }
+    };
+    let stored = |kind: &'static str, context: Uuid| {
+        let cookie = owner.clone();
+        async move {
+            get_as(
+                world,
+                &cookie,
+                &format!("/v1/drafts?contextKind={kind}&contextId={context}"),
+            )
+            .await
+        }
+    };
+
+    // A message sent without naming a session leaves the box's Draft alone.
+    let (s, v, _) = put(
+        "CHANNEL_COMPOSE",
+        channel_id,
+        session(100),
+        "half a thought",
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, v, _) = post(channel_id, "something else", None, Value::Null).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        stored("CHANNEL_COMPOSE", channel_id).await.1["payload"]["body"],
+        "half a thought"
+    );
+
+    // Sent with its session: the Draft is gone at once, and the save that was still on its way is refused.
+    let (s, v, _) = post(
+        channel_id,
+        "half a thought",
+        None,
+        json!({"generation": session(100), "version": 1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        stored("CHANNEL_COMPOSE", channel_id).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (s, late, _) = put(
+        "CHANNEL_COMPOSE",
+        channel_id,
+        session(100),
+        "half a thought",
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{late}");
+    assert_eq!(late["code"], "draft_closed");
+    // The session can also be ended by the send before its first save has arrived.
+    let (s, v, _) = post(
+        channel_id,
+        "quick one",
+        None,
+        json!({"generation": session(110)}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, late, _) = put("CHANNEL_COMPOSE", channel_id, session(110), "quick one").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{late}");
+    // A send naming an older session does not end the newer Draft typed since.
+    let (s, v, _) = put("CHANNEL_COMPOSE", channel_id, session(120), "newer").await;
+    assert!(matches!(s, StatusCode::CREATED | StatusCode::OK), "{v}");
+    let (s, v, _) = post(
+        channel_id,
+        "older",
+        None,
+        json!({"generation": session(100)}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        stored("CHANNEL_COMPOSE", channel_id).await.1["payload"]["body"],
+        "newer"
+    );
+
+    // A reply ends the thread box's Draft, not the channel's.
+    let root: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    let (s, v, _) = put("THREAD_COMPOSE", root, session(130), "a reply").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, v, _) = post(
+        channel_id,
+        "a reply",
+        Some(root),
+        json!({"generation": session(130)}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        stored("THREAD_COMPOSE", root).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        stored("CHANNEL_COMPOSE", channel_id).await.1["payload"]["body"],
+        "newer"
+    );
+
+    // A direct message ends the DM box's Draft (asked for under either name).
+    let (member_id, _) = invite_member(world, workspace_id, "MEMBER").await;
+    let (s, dm, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{workspace_id}/dms"),
+        Some(&owner),
+        None,
+        Some(json!({"userIds":[world.owner_id, member_id]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{dm}");
+    let dm_id: Uuid = dm["id"].as_str().unwrap().parse().unwrap();
+    let (s, v, _) = put("CHANNEL_COMPOSE", dm_id, session(140), "to you").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, v, _) = post(dm_id, "to you", None, json!({"generation": session(140)})).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(stored("DM_COMPOSE", dm_id).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        stored("CHANNEL_COMPOSE", dm_id).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+/// M53 chat (fix2): someone removed from a private channel with a message half written gets their own text back after a
+/// reload, and nothing else of the channel. The ordinary draft read stays closed to a conversation they cannot open; the
+/// kept read answers only `{"text"}`, their own active draft, references masked for them as everywhere.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_person_removed_from_a_channel_gets_their_own_unsent_text_back_and_nothing_else(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let room = channel(world, ws, "kept room", "PRIVATE").await;
+    let (member_id, member) = invite_member(world, ws, "MEMBER").await;
+    let (_, stranger) = invite_member(world, ws, "MEMBER").await;
+    sqlx::query(
+        "INSERT INTO penfii.channel_members(channel_id,user_id,role) VALUES($1,$2,'MEMBER')",
+    )
+    .bind(room)
+    .bind(member_id)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let (s, saved, _) = call(&world.app, "PUT", "/v1/drafts", Some(&member), None, Some(json!({"contextKind":"CHANNEL_COMPOSE","contextId":room,"generation":session(1),"payload":{"schemaVersion":2,"body":"my half-written words"}}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{saved}");
+    sqlx::query("DELETE FROM penfii.channel_members WHERE channel_id=$1 AND user_id=$2")
+        .bind(room)
+        .bind(member_id)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let kept = format!("/v1/drafts/kept?contextKind=CHANNEL_COMPOSE&contextId={room}");
+    let (s, _) = get_as(
+        world,
+        &member,
+        &format!("/v1/drafts?contextKind=CHANNEL_COMPOSE&contextId={room}"),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "the draft read stays the conversation's"
+    );
+    let (s, body) = get_as(world, &member, &kept).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"text": "my half-written words"}));
+    // The box of a direct message and of a channel are one thing to the client.
+    let (s, body) = get_as(
+        world,
+        &member,
+        &format!("/v1/drafts/kept?contextKind=DM_COMPOSE&contextId={room}"),
+    )
+    .await;
+    assert_eq!(
+        (s, body),
+        (StatusCode::OK, json!({"text": "my half-written words"}))
+    );
+    // Nobody else learns anything, not even that a draft exists.
+    let (s, _) = get_as(world, &stranger, &kept).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = get_as(
+        world,
+        &member,
+        &format!(
+            "/v1/drafts/kept?contextKind=CHANNEL_COMPOSE&contextId={}",
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = get_as(
+        world,
+        &member,
+        &format!("/v1/drafts/kept?contextKind=NOPE&contextId={room}"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // A draft whose session ended (sent or discarded) is not kept.
+    let id = saved["id"].as_str().unwrap();
+    let (s, _, _) = call(
+        &world.app,
+        "DELETE",
+        &format!("/v1/drafts/{id}"),
+        Some(&member),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = get_as(world, &member, &kept).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
 }

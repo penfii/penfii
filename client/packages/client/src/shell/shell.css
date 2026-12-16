@@ -3,6 +3,7 @@
   grid-template-columns: var(--rail) var(--nav-width, var(--nav)) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg);
 }
@@ -37,7 +38,7 @@
   height: 22px;
   border-radius: 6px;
   background: var(--accent);
-  color: #2a2416;
+  color: var(--on-accent);
   display: grid;
   place-items: center;
   font-size: 0.75rem;
@@ -113,6 +114,8 @@
 }
 
 .menu-panel.left { left: 0; right: auto; }
+/* The profile menu's items sit in their own role="menu" box below the name; it lays them out as the panel did. */
+.user-menu-items { display: grid; gap: 2px; }
 .floating-nav-menu { position: fixed; right: auto; z-index: 120; overflow-y: auto; overscroll-behavior: contain; }
 .channel-settings-trigger { border: 0; background: transparent; color: var(--text-muted); border-radius: var(--radius-sm); padding: .2rem .45rem; cursor: pointer; }
 .channel-settings-trigger:hover, .channel-settings-trigger:focus-visible { background: var(--bg-muted); color: var(--text); }
@@ -170,6 +173,8 @@
   color: var(--accent-strong);
   box-shadow: var(--shadow-sm);
 }
+/* The current section's link has a shadow of its own, which (more specific than :focus-visible) took its focus ring away. */
+.rail-link[aria-current="page"]:focus-visible, .rail-link.active:focus-visible { box-shadow: var(--focus), var(--shadow-sm); }
 
 .rail-spacer { flex: 1; }
 
@@ -211,7 +216,15 @@
 .resize-handle:focus-visible::after,
 body.is-resizing .resize-handle::after { background: var(--accent); }
 .resize-handle:focus-visible { outline: none; }
+/* A side panel the person resizes (`ResizablePanel`): the handle sits on its leading edge; where the shell stacks the panel
+   takes the room the screen gives it and has no handle. */
+:where(.resizable-panel) { position: relative; }
+@media (max-width: 960px) { .resizable-panel > .resize-handle { display: none; } }
 .resize-handle:focus-visible::after { width: 3px; box-shadow: 0 0 0 2px var(--accent-soft); }
+/* Forced colours drop the handle's accent bar and its shadow: the focused handle keeps an outline in the system's own colour. */
+@media (forced-colors: active) {
+  .resize-handle:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 body.is-resizing, body.is-resizing * { cursor: col-resize; user-select: none; }
 
 .workspace-nav li { display: flex; align-items: center; gap: var(--space-1); }
@@ -222,6 +235,8 @@ body.is-resizing, body.is-resizing * { cursor: col-resize; user-select: none; }
 /* A Project's Docs and Chat rows hold their own children below them, not beside them. */
 .workspace-nav li.nav-branch { display: block; }
 .workspace-nav li.nav-branch > ul { margin: var(--space-1) 0 0 var(--space-2); }
+/* So does the Doc tree: a Project's heading stands above its pages, a page above its sub-pages (PFI-153). */
+.workspace-nav .doc-tree li { display: block; }
 
 .nav-head {
   display: flex;
@@ -234,7 +249,7 @@ body.is-resizing, body.is-resizing * { cursor: col-resize; user-select: none; }
 .nav-titles { display: grid; min-width: 0; gap: 0.1rem; }
 .nav-workspace { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; font-weight: 650; color: var(--text); }
 
-.nav-head h2, .tree-block h3 {
+.nav-head h2, .nav-head .nav-title, .tree-block h3 {
   margin: 0;
   font-size: 0.75rem;
   letter-spacing: 0.04em;
@@ -329,7 +344,7 @@ button.tree-link { border: 0; background: transparent; }
   padding: 0 0.3rem;
   border-radius: 999px;
   background: var(--accent);
-  color: #2a2416;
+  color: var(--on-accent);
   font-size: 0.7rem;
   font-weight: 700;
   text-align: center;
@@ -370,8 +385,8 @@ button.tree-link { border: 0; background: transparent; }
 .settings-card { margin: var(--space-5); max-width: 32rem; padding: var(--space-5); }
 
 .home-page { padding-bottom: var(--space-5); }
-.home-columns { margin-top: var(--space-4); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); padding: 0 var(--space-4); }
-.home-columns.three { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; margin-top: 0; }
+/* The sections take as many columns as the room holds (a card needs about 22rem); no media query. */
+.home-columns { margin-top: var(--space-4); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: var(--space-4); padding: 0 var(--space-4); align-items: start; }
 .home-section { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elevated); min-width: 0; }
 .home-columns > .home-section { padding: var(--space-4); }
 .home-page > .home-section { margin: var(--space-4) var(--space-4) 0; }
@@ -413,7 +428,7 @@ button.tree-link { border: 0; background: transparent; }
 @keyframes board-loading { to { background-position: -200% 0; } }
 .task-card { cursor: pointer; text-align: left; font: inherit; color: inherit; }
 .task-card.selected { border-color: var(--accent); }
-.metric-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); padding: 0 var(--space-5); }
+.metric-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: var(--space-3); padding: 0 var(--space-5); }
 .metric { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-4); display: grid; gap: var(--space-2); }
 .metric span { color: var(--text-muted); font-size: 0.8rem; }
 .metric strong { font-size: 1.6rem; letter-spacing: -0.03em; }
@@ -429,7 +444,7 @@ button.tree-link { border: 0; background: transparent; }
   align-content: start;
   gap: var(--space-2);
 }
-.board-col h3 { margin: 0; font-size: 0.85rem; }
+.board-col h2 { margin: 0; font-size: 0.85rem; }
 .board-empty { margin: 0 var(--space-4) var(--space-2); color: var(--text-muted); font-size: .85rem; }
 .task-card {
   background: var(--bg-elevated);
@@ -460,10 +475,13 @@ button.tree-link { border: 0; background: transparent; }
 .result-hit:hover { background: var(--bg-muted); }
 .result-hit small { color: var(--text-muted); }
 
+/* The box fills the dialog and never runs past its edge (CC-02); the field and the rows keep inside it. */
 .palette {
-  width: min(640px, calc(100vw - 2rem));
+  width: min(640px, 100%);
+  min-width: 0;
+  box-sizing: border-box;
 }
-.palette input { box-shadow: none; }
+.palette input { box-shadow: none; width: 100%; box-sizing: border-box; }
 .palette-list { display: grid; max-height: 360px; overflow: auto; margin: 0; padding: 0; list-style: none; }
 .palette-list button {
   width: 100%;
@@ -536,7 +554,7 @@ button.tree-link { border: 0; background: transparent; }
   }
   .workspace-nav.is-browse.menu-open[data-nav-overlay] .nav-head { flex: none; }
   .workspace-nav.is-browse.menu-open[data-nav-overlay] .nav-collapse-body { flex: 1; min-height: 0; max-height: none; }
-  .home-columns, .home-columns.three, .split { grid-template-columns: 1fr; }
+  .split { grid-template-columns: 1fr; }
   .crumbs { display: none; }
 }
 
@@ -602,8 +620,10 @@ button.tree-link { border: 0; background: transparent; }
 .context-bar { flex-wrap: wrap; }
 .context-bar > div:first-child { flex: 1 1 12rem; min-width: 0; }
 .context-bar h1 { overflow-wrap: anywhere; }
-.chip-row label { display: inline-flex; align-items: center; gap: var(--space-1); }
-.chip-row select { width: auto; max-width: 100%; }
+/* A select is as wide as its longest option (a long Project name): the label stays within the row and the select may shrink,
+   or a phone's Search page scrolls sideways (PFI-091 #1). */
+.chip-row label { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; min-width: 0; }
+.chip-row select { width: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; }
 
 /* Project views without a padded layout of their own. */
 .project-pad { padding-inline: var(--space-4); }
@@ -611,25 +631,28 @@ button.tree-link { border: 0; background: transparent; }
 /* Workspace administration: wider than a personal settings card, tables scroll instead of overflowing. */
 .workspace-admin { padding: var(--space-5); }
 .workspace-admin .settings-card { margin: var(--space-4) 0; max-width: 64rem; }
-.admin-table-wrap { overflow-x: auto; }
+.admin-table-wrap { overflow-x: auto; container-type: inline-size; max-width: 100%; }
 .admin-table-wrap table { min-width: 44rem; width: 100%; }
 .workspace-admin td:first-child { overflow-wrap: anywhere; min-width: 11rem; }
 @media (max-width: 640px) {
   .workspace-admin { padding: var(--space-3); }
   .workspace-admin .settings-card { padding: var(--space-3); }
-  /* Rows become small cards, so nothing hides off to the side. */
+}
+.workspace-admin select { min-width: 7.5rem; }
+.workspace-admin .badge, .workspace-admin .btn, .workspace-admin th { white-space: nowrap; }
+.workspace-admin td .row-actions { flex-wrap: nowrap; }
+/* Stack rows when the table's own container is too narrow for columns. */
+@container (width < 44rem) {
   .admin-table-wrap table { min-width: 0; }
   .admin-table-wrap thead { display: none; }
   .admin-table-wrap table, .admin-table-wrap tbody, .admin-table-wrap tr, .admin-table-wrap td { display: block; width: 100%; }
   .admin-table-wrap tr { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
   .admin-table-wrap td { padding: var(--space-1) 0; min-width: 0; }
-  .admin-table-wrap td:has(> .row-actions:empty) { display: none; }
+  .admin-table-wrap td:first-child { min-width: 0; }
+  .admin-table-wrap td:empty, .admin-table-wrap td:has(> .row-actions:empty) { display: none; }
   .admin-table-wrap td[data-label]::before { content: attr(data-label); display: block; font-size: 0.75rem; color: var(--text-secondary); }
   .workspace-admin td .row-actions { flex-wrap: wrap; }
 }
-.workspace-admin select { min-width: 7.5rem; }
-.workspace-admin .badge, .workspace-admin .btn, .workspace-admin th { white-space: nowrap; }
-.workspace-admin td .row-actions { flex-wrap: nowrap; }
 
 .menu-identity { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-2); }
 .menu-identity span { display: flex; flex-direction: column; min-width: 0; }
@@ -648,7 +671,8 @@ button.tree-link { border: 0; background: transparent; }
 .page-intro + .metric-row { margin-top: var(--space-4); }
 .metric-row + .status-summary, .metric-row + .doc-sheet { margin-top: var(--space-4); }
 
-.conv-slot.is-dragging { opacity: .45; }
+/* The conversation being moved stays readable (a faded row fell under 4.5:1); a dashed edge and a muted ground say it is lifted. */
+.conv-slot.is-dragging { background: var(--bg-muted); outline: 1px dashed var(--border-strong); outline-offset: -1px; border-radius: var(--radius-sm); }
 .tree-block.drop-on .tree-fold { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-sm); }
 
 /* Home follows the start-screen frame: a large title on the cream page, white cards, due-today rows marked in amber. */
@@ -666,7 +690,7 @@ button.tree-link { border: 0; background: transparent; }
 .home-list.tickets a { grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-left: 3px solid var(--border); border-radius: 0 var(--radius-md) var(--radius-md) 0; padding: var(--space-2) var(--space-3); }
 .home-list.tickets a.is-due { background: var(--accent-soft); border-left-color: var(--accent); }
 .home-list.tickets .home-due { grid-row: 1 / span 2; grid-column: 2; color: var(--text-muted); font-size: 0.75rem; }
-.home-list.tickets a.is-due .home-due { color: #b4540a; font-weight: 650; }
+.home-list.tickets a.is-due .home-due { color: var(--warning-text); font-weight: 650; }
 .home-list a:hover { background: var(--bg-muted); }
 .home-list.tickets a.is-due:hover { background: var(--accent-soft); }
 
@@ -681,19 +705,25 @@ button.tree-link { border: 0; background: transparent; }
 /* Chat sidebar (frame 1.1): the new-conversation button is a filled amber-soft button; section labels are plain text. */
 .workspace-nav .nav-add { border: 0; background: var(--accent-soft); color: var(--accent-strong); font-weight: 650; text-align: center; border-radius: var(--radius-md); padding: var(--space-3) var(--space-2); }
 .workspace-nav .nav-add:hover { background: var(--warning-soft); }
-.nav-head h2, .tree-block h3 { text-transform: none; letter-spacing: 0; font-size: 0.75rem; }
+.nav-head h2, .nav-head .nav-title, .tree-block h3 { text-transform: none; letter-spacing: 0; font-size: 0.75rem; }
 .page-intro h1 > button, .page-intro h1 > a, .page-intro h1 .btn { font-size: 0.8rem; font-weight: 600; letter-spacing: 0; }
 
 /* Conversation header (frame 1.1): a 72px white bar, the title and a muted line, the members and the actions at the right. */
 .conversation-frame > .context-bar { min-height: 72px; padding: 0 var(--space-6); background: var(--bg-elevated); align-items: center; flex-wrap: nowrap; }
+/* On a very wide window the messages and the composer are one block (the chat's measure) at the left; the star and the other
+   actions end where that block ends instead of three thousand pixels away from the title (PR-M3). With a thread open the
+   header spans both columns as before. */
+@media (min-width: 641px) {
+  .conversation-frame:not(:has(.thread-column)) > .context-bar { padding-inline-end: max(var(--space-6), calc(100% - var(--space-6) - var(--measure-chat))); }
+}
 .conversation-frame > .context-bar h1 { font-size: 1.125rem; font-weight: 700; }
 .conversation-frame > .context-bar p { margin-top: 2px; color: var(--text-muted); font-size: 0.8rem; }
 .context-actions { gap: var(--space-3); }
 .member-stack { display: inline-flex; align-items: center; }
 .member-stack .avatar { width: 28px; height: 28px; margin-left: -6px; border: 2px solid var(--bg-elevated); font-size: 0.62rem; }
 .member-stack .avatar:first-child { margin-left: 0; background: var(--accent-soft); color: var(--accent-strong); }
-.member-more { margin-left: -6px; padding: 0 0.55rem; height: 28px; display: inline-grid; place-items: center; border-radius: 14px; background: var(--bg); color: var(--text-secondary); font-size: 0.7rem; font-weight: 700; }
-.context-actions .mute-button { width: 36px; height: 36px; padding: 0; justify-content: center; border: 1px solid var(--border); border-radius: 10px; color: var(--text-secondary); }
+.member-more { margin-left: -6px; padding: 0 0.55rem; min-height: 28px; display: inline-grid; place-items: center; border-radius: 14px; background: var(--bg); color: var(--text-secondary); font-size: 0.7rem; font-weight: 700; }
+.context-actions .mute-button { width: 2.25rem; height: 2.25rem; padding: 0; justify-content: center; border: 1px solid var(--border); border-radius: 10px; color: var(--text-secondary); }
 .context-actions .mute-button.saved-on { background: var(--accent-soft); color: var(--accent-strong); }
 .context-actions label.hint { display: inline-flex; align-items: center; gap: var(--space-2); padding: 0.3rem 0.4rem 0.3rem 0.9rem; border-radius: 17px; background: var(--bg); color: var(--text-secondary); font-size: 0.8rem; font-weight: 500; }
 .context-actions label.hint select { width: auto; border: 0; background-color: transparent; box-shadow: none; padding: 0.2rem 1.6rem 0.2rem 0.2rem; color: var(--text-secondary); font-weight: 500; }
@@ -701,11 +731,11 @@ button.tree-link { border: 0; background: transparent; }
 /* Project header (frame 2.1): white, a title row with the members, settings and the primary action, then the tabs. */
 .project-page { background: var(--bg); }
 .project-page > .project-header { padding: 0; gap: 0; background: var(--bg-elevated); border-bottom: 1px solid var(--border); align-items: stretch; flex-direction: column; }
-.project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-height: 72px; padding: var(--space-3) var(--space-6); flex-wrap: nowrap; }
+.project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-height: 72px; padding: var(--space-3) var(--space-6); flex-wrap: wrap; }
 .project-title-left, .project-title-right { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 /* The name takes the room the actions leave and wraps to two lines (three on a phone) before it ends in an ellipsis. The actions
    never shrink or cut their labels; where the name needs the width (the stacked layout, a phone) they move to their own line. */
-.project-title-left { flex: 1 1 auto; min-width: min(100%, 8rem); flex-direction: column; align-items: flex-start; gap: 2px; }
+.project-title-left { flex: 1 1 8rem; min-width: min(100%, 8rem); flex-direction: column; align-items: flex-start; gap: 2px; }
 .project-title-right { flex: none; flex-wrap: wrap; }
 .project-title-left h1 { min-width: 0; max-width: 100%; margin: 0; line-height: 1.3; }
 .project-title-name { position: relative; display: flex; min-width: 0; max-width: 100%; }
@@ -723,9 +753,9 @@ button.tree-link { border: 0; background: transparent; }
 .project-title-more { min-height: 40px; font-size: .85rem; }
 .project-switch-name { margin: 0; padding: var(--space-1) var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); font-weight: 700; overflow-wrap: anywhere; }
 /* One height for the actions beside the name; "Watching" never breaks inside. */
-.project-title-right > .favorite-star { width: 36px; height: 36px; }
-.project-title-right .watch-chip { height: 36px; border-radius: 18px; }
-.project-title-right .create-ticket { height: 36px; }
+.project-title-right > .favorite-star { width: 2.25rem; height: 2.25rem; }
+.project-title-right .watch-chip { min-height: 36px; border-radius: 18px; }
+.project-title-right .create-ticket { min-height: 36px; height: auto; }
 .watch-chip, .create-ticket { white-space: nowrap; }
 @media (max-width: 960px) {
   .project-title-row { flex-wrap: wrap; }
@@ -735,13 +765,13 @@ button.tree-link { border: 0; background: transparent; }
 .project-title-right { gap: 14px; }
 .project-header h1 { font-size: 1.375rem; }
 .project-header .project-tabs { margin: 0; padding: 0 var(--space-6); min-height: 50px; align-items: flex-end; }
-.project-header .project-tabs a { padding: 0 2px; height: 44px; display: inline-flex; align-items: center; position: relative; font-size: 0.9rem; font-weight: 500; color: var(--text-secondary); border-bottom: 0; }
+.project-header .project-tabs a { padding: 0 2px; min-height: 44px; display: inline-flex; align-items: center; position: relative; font-size: 0.9rem; font-weight: 500; color: var(--text-secondary); border-bottom: 0; }
 .project-header .project-tabs a.active { color: var(--text); font-weight: 700; }
 .project-header .project-tabs a.active::after { content: ""; position: absolute; left: 2px; bottom: 0; width: 32px; height: 3px; border-radius: 2px; background: var(--accent); }
-.watch-chip { height: 28px; padding: 0 0.75rem; border-radius: 14px; background: var(--accent-soft); color: var(--accent-strong); font-size: 0.75rem; font-weight: 700; }
+.watch-chip { min-height: 28px; padding: 0 0.75rem; border-radius: 14px; background: var(--accent-soft); color: var(--accent-strong); font-size: 0.75rem; font-weight: 700; }
 .watch-chip:not(.saved-on) { background: var(--bg); color: var(--text-secondary); }
 .icon-outline { width: 36px; height: 36px; padding: 0; justify-content: center; border: 1px solid var(--border-strong); border-radius: 10px; color: var(--text-secondary); background: transparent; text-decoration: none; }
-.create-ticket { height: 38px; padding: 0 1rem; border-radius: 10px; font-weight: 700; color: var(--text); }
+.create-ticket { min-height: 38px; padding: 0 1rem; border-radius: 10px; font-weight: 700; color: var(--on-accent); }
 .home-page { background: var(--bg); }
 
 /* Tree rows (frames 3.1, 2.0b): the open row is amber-soft, not grey. */
@@ -752,8 +782,9 @@ button.tree-link { border: 0; background: transparent; }
 .profile-page { background: var(--bg); }
 .profile-page .page-intro { border-bottom: 0; padding: var(--space-6) var(--space-6) var(--space-3); gap: var(--space-1); }
 .profile-page .page-intro h1 { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; }
-.profile-layout { display: grid; grid-template-columns: minmax(0, 920px) 380px; gap: var(--space-5); align-items: start; padding: 0 var(--space-6) var(--space-6); }
-@media (max-width: 1100px) { .profile-layout { grid-template-columns: minmax(0, 1fr); } }
+.profile-page, .account-page { container-type: inline-size; }
+/* One column; the preview and the fixed facts go beside the form once the page itself (not the window) holds two columns. */
+.profile-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); align-items: start; padding: 0 var(--space-6) var(--space-6); }
 .profile-layout .settings-card { margin: 0; max-width: none; padding: var(--space-5) var(--space-6); border-radius: 16px; display: grid; gap: var(--space-4); }
 .profile-photo { display: flex; align-items: center; gap: var(--space-5); }
 .profile-photo .avatar { width: 96px; height: 96px; flex: none; font-size: 1.9rem; font-weight: 700; background: var(--accent-soft); color: var(--accent-strong); }
@@ -761,13 +792,13 @@ button.tree-link { border: 0; background: transparent; }
 .profile-layout .field { margin: 0; }
 .profile-layout label.field { font-weight: 400; }
 .profile-layout .field > span:first-child { font-size: 0.8rem; font-weight: 650; color: var(--text); }
-.profile-layout input, .profile-layout select { height: 46px; box-shadow: none; }
+.profile-layout input, .profile-layout select { min-height: 46px; box-shadow: none; }
 .profile-layout input:focus { border-color: var(--accent); }
 .profile-layout fieldset { margin: 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: 12px; display: grid; gap: var(--space-3); }
 .profile-layout fieldset legend { padding: 0 var(--space-2); font-size: 0.8rem; font-weight: 650; }
 .profile-email { display: flex; justify-content: space-between; gap: var(--space-3); margin: 0; padding: var(--space-3) var(--space-4); border-radius: 10px; background: var(--bg); font-size: 0.8rem; }
 .profile-email a { color: var(--accent-strong); font-weight: 650; text-decoration: none; }
-.profile-layout button[type="submit"] { justify-self: start; height: 48px; padding: 0 1.6rem; font-weight: 700; color: var(--text); }
+.profile-layout button[type="submit"] { justify-self: start; min-height: 48px; padding: 0 1.6rem; font-weight: 700; }
 /* The save bar: at the bottom of the form card on a desktop; on a phone, fixed to the bottom of the screen (the profile screen
    has no tab bar), and above the on-screen keyboard while it is open. */
 .profile-layout .profile-savebar { display: grid; gap: var(--space-2); margin: 0 calc(var(--space-6) * -1) calc(var(--space-5) * -1); padding: var(--space-3) var(--space-6); border-top: 1px solid var(--border); border-radius: 0 0 16px 16px; background: var(--bg); }
@@ -775,9 +806,9 @@ button.tree-link { border: 0; background: transparent; }
 .savebar-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
 .savebar-message { font-size: 0.85rem; font-weight: 600; }
 .savebar-actions { display: inline-flex; gap: var(--space-2); }
-.profile-layout .profile-savebar button[type="submit"] { height: 40px; padding: 0 1.2rem; justify-self: auto; }
+.profile-layout .profile-savebar button[type="submit"] { min-height: 40px; padding: 0 1.2rem; justify-self: auto; }
 .savebar-problem { margin: 0; display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; font-size: 0.85rem; color: var(--danger); }
-.mobile-shell .profile-layout .profile-savebar { position: fixed; left: 0; right: 0; z-index: 20; margin: 0; padding: var(--space-3) var(--space-4); border-radius: 0; box-shadow: 0 -2px 10px rgb(0 0 0 / 0.08);
+.mobile-shell .profile-layout .profile-savebar { position: fixed; left: 0; right: 0; z-index: 20; margin: 0; padding: var(--space-3) var(--space-4); border-radius: 0; box-shadow: 0 -2px 10px color-mix(in srgb, var(--shadow-ink) 8%, transparent);
   /* At the bottom of the screen; with the keyboard open, above it: the gap is what the keyboard hides (the layout viewport minus the visible one). */
   bottom: calc(100vh - var(--m-vh, 100vh)); }
 .mobile-shell .profile-layout { padding-bottom: 7rem; }
@@ -793,11 +824,11 @@ button.tree-link { border: 0; background: transparent; }
 .profile-preview-card { display: flex; gap: var(--space-4); align-items: center; padding: var(--space-4); border-radius: 14px; background: var(--bg); }
 .profile-preview-card .avatar { width: 56px; height: 56px; flex: none; background: var(--accent-soft); color: var(--accent-strong); font-size: 1.1rem; font-weight: 700; }
 .profile-preview-card p { margin: 2px 0 0; }
-.profile-layout { grid-template-areas: "form preview" "form fixed"; grid-template-rows: auto 1fr; }
+.profile-layout { grid-template-areas: "form" "preview" "fixed"; }
 .profile-layout > form { grid-area: form; }
 .profile-layout > .profile-preview { grid-area: preview; }
 .profile-layout > .profile-fixed { grid-area: fixed; align-self: start; }
-@media (max-width: 1100px) { .profile-layout { grid-template-areas: "form" "preview" "fixed"; } }
+@container (min-width: 58rem) { .profile-layout { grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); grid-template-areas: "form preview" "form fixed"; grid-template-rows: auto 1fr; } }
 .profile-fixed h2 { margin: 0; font-size: 0.95rem; font-weight: 700; }
 .profile-fixed dl { display: grid; gap: var(--space-2); margin: 0; }
 .profile-fixed dl > div { display: flex; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: 8px; background: var(--bg); font-size: 0.8rem; }
@@ -809,23 +840,23 @@ button.tree-link { border: 0; background: transparent; }
 .account-page { background: var(--bg); }
 .account-page .page-intro { border-bottom: 0; padding: var(--space-6) var(--space-6) var(--space-3); gap: var(--space-1); }
 .account-page .page-intro h1 { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; }
-.account-grid { display: grid; grid-template-columns: minmax(0, 760px) minmax(0, 748px); grid-template-areas: "form sessions" "methods sessions"; gap: var(--space-4) var(--space-5); align-items: start; padding: 0 var(--space-6) var(--space-6); }
+.account-grid { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "form" "methods" "sessions"; gap: var(--space-4) var(--space-5); align-items: start; padding: 0 var(--space-6) var(--space-6); }
 .account-grid > form { grid-area: form; }
 .account-grid > .account-methods { grid-area: methods; }
 .account-grid > .account-sessions { grid-area: sessions; }
-@media (max-width: 1500px) { .account-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "form" "methods" "sessions"; } }
+@container (min-width: 56rem) { .account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "form sessions" "methods sessions"; } }
 .account-grid .settings-card { margin: 0; max-width: none; padding: var(--space-5); border: 0; border-radius: 14px; display: grid; gap: var(--space-3); box-shadow: none; }
 .account-grid .settings-card h1, .account-grid .settings-card h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .account-grid .field > span:first-child { font-size: 0.75rem; font-weight: 700; color: var(--text-secondary); }
-.account-grid input { height: 42px; box-shadow: none; }
-.account-grid button[type="submit"] { justify-self: start; height: 40px; padding: 0 1.4rem; font-weight: 700; color: var(--text); }
+.account-grid input { min-height: 42px; box-shadow: none; }
+.account-grid button[type="submit"] { justify-self: start; min-height: 40px; padding: 0 1.4rem; font-weight: 700; }
 .account-grid .plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .account-grid .plain-list > li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0.4rem 0.9rem; border-radius: 10px; background: var(--bg); }
 .account-grid .plain-list > li > .row-text { display: grid; flex: 1; min-width: 0; gap: 2px; }
 .account-grid .plain-list > li > .row-text small { color: var(--text-secondary); }
 .account-grid .plain-list > li.is-current { background: var(--accent-soft); }
 .account-grid .plain-list > li > button { margin-left: auto; }
-.current-badge { padding: 0.15rem 0.5rem; border-radius: 6px; background: var(--accent); color: var(--text); font-size: 0.7rem; font-weight: 700; }
+.current-badge { padding: 0.15rem 0.5rem; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-size: 0.7rem; font-weight: 700; }
 
 /* The other settings tabs (frames 5.3): the cream page with white, borderless cards. */
 .settings-page { background: var(--bg); }
@@ -836,12 +867,12 @@ button.tree-link { border: 0; background: transparent; }
 .settings-page .settings-card h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .settings-page fieldset { border: 1px solid var(--border); border-radius: 12px; }
 .settings-page input[type="radio"], .settings-page input[type="checkbox"] { accent-color: var(--accent); }
-.settings-page button[type="submit"], .settings-page .settings-card > button:not(.secondary) { justify-self: start; height: 40px; padding: 0 1.4rem; font-weight: 700; color: var(--text); }
+.settings-page button[type="submit"], .settings-page .settings-card > button:not(.secondary) { justify-self: start; min-height: 40px; padding: 0 1.4rem; font-weight: 700; }
 
 /* Project sidebar (frame 2.1): the workspace is the small grey line, the Project is the title, "← Projects" is a quiet way back. */
 .workspace-nav[data-section="projects"] .nav-workspace { order: -1; font-size: 0.7rem; font-weight: 500; color: var(--text-muted); }
 .workspace-nav[data-section="projects"] .nav-titles { display: flex; flex-direction: column; gap: 2px; }
-.workspace-nav[data-section="projects"] .nav-head h2 { order: 0; font-size: 0.95rem; font-weight: 700; color: var(--text); }
+.workspace-nav[data-section="projects"] .nav-head h2, .workspace-nav[data-section="projects"] .nav-head .nav-title { order: 0; font-size: 0.95rem; font-weight: 700; color: var(--text); }
 .nav-back { color: var(--text-muted); font-size: 0.8rem; }
 .nav-back::before { content: "← "; }
 .workspace-nav[data-section="projects"] .nav-collapse-body > ul > li > .tree-link { font-size: 0.9rem; padding: 0.55rem 0.75rem; border-radius: 10px; }
@@ -854,23 +885,25 @@ button.tree-link { border: 0; background: transparent; }
 .settings-page .day-toggle:has(input:not(:checked)) { background: var(--bg); color: var(--text-muted); }
 .settings-page .muted-channels li, .settings-page .muted-channels p { background: var(--bg); border-radius: 10px; padding: 0.6rem 0.9rem; }
 .theme-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
-.theme-choices .btn { height: 56px; justify-content: center; border-radius: 12px; font-weight: 600; }
+.theme-choices .btn { min-height: 56px; justify-content: center; border-radius: 12px; font-weight: 600; }
 .theme-choices .btn-primary { background: var(--accent-soft); border: 1px solid var(--accent); color: var(--accent-strong); }
 
 /* Team pages (frames 4.2, 4.3): the cream page with a large title, the lists and forms in white cards. */
 .teams-page { background: var(--bg); }
 .teams-page > .page-intro { border-bottom: 0; padding: var(--space-6) var(--space-6) var(--space-3); gap: var(--space-1); }
 .teams-page > .page-intro h1 { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; }
-.teams-page > :not(.page-intro) { margin-inline: var(--space-6); margin-bottom: var(--space-4); max-width: 1100px; }
+.teams-page > :not(.page-intro) { margin-inline: var(--space-6); margin-bottom: var(--space-4); max-width: 90rem; }
 .teams-page > section, .teams-page > ul.plain-list, .teams-page > div:not(.row-actions):not(.page-intro) { padding: var(--space-5); border: 0; border-radius: 14px; background: var(--bg-elevated); display: grid; gap: var(--space-3); }
-.teams-page > .settings-card { max-width: 1100px; }
+.teams-page > .settings-card { max-width: 72rem; }
+/* A department or the unplaced teams is a section of the org chart, not a one-column form card: it takes the room of the chart. */
+.org-tree > .settings-card { margin: 0; max-width: none; }
 .teams-page .plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .teams-page .plain-list > li, .teams-page .person-line { display: flex; align-items: center; gap: var(--space-3); min-height: 48px; padding: 0.4rem 0.9rem; border-radius: 10px; background: var(--bg); }
 .teams-page > .row-actions { display: flex; gap: var(--space-2); }
 .teams-page > .row-actions a { padding: 0.35rem 0.9rem; border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-weight: 600; text-decoration: none; }
 .teams-page > .row-actions a[aria-current="page"], .teams-page > .row-actions a.active { background: var(--accent-soft); color: var(--accent-strong); }
-.teams-page select { height: 40px; width: auto; min-width: 9rem; }
-.teams-page .btn, .teams-page button.secondary { height: 36px; }
+.teams-page select { min-height: 40px; width: auto; min-width: 9rem; }
+.teams-page .btn, .teams-page button.secondary { min-height: 36px; }
 
 .read-only-note { padding: 0.75rem 1rem; border-top: 1px solid var(--border); }
 
@@ -883,14 +916,14 @@ button.tree-link { border: 0; background: transparent; }
 .project-card:hover { background: var(--bg-muted); }
 .project-card:focus-visible { box-shadow: var(--focus); }
 .project-card small { color: var(--text-muted); }
-.tree-star { color: var(--accent-text, var(--accent)); margin-inline-end: 0.3rem; }
+.tree-star { color: var(--accent-text); margin-inline-end: 0.3rem; }
 .project-browse-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: var(--space-3) 0 var(--space-2); }
 .project-browse-tools .view-search { flex: 1 1 14rem; max-width: 24rem; }
 .project-rows { list-style: none; padding: 0; }
 .tree-heading-link { color: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: var(--space-2); border-radius: var(--radius-sm); }
 .tree-heading-link:hover { text-decoration: underline; }
 .tree-heading-link.active { color: var(--text); font-weight: 700; }
-.tree-more { display: block; padding: var(--space-1) var(--space-3); font-size: 0.8125rem; color: var(--accent-text, var(--accent)); }
+.tree-more { display: block; padding: var(--space-1) var(--space-3); font-size: 0.8125rem; color: var(--accent-text); }
 @media (max-width: 640px) {
   .project-grid { grid-template-columns: 1fr; }
 }
@@ -900,7 +933,7 @@ button.tree-link { border: 0; background: transparent; }
 .project-switch-trigger:hover, .project-switch-trigger[aria-expanded="true"] { background: var(--bg-muted); }
 .project-switch-trigger:focus-visible { box-shadow: var(--focus); }
 .project-switch-caret { font-size: 0.8em; color: var(--text-muted); }
-.project-switch { display: grid; gap: var(--space-2); min-width: min(20rem, 80vw); max-height: min(24rem, 60vh); overflow-y: auto; }
+.project-switch { display: grid; gap: var(--space-2); min-width: min(20rem, 80vw); max-height: min(24rem, 60dvh); overflow-y: auto; }
 .project-switch-title { margin: var(--space-2) 0 var(--space-1); font-size: 0.75rem; color: var(--text-muted); text-transform: none; }
 .project-switch-list { list-style: none; margin: 0; padding: 0; }
 .project-switch-item { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); min-height: 2.25rem; padding: 0.25rem var(--space-2); border-radius: var(--radius-sm); color: inherit; text-decoration: none; }
@@ -938,3 +971,60 @@ h1 > .pop { display: inline-block; max-width: 100%; }
 .search-hit > .saved-open { flex: 1; min-width: 0; }
 .search-favorite { flex: none; }
 .floating-nav-menu .menu-separator { border: 0; height: 1px; margin: var(--space-1) 0; background: var(--border); }
+
+/* A window that is short but wide (a laptop with browser bars): the project header and the board toolbar give height back to the board.
+   Only the vertical spacing shrinks; nothing is hidden and every control stays reachable. */
+@media (min-width: 961px) and (max-height: 700px) {
+  .project-title-row { min-height: 52px; padding-block: var(--space-2); }
+  .project-header .project-tabs { min-height: 38px; }
+  .project-header .project-tabs a { min-height: 36px; }
+}
+
+/*
+ * Full screen (a Project's Table with `?full=1`): the rail and the context nav give their room to the work region. Their
+ * columns (or, in the stacked frame, their rows) go to zero, so every grid variant above keeps its own detail column;
+ * hidden, they leave the tab order and the accessibility tree.
+ */
+.product-shell.is-full { --rail: 0px; --nav-edge: 0px; }
+.product-shell.is-full > :is(.rail, .workspace-nav, .nav-edge, .nav-backdrop) {
+  visibility: hidden;
+  overflow: hidden;
+  width: 0;
+  min-width: 0;
+  max-height: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* CA-05, L2: a channel row is one line. The Project after the name gives way first, then the name, each with an ellipsis;
+   the unread count keeps its size at the end of the link, so the gear next to it never covers it. Where a pointer can
+   hover, the gear and the row menu show on hover and on keyboard focus in the row only, and leave the room to the name. */
+.tree-link.channel-row { flex-wrap: nowrap; white-space: nowrap; min-width: 0; gap: 0.3rem; }
+.channel-row .hash { flex: none; }
+.channel-row .tree-name { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
+.channel-row .tree-context { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.channel-row .unread-count { flex: none; margin-left: auto; }
+@media (hover: hover) and (pointer: fine) {
+  /* Collapsed, not removed: a control that gets the focus back (Escape from its menu) can still take it, and then shows. */
+  .workspace-nav li:not(:hover):not(:focus-within) > .channel-settings-trigger,
+  .workspace-nav li.conv-slot:not(:hover):not(:focus-within) > .row-menu {
+    /* Out of the row's flow, so they take neither width nor the row's gap: every count ends at the same right edge. */
+    position: absolute; inset-inline-end: 0; width: 0; min-width: 0; height: 0; padding: 0; margin: 0; border: 0; overflow: hidden; opacity: 0;
+  }
+  .workspace-nav li:has(> .channel-settings-trigger, > .row-menu) { position: relative; }
+}
+.conv-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A ticket result's state (PFI-108, design 12/13): name and place on the left, the state as its own metadata on the right, and
+   on its own line when the row is narrow. The chip keeps the board's tokens and carries the name (never colour alone); a done or
+   cancelled ticket is not dimmed here. */
+.search-hit .search-ticket { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); row-gap: var(--space-1); }
+.search-hit .search-ticket .search-main { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
+.search-hit .search-ticket .search-snippet { flex: 1 1 100%; margin: 0; }
+.search-hit .search-state { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.search-hit .search-state .state-chip { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: var(--text); }
+.search-hit .search-state .state-chip.state-canceled { border-color: var(--text-secondary); }
+/* The dot is a mark beside the name, so it holds 3:1 on the chip in both themes: a ring for a state that has not started or was cancelled. */
+.search-hit .search-state .state-dot { background: transparent; border: 2px solid var(--text-secondary); box-sizing: border-box; }
+.search-hit .search-state .state-dot.state-in_progress { background: transparent; border-color: var(--status-in-progress); }
+.search-hit .search-state .state-dot.state-done { background: var(--success-mark); border-color: var(--success-mark); }

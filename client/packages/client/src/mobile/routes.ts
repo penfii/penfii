@@ -48,6 +48,10 @@ export type Screen = {
   title: TitleSpec | null
 }
 
+export function showsPageOnPhone({ area, root }: Screen): boolean {
+  return !root || area === 'home' || area === 'docs'
+}
+
 const SETTINGS_TITLES: Record<string, MessageKey> = {
   '/settings/account': 'settings.account',
   '/settings/notifications': 'settings.notifications',

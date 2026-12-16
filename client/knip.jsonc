@@ -22,8 +22,11 @@
       "entry": ["public/sw.js"]
     },
     "packages/client": {
+      // The shared Markdown renderer (PFI-098) is imported by the screens in PFI-100 to PFI-102, which are not merged yet.
+      // Remove this entry when the first screen imports it; it must never be reachable from src/index.ts (it loads lazily).
+      "entry": ["src/markdown/index.ts!"],
       // `knip --production` also reports code that only tests use; these files exist for the tests.
-      "project": ["src/**/*.{ts,tsx}!", "!src/test/**!", "!src/**/test{Fixtures,Host}.{ts,tsx}!", "!src/modules/docs/golden.ts!"]
+      "project": ["src/**/*.{ts,tsx}!", "!src/test/**!", "!src/**/test{Fixtures,Host}.{ts,tsx}!"]
     }
   }
 }

@@ -24,6 +24,9 @@ export function CommandPalette({ workspaceId }: { workspaceId: string }) {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        // A field that uses Ctrl+K itself (the Markdown editor's link) took it: the palette stays shut. Ctrl+Alt+K opens it
+        // from there, as on GitHub (CC-01).
+        if (event.defaultPrevented && !event.altKey) return
         event.preventDefault()
         setOpen((value) => !value)
       }

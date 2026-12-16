@@ -7,7 +7,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{self, Person, doc};
+use crate::common::{self, Person};
 
 /// The shared fixture over an in-memory object store.
 struct Env(common::Env);
@@ -100,7 +100,7 @@ async fn a_manager_puts_people_into_a_private_channel(pool: PgPool) {
             &bob,
             "POST",
             &format!("/v1/conversations/{channel}/messages"),
-            Some(json!({"bodySchemaVersion": 1, "body": doc("hello")})),
+            Some(json!({"bodyMd": "hello"})),
         )
         .await;
     assert_eq!(posted.status, StatusCode::CREATED, "{}", posted.body);

@@ -2,22 +2,26 @@
 //! rule lives in `penfii_core::docs` and `penfii_core::visibility`.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use penfii_core::docs;
-use serde_json::{Value, json};
+use penfii_core::{docs, legacy_markdown};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{Actor, Body, Q, optional_idempotency_key, present_or_null};
+use crate::extract::{Actor, Body, MdBody, Q, Renamed, optional_idempotency_key, present_or_null};
 
 use axum::Router;
 use axum::routing::{delete, get, patch, post, put};
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/v1/markdown/convert",
+            post(convert_markdown).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
         .route("/v1/workspaces/{id}/docs/tree", get(doc_tree))
         .route("/v1/workspaces/{id}/docs", post(create_doc))
         .route(
@@ -30,7 +34,28 @@ pub(crate) fn routes() -> Router<AppState> {
             get(list_doc_versions).post(create_doc_version),
         )
         .route("/v1/docs/{id}/versions/{versionNo}", get(get_doc_version))
+        .route(
+            "/v1/docs/{id}/versions/{versionNo}/restore",
+            post(restore_doc_version),
+        )
         .route("/v1/docs/{id}/move", post(move_doc))
+        .route("/v1/docs/{id}/move-preview", post(preview_move_doc))
+        .route("/v1/workspaces/{id}/docs/home", get(doc_home))
+        .route("/v1/workspaces/{id}/docs/recent", get(doc_recent))
+        .route("/v1/workspaces/{id}/docs/activity", get(doc_activity))
+        .route(
+            "/v1/docs/{id}/view",
+            post(record_doc_view).delete(delete_doc_view),
+        )
+        .route("/v1/workspaces/{id}/doc-views", delete(clear_doc_views))
+        .route(
+            "/v1/workspaces/{id}/docs/project-conflicts",
+            get(list_project_conflicts),
+        )
+        .route(
+            "/v1/docs/{id}/project-conflict-repair",
+            post(repair_project_conflict),
+        )
         .route("/v1/docs/{id}/visibility", put(set_doc_visibility))
         .route(
             "/v1/docs/{id}/participants",
@@ -51,7 +76,9 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route(
             "/v1/workspaces/{id}/doc-templates/{templateId}",
-            delete(delete_doc_template),
+            get(get_doc_template)
+                .patch(update_doc_template)
+                .delete(delete_doc_template),
         )
         .route(
             "/v1/workspaces/{id}/references/resolve",
@@ -63,6 +90,7 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/v1/tickets/{id}/references", get(ticket_references))
         .route("/v1/docs/{id}/references", get(doc_references))
+        .route("/v1/docs/{id}/ticket-source", get(ticket_source))
 }
 
 #[derive(serde::Deserialize)]
@@ -99,7 +127,7 @@ struct CreateDocBody {
     #[serde(default)]
     participants: Vec<ParticipantBody>,
     template_id: Option<Uuid>,
-    content: Option<Value>,
+    content_md: Option<String>,
 }
 
 async fn create_doc(
@@ -107,7 +135,7 @@ async fn create_doc(
     Path(workspace_id): Path<Uuid>,
     headers: HeaderMap,
     Actor(user): Actor,
-    Body(body): Body<CreateDocBody>,
+    MdBody(body): MdBody<CreateDocBody>,
 ) -> Result<Response, ApiError> {
     // Optional: with a key, a retry of the same save answers the page it made instead of making another.
     let key = optional_idempotency_key(&headers)?;
@@ -129,13 +157,13 @@ async fn create_doc(
                 .map(|p| (p.user_id, p.role))
                 .collect(),
             template_id: body.template_id,
-            content: body.content,
+            content: body.content_md,
         },
         key.as_deref(),
         &[],
     )
     .await?;
-    Ok((StatusCode::CREATED, Json(page)).into_response())
+    Ok(crate::markdown_json(StatusCode::CREATED, page, "contentMd"))
 }
 
 async fn get_doc(
@@ -143,8 +171,11 @@ async fn get_doc(
     Path(id): Path<Uuid>,
     Actor(user): Actor,
 ) -> Result<Response, ApiError> {
-    let live = state.collab.as_ref().is_some_and(|hub| hub.is_open(id));
-    Ok(Json(docs::get(&state.pool, user, id, live).await?).into_response())
+    Ok(crate::markdown_json(
+        StatusCode::OK,
+        docs::get(&state.pool, user, id).await?,
+        "contentMd",
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -174,10 +205,7 @@ async fn patch_doc(
         body.full_width,
     )
     .await?;
-    if let Some(hub) = &state.collab {
-        hub.page_meta_changed(id, page["title"].as_str().unwrap_or(""));
-    }
-    Ok(Json(page).into_response())
+    Ok(crate::markdown_json(StatusCode::OK, page, "contentMd"))
 }
 
 #[derive(serde::Deserialize)]
@@ -185,7 +213,7 @@ async fn patch_doc(
 struct SaveDocBody {
     expected_revision_no: i64,
     title: String,
-    content: Value,
+    content_md: String,
 }
 
 /// Save: replaces the title and content with the person's draft if `expectedRevisionNo` is current.
@@ -193,7 +221,7 @@ async fn save_doc(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Actor(user): Actor,
-    Body(body): Body<SaveDocBody>,
+    MdBody(body): MdBody<SaveDocBody>,
 ) -> Result<Response, ApiError> {
     let page = docs::history::save(
         &state.pool,
@@ -202,13 +230,10 @@ async fn save_doc(
         id,
         body.expected_revision_no,
         &body.title,
-        &body.content,
+        &body.content_md,
     )
     .await?;
-    if let Some(hub) = &state.collab {
-        hub.page_meta_changed(id, page["title"].as_str().unwrap_or(""));
-    }
-    Ok(Json(page).into_response())
+    Ok(crate::markdown_json(StatusCode::OK, page, "contentMd"))
 }
 
 #[derive(serde::Deserialize)]
@@ -226,6 +251,32 @@ async fn create_doc_version(
     let version =
         docs::history::create_version(&state.pool, user, id, body.expected_revision_no).await?;
     Ok((StatusCode::CREATED, Json(version)).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RestoreVersionBody {
+    expected_revision_no: i64,
+}
+
+/// Restores a Version as a new revision of the page, as `doc_version_restore` does: the same core operation, with the
+/// rights and the revision check of a save.
+async fn restore_doc_version(
+    State(state): State<AppState>,
+    Path((id, version_no)): Path<(Uuid, i32)>,
+    Actor(user): Actor,
+    Body(body): Body<RestoreVersionBody>,
+) -> Result<Response, ApiError> {
+    let page = docs::history::restore_version(
+        &state.pool,
+        &state.knowledge,
+        user,
+        id,
+        body.expected_revision_no,
+        version_no,
+    )
+    .await?;
+    Ok(crate::markdown_json(StatusCode::OK, page, "contentMd"))
 }
 
 #[derive(serde::Deserialize)]
@@ -252,7 +303,11 @@ async fn get_doc_version(
     Path((id, version_no)): Path<(Uuid, i32)>,
     Actor(user): Actor,
 ) -> Result<Response, ApiError> {
-    Ok(Json(docs::history::get_version(&state.pool, user, id, version_no).await?).into_response())
+    Ok(crate::markdown_json(
+        StatusCode::OK,
+        docs::history::get_version(&state.pool, user, id, version_no).await?,
+        "contentMd",
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -260,6 +315,19 @@ async fn get_doc_version(
 struct MoveDocBody {
     parent_id: Option<Uuid>,
     before_id: Option<Uuid>,
+    /// Absent: the page keeps its Project. Null: no Project. A Project's id: the page's tree moves there.
+    #[serde(default, deserialize_with = "present_or_null")]
+    project_id: Option<Option<Uuid>>,
+}
+
+impl MoveDocBody {
+    fn placement(&self) -> docs::Placement {
+        docs::Placement {
+            parent_id: self.parent_id,
+            before_id: self.before_id,
+            project: self.project_id,
+        }
+    }
 }
 
 async fn move_doc(
@@ -268,7 +336,146 @@ async fn move_doc(
     Actor(user): Actor,
     Body(body): Body<MoveDocBody>,
 ) -> Result<Response, ApiError> {
-    docs::move_page(&state.pool, user, id, body.parent_id, body.before_id).await?;
+    let plan = docs::move_to(&state.pool, user, id, body.placement()).await?;
+    Ok(Json(json!({"ok": true, "plan": plan})).into_response())
+}
+
+/// What the same move would do, or the rule that would stop it, with nothing changed.
+async fn preview_move_doc(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+    Body(body): Body<MoveDocBody>,
+) -> Result<Response, ApiError> {
+    match docs::preview_move(&state.pool, user, id, body.placement()).await {
+        Ok(plan) => Ok(Json(json!({"ok": true, "plan": plan})).into_response()),
+        Err(penfii_core::CoreError::Rule { code, message, .. }) => {
+            Ok(Json(json!({"ok": false, "code": code, "message": message})).into_response())
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeQuery {
+    project_id: Option<Uuid>,
+    kind: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn doc_home(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Q(query): Q<HomeQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    Ok(
+        Json(docs::home::home(&state.pool, user, workspace_id, query.project_id).await?)
+            .into_response(),
+    )
+}
+
+async fn doc_recent(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Q(query): Q<HomeQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    let answer = docs::home::recent(
+        &state.pool,
+        user,
+        workspace_id,
+        query.project_id,
+        query.kind.as_deref(),
+        query.cursor.as_deref(),
+        query.limit,
+    )
+    .await?;
+    Ok(Json(answer).into_response())
+}
+
+async fn doc_activity(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Q(query): Q<HomeQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    let answer = docs::home::activity(
+        &state.pool,
+        user,
+        workspace_id,
+        query.project_id,
+        query.kind.as_deref(),
+        query.cursor.as_deref(),
+        query.limit,
+    )
+    .await?;
+    Ok(Json(answer).into_response())
+}
+
+async fn record_doc_view(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    docs::home::record_view(&state.pool, user, id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn delete_doc_view(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    docs::home::delete_view(&state.pool, user, id, None).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn clear_doc_views(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    docs::home::clear_views(&state.pool, user, workspace_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn list_project_conflicts(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    let items = docs::project_conflicts::list(&state.pool, user, workspace_id).await?;
+    Ok(Json(json!({ "items": items })).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RepairBody {
+    parent_id: Uuid,
+    action: RepairAction,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum RepairAction {
+    AdoptParentProject,
+    Detach,
+}
+
+async fn repair_project_conflict(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+    Body(body): Body<RepairBody>,
+) -> Result<Response, ApiError> {
+    let action = match body.action {
+        RepairAction::AdoptParentProject => docs::project_conflicts::Repair::AdoptParentProject,
+        RepairAction::Detach => docs::project_conflicts::Repair::Detach,
+    };
+    docs::project_conflicts::repair(&state.pool, user, id, body.parent_id, action).await?;
     Ok(Json(json!({"ok": true})).into_response())
 }
 
@@ -295,11 +502,6 @@ async fn set_doc_visibility(
         body.scope_team_id,
     )
     .await;
-    // The page may have been closed to the very person who changed it; sockets are rechecked
-    // against PostgreSQL whatever the answer to them was.
-    if let Some(hub) = &state.collab {
-        hub.recheck(id).await;
-    }
     Ok(Json(result?).into_response())
 }
 
@@ -333,9 +535,6 @@ async fn set_doc_participants(
             .collect(),
     )
     .await;
-    if let Some(hub) = &state.collab {
-        hub.recheck(id).await;
-    }
     Ok(Json(result?).into_response())
 }
 
@@ -344,12 +543,7 @@ async fn delete_doc(
     Path(id): Path<Uuid>,
     Actor(user): Actor,
 ) -> Result<Response, ApiError> {
-    let deleted = docs::delete(&state.pool, user, id).await?;
-    if let Some(hub) = &state.collab {
-        for page in deleted {
-            hub.page_deleted(page).await;
-        }
-    }
+    docs::delete(&state.pool, user, id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -373,15 +567,18 @@ async fn list_doc_comments(
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CommentBody {
-    body: Value,
+    expected_version: Option<i64>,
+    body_md: String,
+    #[serde(default)]
+    file_ids: Vec<Uuid>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateCommentBody {
-    body: Value,
+    body_md: String,
     #[serde(default)]
     file_ids: Vec<Uuid>,
 }
@@ -391,35 +588,38 @@ async fn create_doc_comment(
     Path(id): Path<Uuid>,
     Actor(user): Actor,
     headers: HeaderMap,
-    Body(body): Body<CreateCommentBody>,
+    MdBody(body): MdBody<CreateCommentBody>,
 ) -> Result<Response, ApiError> {
     let key = optional_idempotency_key(&headers)?;
     let comment = docs::create_comment(
         &state.pool,
         user,
         id,
-        body.body,
+        body.body_md,
         &body.file_ids,
         key.as_deref(),
     )
     .await?;
-    if let Some(hub) = &state.collab {
-        hub.comments_changed(id);
-    }
-    Ok((StatusCode::CREATED, Json(comment)).into_response())
+    Ok(crate::markdown_json(StatusCode::CREATED, comment, "bodyMd"))
 }
 
 async fn edit_doc_comment(
     State(state): State<AppState>,
     Path((id, comment_id)): Path<(Uuid, Uuid)>,
     Actor(user): Actor,
-    Body(body): Body<CommentBody>,
+    MdBody(body): MdBody<CommentBody>,
 ) -> Result<Response, ApiError> {
-    let comment = docs::edit_comment(&state.pool, user, id, comment_id, body.body).await?;
-    if let Some(hub) = &state.collab {
-        hub.comments_changed(id);
-    }
-    Ok(Json(comment).into_response())
+    let comment = docs::edit_comment_versioned(
+        &state.pool,
+        user,
+        id,
+        comment_id,
+        body.body_md,
+        body.expected_version,
+        &body.file_ids,
+    )
+    .await?;
+    Ok(crate::markdown_json(StatusCode::OK, comment, "bodyMd"))
 }
 
 async fn delete_doc_comment(
@@ -428,9 +628,6 @@ async fn delete_doc_comment(
     Actor(user): Actor,
 ) -> Result<Response, ApiError> {
     docs::delete_comment(&state.pool, state.objects.as_ref(), user, id, comment_id).await?;
-    if let Some(hub) = &state.collab {
-        hub.comments_changed(id);
-    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -467,6 +664,43 @@ async fn create_doc_template(
     Ok((StatusCode::CREATED, Json(template)).into_response())
 }
 
+async fn get_doc_template(
+    State(state): State<AppState>,
+    Path((workspace_id, template_id)): Path<(Uuid, Uuid)>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    let template = docs::get_template(&state.pool, user, workspace_id, template_id).await?;
+    Ok(crate::markdown_json(StatusCode::OK, template, "contentMd"))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplateUpdateBody {
+    name: Option<String>,
+    content_md: Option<String>,
+    expected_version: i64,
+}
+
+async fn update_doc_template(
+    State(state): State<AppState>,
+    Path((workspace_id, template_id)): Path<(Uuid, Uuid)>,
+    Actor(user): Actor,
+    Body(body): Body<TemplateUpdateBody>,
+) -> Result<Response, ApiError> {
+    let template = docs::update_template(
+        &state.pool,
+        &state.knowledge,
+        user,
+        workspace_id,
+        template_id,
+        body.name.as_deref(),
+        body.content_md.as_deref(),
+        body.expected_version,
+    )
+    .await?;
+    Ok(crate::markdown_json(StatusCode::OK, template, "contentMd"))
+}
+
 async fn delete_doc_template(
     State(state): State<AppState>,
     Path((workspace_id, template_id)): Path<(Uuid, Uuid)>,
@@ -490,6 +724,59 @@ async fn attach_doc_file(
 ) -> Result<Response, ApiError> {
     docs::attach_file(&state.pool, user, id, body.file_id).await?;
     Ok(Json(json!({"ok": true})).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyMarkdownFormat {
+    DocV1,
+    RichtextV1,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ConvertContext {
+    Document,
+    Conversation,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConvertMarkdownBody {
+    from: LegacyMarkdownFormat,
+    value: serde_json::Value,
+    context: Option<ConvertContext>,
+}
+
+async fn convert_markdown(
+    State(state): State<AppState>,
+    Actor(actor): Actor,
+    Body(body): Body<ConvertMarkdownBody>,
+) -> Result<Response, ApiError> {
+    use legacy_markdown::MarkdownContext;
+
+    penfii_core::identity::admit_draft_conversion(&state.pool, actor).await?;
+    let context = match (body.context, &body.from) {
+        (Some(ConvertContext::Document), _) | (None, LegacyMarkdownFormat::DocV1) => {
+            MarkdownContext::Document
+        }
+        (Some(ConvertContext::Conversation), _) | (None, LegacyMarkdownFormat::RichtextV1) => {
+            MarkdownContext::Conversation
+        }
+    };
+    let converted = match body.from {
+        LegacyMarkdownFormat::DocV1 => legacy_markdown::doc_v1_to_markdown(&body.value, context),
+        LegacyMarkdownFormat::RichtextV1 => {
+            legacy_markdown::richtext_v1_to_markdown(&body.value, context)
+        }
+    }
+    .map_err(|error| ApiError::validation(error.to_string()))?;
+    let losses: Vec<_> = converted
+        .losses
+        .iter()
+        .map(|loss| json!({"kind":loss.kind, "count":loss.count}))
+        .collect();
+    Ok(Json(json!({"markdown": converted.markdown, "losses": losses})).into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -567,6 +854,14 @@ pub struct ChangesQuery {
     limit: Option<i64>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocReferencesQuery {
+    kind: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
 async fn ticket_references(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -583,11 +878,56 @@ async fn ticket_references(
 async fn doc_references(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Q(query): Q<ChangesQuery>,
+    Q(query): Q<DocReferencesQuery>,
     Actor(user): Actor,
 ) -> Result<Response, ApiError> {
     Ok(Json(
-        penfii_core::references::for_doc(&state.pool, user, id, query.cursor, query.limit).await?,
+        penfii_core::references::for_doc(
+            &state.pool,
+            user,
+            id,
+            query.kind,
+            query.cursor,
+            query.limit,
+        )
+        .await?,
     )
     .into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TicketSourceQuery {
+    project_id: Uuid,
+    comment_id: Option<Uuid>,
+}
+
+/// Whether text taken from this Doc (or one of its comments) may go into a Ticket of the Project (PFI-105). The
+/// answer is the server's; a Doc, comment or Project the caller cannot read is not found.
+async fn ticket_source(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Q(query): Q<TicketSourceQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    let from = docs::ticket_source::DerivedFrom {
+        doc_id: id,
+        comment_id: query.comment_id,
+    };
+    let safe = docs::ticket_source::check(&state.pool, user, from, query.project_id).await?
+        == docs::ticket_source::SourceAudience::Safe;
+    Ok(Json(serde_json::json!({ "safe": safe })).into_response())
+}
+
+impl Renamed for CreateDocBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("content", "contentMd")];
+}
+impl Renamed for SaveDocBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("content", "contentMd")];
+}
+impl Renamed for CreateCommentBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("body", "bodyMd")];
+}
+impl Renamed for CommentBody {
+    const RENAMED: &'static [(&'static str, &'static str)] = &[("body", "bodyMd")];
 }

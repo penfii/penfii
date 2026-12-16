@@ -34,13 +34,13 @@ export function SettingsRoot({ workspaceId }: { workspaceId: string }) {
     <div className="mobile-list">
       <h2>{t('nav.settings')}</h2>
       <AccountPanel workspaceId={workspaceId} />
-      {settingsGroups(isWorkspaceManager(role)).map((group) => (
+      {settingsGroups(isWorkspaceManager(role), workspaceId).map((group) => (
         <section key={group.id}>
           <h3>{t(group.heading)}</h3>
           <ul>
             {group.entries.map((entry) => (
               // The profile is the settings root's own path, so it is marked as a pushed screen.
-              <li key={entry.id}><Link to={entry.path === '' ? `${base}?${PUSH_KEY}=profile` : `${base}${entry.path}`}>{t(entry.label)}</Link></li>
+              <li key={entry.id}><Link to={entry.screen ?? (entry.path === '' ? `${base}?${PUSH_KEY}=profile` : `${base}${entry.path}`)}>{t(entry.label)}</Link></li>
             ))}
           </ul>
         </section>

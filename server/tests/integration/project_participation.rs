@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{self, Person, doc};
+use crate::common::{self, Person};
 
 struct Env {
     env: common::Env,
@@ -197,7 +197,7 @@ impl Env {
                 who,
                 "POST",
                 &format!("/v1/conversations/{channel}/messages"),
-                Some(json!({"body": doc("hello"), "bodySchemaVersion": 1, "threadRootId": null, "replyToId": null})),
+                Some(json!({"bodyMd": "hello", "threadRootId": null, "replyToId": null})),
             )
             .await
             .status
@@ -516,7 +516,7 @@ async fn each_way_takes_the_memberships_and_restores_none(pool: PgPool, way: Way
             &pat,
             "POST",
             &format!("/v1/conversations/{}/messages", env.private),
-            Some(json!({"body": doc("kept"), "bodySchemaVersion": 1, "threadRootId": null, "replyToId": null})),
+            Some(json!({"bodyMd": "kept", "threadRootId": null, "replyToId": null})),
         )
         .await;
     let message_id = sent["id"].as_str().unwrap_or_default().to_string();

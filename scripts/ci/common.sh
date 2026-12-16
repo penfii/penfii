@@ -12,12 +12,13 @@ NODE_VERSION=22.23.3
 NODE_IMAGE="node:$NODE_VERSION-bookworm-slim"
 
 # Runs a shell command in client/ with Node $NODE_VERSION: the local Node when it is that version (CI's setup-node),
-# otherwise the same version's image with client/ mounted.
+# otherwise the same version's image with the whole checkout mounted and client/ as the working directory, as on
+# GitHub (client tests read shared files outside client/, such as contracts/markdown-fixtures).
 with_node() {
   if [[ "$(node --version 2>/dev/null)" == "v$NODE_VERSION" ]]; then
     (cd client && sh -c "$1")
   else
-    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CI=true -v "$ROOT/client":/w -w /w \
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CI=true -v "$ROOT":/w -w /w/client \
       ${NPM_CACHE:+-v "$NPM_CACHE":/tmp/.npm} "$NODE_IMAGE" sh -c "$1"
   fi
 }

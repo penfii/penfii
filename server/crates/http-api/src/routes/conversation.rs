@@ -217,7 +217,14 @@ async fn send_message(
     RawJson(raw): RawJson,
 ) -> Result<Response, ApiError> {
     let idempotency_key = key(&headers)?;
+    extract::refuse_renamed_fields(&raw, &[("body", "bodyMd"), ("bodySchemaVersion", "bodyMd")])?;
     let body: SendMessageRequest = extract::parse(raw.clone())?;
+    // Which Draft the message ends is not part of the message: a retry under the same key is the same send even if the
+    // box's input session changed in between (the box was emptied after a failed send, say).
+    let mut raw = raw;
+    if let Some(fields) = raw.as_object_mut() {
+        fields.remove("expectedDraft");
+    }
     let outcome = conversation::send_message(
         &state.pool,
         &state.limits,
@@ -225,16 +232,20 @@ async fn send_message(
             actor_id: user_id,
             conversation_id: id,
             idempotency_key,
-            body_schema_version: body.body_schema_version,
-            body: body.body,
+            body: body.body_md,
             thread_root_id: body.thread_root_id,
             reply_to_id: body.reply_to_id,
             file_ids: body.file_ids,
+            draft_generation: body.expected_draft.and_then(|draft| draft.generation),
             raw,
         },
     )
     .await?;
-    finish(&state, outcome)
+    let content = outcome.value.body_md.clone();
+    Ok(crate::markdown_etag(
+        finish(&state, outcome)?,
+        content.as_deref(),
+    ))
 }
 
 async fn list_thread(
@@ -263,6 +274,7 @@ async fn edit_message(
     RawJson(raw): RawJson,
 ) -> Result<Response, ApiError> {
     let idempotency_key = key(&headers)?;
+    extract::refuse_renamed_fields(&raw, &[("body", "bodyMd")])?;
     let body: EditMessageRequest = extract::parse(raw.clone())?;
     let outcome = conversation::edit_message(
         &state.pool,
@@ -272,12 +284,16 @@ async fn edit_message(
             message_id: id,
             idempotency_key,
             expected_version: body.expected_version,
-            body: body.body,
+            body: body.body_md,
             raw,
         },
     )
     .await?;
-    finish(&state, outcome)
+    let content = outcome.value.body_md.clone();
+    Ok(crate::markdown_etag(
+        finish(&state, outcome)?,
+        content.as_deref(),
+    ))
 }
 
 async fn delete_message(

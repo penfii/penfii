@@ -64,14 +64,16 @@ export function NoticeHost() {
     const timer = setTimeout(dismissNotice, duration)
     return () => clearTimeout(timer)
   }, [id, duration, held])
-  // With a ticket panel open, a notice sits inside the panel just above its comment box, so it never covers what is being typed.
+  // With a ticket panel open, a notice sits inside the panel just above its comment box; otherwise, with a chat composer on
+  // screen, just above that (L18). It never covers what is being typed or the composer's buttons.
   useEffect(() => {
     const host = root.current
     if (!host) return
     for (const name of ['--notice-bottom', '--notice-left', '--notice-right']) host.style.removeProperty(name)
     if (id === undefined || window.matchMedia?.('(max-width: 640px)').matches) return
-    const composer = document.querySelector('.ticket-panel .comment-composer')
-    const panel = composer?.closest('.ticket-panel')
+    const comment = document.querySelector('.ticket-panel .comment-composer')
+    const composer = comment ?? document.querySelector('.composer')
+    const panel = comment ? comment.closest('.ticket-panel') : composer
     if (!composer || !panel) return
     const box = composer.getBoundingClientRect()
     const area = panel.getBoundingClientRect()

@@ -1,7 +1,19 @@
 use penfii_core::{Limits, connect, require_current_schema};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Stack of every runtime thread, the size of a main thread's. The automation worker polls a deep chain of large
+/// futures (worker guard, schedule, runner, actions); in a debug build that chain needs more than tokio's default
+/// 2 MiB and a run aborted the process with a stack overflow.
+const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(THREAD_STACK_BYTES)
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -34,11 +46,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let webhook_kek = penfii_core::config::webhook_kek(lookup)?;
     let mut limits = Limits::from_env()?;
     limits.login_throttle = penfii_core::ThrottleLimits::from_env()?;
+    penfii_core::automation::actions::configure_limits(limits.clone());
+    // Absolute links to this instance's own Doc pages count as back-references (CONTRACT 2.2 rule 5).
+    penfii_core::mdderive::configure_public_origin(
+        penfii_core::config::get(lookup, "PENFII_PUBLIC_URL").as_deref(),
+    );
     let knowledge = penfii_core::knowledge::KnowledgeConfig::from_env()?;
     let pool = connect(&database_url).await?;
     // core-api never migrates: the schema is made by `admin-cli migrate` with the owner's
     // credential, and this only checks (reading the history) that it is the one this build needs.
     require_current_schema(&pool).await?;
+    // Every body must be Markdown before anything is served: the JSON columns are never read (PFI-097).
+    let pending = penfii_core::markdown_migration::unconverted(&pool)
+        .await
+        .map_err(|error| format!("markdown check failed: {error}"))?;
+    if !pending.is_empty() {
+        return Err(format!(
+            "some bodies are not converted to Markdown yet ({}): run `admin-cli migrate`",
+            pending
+                .iter()
+                .map(|(table, count)| format!("{table}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .into());
+    }
     if penfii_core::config::boolean(lookup, "PENFII_DEV_SEED")?.unwrap_or(false) {
         let seeded = penfii_core::directory::seed_dev(&pool)
             .await
@@ -130,6 +162,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
+    // Workflow asks Automation which rules a transition has; every instance answers, not only the worker.
+    penfii_core::automation::hooks::register();
     // Every background worker's handle, so shutdown can wait for them (see `stop_workers`).
     let mut workers: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     if penfii_core::config::boolean(lookup, "PENFII_WORKER")?.unwrap_or(true) {
@@ -141,11 +175,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         workers.extend(penfii_core::events::spawn(pool.clone(), registry));
         workers.push(penfii_core::reminders::spawn(pool.clone()));
+        workers.push(penfii_core::automation::schedule::spawn(
+            pool.clone(),
+            Some(changes.clone()),
+        ));
         workers.push(penfii_core::planning::spawn_archive_scheduler(
             pool.clone(),
             Some(changes.clone()),
         ));
         workers.push(penfii_core::oauth::retention::spawn(pool.clone()));
+        workers.push(penfii_core::automation::retention::spawn(pool.clone()));
         workers.push(penfii_core::files::spawn_sweeper(
             pool.clone(),
             objects.clone(),
@@ -161,8 +200,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // How far the event consumers are behind, for /readyz. Computed here even when this process runs no worker.
     let health = penfii_core::health::ReceiptHealth::new();
     workers.push(penfii_core::health::spawn(pool.clone(), health.clone()));
-    let collab = penfii_core::docs::collab::CollabHub::new(pool.clone(), knowledge.clone());
-    collab.spawn_owner(database_url.clone());
     let providers = penfii_core::identity::provider::AuthProviders::from_env(std::sync::Arc::new(
         penfii_core::identity::provider::HttpTransport::new(),
     ))?;
@@ -193,7 +230,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         search,
         changes: Some(changes),
         knowledge,
-        collab: Some(collab.clone()),
         providers,
         oauth,
         push: push.clone(),
@@ -247,8 +283,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(push) = &push {
         push.drain(PUSH_STOP).await;
     }
-    tracing::info!("shutting down: flushing co-editing rooms");
-    collab.shutdown().await;
     tracing::info!("shutting down: closing the database pool");
     pool.close().await;
     match fatal_reason {

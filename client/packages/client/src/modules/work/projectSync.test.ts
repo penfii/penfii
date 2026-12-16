@@ -182,6 +182,23 @@ describe('the shared Project socket', () => {
     release()
   })
 
+  it('reads the Project again when the server ends it because the person lost the Project, so an open Ticket finds out at once', () => {
+    const { client, keys, reset } = spy()
+    client.setQueryData(queryKeys.ticket('t1'), { id: 't1', projectId: 'p', parentId: null })
+    acquireProjectLive(client, 'p')
+    vi.advanceTimersByTime(1)
+    const socket = sockets[0] as FakeWebSocket
+    socket.open()
+    socket.receive({ type: 'project.ready', projectId: 'p', headSeq: 3 })
+    reset()
+    socket.end(4404)
+    // The Tickets are read again (one now answers "not found": the panel turns into the access-ended view with the person's text).
+    expect(keys()).toContain(key(queryKeys.all.ticket))
+    expect(keys()).toContain(key(queryKeys.projectBoard('p')))
+    vi.advanceTimersByTime(60000)
+    expect(sockets, 'no new attempt: the server said this person may not open it').toHaveLength(1)
+  })
+
   it('stops reconnecting when it is closed for good', () => {
     const { client } = spy()
     acquireProjectLive(client, 'p')
@@ -224,18 +241,20 @@ describe('reading changes together', () => {
   })
 
   it('does not read again what this tab changed itself, but does read a comment of the same revision', () => {
+    // noteOwnChange is remembered for the whole module (as in the app's tab): this test's Ticket is its own, so no other
+    // test's change to a Ticket is taken for this tab's echo, whatever the order (PFI-121, found with --sequence.shuffle).
     const { client, invalidate, keys } = spy()
     const state = newSyncState()
     handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 0 })
     invalidate.mockClear()
-    noteOwnChange('t1', 4)
-    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 't1', changeSeq: 1, changeKind: 'ticket.status_changed', ticketRevisionNo: 4 })
+    noteOwnChange('own-t1', 4)
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 1, changeKind: 'ticket.status_changed', ticketRevisionNo: 4 })
     vi.advanceTimersByTime(BATCH_MS)
     expect(invalidate).not.toHaveBeenCalled()
-    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 't1', changeSeq: 2, changeKind: 'ticket.commented', ticketRevisionNo: 4 })
-    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 't1', changeSeq: 3, changeKind: 'ticket.status_changed', ticketRevisionNo: 5 })
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 2, changeKind: 'ticket.commented', ticketRevisionNo: 4 })
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 3, changeKind: 'ticket.status_changed', ticketRevisionNo: 5 })
     vi.advanceTimersByTime(BATCH_MS)
-    expect(keys()).toContain(key(queryKeys.ticketComments('t1')))
+    expect(keys()).toContain(key(queryKeys.ticketComments('own-t1')))
     expect(keys()).toContain(key(queryKeys.projectBoard('p')))
   })
 

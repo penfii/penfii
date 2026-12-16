@@ -136,12 +136,35 @@ async fn channels_are_created_and_changed_by_the_role_that_is_shown_the_action(p
             (
                 found["participating"].as_bool(),
                 found["canManage"].as_bool(),
+                found["canEdit"].as_bool(),
             )
         }
     };
-    assert_eq!(managing(padmin.clone()).await, (Some(true), Some(true)));
-    assert_eq!(managing(editor.clone()).await, (Some(true), Some(false)));
-    assert_eq!(managing(admin.clone()).await, (Some(false), Some(false)));
+    // `canEdit` is who may create Tickets: a Project editor and admin, not a viewer who only takes part.
+    let viewer = env.person("viewer", "MEMBER").await;
+    env.ok(
+        &env.owner,
+        "PUT",
+        &format!("/v1/projects/{project}/grants/{}", viewer.id),
+        Some(json!({"role": "VIEWER"})),
+    )
+    .await;
+    assert_eq!(
+        managing(padmin.clone()).await,
+        (Some(true), Some(true), Some(true))
+    );
+    assert_eq!(
+        managing(editor.clone()).await,
+        (Some(true), Some(false), Some(true))
+    );
+    assert_eq!(
+        managing(viewer.clone()).await,
+        (Some(true), Some(false), Some(false))
+    );
+    assert_eq!(
+        managing(admin.clone()).await,
+        (Some(false), Some(false), Some(false))
+    );
 
     let channels = format!("/v1/workspaces/{}/channels", env.ws);
     let global = json!({"name": "town-hall", "visibility": "PUBLIC"});
@@ -264,7 +287,7 @@ async fn a_page_participant_can_be_limited_to_reading(pool: PgPool) {
             "POST",
             &format!("/v1/workspaces/{}/docs", env.ws),
             Some(
-                json!({"title": "Notes", "visibility": "WORKSPACE", "content": common_page("one")}),
+                json!({"title": "Notes", "visibility": "WORKSPACE", "contentMd": crate::common::md_doc(&(common_page("one")), true)}),
             ),
         )
         .await;
@@ -275,7 +298,7 @@ async fn a_page_participant_can_be_limited_to_reading(pool: PgPool) {
             "POST",
             &format!("/v1/workspaces/{}/docs", env.ws),
             Some(
-                json!({"title": "Other", "visibility": "WORKSPACE", "content": common_page("two")}),
+                json!({"title": "Other", "visibility": "WORKSPACE", "contentMd": crate::common::md_doc(&(common_page("two")), true)}),
             ),
         )
         .await;
@@ -291,7 +314,7 @@ async fn a_page_participant_can_be_limited_to_reading(pool: PgPool) {
     )
     .await;
 
-    let save = |title: &'static str| json!({"expectedRevisionNo": 1, "title": title, "content": common_page("changed")});
+    let save = |title: &'static str| json!({"expectedRevisionNo": 1, "title": title, "contentMd": crate::common::md_doc(&(common_page("changed")), true)});
     let path = format!("/v1/docs/{id}");
     let content = format!("/v1/docs/{id}/content");
     // The viewer reads, and sees it as read-only, but writes nothing: content, title, versions, files.
@@ -348,12 +371,6 @@ async fn a_page_participant_can_be_limited_to_reading(pool: PgPool) {
         .await
         .0,
         StatusCode::FORBIDDEN
-    );
-    // The co-editing socket is for people who may edit.
-    assert!(
-        !penfii_core::docs::collab::CollabHub::may_open(&env.pool, reader.id, id.parse().unwrap())
-            .await
-            .unwrap()
     );
     // Delete, sharing and participants are manage-only.
     assert_eq!(
@@ -441,7 +458,7 @@ async fn comments_need_only_the_right_to_read_the_page(pool: PgPool) {
             &env.owner,
             "POST",
             &format!("/v1/workspaces/{}/docs", env.ws),
-            Some(json!({"title": "Private", "visibility": "RESTRICTED", "content": common_page("one"),
+            Some(json!({"title": "Private", "visibility": "RESTRICTED", "contentMd": crate::common::md_doc(&(common_page("one")), true),
                 "participants": [{"userId": env.owner.id, "role": "MANAGER"}]})),
         )
         .await;
@@ -459,7 +476,7 @@ async fn comments_need_only_the_right_to_read_the_page(pool: PgPool) {
     )
     .await;
     let comments = format!("/v1/docs/{id}/comments");
-    let body = |text: &str| json!({"body": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}});
+    let body = |text: &str| json!({"bodyMd": crate::common::md_doc(&json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}), false)});
     let mut ids = Vec::new();
     for (who, name) in [
         (&viewer, "viewer"),
@@ -555,7 +572,7 @@ async fn a_page_is_shared_into_a_project_only_by_its_participants(pool: PgPool) 
     let team = env.team_with(&[&editor]).await;
     let project = env.project(&env.owner, &[&team]).await;
     let docs = format!("/v1/workspaces/{}/docs", env.ws);
-    let scoped = |title: &str| json!({"title": title, "visibility": "PROJECT", "scopeProjectId": project, "content": common_page("x")});
+    let scoped = |title: &str| json!({"title": title, "visibility": "PROJECT", "scopeProjectId": project, "contentMd": crate::common::md_doc(&(common_page("x")), true)});
     assert_eq!(
         env.send(&editor, "POST", &docs, Some(scoped("mine")))
             .await
@@ -574,7 +591,7 @@ async fn a_page_is_shared_into_a_project_only_by_its_participants(pool: PgPool) 
             &stranger,
             "POST",
             &docs,
-            Some(json!({"title": "own", "visibility": "WORKSPACE", "content": common_page("y")})),
+            Some(json!({"title": "own", "visibility": "WORKSPACE", "contentMd": crate::common::md_doc(&(common_page("y")), true)})),
         )
         .await;
     let id = own["id"].as_str().unwrap();
@@ -632,7 +649,7 @@ async fn a_ticket_comment_is_edited_by_its_author_and_deleted_by_a_manager(pool:
         .unwrap()
         .to_owned();
     let comments = format!("/v1/tickets/{ticket}/comments");
-    let text = |t: &str| json!({"body": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": t}]}]}});
+    let text = |t: &str| json!({"bodyMd": crate::common::md_doc(&json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": t}]}]}), false)});
     let mut ids = Vec::new();
     for who in [&author, &viewer, &author, &author] {
         let made = env.ok(who, "POST", &comments, Some(text("hi"))).await;
@@ -673,7 +690,7 @@ async fn a_ticket_comment_is_edited_by_its_author_and_deleted_by_a_manager(pool:
         .ok(&author, "PATCH", &one(&ids[0]), Some(text("changed")))
         .await;
     assert!(edited["editedAt"].is_string());
-    assert!(edited["body"].to_string().contains("changed"));
+    assert!(edited["bodyMd"].to_string().contains("changed"));
     for (who, want) in [
         (&other, StatusCode::FORBIDDEN),
         (&env.owner, StatusCode::FORBIDDEN),
@@ -1383,7 +1400,7 @@ async fn a_linked_team_without_a_role_sees_nothing_inside_the_project(pool: PgPo
         .as_str()
         .unwrap()
         .to_owned();
-    env.ok(&env.owner, "POST", &format!("/v1/conversations/{channel}/messages"), Some(json!({"body": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "zebrafinch"}]}]}, "bodySchemaVersion": 1, "threadRootId": null, "replyToId": null}))).await;
+    env.ok(&env.owner, "POST", &format!("/v1/conversations/{channel}/messages"), Some(json!({"bodyMd": crate::common::md_doc(&json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "zebrafinch"}]}]}), false), "threadRootId": null, "replyToId": null}))).await;
     let ticket = env
         .ok(
             &env.owner,
@@ -1395,7 +1412,7 @@ async fn a_linked_team_without_a_role_sees_nothing_inside_the_project(pool: PgPo
         .as_str()
         .unwrap()
         .to_owned();
-    let doc = env.ok(&env.owner, "POST", &format!("/v1/workspaces/{}/docs", env.ws), Some(json!({"title": "zebrafinch doc", "visibility": "PROJECT", "scopeProjectId": project, "content": common_page("zebrafinch")}))).await["id"].as_str().unwrap().to_owned();
+    let doc = env.ok(&env.owner, "POST", &format!("/v1/workspaces/{}/docs", env.ws), Some(json!({"title": "zebrafinch doc", "visibility": "PROJECT", "scopeProjectId": project, "contentMd": crate::common::md_doc(&(common_page("zebrafinch")), true)}))).await["id"].as_str().unwrap().to_owned();
     let paths = [
         format!("/v1/projects/{project}/board"),
         format!("/v1/projects/{project}/members"),

@@ -8,7 +8,7 @@ import { WatchButton } from '../attention/WatchButton'
 import { dayLabel, formatStamp } from '../../format'
 import { displayedMinute } from './group'
 import { useI18n } from '../../i18n/I18nProvider'
-import type { DisplayNames } from '../../richtext'
+import type { DisplayNames } from '../../markdown/env'
 import { errorText } from '../../ui/errorText'
 import { useConversationLive, useRegisteredMessage } from './live'
 import { MessageBody } from './MessageBody'
@@ -45,6 +45,7 @@ export function ThreadPanel({
   rootId,
   currentUserId,
   channelRole,
+  readOnly = false,
   names,
   conversationHref,
   attempt,
@@ -62,6 +63,8 @@ export function ThreadPanel({
   currentUserId: string
   /** The person's role in the channel; a MANAGER may delete anyone's message. */
   channelRole?: string | null
+  /** The channel is read-only (an archived Team): messages offer no action that writes. */
+  readOnly?: boolean
   names: DisplayNames
   conversationHref?: string
   attempt: OutboundAttempt | null
@@ -346,7 +349,7 @@ export function ThreadPanel({
               <AuthorCard workspaceId={workspaceId} userId={origin.authorId} name={originName} authorKind={origin.authorKind} />
               <span aria-hidden="true">·</span>
               <time dateTime={origin.createdAt} title={formatStamp(origin.createdAt, locale)}>
-                {displayedMinute(origin.createdAt) ?? origin.createdAt}
+                {displayedMinute(origin.createdAt, locale) ?? origin.createdAt}
               </time>
             </header>
             <MessageBody message={origin} names={names} />
@@ -373,6 +376,7 @@ export function ThreadPanel({
                 compact={grouped}
                 currentUserId={currentUserId}
                 channelRole={channelRole}
+                readOnly={readOnly}
                 names={names}
                 scrollRoot={scrollRoot}
                 onVisible={visible.setVisible}

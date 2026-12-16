@@ -1,5 +1,8 @@
 import type { BoardTicket, ChildSummary, HierarchyKind, ProjectBoard, TicketField } from '@penfii/contracts'
-import { docContentText, ticketDescriptionToDocContent } from './ticketDescriptionContent'
+
+export const TICKET_MARKDOWN_MAX_BYTES = 512 * 1024
+/** Whether a Markdown text is within a server limit of `max` UTF-8 bytes (default: a Ticket description or comment). */
+export const markdownFits = (markdown: string, max = TICKET_MARKDOWN_MAX_BYTES) => new TextEncoder().encode(markdown).length <= max
 
 export const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const
 export type Priority = (typeof PRIORITIES)[number]
@@ -20,31 +23,6 @@ export function parentKind(kind: HierarchyKind): HierarchyKind | null {
   if (kind === 'SUBTASK') return 'TASK'
   if (kind === 'TASK') return 'EPIC'
   return null
-}
-
-const TEXT_BLOCKS = new Set(['paragraph', 'heading', 'codeBlock'])
-
-/** Text of a rich text document, one line per text block. */
-export function descriptionText(value: unknown): string {
-  if (value && typeof value === 'object' && (value as { schema?: unknown }).schema === 'penfii.doc') {
-    return docContentText(ticketDescriptionToDocContent(value))
-  }
-  const lines: string[] = []
-  const walk = (node: unknown, line: string[]) => {
-    if (!node || typeof node !== 'object') return
-    const item = node as { type?: unknown; text?: unknown; content?: unknown }
-    if (typeof item.text === 'string') line.push(item.text)
-    const children = Array.isArray(item.content) ? item.content : []
-    if (typeof item.type === 'string' && TEXT_BLOCKS.has(item.type)) {
-      const inner: string[] = []
-      for (const child of children) walk(child, inner)
-      lines.push(inner.join(''))
-      return
-    }
-    for (const child of children) walk(child, line)
-  }
-  walk(value, [])
-  return lines.join('\n').replace(/\s+$/, '')
 }
 
 /** Children that are neither Completed nor Canceled: what the Task or Epic still has open (the same meaning as the server's check). */

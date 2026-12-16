@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react'
+import { useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { DocPage, DocVersionSummary } from '@penfii/contracts'
 import { api } from '../../api'
@@ -6,13 +6,13 @@ import { Button, Dialog } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
-import type { DocEditorContext } from './docContext'
-
-const DocEditor = lazy(() => import('./DocEditor'))
+import { DocMarkdown } from './DocMarkdown'
+import { formatDate } from '../../format'
 
 /**
- * History: the Versions people created, newest first. A Version can be viewed, and restored into the
- * editor as a draft; nothing here changes the page or the history.
+ * History: the Versions people created, newest first. A Version can be viewed, and restored: the server puts it back as a
+ * new revision of the page (after this dialog's confirmation), keeping the page as it was as a Version. Hidden references
+ * of the Version are the server's business; this dialog never sees or edits them.
  */
 export function DocHistoryDialog({
   open,
@@ -20,18 +20,22 @@ export function DocHistoryDialog({
   workspaceId,
   onClose,
   onRestore,
-  openReference,
+  restoreBlocked = false,
 }: {
   open: boolean
   page: DocPage
   workspaceId: string
   onClose: () => void
-  /** Hands the chosen Version to the page, which opens the editor on it. Absent when the person cannot edit. */
-  onRestore?: (versionNo: number) => void
-  openReference: DocEditorContext['open']
+  /** Restores the chosen Version on the server; resolves when done. Absent when the person cannot edit. */
+  onRestore?: (versionNo: number) => Promise<void>
+  /** An editing session is open: a restore would race the draft, so it waits. */
+  restoreBlocked?: boolean
 }) {
   const { t, locale } = useI18n()
   const [viewing, setViewing] = useState<number | null>(null)
+  const [confirming, setConfirming] = useState<number | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const canRestore = onRestore !== undefined && !restoreBlocked
   const list = useInfiniteQuery({
     queryKey: queryKeys.docVersions(page.id),
     queryFn: ({ pageParam }) => api.getDocVersions(page.id, pageParam),
@@ -40,23 +44,42 @@ export function DocHistoryDialog({
     enabled: open,
   })
   const items: DocVersionSummary[] = list.data?.pages.flatMap((p) => p.items) ?? []
-  const when = (iso: string) => new Date(iso).toLocaleString(locale)
+  const when = (iso: string) => formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, new Date(iso))
 
   function close() {
     setViewing(null)
+    setConfirming(null)
     onClose()
+  }
+
+  async function confirm(versionNo: number) {
+    if (!onRestore || restoring) return
+    setRestoring(true)
+    try {
+      await onRestore(versionNo)
+      close()
+    } finally {
+      setRestoring(false)
+    }
   }
 
   return (
     <Dialog open={open} title={t('docs.history.title')} onClose={close}>
-      {viewing !== null ? (
+      {confirming !== null ? (
+        <div className="doc-history-confirm">
+          <p>{t('docs.history.restoreConfirm', { no: String(confirming) })}</p>
+          <div className="dialog-actions">
+            <Button variant="ghost" disabled={restoring} onClick={() => setConfirming(null)}>{t('docs.cancel')}</Button>
+            <Button disabled={restoring} onClick={() => void confirm(confirming)}>{restoring ? t('docs.history.restoring') : t('docs.history.restore')}</Button>
+          </div>
+        </div>
+      ) : viewing !== null ? (
         <VersionPreview
           page={page}
           workspaceId={workspaceId}
           versionNo={viewing}
           onBack={() => setViewing(null)}
-          onRestore={onRestore ? () => { setViewing(null); onRestore(viewing) } : undefined}
-          openReference={openReference}
+          onRestore={canRestore ? () => { setConfirming(viewing); setViewing(null) } : undefined}
         />
       ) : list.isPending ? (
         <p className="hint" role="status">{t('loading')}</p>
@@ -66,7 +89,8 @@ export function DocHistoryDialog({
         <p className="hint">{t('docs.history.empty')}</p>
       ) : (
         <>
-          {onRestore ? <p className="hint">{t('docs.history.restoreHint')}</p> : null}
+          {canRestore ? <p className="hint">{t('docs.history.restoreHint')}</p> : null}
+          {onRestore && restoreBlocked ? <p className="hint" role="status">{t('docs.history.restoreEditing')}</p> : null}
           <ul className="doc-history">
             {items.map((item) => (
               <li key={item.versionNo} className="doc-history-row">
@@ -79,7 +103,7 @@ export function DocHistoryDialog({
                 </div>
                 <span className="doc-history-actions">
                   <Button variant="secondary" onClick={() => setViewing(item.versionNo)}>{t('docs.history.view')}</Button>
-                  {onRestore ? <Button variant="secondary" onClick={() => { onRestore(item.versionNo) }}>{t('docs.history.restore')}</Button> : null}
+                  {canRestore ? <Button variant="secondary" onClick={() => setConfirming(item.versionNo)}>{t('docs.history.restore')}</Button> : null}
                 </span>
               </li>
             ))}
@@ -102,14 +126,12 @@ function VersionPreview({
   versionNo,
   onBack,
   onRestore,
-  openReference,
 }: {
   page: DocPage
   workspaceId: string
   versionNo: number
   onBack: () => void
   onRestore?: () => void
-  openReference: DocEditorContext['open']
 }) {
   const { t } = useI18n()
   const version = useQuery({ ...queries.docVersion(page.id, versionNo), retry: false })
@@ -125,17 +147,7 @@ function VersionPreview({
       {version.data ? (
         <>
           <h3>{version.data.title}</h3>
-          <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
-            <DocEditor
-              key={`${page.id}:v${versionNo}`}
-              docId={page.id}
-              projectId={page.projectId}
-              workspaceId={workspaceId}
-              content={version.data.content}
-              editable={false}
-              open={openReference}
-            />
-          </Suspense>
+          <DocMarkdown workspaceId={workspaceId} source={version.data.contentMd} context="document" headingIdPrefix={`version-${page.id}-${versionNo}-`} />
         </>
       ) : null}
     </div>

@@ -19,6 +19,8 @@ const KEEP_OUT = {
   'tiptap / ProseMirror (message and ticket editor)': /prosemirror/i,
   'shiki (code highlighter)': /createHighlighterCore/,
   'BlockNote (doc editor)': /blocknote/i,
+  'Markdown renderer and Mermaid (load with the first Markdown body)': /md-body|mermaid/i,
+  'Docs tree and its dialogs (load where a side list shows Docs)': /doc-tree-wrap/,
 }
 
 const html = readFileSync(join(dist, 'index.html'), 'utf8')

@@ -16,6 +16,16 @@ pub enum CoreError {
     Rule {
         code: &'static str,
         message: String,
+        /// Typed details for a caller that cannot read a screen (HTTP body fields, MCP message).
+        extra: Map<String, Value>,
+    },
+    /// The person is known and may see the object but this action is not allowed for them or for
+    /// this path (HTTP 403 with its own `code`, for example a workflow transition that is not
+    /// allowed). `extra` carries typed details.
+    Denied {
+        code: &'static str,
+        message: String,
+        extra: Map<String, Value>,
     },
     /// The action needs a recent proof of identity (HTTP 403 `reauth_required`); `methods` lists
     /// what this account can use to give it.
@@ -52,9 +62,30 @@ impl CoreError {
     }
 
     pub fn rule(code: &'static str, message: impl Into<String>) -> Self {
+        Self::rule_extra(code, message, Map::new())
+    }
+
+    pub fn rule_extra(
+        code: &'static str,
+        message: impl Into<String>,
+        extra: Map<String, Value>,
+    ) -> Self {
         Self::Rule {
             code,
             message: message.into(),
+            extra,
+        }
+    }
+
+    pub fn denied_extra(
+        code: &'static str,
+        message: impl Into<String>,
+        extra: Map<String, Value>,
+    ) -> Self {
+        Self::Denied {
+            code,
+            message: message.into(),
+            extra,
         }
     }
 
@@ -87,6 +118,9 @@ impl CoreError {
 ///   `idle_in_transaction_session_timeout`/`transaction_timeout`), `53300` too_many_connections,
 ///   `57P01` admin_shutdown, `57P03` cannot_connect_now, class `08` connection exceptions, and from
 ///   the pool: no connection within the acquire timeout, a closed pool, a lost connection.
+/// - `UnstorableText`: `22021` character_not_in_repertoire, which is what a NUL character in a text value
+///   raises (`invalid byte sequence for encoding "UTF8": 0x00`). It is what the person typed, so it is a
+///   validation failure on HTTP and MCP alike, whichever column the value was bound to.
 /// - `Other`: everything else, among it `57014` query_canceled (the statement was cancelled: a
 ///   `statement_timeout` or a person; whether the query was merely slow or contended cannot be told
 ///   from the code, so it stays an internal error and is not an "unavailable" database), unique,
@@ -95,11 +129,12 @@ impl CoreError {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DbErrorClass {
     Unavailable(&'static str),
+    UnstorableText,
     Other,
 }
 
 pub(crate) fn classify(error: &sqlx::Error) -> DbErrorClass {
-    use DbErrorClass::{Other, Unavailable};
+    use DbErrorClass::{Other, Unavailable, UnstorableText};
     match error {
         sqlx::Error::PoolTimedOut => Unavailable("pool_timeout"),
         sqlx::Error::PoolClosed => Unavailable("pool_closed"),
@@ -112,6 +147,7 @@ pub(crate) fn classify(error: &sqlx::Error) -> DbErrorClass {
             Some("53300") => Unavailable("too_many_connections"),
             Some("57P01") => Unavailable("admin_shutdown"),
             Some("57P03") => Unavailable("cannot_connect_now"),
+            Some("22021") => UnstorableText,
             Some(code) if code.starts_with("08") => Unavailable("connection_exception"),
             _ => Other,
         },
@@ -123,6 +159,11 @@ impl From<sqlx::Error> for CoreError {
     fn from(error: sqlx::Error) -> Self {
         match classify(&error) {
             DbErrorClass::Unavailable(cause) => Self::DbUnavailable(cause),
+            // A NUL or another character PostgreSQL cannot store in text: the person's input, not a
+            // fault. The message names no column and quotes nothing the database said.
+            DbErrorClass::UnstorableText => {
+                Self::Validation("text contains a character that cannot be stored".into())
+            }
             DbErrorClass::Other => Self::Internal(error.to_string()),
         }
     }

@@ -1,0 +1,36 @@
+# rule	tool	key	reason: why a tool and its route differ on purpose. Checked by src/parity_table.rs (an entry that no longer matches a difference fails).
+field	conversation_mark_read	observed	The web sends scope auto/explicit and observed (did the person see the messages) from its scroll tracking; an MCP mark is always an explicit, observed one (domains/conversation.rs sends scope explicit, observed true).
+field	conversation_mark_read	scope	See observed: an MCP read mark is always scope explicit; auto is the web's scroll-based mark.
+field	thread_mark_read	observed	Same as conversation_mark_read: the tool is always an explicit, observed mark.
+field	thread_mark_read	scope	Same as conversation_mark_read: the tool is always scope explicit.
+field	invitation_create	role	MCP invites plain MEMBER only; inviting OWNER or ADMIN is web only (web_only invitation.create_privileged; arguments.rs refuses a role argument with a pointer).
+field	message_send	expectedDraft	The web sends the compose box's draft version so that sending also discards that draft in the same transaction; an MCP send has no compose box and leaves drafts to draft_delete.
+filter	conversation_changes_list	beforeSeq	The changes route shares one query type with the message lists and ignores beforeSeq (routes/conversation.rs list_changes reads afterSeq and limit only); nothing differs in what comes back.
+filter	search	types	`types` of the kind-less directory search is person or organization (the Workspace itself as a hit); the tool asks for person only (domains/search.rs) and `kind` selects the rest. The Workspace is not a search hit worth its own argument: workspace_overview names it.
+idempotency	automation_rule_create	tool_only	The tool is keyed so that an agent can retry a create safely; the route is a user action of the editor and is not keyed (the tool's key never replays across interfaces).
+idempotency	automation_rule_duplicate	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	department_create	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	doc_comment_create	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	doc_version_create	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	label_create	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	project_create	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	team_create	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	ticket_comment	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+idempotency	workflow_state_create	tool_only	Keyed for agent retries; the route is an unkeyed user action.
+text	dependency_restore	reason	A plain text column in core (trimmed, 1..300 characters, planning/dependencies.rs); the route and the tool both send a plain string. Not a Markdown field.
+text	dependency_waive	reason	A plain text column in core (trimmed, 1..300 characters); route and tool both send a plain string.
+text	later_add	note	A plain text column in core (trimmed, at most 500 characters, personal.rs note_of); route and tool both send a plain string.
+toolfield	board_get	perColumnLimit	MCP answers are capped (KEEP-technical): the argument sets how many cards one answer holds per column (default 20), and every column says its ticketCount.
+toolfield	channel_mute_set	muted	One tool for PUT (mute) and DELETE (unmute) of the same route; `muted` chooses the verb.
+toolfield	doc_create	response	MCP-only answer size: `summary` returns {id, title, revisionNo, changed, warnings} instead of the whole page (domains/doc.rs summary_of); the route has none.
+toolfield	doc_save	response	MCP-only answer size: `summary` instead of the whole page; the route has none.
+toolfield	doc_get	representation	MCP-only: `metadata` leaves the page text (contentMd) out of the answer; the route always returns it.
+toolfield	doc_text_edit	edits	MCP-only helper: the tool reads the page, applies the edits to its Markdown (text_edit::apply) and saves through the same core save as PUT /v1/docs/{id}/content.
+toolfield	file_create_small	contentBase64	MCP-only way to send a small file in one call (the bytes in the argument); the route takes the bytes through the transfer address of file_upload_start.
+toolfield	subscription_get	kind	One tool for the three routes (Ticket, Project, thread); `kind` chooses the route.
+toolfield	subscription_set	kind	One tool for the three routes; `kind` chooses the route.
+toolfield	subscription_set	watching	One tool for PUT (follow) and DELETE (unfollow) of the route; `watching` chooses the verb.
+toolfield	ticket_list	hierarchyKind	MCP-only server-side filter: GET /v1/projects/{id}/tickets takes no query and returns every Ticket of the Project (the web filters in the browser); the tool filters so that a capped answer holds what was asked for.
+toolfield	ticket_list	priority	MCP-only server-side filter: GET /v1/projects/{id}/tickets takes no query and returns every Ticket of the Project (the web filters in the browser); the tool filters so that a capped answer holds what was asked for.
+toolfield	ticket_list	text	MCP-only server-side filter: GET /v1/projects/{id}/tickets takes no query and returns every Ticket of the Project (the web filters in the browser); the tool filters so that a capped answer holds what was asked for.
+toolfield	workflow_apply	validateOnly	One tool for POST workflow/validate and POST workflow/apply; `validateOnly` chooses the route.

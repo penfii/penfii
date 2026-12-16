@@ -90,7 +90,7 @@ async fn json_bytes<S: Send + Sync>(
 
 /// Walks a JSON document and fails on an object that repeats a key. It keeps nothing but the keys of the object
 /// it is in.
-struct NoDuplicateKeys;
+pub(crate) struct NoDuplicateKeys;
 
 impl<'de> serde::Deserialize<'de> for NoDuplicateKeys {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -142,6 +142,45 @@ impl<'de> serde::de::Visitor<'de> for WalkJson {
             map.next_value::<NoDuplicateKeys>()?;
         }
         Ok(())
+    }
+}
+
+/// A request that still uses a field of the JSON bodies (CONTRACT 6.1) is refused with the new name, never read
+/// as the new shape: `renamed: [(old, new)]`.
+pub fn refuse_renamed_fields(value: &Value, renamed: &[(&str, &str)]) -> Result<(), ApiError> {
+    for (old, new) in renamed {
+        if value.get(*old).is_some() {
+            return Err(ApiError::coded_with(
+                http::StatusCode::BAD_REQUEST,
+                "content_field_renamed",
+                format!("the field `{old}` is now `{new}` and holds a Markdown string"),
+                serde_json::json!({"field": old, "hint": format!("send `{new}` as a Markdown string; see docs/api.md#markdown")}),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A request body type that carries Markdown fields: `RENAMED` lists the old field names its route refuses.
+pub trait Renamed {
+    const RENAMED: &'static [(&'static str, &'static str)];
+}
+
+/// Like [`Body`], for a body whose old JSON text fields were renamed (CONTRACT 6.1): the old name is refused with
+/// `content_field_renamed` before the body is read into `T`.
+pub struct MdBody<T>(pub T);
+
+impl<S, T> FromRequest<S> for MdBody<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Renamed,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let RawJson(value) = RawJson::from_request(req, state).await?;
+        refuse_renamed_fields(&value, T::RENAMED)?;
+        parse(value).map(MdBody)
     }
 }
 

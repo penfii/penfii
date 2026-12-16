@@ -9,6 +9,7 @@ vi.mock('../../api', () => ({ api }))
 vi.mock('./upload', async (importOriginal) => ({ ...(await importOriginal<typeof import('./upload')>()), ...transfers }))
 
 import { FileDropZone } from './FileDropZone'
+import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
 import { AttachmentList, UploadCards } from './AttachmentList'
 import { useFileUploads } from './useFileUploads'
 import { MediaViewerHost, openMediaViewer } from './mediaViewer'
@@ -35,6 +36,13 @@ afterEach(() => {
 })
 
 describe('useFileUploads', () => {
+  it('turns an empty file away before sending anything (CA-13b)', async () => {
+    const { result } = renderHook(() => useFileUploads({ workspaceId: 'w1' }), { wrapper: QueryWrapper })
+    act(() => result.current.addFiles([new File([], 'empty.txt')]))
+    expect(result.current.uploads[0]).toMatchObject({ phase: 'failed', failure: 'empty' })
+    expect(api.createFile).not.toHaveBeenCalled()
+  })
+
   it('turns a file over the server limit away before sending anything', async () => {
     const { result } = renderHook(() => useFileUploads({ workspaceId: 'w1' }), { wrapper: QueryWrapper })
     await waitFor(() => expect(api.serverInfo).toHaveBeenCalled())
@@ -124,10 +132,20 @@ describe('FileDropZone', () => {
     expect(onFiles).not.toHaveBeenCalled()
   })
 
-  it('leaves a drop on the document editor to the editor', () => {
+  it('leaves a drop and a paste the shared editor took to the editor, so a file is not added twice', () => {
     const onFiles = vi.fn()
-    render(<I18nProvider><FileDropZone onFiles={onFiles}><div className="bn-editor"><p>page</p></div></FileDropZone></I18nProvider>)
-    fireEvent.drop(screen.getByText('page'), { dataTransfer: { types: ['Files'], files: [file('a.png', 'image/png')] } })
+    const upload = vi.fn(() => new Promise<never>(() => {}))
+    render(
+      <I18nProvider>
+        <FileDropZone onFiles={onFiles}>
+          <MarkdownEditor value="" onChange={() => {}} context="chat" submit="enter" label="body" toolbar="compact" renderPreview={() => null} files={{ canAttach: true, upload }} />
+        </FileDropZone>
+      </I18nProvider>,
+    )
+    const a = file('a.png', 'image/png')
+    fireEvent.drop(screen.getByLabelText('body'), { dataTransfer: { types: ['Files'], files: [a] } })
+    fireEvent.paste(screen.getByLabelText('body'), { clipboardData: { files: [a], types: ['Files'], getData: () => '' } })
+    expect(upload).toHaveBeenCalledTimes(2)
     expect(onFiles).not.toHaveBeenCalled()
   })
 })
@@ -151,6 +169,37 @@ describe('attachment cards', () => {
     expect(screen.getByText('act notes.txt')).toBeTruthy()
   })
 
+  it('names every image and says a kind, never a MIME type (CA-13c, CA-13d)', () => {
+    render(
+      <I18nProvider>
+        <AttachmentList
+          items={[
+            { id: 'a1', fileId: 'f1', filename: 'first.png', byteSize: 2048, mime: 'image/png', state: 'AVAILABLE' },
+            { id: 'a2', fileId: 'f2', filename: 'second.png', byteSize: 4096, mime: 'image/png', state: 'AVAILABLE' },
+            { id: 'a3', fileId: 'f3', filename: 'notes.txt', byteSize: 12, mime: 'application/octet-stream', state: 'AVAILABLE' },
+            { id: 'a4', fileId: 'f4', filename: 'blob.bin', byteSize: 30, mime: 'application/octet-stream', state: 'AVAILABLE' },
+          ]}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.getByText('first.png · 2.0 KB')).toBeTruthy()
+    expect(screen.getByText('second.png · 4.0 KB')).toBeTruthy()
+    expect(screen.getByText('12 B · Text')).toBeTruthy()
+    expect(screen.getByText('30 B')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('octet-stream')
+  })
+
+  it('says the kind of a file being uploaded, not its MIME type', () => {
+    const item = { localId: 'l1', file: file('report.pdf'), fileId: null, phase: 'uploading' as const, failure: null, limit: null, progress: 0.5, filename: 'report.pdf', byteSize: 2048, mime: 'application/pdf', previewUrl: null }
+    render(
+      <I18nProvider>
+        <UploadCards items={[item]} onRetry={() => {}} onRemove={() => {}} />
+      </I18nProvider>,
+    )
+    expect(screen.getByText('2.0 KB · PDF')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('application/pdf')
+  })
+
   it('offers retry on a transfer that did not finish, and remove on every upload', () => {
     const onRetry = vi.fn()
     const onRemove = vi.fn()
@@ -164,6 +213,32 @@ describe('attachment cards', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove file: a.txt' }))
     expect(onRetry).toHaveBeenCalledWith(item)
     expect(onRemove).toHaveBeenCalledWith(item)
+  })
+
+  it('names the button of a card by what it does: cancel while it uploads, remove once it is uploaded', () => {
+    const base = { file: file('a.txt'), fileId: 'f1', limit: null, failure: null, filename: 'a.txt', byteSize: 1, mime: '', previewUrl: null }
+    const uploading = { ...base, localId: 'l1', phase: 'uploading' as const, progress: 0.3, fileId: null }
+    const ready = { ...base, localId: 'l2', phase: 'available' as const, progress: 1, filename: 'b.txt' }
+    render(
+      <I18nProvider>
+        <UploadCards items={[uploading, ready]} onRetry={vi.fn()} onRemove={vi.fn()} />
+      </I18nProvider>,
+    )
+    expect(screen.getByRole('button', { name: 'Cancel upload: a.txt' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove file: b.txt' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Cancel upload: b.txt' })).toBeNull()
+  })
+
+  it('says an empty file is empty and offers only remove (CA-13b)', () => {
+    const item = { localId: 'l1', file: file('empty.txt'), fileId: null, phase: 'failed' as const, failure: 'empty' as const, limit: null, progress: 0, filename: 'empty.txt', byteSize: 0, mime: '', previewUrl: null }
+    render(
+      <I18nProvider>
+        <UploadCards items={[item]} onRetry={vi.fn()} onRemove={vi.fn()} />
+      </I18nProvider>,
+    )
+    expect(screen.getByRole('alert').textContent).toBe('This file is empty. Upload a file with content.')
+    expect(screen.queryByText('Retry')).toBeNull()
+    expect(screen.getByRole('button', { name: /Remove/ })).toBeTruthy()
   })
 
   it('names the size limit and offers no retry for a file the server refuses', () => {

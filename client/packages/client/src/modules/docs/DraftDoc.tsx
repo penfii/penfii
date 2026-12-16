@@ -1,6 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { DocContent } from '@penfii/contracts'
 import { api } from '../../api'
 import { newIdempotencyKey } from '@penfii/api-client'
 import { Button, Dialog } from '../../design/ui'
@@ -8,16 +7,14 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { useSession } from '../identity/useSession'
 import { queryKeys } from '../../queryKeys'
 import { UnsavedBlocker } from '../../ui/UnsavedBlocker'
-import { ShareScopePicker, type ShareScope } from './ShareScopePicker'
+import { ShareScopePicker, startScope, type ShareScope } from './ShareScopePicker'
+import { DocPlaceField, useDocPlace } from './DocPlaceField'
 import { useScopeLabel } from './useScopeLabel'
-import { clearNewDocAttempt, clearNewDocDraft, draftContent, isBlankDraft, readNewDocAttempt, readNewDocDraft, writeNewDocAttempt, writeNewDocDraft } from './newDocDraft'
-import type { EditorController } from './DocEditor'
-import { useOpenReference } from './docContext'
+import { clearNewDocAttempt, clearNewDocDraft, legacyDraftText, readNewDocAttempt, readNewDocDraft, writeNewDocAttempt, writeNewDocDraft } from './newDocDraft'
+import { useDocTree } from './useDocs'
 
 const DocEditor = lazy(() => import('./DocEditor'))
 
-const EMPTY: DocContent = { schema: 'penfii.doc', version: 1, blocks: [] }
-const WORKSPACE: ShareScope = { visibility: 'WORKSPACE', projectId: null, teamId: null }
 
 /**
  * A new page is edited before it exists. The first save asks who it is shared with, then creates it.
@@ -41,49 +38,79 @@ export function DraftDoc({
   const queryClient = useQueryClient()
   const session = useSession()
   const userId = session.data?.id
-  const open = useOpenReference(workspaceId)
   const [ready, setReady] = useState(false)
   const [title, setTitle] = useState('')
-  const [initial, setInitial] = useState<DocContent>(EMPTY)
+  const [body, setBody] = useState('')
+  const [legacy, setLegacy] = useState<ReturnType<typeof readNewDocDraft> & { v: 1 } | null>(null)
   const [stored, setStored] = useState(true)
+  const [conversion, setConversion] = useState<'pending' | 'failed' | null>(null)
+  const [conversionTry, setConversionTry] = useState(0)
   const [askScope, setAskScope] = useState(false)
-  const [scope, setScope] = useState<ShareScope>(WORKSPACE)
+  const [scope, setScope] = useState<ShareScope>(() => startScope(projectId))
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   /** A page an earlier save already made that this one could not be applied to without overwriting or re-sharing it. */
   const [earlier, setEarlier] = useState<string | null>(null)
-  const controller = useRef<EditorController | null>(null)
-  const body = useRef<DocContent>(EMPTY)
+  const [legacyAttempt, setLegacyAttempt] = useState(false)
+  const busyNow = useRef(false)
   /** The request last sent to make this page and its key, kept (also in this browser) until it is answered. */
   const attempt = useRef<{ request: string; key: string } | null>(null)
   const shared = useScopeLabel(workspaceId, scope)
+  const tree = useDocTree(workspaceId, projectId)
+  /** The question about sharing opens with the place's sharing chosen (M42); the person may still change it. */
+  // The place, as in the new-page dialog: chosen here when the draft was opened from neither a Project nor a page.
+  const place = useDocPlace(workspaceId, { projectId, underParent: parentId !== null }, true)
+  const openShareQuestion = () => {
+    const start = startScope(projectId, parentId ? tree.data?.find((node) => node.id === parentId) : null)
+    setScope(start)
+    place.reset(start)
+    setAskScope(true)
+  }
+  const changeScope = (next: ShareScope) => {
+    setScope(next)
+    place.propose(next)
+  }
 
   useEffect(() => {
     if (!userId) return
     const saved = readNewDocDraft(userId, workspaceId)
-    const content = saved?.content ?? EMPTY
     setTitle(saved?.title ?? '')
-    setInitial(content)
-    body.current = content
+    setLegacy(saved?.v === 1 ? saved : null)
+    setBody(saved?.v === 2 ? saved.markdown : '')
     attempt.current = readNewDocAttempt(userId, workspaceId)
     setReady(true)
   }, [userId, workspaceId])
 
   useEffect(() => {
-    if (!userId || !ready) return
-    const handle = window.setTimeout(() => {
-      setStored(writeNewDocDraft(userId, workspaceId, { title, content: body.current }))
-    }, 200)
-    return () => window.clearTimeout(handle)
-  }, [title, initial, userId, workspaceId, ready])
+    if (!legacy || !userId) return
+    let active = true
+    setConversion('pending')
+    void Promise.resolve().then(() => api.convertMarkdown('doc_v1', legacy.content, 'document')).then(({ markdown }) => {
+      if (!active) return
+      const current = readNewDocDraft(userId, workspaceId)
+      if (current?.v !== 1 || JSON.stringify(current) !== JSON.stringify(legacy)) {
+        setConversion('failed')
+        return
+      }
+      const written = writeNewDocDraft(userId, workspaceId, { title: legacy.title, markdown, context: legacy.context })
+      if (!written) { setConversion('failed'); return }
+      setBody(markdown)
+      setLegacy(null)
+      setConversion(null)
+    }).catch(() => {
+      if (active) setConversion('failed')
+    })
+    return () => { active = false }
+  }, [legacy, userId, workspaceId, conversionTry])
 
-  const onContentChange = useCallback((content: DocContent) => {
-    body.current = content
-    if (!userId) return
-    setStored(writeNewDocDraft(userId, workspaceId, { title, content }))
-  }, [title, userId, workspaceId])
+  function persist(nextTitle: string, markdown: string) {
+    // The parent's sharing is kept with the place, so a later resume can tell when it changed (PFI-078 #9).
+    const parentVisibility = parentId ? tree.data?.find((node) => node.id === parentId)?.visibility : undefined
+    const context = { projectId, parentId, ...(parentVisibility ? { parentVisibility } : {}) }
+    if (userId && !legacy) setStored(writeNewDocDraft(userId, workspaceId, { title: nextTitle, markdown, context }))
+  }
 
-  const dirty = title.trim().length > 0 || !isBlankDraft({ title: '', content: body.current })
+  const dirty = title.trim().length > 0 || body !== ''
   useEffect(() => {
     if (!dirty || stored) return
     const guard = (event: BeforeUnloadEvent) => {
@@ -93,10 +120,6 @@ export function DraftDoc({
     window.addEventListener('beforeunload', guard)
     return () => window.removeEventListener('beforeunload', guard)
   }, [dirty, stored])
-
-  const onController = useCallback((next: EditorController | null) => {
-    controller.current = next
-  }, [])
 
   function discard() {
     if (busy) return
@@ -109,20 +132,22 @@ export function DraftDoc({
 
   async function create(separate = false) {
     const trimmed = title.trim()
-    if (!trimmed || busy) return
+    if (!trimmed || busyNow.current || legacy) return
+    busyNow.current = true
     setBusy(true)
     setFailed(false)
     setEarlier(null)
     try {
-      const content = controller.current?.getContent() ?? body.current
       const request = {
         title: trimmed,
         parentId,
-        projectId,
+        // A sub-page takes its parent's Project on the server; only a top-level page names one. A place changed between
+        // two tries is a different request: the comparison below then offers the earlier page instead of moving it.
+        projectId: parentId ? null : place.projectId,
         visibility: scope.visibility,
         scopeProjectId: scope.projectId,
         scopeTeamId: scope.teamId,
-        ...(content && !isBlankDraft({ title: '', content }) ? { content } : {}),
+        contentMd: body,
       }
       const sent = JSON.stringify(request)
       const before = separate ? null : attempt.current
@@ -130,7 +155,12 @@ export function DraftDoc({
       if (before && before.request !== sent) {
         // An earlier save may have made its page without its answer reaching us. Learn that first: the same key answers
         // the page it made (or makes it now), so this save never makes a second page for the same intent.
-        const previous = JSON.parse(before.request) as typeof request
+        const previous = JSON.parse(before.request) as typeof request & { content?: unknown }
+        if ('content' in previous || !('contentMd' in previous)) {
+          // Old body-writing keys can be cleared by the upgrade. Replaying this request could make a second page.
+          setLegacyAttempt(true)
+          return
+        }
         const made = await api.createDoc(workspaceId, previous, before.key)
         const same = previous.parentId === request.parentId && previous.projectId === request.projectId
           && previous.visibility === request.visibility && previous.scopeProjectId === request.scopeProjectId
@@ -140,7 +170,7 @@ export function DraftDoc({
           setEarlier(made.id)
           return
         }
-        await api.saveDoc(made.id, { expectedRevisionNo: made.revisionNo, title: trimmed, content: draftContent(content ?? body.current) })
+        await api.saveDoc(made.id, { expectedRevisionNo: made.revisionNo, title: trimmed, contentMd: body })
         page = made
       } else {
         // The page and its text are made by one request. Sending the same request again after a failure keeps its key.
@@ -161,6 +191,7 @@ export function DraftDoc({
     } catch {
       setFailed(true)
     } finally {
+      busyNow.current = false
       setBusy(false)
     }
   }
@@ -169,7 +200,7 @@ export function DraftDoc({
 
   return (
     <div className="doc-page">
-      <UnsavedBlocker active={dirty && !stored && !busy} />
+      <UnsavedBlocker kept active={dirty && !stored && !busy} />
       <header className="doc-draft-bar">
         <div>
           <strong>{t('docs.draft.badge')}</strong>
@@ -177,31 +208,36 @@ export function DraftDoc({
         </div>
         <div className="doc-actions">
           <Button type="button" variant="ghost" disabled={busy} onClick={discard}>{t('docs.draft.discard')}</Button>
-          <Button type="button" disabled={!title.trim() || busy} onClick={() => setAskScope(true)}>{t('docs.draft.save')}</Button>
+          <Button type="button" disabled={!title.trim() || busy || legacy !== null} onClick={() => openShareQuestion()}>{t('docs.draft.save')}</Button>
         </div>
       </header>
       <label className="field">
         <span>{t('docs.draft.title')}</span>
-        <input value={title} aria-label={t('docs.draft.title')} placeholder={t('docs.draft.title')} onChange={(event) => setTitle(event.target.value)} />
+        <input value={title} aria-label={t('docs.draft.title')} placeholder={t('docs.draft.title')} readOnly={legacy !== null} onChange={(event) => { setTitle(event.target.value); persist(event.target.value, body) }} />
       </label>
-      <Suspense fallback={<p className="hint">{t('loading')}</p>}>
-        <DocEditor
-          key={`${userId ?? 'anon'}:${workspaceId}`}
-          docId="draft"
-          projectId={projectId}
-          workspaceId={workspaceId}
-          content={initial}
-          editable
-          files={false}
-          onController={onController}
-          onContentChange={onContentChange}
-          open={open}
-        />
-      </Suspense>
+      {legacy ? (
+        <>
+          <p className="hint" role="status">{t(conversion === 'pending' ? 'docs.draft.converting' : 'docs.draft.legacy')}</p>
+          {conversion === 'failed' ? <Button variant="secondary" onClick={() => setConversionTry((count) => count + 1)}>{t('docs.save.retry')}</Button> : null}
+          <textarea className="md-textarea doc-legacy-draft" aria-label={t('docs.body')} readOnly value={legacyDraftText(legacy.content)} />
+        </>
+      ) : (
+        <Suspense fallback={<p className="hint">{t('loading')}</p>}>
+          <DocEditor
+            workspaceId={workspaceId}
+            value={body}
+            disabled={busy}
+            onChange={(markdown) => { setBody(markdown); persist(title, markdown) }}
+            onSubmit={() => { if (title.trim() && !busy) openShareQuestion() }}
+          />
+        </Suspense>
+      )}
       <Dialog open={askScope} title={t('docs.draft.shareTitle')} onClose={() => setAskScope(false)}>
-        <ShareScopePicker workspaceId={workspaceId} name="draft-scope" value={scope} onChange={setScope} suggestedProjectId={projectId} />
+        <ShareScopePicker workspaceId={workspaceId} name="draft-scope" value={scope} onChange={changeScope} suggestedProjectId={projectId} placeBeside />
+        <DocPlaceField state={place} />
         <p className="hint">{t('docs.draft.willShare', { scope: shared })}</p>
         {failed ? <p className="board-error" role="alert">{t('docs.new.error')}</p> : null}
+        {legacyAttempt ? <p role="alert">{t('docs.draft.legacyAttempt')}</p> : null}
         {earlier ? (
           <p className="board-error" role="alert">
             {t('docs.draft.earlier')}{' '}
@@ -210,8 +246,8 @@ export function DraftDoc({
         ) : null}
         <div className="dialog-actions">
           <Button type="button" variant="ghost" onClick={() => setAskScope(false)}>{t('docs.draft.keep')}</Button>
-          <Button type="button" disabled={busy} onClick={() => void create(earlier !== null)}>
-            {t(earlier ? 'docs.draft.createSeparate' : 'docs.draft.create')}
+          <Button type="button" disabled={busy} onClick={() => void create(earlier !== null || legacyAttempt)}>
+            {t(earlier || legacyAttempt ? 'docs.draft.createSeparate' : 'docs.draft.create')}
           </Button>
         </div>
       </Dialog>

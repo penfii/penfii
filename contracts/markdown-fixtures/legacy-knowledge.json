@@ -1,0 +1,1344 @@
+{
+ "cases": [
+  {
+   "id": "k-rt-newline-document",
+   "kind": "richtext",
+   "context": "document",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "a\nb"
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "a\\\nb",
+   "losses": []
+  },
+  {
+   "id": "k-rt-newline-conversation",
+   "kind": "richtext",
+   "context": "conversation",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "a\nb"
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "a\nb",
+   "losses": []
+  },
+  {
+   "id": "k-rt-newline-then-list-marker",
+   "kind": "richtext",
+   "context": "conversation",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x\n- y\n1. z"
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "x\n\\- y\n1\\. z",
+   "losses": []
+  },
+  {
+   "id": "k-rt-two-paragraphs-conversation",
+   "kind": "richtext",
+   "context": "conversation",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "one"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "one\n\ntwo",
+   "losses": []
+  },
+  {
+   "id": "k-doc-newline-document",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "a\nb",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "a\\\nb",
+   "losses": []
+  },
+  {
+   "id": "k-doc-newline-conversation",
+   "kind": "doc",
+   "context": "conversation",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "a\nb",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "a\nb",
+   "losses": []
+  },
+  {
+   "id": "k-plain-document",
+   "kind": "plain",
+   "context": "document",
+   "source": "1. a\nb *c*\n\nsecond",
+   "markdown": "1\\. a\\\nb \\*c\\*\n\nsecond",
+   "losses": []
+  },
+  {
+   "id": "k-plain-conversation",
+   "kind": "plain",
+   "context": "conversation",
+   "source": "1. a\nb *c*\n\n\n  # second\r\nthird",
+   "markdown": "1\\. a\nb \\*c\\*\n\n  \\# second\nthird",
+   "losses": []
+  },
+  {
+   "id": "k-plain-mention-lookalike",
+   "kind": "plain",
+   "context": "document",
+   "source": "[@](penfii:user/11111111-1111-4111-8111-111111111111) @bob",
+   "markdown": "\\[@\\](penfii\\:user/11111111-1111-4111-8111-111111111111) @bob",
+   "losses": []
+  },
+  {
+   "id": "k-plain-urls-and-mail-stay-autolinks",
+   "kind": "plain",
+   "context": "document",
+   "source": "see https://a.b/c and www.x.com or a@b.co",
+   "markdown": "see https://a.b/c and www.x.com or a@b.co",
+   "losses": []
+  },
+  {
+   "id": "k-plain-url-with-markdown-characters-is-exact",
+   "kind": "plain",
+   "context": "document",
+   "source": "see https://www.kisa.or.kr/403/form?lang_type=KO&postSeq=10969 and https://a.b/x_*y*~z|w.",
+   "markdown": "see <https://www.kisa.or.kr/403/form?lang_type=KO&postSeq=10969> and <https://a.b/x_*y*~z>\\|w.",
+   "losses": []
+  },
+  {
+   "id": "k-plain-url-before-korean-text-ends-at-the-address",
+   "kind": "plain",
+   "context": "conversation",
+   "source": "https://a.test/w_(1)를 보세요",
+   "markdown": "<https://a.test/w_(1)>를 보세요",
+   "losses": []
+  },
+  {
+   "id": "k-plain-entity-and-html",
+   "kind": "plain",
+   "context": "document",
+   "source": "R&D &amp; <b>x</b> &#35;",
+   "markdown": "R&D \\&amp; \\<b>x\\</b> \\&#35;",
+   "losses": []
+  },
+  {
+   "id": "k-doc-indent-four",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "    code-looking",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "code-looking",
+   "losses": []
+  },
+  {
+   "id": "k-doc-blank-paragraphs",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "a",
+        "styles": {}
+       }
+      ],
+      "children": []
+     },
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [],
+      "children": []
+     },
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [],
+      "children": []
+     },
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "b",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "a\n\nb",
+   "losses": []
+  },
+  {
+   "id": "k-doc-colors-alignment",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {
+       "textAlignment": "center",
+       "textColor": "red",
+       "backgroundColor": "yellow"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "x",
+        "styles": {
+         "bold": true,
+         "backgroundColor": "blue",
+         "textColor": "red"
+        }
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "**x**",
+   "losses": [
+    "backgroundColor",
+    "textAlignment",
+    "textColor"
+   ]
+  },
+  {
+   "id": "k-doc-defaults-are-not-losses",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {
+       "textAlignment": "left",
+       "textColor": "default",
+       "backgroundColor": "default"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "x",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "x",
+   "losses": []
+  },
+  {
+   "id": "k-doc-table-merge",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "table",
+      "props": {},
+      "content": {
+       "type": "tableContent",
+       "columnWidths": [
+        null,
+        null,
+        null
+       ],
+       "rows": [
+        {
+         "cells": [
+          {
+           "type": "tableCell",
+           "content": [
+            {
+             "type": "text",
+             "text": "A",
+             "styles": {}
+            }
+           ],
+           "props": {
+            "colspan": 2,
+            "rowspan": 2,
+            "backgroundColor": "default",
+            "textColor": "default",
+            "textAlignment": "left"
+           }
+          },
+          {
+           "type": "tableCell",
+           "content": [
+            {
+             "type": "text",
+             "text": "C",
+             "styles": {}
+            }
+           ],
+           "props": {
+            "colspan": 1,
+            "rowspan": 1,
+            "backgroundColor": "default",
+            "textColor": "default",
+            "textAlignment": "left"
+           }
+          }
+         ]
+        },
+        {
+         "cells": [
+          {
+           "type": "tableCell",
+           "content": [
+            {
+             "type": "text",
+             "text": "E",
+             "styles": {}
+            }
+           ],
+           "props": {
+            "colspan": 1,
+            "rowspan": 1,
+            "backgroundColor": "default",
+            "textColor": "default",
+            "textAlignment": "left"
+           }
+          }
+         ]
+        },
+        {
+         "cells": [
+          {
+           "type": "tableCell",
+           "content": [
+            {
+             "type": "text",
+             "text": "G",
+             "styles": {}
+            }
+           ],
+           "props": {
+            "colspan": 1,
+            "rowspan": 1,
+            "backgroundColor": "default",
+            "textColor": "default",
+            "textAlignment": "left"
+           }
+          },
+          {
+           "type": "tableCell",
+           "content": [
+            {
+             "type": "text",
+             "text": "H",
+             "styles": {}
+            }
+           ],
+           "props": {
+            "colspan": 1,
+            "rowspan": 1,
+            "backgroundColor": "default",
+            "textColor": "default",
+            "textAlignment": "left"
+           }
+          },
+          {
+           "type": "tableCell",
+           "content": [
+            {
+             "type": "text",
+             "text": "I",
+             "styles": {}
+            }
+           ],
+           "props": {
+            "colspan": 1,
+            "rowspan": 1,
+            "backgroundColor": "default",
+            "textColor": "default",
+            "textAlignment": "left"
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "children": []
+     }
+    ]
+   },
+   "markdown": "| A |  | C |\n| --- | --- | --- |\n|  |  | E |\n| G | H | I |",
+   "losses": [
+    "cellMerge"
+   ]
+  },
+  {
+   "id": "k-doc-table-code-pipe",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "table",
+      "props": {},
+      "content": {
+       "type": "tableContent",
+       "rows": [
+        {
+         "cells": [
+          [
+           {
+            "type": "text",
+            "text": "h",
+            "styles": {}
+           }
+          ],
+          [
+           {
+            "type": "text",
+            "text": "a|b",
+            "styles": {
+             "code": true
+            }
+           }
+          ]
+         ]
+        },
+        {
+         "cells": [
+          [
+           {
+            "type": "text",
+            "text": "x",
+            "styles": {}
+           }
+          ],
+          [
+           {
+            "type": "text",
+            "text": "",
+            "styles": {}
+           }
+          ]
+         ]
+        }
+       ]
+      },
+      "children": []
+     }
+    ]
+   },
+   "markdown": "| h | `a\\|b` |\n| --- | --- |\n| x |  |",
+   "losses": []
+  },
+  {
+   "id": "k-doc-forged-mention-link",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "link",
+        "href": "penfii:user/11111111-1111-4111-8111-111111111111",
+        "content": [
+         {
+          "type": "text",
+          "text": "Mina",
+          "styles": {}
+         }
+        ]
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "Mina (penfii\\:user/11111111-1111-4111-8111-111111111111)",
+   "losses": [
+    "link-as-text"
+   ]
+  },
+  {
+   "id": "k-doc-script-link",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "link",
+        "href": "javascript:alert(1)",
+        "content": [
+         {
+          "type": "text",
+          "text": "x",
+          "styles": {}
+         }
+        ]
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "x (javascript\\:alert(1))",
+   "losses": [
+    "link-as-text"
+   ]
+  },
+  {
+   "id": "k-doc-link-with-space",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "link",
+        "href": "/a b",
+        "content": [
+         {
+          "type": "text",
+          "text": "t",
+          "styles": {}
+         }
+        ]
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "[t](</a b>)",
+   "losses": []
+  },
+  {
+   "id": "k-doc-link-styled",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "link",
+        "href": "https://x.test",
+        "content": [
+         {
+          "type": "text",
+          "text": "a",
+          "styles": {
+           "bold": true
+          }
+         },
+         {
+          "type": "text",
+          "text": " b",
+          "styles": {}
+         }
+        ]
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "[**a** b](https://x.test)",
+   "losses": []
+  },
+  {
+   "id": "k-doc-pending-upload",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "image",
+      "props": {
+       "url": "",
+       "name": "wait.png"
+      },
+      "content": [],
+      "children": []
+     },
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "after",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "after",
+   "losses": [
+    "pending-upload"
+   ]
+  },
+  {
+   "id": "k-doc-unknown-block",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "callout",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "hi",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "hi",
+   "losses": [
+    "unsupported-node"
+   ]
+  },
+  {
+   "id": "k-doc-heading-newline",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "heading",
+      "props": {
+       "level": 2
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "a\nb",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "## a b",
+   "losses": [
+    "line-break-joined"
+   ]
+  },
+  {
+   "id": "k-doc-numbered-start",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "numberedListItem",
+      "props": {
+       "start": 3
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "a",
+        "styles": {}
+       }
+      ],
+      "children": []
+     },
+     {
+      "id": "b",
+      "type": "numberedListItem",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "b",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "3. a\n4. b",
+   "losses": []
+  },
+  {
+   "id": "k-doc-bullet-with-paragraph-child",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "bulletListItem",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "a",
+        "styles": {}
+       }
+      ],
+      "children": [
+       {
+        "id": "b",
+        "type": "paragraph",
+        "props": {},
+        "content": [
+         {
+          "type": "text",
+          "text": "more",
+          "styles": {}
+         }
+        ],
+        "children": []
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "- a\n\n  more",
+   "losses": []
+  },
+  {
+   "id": "k-doc-quote-children",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "quote",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "q",
+        "styles": {}
+       }
+      ],
+      "children": [
+       {
+        "id": "b",
+        "type": "paragraph",
+        "props": {},
+        "content": [
+         {
+          "type": "text",
+          "text": "after",
+          "styles": {}
+         }
+        ],
+        "children": []
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "> q\n\nafter",
+   "losses": [
+    "nesting-flattened"
+   ]
+  },
+  {
+   "id": "k-doc-code-spans",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "a`b",
+        "styles": {
+         "code": true
+        }
+       },
+       {
+        "type": "text",
+        "text": " and ",
+        "styles": {}
+       },
+       {
+        "type": "text",
+        "text": "``",
+        "styles": {
+         "code": true
+        }
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "``a`b`` and ``` `` ```",
+   "losses": []
+  },
+  {
+   "id": "k-doc-code-fence-in-code",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "codeBlock",
+      "props": {
+       "language": "text"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "a\n```\nb",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "````\na\n```\nb\n````",
+   "losses": []
+  },
+  {
+   "id": "k-doc-image-caption-title",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "image",
+      "props": {
+       "url": "/v1/files/44444444-4444-4444-8444-444444444444/content",
+       "name": "s.png",
+       "caption": "say \"hi\""
+      },
+      "content": [],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "![s.png](penfii:file/44444444-4444-4444-8444-444444444444 \"say \\\"hi\\\"\")",
+   "losses": [],
+   "files": [
+    "44444444-4444-4444-8444-444444444444"
+   ]
+  },
+  {
+   "id": "k-doc-image-without-preview-is-link",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "image",
+      "props": {
+       "url": "/v1/files/44444444-4444-4444-8444-444444444444/content",
+       "name": "s.png",
+       "showPreview": false
+      },
+      "content": [],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "[s.png](penfii:file/44444444-4444-4444-8444-444444444444)",
+   "losses": [],
+   "files": [
+    "44444444-4444-4444-8444-444444444444"
+   ]
+  },
+  {
+   "id": "k-doc-video-name-with-brackets",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "video",
+      "props": {
+       "url": "/v1/files/44444444-4444-4444-8444-444444444444/content",
+       "name": "a[1].mp4",
+       "previewWidth": 200
+      },
+      "content": [],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "[a\\[1\\].mp4](penfii:file/44444444-4444-4444-8444-444444444444)",
+   "losses": [
+    "previewWidth"
+   ],
+   "files": [
+    "44444444-4444-4444-8444-444444444444"
+   ]
+  },
+  {
+   "id": "k-doc-mention-bad-id",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "mention",
+        "props": {
+         "userId": "nope"
+        }
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "@",
+   "losses": [
+    "reference-unsupported"
+   ]
+  },
+  {
+   "id": "k-doc-reference-ticket-doc",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "reference",
+        "props": {
+         "kind": "TICKET",
+         "id": "22222222-2222-4222-8222-222222222222"
+        }
+       },
+       {
+        "type": "text",
+        "text": " ",
+        "styles": {}
+       },
+       {
+        "type": "reference",
+        "props": {
+         "kind": "DOC",
+         "id": "22222222-2222-4222-8222-222222222222"
+        }
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "[#](penfii:ticket/22222222-2222-4222-8222-222222222222) [doc](penfii:doc/22222222-2222-4222-8222-222222222222)",
+   "losses": []
+  },
+  {
+   "id": "k-doc-underline-only",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "u",
+        "styles": {
+         "underline": true
+        }
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "u",
+   "losses": [
+    "underline"
+   ]
+  },
+  {
+   "id": "k-doc-empty-bullet",
+   "kind": "doc",
+   "context": "document",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "bulletListItem",
+      "props": {},
+      "content": [],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "-",
+   "losses": []
+  },
+  {
+   "id": "k-rt-underline-mark",
+   "kind": "richtext",
+   "context": "document",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "u",
+        "marks": [
+         {
+          "type": "underline"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "u",
+   "losses": [
+    "underline"
+   ]
+  },
+  {
+   "id": "k-rt-reference-doc",
+   "kind": "richtext",
+   "context": "document",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "reference",
+        "attrs": {
+         "kind": "DOC",
+         "id": "22222222-2222-4222-8222-222222222222"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "[doc](penfii:doc/22222222-2222-4222-8222-222222222222)",
+   "losses": []
+  },
+  {
+   "id": "k-rt-bold-italic-same-run",
+   "kind": "richtext",
+   "context": "document",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x",
+        "marks": [
+         {
+          "type": "bold"
+         },
+         {
+          "type": "italic"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "***x***",
+   "losses": []
+  },
+  {
+   "id": "k-rt-code-with-bold",
+   "kind": "richtext",
+   "context": "document",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x",
+        "marks": [
+         {
+          "type": "code"
+         },
+         {
+          "type": "bold"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "**`x`**",
+   "losses": []
+  },
+  {
+   "id": "k-rt-url-text-and-shortcode",
+   "kind": "richtext",
+   "context": "document",
+   "source": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "open http://x.test/a_b?q=1 at 10:30 :tada: mail me@x.test www.y.test"
+       }
+      ]
+     }
+    ]
+   },
+   "markdown": "open http://x.test/a\\_b?q=1 at 10\\:30 \\:tada: mail me@x.test www.y.test",
+   "losses": []
+  },
+  {
+   "id": "k-doc-url-text-conversation",
+   "kind": "doc",
+   "context": "conversation",
+   "source": {
+    "schema": "penfii.doc",
+    "version": 1,
+    "blocks": [
+     {
+      "id": "b",
+      "type": "paragraph",
+      "props": {},
+      "content": [
+       {
+        "type": "text",
+        "text": "https://a.b\nwww.c.d",
+        "styles": {}
+       }
+      ],
+      "children": []
+     }
+    ]
+   },
+   "markdown": "https://a.b\nwww.c.d",
+   "losses": []
+  }
+ ]
+}

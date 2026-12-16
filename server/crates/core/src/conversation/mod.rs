@@ -3,10 +3,10 @@
 
 mod messages;
 mod reads;
+pub(crate) use reads::{has_read, lock_reader};
 pub mod recovery;
-pub(crate) mod richtext;
 
-pub(crate) use messages::{CreatedMessage, persist_created_message, prepare_body};
+pub(crate) use messages::{CreatedMessage, check_message_body, persist_created_message};
 pub use messages::{
     DeleteMessage, EditMessage, ReactionCommand, SendMessage, add_reaction, delete_message,
     edit_message, list_messages, list_thread, locate_message, message_history, remove_reaction,
@@ -16,7 +16,6 @@ pub use reads::{
     ManualUnread, UpdateRead, get_conversation_read, get_thread_read, manual_conversation_unread,
     manual_thread_unread, update_conversation_read, update_thread_read,
 };
-pub use richtext::allowed_href as rich_text_link_allowed;
 
 use chrono::{DateTime, Utc};
 use penfii_contracts::{
@@ -67,13 +66,7 @@ pub async fn create_channel(
     idempotency_key: Option<&str>,
 ) -> Result<Channel, CoreError> {
     let name = require_label(name, "name")?;
-    let description = match description.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) if value.chars().count() <= 2000 && !value.chars().any(char::is_control) => {
-            Some(value.to_string())
-        }
-        Some(_) => return Err(CoreError::validation("description is invalid")),
-        None => None,
-    };
+    let description = crate::mdbody::short_field(description, 2000, "description is invalid")?;
     if visibility != "PUBLIC" && visibility != "PRIVATE" {
         return Err(CoreError::validation(
             "visibility must be PUBLIC or PRIVATE",
@@ -86,6 +79,11 @@ pub async fn create_channel(
         ));
     }
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     let role = access::require_member(&mut tx, workspace_id, actor_id).await?;
     let workspace_admin = role == "OWNER" || role == "ADMIN";
     if let Some(team_id) = team_id {
@@ -398,15 +396,21 @@ pub async fn update_channel(
             "visibility must be PUBLIC or PRIVATE",
         ));
     }
-    let description = match description.map(str::trim) {
-        Some("") => Some(None),
-        Some(value) if value.chars().count() <= 2000 && !value.chars().any(char::is_control) => {
-            Some(Some(value.to_string()))
-        }
-        Some(_) => return Err(CoreError::validation("description is invalid")),
+    // `None` leaves the description, an empty text clears it, anything else is Markdown (the write contract of `mdbody`).
+    let description = match description {
         None => None,
+        Some(text) => Some(crate::mdbody::short_field(
+            Some(text),
+            2000,
+            "description is invalid",
+        )?),
     };
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Conversation(channel_id),
+    )
+    .await?;
     // The channel is read and changed under one lock: the visibility the rules below start from cannot
     // be changed by someone else in between (a private channel opened by a non-manager that way).
     sqlx::query("SELECT 1 FROM penfii.channels WHERE id = $1 FOR UPDATE")
@@ -622,6 +626,11 @@ pub async fn join_channel(
     channel_id: Uuid,
 ) -> Result<Channel, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Conversation(channel_id),
+    )
+    .await?;
     let Some(row) = load_channel(&mut tx, channel_id, actor_id).await? else {
         return Err(CoreError::NotFound);
     };
@@ -711,6 +720,11 @@ pub async fn add_channel_member(
     user_id: Uuid,
 ) -> Result<(ChannelMember, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Conversation(channel_id),
+    )
+    .await?;
     let st = standing(&mut tx, actor_id, channel_id).await?;
     // The people who run the channel put people in whether or not they can read it themselves; a
     // member does it only while the channel allows member invitations.
@@ -845,6 +859,11 @@ pub async fn set_channel_member_role(
         return Err(CoreError::validation("role must be MANAGER or MEMBER"));
     }
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Conversation(channel_id),
+    )
+    .await?;
     let st = standing(&mut tx, actor_id, channel_id).await?;
     if !st.runs_channel() {
         return Err(st.refusal());
@@ -944,6 +963,11 @@ pub async fn leave_channel(
     user_id: Uuid,
 ) -> Result<Vec<ChangeNotice>, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Conversation(channel_id),
+    )
+    .await?;
     let st = standing(&mut tx, actor_id, channel_id).await?;
     let own = user_id == actor_id;
     if own {
@@ -1042,6 +1066,12 @@ pub async fn leave_channel(
     Ok(notices)
 }
 
+/// The advisory lock name of the DM between these people (sorted, distinct ids) in a Workspace.
+pub fn dm_lock_key(workspace_id: Uuid, sorted_user_ids: &[Uuid]) -> String {
+    let people: Vec<String> = sorted_user_ids.iter().map(Uuid::to_string).collect();
+    format!("penfii.dm:{workspace_id}:{}", people.join(","))
+}
+
 pub async fn create_dm(
     pool: &PgPool,
     actor_id: Uuid,
@@ -1063,6 +1093,11 @@ pub async fn create_dm(
         return Err(CoreError::validation("userIds must include the caller"));
     }
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     access::require_member(&mut tx, workspace_id, actor_id).await?;
     let active: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM penfii.workspace_members
@@ -1077,6 +1112,13 @@ pub async fn create_dm(
             "userIds must all be active workspace members",
         ));
     }
+    // Two calls for the same people at the same time both saw "no DM yet" and each made one. The
+    // lock is per Workspace and set of people, held to the end of the transaction, so the second
+    // call waits and then finds the first one's DM.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(dm_lock_key(workspace_id, &distinct))
+        .execute(&mut *tx)
+        .await?;
     let member_count = i64::try_from(distinct.len()).unwrap_or(i64::MAX);
     let existing: Option<(Uuid, DateTime<Utc>, i64, i64)> =
         sqlx::query_as::<_, (Uuid, DateTime<Utc>, i64, i64)>(
@@ -1174,6 +1216,49 @@ pub async fn get_conversation(
     Ok(conversation)
 }
 
+/// Whether any of these conversations is one whose unread messages the person's side list counts: a channel they are in
+/// (or a public channel of a Project they are in) and a direct conversation of theirs. The same rule as the Space listing's
+/// `joined_ids`, so a socket tells the person to count again exactly when a count of theirs can have changed.
+pub async fn counts_unread_for(
+    pool: &PgPool,
+    user_id: Uuid,
+    ids: &[Uuid],
+) -> Result<bool, CoreError> {
+    let sql = format!(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM penfii.channels ch
+             JOIN penfii.conversations c ON c.id = ch.id
+             JOIN penfii.workspace_members wm
+               ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
+             LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
+             WHERE ch.id = ANY($1)
+               AND {readable}
+               AND ({role} IS NOT NULL OR (ch.visibility = 'PUBLIC' AND ch.project_id IS NOT NULL))
+         ) OR EXISTS (
+             SELECT 1 FROM penfii.dm_members me WHERE me.conversation_id = ANY($1) AND me.user_id = $2
+         )",
+        readable = crate::access::CHANNEL_READABLE,
+        role = crate::access::CHANNEL_ROLE,
+    );
+    Ok(sqlx::query_scalar(&sql)
+        .bind(ids)
+        .bind(user_id)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// The Workspaces the person is an active member of: what a user socket keeps to drop the notices of any other Workspace
+/// before it asks anything.
+pub async fn active_workspaces(pool: &PgPool, user_id: Uuid) -> Result<Vec<Uuid>, CoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT workspace_id FROM penfii.workspace_members WHERE user_id = $1 AND state = 'ACTIVE'",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn readable_head(
     pool: &PgPool,
     user_id: Uuid,
@@ -1198,7 +1283,15 @@ pub async fn list_changes(
         return Err(CoreError::validation("afterSeq is invalid"));
     }
     let mut tx = pool.begin().await?;
-    access::require_read(&mut tx, user_id, conversation_id).await?;
+    let readable = access::require_read(&mut tx, user_id, conversation_id).await?;
+    // Changes up to the replay floor are no longer kept: a cursor below it would skip some without saying so. The
+    // WebSocket answers `resync_required` for it; this list says the same (0 still means "from the oldest kept change").
+    if after_seq > 0 && after_seq < readable.replay_floor_seq {
+        return Err(CoreError::conflict(
+            "resync_required",
+            "the changes after this cursor are no longer kept; read the messages again and follow from the newest changeSeq",
+        ));
+    }
     let changes = sqlx::query_as::<_, ChangeRow>(
         "SELECT conversation_id, change_seq, message_id, message_version, change_kind, occurred_at
          FROM penfii.conversation_changes

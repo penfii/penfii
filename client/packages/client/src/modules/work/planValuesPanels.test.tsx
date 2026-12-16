@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectBoard, ProjectCalendarView } from '@penfii/contracts'
-import { fixtureBoard, fixtureTicket as ticket } from './testFixtures'
+import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
   getProjectBoard: vi.fn(), getFavorites: vi.fn(), getLater: vi.fn(), getProjectPins: vi.fn(), getProjectWorkflow: vi.fn(), getSpace: vi.fn(), getTicket: vi.fn(), getTicketChildren: vi.fn(), getProjectLabels: vi.fn(),
@@ -48,6 +48,7 @@ function board(unit: ProjectBoard['estimateUnit'], tickets = [ticket({})], manag
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow())
   api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [] }], channels: [], dms: [] })
   api.getProjectLabels.mockResolvedValue([])
   api.listProjectTrash.mockResolvedValue({ items: [], nextCursor: null, matched: 0, total: 0 })
@@ -304,6 +305,25 @@ describe('Project settings: estimate unit and work calendar', () => {
     expect(await screen.findByText('The unit was saved.')).toBeTruthy()
     fireEvent.change(select, { target: { value: 'NONE' } })
     expect((await screen.findByRole('alert')).textContent).toContain('A Sprint is active')
+  })
+
+  // The refusal and the return to the saved unit are one update (same rule as the last team manager's role).
+  it('never shows the refused unit next to the refusal', async () => {
+    api.getProjectBoard.mockResolvedValue(board('POINTS', []))
+    api.setProjectEstimateUnit.mockRejectedValue(Object.assign(new Error('locked'), { code: 'estimate_unit_locked', status: 409 }))
+    const view = mountSettings()
+    const select = (await screen.findByRole('combobox', { name: 'Estimate unit' })) as HTMLSelectElement
+    const together: string[] = []
+    const watch = new MutationObserver(() => {
+      if (/A Sprint is active/.test(view.container.textContent ?? '') && select.value !== 'POINTS') together.push(select.value)
+    })
+    watch.observe(view.container, { childList: true, subtree: true, characterData: true, attributes: true })
+    fireEvent.change(select, { target: { value: 'HOURS' } })
+    expect((await screen.findByRole('alert')).textContent).toContain('A Sprint is active')
+    await waitFor(() => expect(select.value).toBe('POINTS'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    watch.disconnect()
+    expect(together, 'the refused unit was shown while its refusal was').toEqual([])
   })
 
   it('shows a proposal when there is no calendar and stores nothing until it is created', async () => {

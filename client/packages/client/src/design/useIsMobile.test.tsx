@@ -2,7 +2,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { MOBILE_MAX_WIDTH, useIsMobile } from './useIsMobile'
+import { MOBILE_MAX_WIDTH } from './layout'
+import { useIsMobile } from './useIsMobile'
 
 function Probe() {
   return <i data-phone={String(useIsMobile())} />

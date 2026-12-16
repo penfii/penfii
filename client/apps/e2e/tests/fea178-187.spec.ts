@@ -37,7 +37,7 @@ test.describe('FEA-180/181/182: signing in', () => {
     expect(await page.evaluate(() => localStorage.getItem('penfii.login.method'))).toBe('password')
     // After signing out the sign-in page restores the address, both choices and the last method; unticking forgets the address.
     await page.getByRole('button', { name: accountA.name }).click()
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'Sign out' }).click()
     await expect(page).toHaveURL(/\/login/)
     await expect(page.getByLabel('Email', { exact: true })).toHaveValue(accountA.email)
     await expect(page.getByRole('checkbox', { name: 'Remember my ID' })).toBeChecked()
@@ -87,15 +87,15 @@ test.describe('FEA-178: a document at full width', () => {
 
     // While a draft is open the setting still works and the draft survives and saves against its own revision.
     await page.getByRole('button', { name: 'Edit', exact: true }).click()
-    const editor = page.locator('.bn-editor[contenteditable=true]').first()
+    const editor = page.locator('[data-doc-editor] textarea.md-textarea').first()
     await editor.click()
     await page.keyboard.type('draft-text-fea178')
     await page.getByRole('button', { name: 'More actions' }).click()
     await page.getByRole('menuitemcheckbox', { name: 'Full width' }).click()
     await expect(page.locator('.doc-page')).not.toHaveClass(/is-wide/)
-    await expect(editor).toContainText('draft-text-fea178')
+    await expect(editor).toHaveValue('draft-text-fea178')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect.poll(async () => (await request.get(`/v1/docs/${doc.id}`)).json().then((page) => [page.fullWidth, JSON.stringify(page.content).includes('draft-text-fea178')])).toEqual([false, true])
+    await expect.poll(async () => (await request.get(`/v1/docs/${doc.id}`)).json().then((page) => [page.fullWidth, page.contentMd === 'draft-text-fea178'])).toEqual([false, true])
 
     // A refused save: the page returns to what is stored and says so.
     await page.route(new RegExp(`/v1/docs/${doc.id}$`), (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"code":"internal_error","message":"x"}' }) : route.continue()))

@@ -1,0 +1,86 @@
+/* The shared Markdown editor (PFI-099). Tokens only: light, dark and system themes follow design/tokens.css. */
+.md-editor { position: relative; display: flex; flex-direction: column; gap: var(--space-2); border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-elevated); padding: var(--space-2); min-width: 0; }
+/* One frame (M47): the editor's. The text inside has none of its own; the frame shows where the focus is. */
+.md-editor:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.md-top { display: flex; flex-direction: column; gap: var(--space-2); }
+.md-top[hidden] { display: none; }
+.md-row { display: contents; }
+.md-editor[data-grow] .md-textarea { resize: none; overflow-y: auto; }
+/* A Ticket's text grows with what is written up to most of the panel; a description starts at about ten lines. */
+.md-editor[data-grow]:is([data-context='ticket-description'], [data-context='ticket-create']) .md-textarea { min-height: 8rem; max-height: max(16rem, 65dvh); }
+.md-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.md-tabs { display: inline-flex; gap: 2px; }
+.md-tabs button, .md-toolbar button, .md-toolbar-toggle, .md-multiline button, .md-uploads button, .md-menu-note button { font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 4px 10px; cursor: pointer; min-height: 32px; }
+.md-tabs button[aria-selected='true'] { background: var(--bg); border-color: var(--border-strong); font-weight: 600; }
+.md-toolbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; position: relative; }
+.md-toolbar[hidden] { display: none; }
+.md-toolbar button { min-width: 32px; padding: 4px 6px; }
+.md-toolbar button[aria-pressed='true'] { background: var(--bg); border-color: var(--border-strong); }
+.md-toolbar button:disabled, .md-toolbar button[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
+.md-glyph-bold { font-weight: 800; } .md-glyph-italic { font-style: italic; } .md-glyph-strike { text-decoration: line-through; }
+.md-more { position: relative; }
+.md-more-list, .md-emoji { position: absolute; z-index: 5; top: 100%; inset-inline-end: 0; display: flex; flex-direction: column; min-width: 12rem; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 10px; padding: 4px; box-shadow: 0 6px 24px color-mix(in srgb, var(--shadow-ink) 18%, transparent); }
+.md-more-list.is-up { top: auto; bottom: 100%; }
+.md-more-list .md-menu-action { justify-content: flex-start; text-align: start; width: 100%; }
+.md-editor-body { position: relative; min-width: 0; }
+.md-textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; min-height: 4.5rem; font: inherit; line-height: 1.5; color: inherit; background: transparent; border: 0; border-radius: 8px; padding: var(--space-2) var(--space-3); box-shadow: none; }
+.md-textarea:focus { outline: none; }
+.md-textarea[hidden], .md-editor-body [role='tabpanel'][hidden] { display: none; }
+.md-preview { min-height: 4.5rem; padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
+.md-menu { position: absolute; z-index: 6; inset-inline-start: 0; bottom: 100%; width: min(22rem, calc(100vw - 16px)); max-width: 100%; max-height: 14rem; overflow-y: auto; overscroll-behavior: contain; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 6px 24px color-mix(in srgb, var(--shadow-ink) 18%, transparent); padding: 4px; box-sizing: border-box; }
+@media (pointer: coarse) { .md-option, .md-more-list .md-menu-action { min-height: 44px; align-items: center; } .md-toolbar button, .md-toolbar-toggle { min-width: 44px; min-height: 44px; } }
+.md-option { display: flex; gap: var(--space-2); justify-content: space-between; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.md-option[aria-selected='true'] { background: var(--bg); outline: 1px solid var(--border-strong); }
+.md-option-detail, .md-menu-note { color: var(--text-muted, inherit); opacity: 0.8; font-size: 0.85rem; }
+.md-menu-note { padding: 6px 10px; }
+.md-multiline { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin: 0; padding: 4px 10px; border-radius: 8px; background: var(--bg); border: 1px dashed var(--border-strong); font-size: 0.85rem; }
+.md-uploads { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+.md-uploads li { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.md-uploads li[data-status='failed'] span:first-child { color: var(--danger, inherit); }
+.md-notice { margin: 0; font-size: 0.85rem; }
+.md-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+@media (max-width: 640px) { .md-textarea { font-size: 1rem; } }
+.md-stale { border: 1px solid var(--danger); border-radius: 8px; padding: var(--space-2) var(--space-3); background: var(--bg); }
+.md-stale p { margin: 0 0 var(--space-2); }
+.md-stale-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.md-stale-actions button { font: inherit; color: inherit; border: 1px solid var(--border-strong); border-radius: 8px; background: transparent; padding: 4px 10px; min-height: 32px; cursor: pointer; }
+.md-stale-actions button.is-danger { border-color: var(--danger); color: var(--danger); }
+/* A short box (M47): messages, thread replies, comments, message edits. One frame (the editor's), one text line with
+   attach, 서식, emoji and the host's send in its row; Write/Preview and the toolbar above it when 서식 is open. */
+.md-editor[data-compact] { container: md-short / inline-size; gap: 4px; padding: 4px 6px 4px 8px; }
+.md-editor[data-compact] .md-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 4px; min-width: 0; }
+/* The text keeps room for a few words; where the row has less (a side panel, a phone), the buttons go under it. */
+.md-editor[data-compact] .md-editor-body { flex: 1 1 8rem; min-width: 0; }
+.md-editor[data-compact] .md-textarea { min-height: 0; border: 0; background: transparent; padding: 7px 4px; resize: none; }
+.md-editor[data-compact] .md-textarea:focus { outline: none; }
+.md-editor[data-compact] .md-preview { min-height: 0; padding: 7px 4px; max-height: 40dvh; overflow-y: auto; }
+.md-row-tools { display: flex; align-items: center; gap: 2px; flex: none; padding-bottom: 1px; }
+.md-attach-slot { display: contents; }
+.md-row-tools > button, .md-row-tools .md-row-button, .md-row-tools .icon-button { min-width: 36px; min-height: 36px; }
+.md-row-button { font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 0 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.md-row-button:hover { background: var(--bg-muted); }
+.md-row-button[aria-expanded='true'] { background: var(--bg); border-color: var(--border-strong); }
+.md-row-button:disabled, .md-row-button[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
+.md-row-tools :is(button, a):focus-visible, .md-editor[data-compact] .md-top :is(button):focus-visible { outline: 2px solid var(--accent-strong, var(--accent)); outline-offset: 1px; }
+.md-format-glyph { font-weight: 700; }
+.md-format-word { font-size: 0.85rem; font-weight: 600; }
+.md-row-emoji { position: relative; display: inline-flex; }
+.md-row-emoji .md-emoji { top: auto; bottom: calc(100% + 6px); inset-inline-end: 0; padding: 0; border: 0; background: none; box-shadow: none; min-width: 0; }
+.md-row-emoji .emoji-picker { position: static; }
+/* Where the row is narrow (a phone, a thread) 서식 keeps its glyph only; its name stays for assistive technology. */
+@container md-short (max-width: 30rem) { .md-format-word { display: none; } }
+@media (pointer: coarse) { .md-row-tools > button, .md-row-tools .md-row-button, .md-row-tools .icon-button { min-width: 44px; min-height: 44px; } }
+@media (forced-colors: active) { .md-editor:focus-within { outline: 2px solid Highlight; outline-offset: 1px; } .md-row-button[aria-expanded='true'] { border-color: Highlight; } }
+
+.kept-edit { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; border: 1px solid var(--border-strong); border-radius: 8px; padding: var(--space-2) var(--space-3); margin-block: var(--space-2); }
+.kept-edit p { margin: 0; }
+.md-row-offer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; border: 1px solid var(--border-strong); border-radius: 8px; padding: var(--space-2) var(--space-3); margin-block: var(--space-2); }
+.md-row-offer p { margin: 0; flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.md-row-offer-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+@media (pointer: coarse) { .md-row-offer-actions button { min-height: 44px; } }
+.kept-edit-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+/* The count under a short field (PFI-118): quiet while far from the limit; near it and over it the words say so and the
+   existing warning and danger tokens mark it (both themes). The text wraps at 320px rather than widening the box. */
+.short-count { margin: var(--space-1) 0 0; font-size: 0.8rem; line-height: 1.35; color: var(--text-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.short-count[data-state='near'] { color: var(--warning-text); }
+.short-count[data-state='over'] { color: var(--danger); font-weight: 650; }

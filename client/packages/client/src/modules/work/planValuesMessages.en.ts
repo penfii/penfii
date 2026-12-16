@@ -1,6 +1,9 @@
 import type { planValuesKo } from './planValuesMessages'
 
 export const planValuesEn: Record<keyof typeof planValuesKo, string> = {
+  'work.field.changedElsewhere': 'Changed elsewhere to “{value}”. Saving shows both and replaces neither.',
+  'work.field.changedElsewhereBelow': 'This changed elsewhere while you were editing. Saving shows both and replaces neither.',
+  'work.field.useTheirs': 'Use it',
   'work.field.estimate': 'Estimate',
   'work.field.schedule': 'Work schedule',
   'work.activity.estimate': '{actor} changed the estimate',
@@ -40,7 +43,7 @@ export const planValuesEn: Record<keyof typeof planValuesKo, string> = {
   'work.schedule.unit.minutes': 'minutes',
   'work.schedule.unitLabel': 'Unit of {field}',
   'work.schedule.save': 'Save',
-  'work.schedule.cancel': 'Cancel',
+  'work.schedule.cancel': 'Cancel edit',
   'work.schedule.clear': 'Clear work schedule',
   'work.schedule.invalid': 'The planned start needs a date and time. Work time must be a whole number above 0. Only a schedule milestone may be 0.',
   'work.schedule.hourShort': 'h',

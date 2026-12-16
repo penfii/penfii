@@ -44,6 +44,937 @@
       }
     },
     "schemas": {
+      "AutomationTemplateInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "required"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "STATUS",
+              "USER",
+              "CHANNEL",
+              "TEXT",
+              "PROJECT"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AutomationTemplate": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "triggerKind",
+          "inputs"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "triggerKind": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationTemplateInput"
+            }
+          }
+        }
+      },
+      "AutomationOwnerCandidate": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayName",
+          "username"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AutomationTemplates": {
+        "type": "object",
+        "required": [
+          "templates"
+        ],
+        "properties": {
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationTemplate"
+            }
+          }
+        }
+      },
+      "CreateFromTemplateRequest": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "projectId"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "AutomationRunSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "ruleId",
+          "ruleName",
+          "versionNo",
+          "triggerKind",
+          "state",
+          "stateReason",
+          "targetTicketId",
+          "targetTicketKey",
+          "triggeredByName",
+          "depth",
+          "createdAt",
+          "finishedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ruleId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ruleName": {
+            "type": "string"
+          },
+          "versionNo": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "triggerKind": {
+            "type": "string",
+            "enum": [
+              "EVENT",
+              "SCHEDULE",
+              "DUE_DATE",
+              "MANUAL"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "stateReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetTicketId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "targetTicketKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetHidden": {
+            "type": "boolean",
+            "description": "The run had a target ticket the viewer may not read; its id and key are left out."
+          },
+          "targetTrashed": {
+            "type": "boolean",
+            "description": "The target ticket is in the trash or purged. Set only for a viewer who may read it where it was; such a viewer still sees its key and the steps."
+          },
+          "triggeredByName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "depth": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "AutomationRunStep": {
+        "type": "object",
+        "required": [
+          "stepNo",
+          "actionKind",
+          "state",
+          "errorCode",
+          "paramsResolved",
+          "resultRefs"
+        ],
+        "properties": {
+          "stepNo": {
+            "type": "integer"
+          },
+          "actionKind": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paramsResolved": {},
+          "resultRefs": {},
+          "masked": {
+            "type": "boolean",
+            "description": "The step names a ticket or channel the viewer may not read: paramsResolved is null and resultRefs is empty."
+          }
+        }
+      },
+      "AutomationRunDetail": {
+        "type": "object",
+        "required": [
+          "run",
+          "steps",
+          "conditionResult",
+          "canRetry"
+        ],
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/AutomationRunSummary"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationRunStep"
+            }
+          },
+          "conditionResult": {},
+          "canRetry": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AutomationRunList": {
+        "type": "object",
+        "required": [
+          "runs"
+        ],
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationRunSummary"
+            }
+          }
+        }
+      },
+      "AutomationPreviewRequest": {
+        "type": "object",
+        "properties": {
+          "ticketId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "exampleEvent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationExampleEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AutomationExampleEvent": {
+        "type": "object",
+        "required": [
+          "field"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "before": {},
+          "after": {}
+        }
+      },
+      "AutomationPreviewAction": {
+        "type": "object",
+        "required": [
+          "branch",
+          "stepNo",
+          "kind",
+          "params",
+          "problem"
+        ],
+        "properties": {
+          "branch": {
+            "type": "integer"
+          },
+          "stepNo": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "params": {},
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AutomationPreview": {
+        "type": "object",
+        "required": [
+          "ticketKey",
+          "outcome",
+          "branches",
+          "actions",
+          "note"
+        ],
+        "properties": {
+          "ticketKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "NO_TARGET",
+              "NO_MATCH",
+              "WOULD_RUN"
+            ]
+          },
+          "branches": {
+            "type": "array",
+            "items": {}
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationPreviewAction"
+            }
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AutomationManualRule": {
+        "type": "object",
+        "required": [
+          "ruleId",
+          "name",
+          "buttonLabel",
+          "targetKind",
+          "variables",
+          "maxTargets"
+        ],
+        "properties": {
+          "ruleId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "buttonLabel": {
+            "type": "string"
+          },
+          "targetKind": {
+            "type": "string",
+            "enum": [
+              "TICKET",
+              "PROJECT"
+            ]
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "maxTargets": {
+            "type": "integer"
+          }
+        }
+      },
+      "AutomationManualRuns": {
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationManualRule"
+            }
+          }
+        }
+      },
+      "RunAutomationRuleRequest": {
+        "type": "object",
+        "required": [
+          "requestId"
+        ],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ticketIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "AutomationRunsAccepted": {
+        "type": "object",
+        "required": [
+          "runIds"
+        ],
+        "properties": {
+          "runIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "AutomationRuleSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "scopeKind",
+          "projectId",
+          "name",
+          "description",
+          "ownerUserId",
+          "ownerName",
+          "state",
+          "suspendedReason",
+          "activeVersionNo",
+          "triggerKind",
+          "draftRevision",
+          "hasUnpublishedChanges",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scopeKind": {
+            "type": "string",
+            "enum": [
+              "PROJECT",
+              "WORKSPACE"
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerUserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ownerName": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "ACTIVE",
+              "DISABLED",
+              "SUSPENDED"
+            ]
+          },
+          "suspendedReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "APPROVAL_LOST",
+              "REPEATED_FAILURES",
+              "SCOPE_INVALID",
+              "TRANSITION_REMOVED",
+              null
+            ]
+          },
+          "activeVersionNo": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "triggerKind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "EVENT",
+              "SCHEDULE",
+              "DUE_DATE",
+              "MANUAL",
+              null
+            ]
+          },
+          "draftRevision": {
+            "type": "integer"
+          },
+          "hasUnpublishedChanges": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AutomationApprovalInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "approverUserId",
+          "approverName",
+          "kind",
+          "approvedScope",
+          "scopeHash",
+          "approvedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "approverUserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "approverName": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ACTIVATION",
+              "REAPPROVAL"
+            ]
+          },
+          "approvedScope": {
+            "$ref": "#/components/schemas/AutomationScope"
+          },
+          "scopeHash": {
+            "type": "string"
+          },
+          "approvedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AutomationScope": {
+        "type": "object",
+        "description": "What the approver approves: the Projects and channels a rule may read and write.",
+        "required": [
+          "projectIds",
+          "channelIds",
+          "disclosureChannelIds"
+        ],
+        "properties": {
+          "projectIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "channelIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "disclosureChannelIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Channels outside the scope's Projects that a workspace admin accepted as destinations for text derived from tickets."
+          }
+        }
+      },
+      "AutomationVersionInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "versionNo",
+          "definition",
+          "activatedAt",
+          "createdBy"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "versionNo": {
+            "type": "integer"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/AutomationDefinition"
+          },
+          "activatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "AutomationDefinition": {
+        "type": "object",
+        "description": "The rule JSON (schema 1): trigger, branches with conditions and actions, scope and settings. See docs/automation.md.",
+        "additionalProperties": true
+      },
+      "AutomationRuleDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AutomationRuleSummary"
+          },
+          {
+            "type": "object",
+            "required": [
+              "draft",
+              "activeVersion",
+              "approval",
+              "approvalValid"
+            ],
+            "properties": {
+              "draft": {
+                "$ref": "#/components/schemas/AutomationDefinition"
+              },
+              "activeVersion": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AutomationVersionInfo"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "approval": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AutomationApprovalInfo"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "approvalValid": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Whether the approver may still approve the approved scope, checked now."
+              }
+            }
+          }
+        ]
+      },
+      "AutomationProblem": {
+        "type": "object",
+        "required": [
+          "pointer",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "pointer": {
+            "type": "string",
+            "description": "JSON pointer into the definition."
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "AutomationValidation": {
+        "type": "object",
+        "required": [
+          "valid",
+          "problems",
+          "scope",
+          "scopeHash"
+        ],
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationProblem"
+            }
+          },
+          "scope": {
+            "$ref": "#/components/schemas/AutomationScope"
+          },
+          "scopeHash": {
+            "type": "string",
+            "description": "What activation will approve; send it back to confirm the scope was seen."
+          }
+        }
+      },
+      "CreateAutomationRuleRequest": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "scopeKind",
+          "name"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scopeKind": {
+            "type": "string",
+            "enum": [
+              "PROJECT",
+              "WORKSPACE"
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "definition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UpdateAutomationRuleRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "null clears the description."
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "definition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutomationDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expectedDraftRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Required with definition."
+          }
+        }
+      },
+      "ConfirmAutomationScopeRequest": {
+        "type": "object",
+        "required": [
+          "confirmScopeHash"
+        ],
+        "properties": {
+          "confirmScopeHash": {
+            "type": "string"
+          }
+        }
+      },
       "Ticket": {
         "type": "object",
         "required": [
@@ -52,7 +983,7 @@
           "projectId",
           "key",
           "title",
-          "description",
+          "descriptionMd",
           "hierarchyKind",
           "statusId",
           "labels",
@@ -86,9 +1017,9 @@
           "title": {
             "type": "string"
           },
-          "description": {
-            "type": "object",
-            "additionalProperties": true
+          "descriptionMd": {
+            "type": "string",
+            "description": "Markdown text of the description, exactly as written (see docs/api.md#markdown)."
           },
           "hierarchyKind": {
             "type": "string"
@@ -111,6 +1042,10 @@
             ],
             "format": "uuid"
           },
+          "creatorId": {"type": ["string", "null"], "format": "uuid"},
+          "creatorName": {"type": ["string", "null"]},
+          "requesterId": {"type": ["string", "null"], "format": "uuid", "description": "Who asked for the work; the creator until changed."},
+          "requesterName": {"type": ["string", "null"]},
           "assigneeName": {
             "type": [
               "string",
@@ -226,7 +1161,8 @@
           "origin": {
             "$ref": "#/components/schemas/TicketOrigin",
             "description": "The chat message the Ticket was made from. Only in GET /v1/tickets/{id}, and only when the caller can read that message now; absent otherwise."
-          }
+          },
+          "copiedFrom": {"$ref": "#/components/schemas/TicketRef", "description": "The Ticket this one was copied from; only in the single Ticket read and only for someone who can read that Ticket now."}
         }
       },
       "TicketOrigin": {
@@ -492,6 +1428,10 @@
             ],
             "format": "uuid"
           },
+          "creatorId": {"type": ["string", "null"], "format": "uuid"},
+          "creatorName": {"type": ["string", "null"]},
+          "requesterId": {"type": ["string", "null"], "format": "uuid"},
+          "requesterName": {"type": ["string", "null"]},
           "assigneeName": {
             "type": [
               "string",
@@ -606,6 +1546,129 @@
           }
         }
       },
+      "MirrorProject": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "prefix"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "MirrorStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          }
+        }
+      },
+      "MirrorCard": {
+        "type": "object",
+        "description": "One Mirror card on a Board: the source Ticket as the viewer reads it, shown in another Project's column. Not counted in ticketCount.",
+        "required": [
+          "mirrorId",
+          "ticket",
+          "sourceProject",
+          "sourceStatus",
+          "placementStatusId",
+          "sortKey",
+          "version",
+          "canPlace",
+          "canRemove"
+        ],
+        "properties": {
+          "mirrorId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/BoardTicket"
+          },
+          "sourceProject": {
+            "$ref": "#/components/schemas/MirrorProject"
+          },
+          "sourceStatus": {
+            "$ref": "#/components/schemas/MirrorStatus"
+          },
+          "placementStatusId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sortKey": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "canPlace": {
+            "type": "boolean"
+          },
+          "canRemove": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TicketMirror": {
+        "type": "object",
+        "description": "One placement of a Ticket on another Project's Board.",
+        "required": [
+          "id",
+          "project",
+          "status",
+          "version",
+          "canPlace",
+          "canRemove",
+          "sourceArchived"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project": {
+            "$ref": "#/components/schemas/MirrorProject"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MirrorStatus"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "canPlace": {
+            "type": "boolean"
+          },
+          "canRemove": {
+            "type": "boolean"
+          },
+          "sourceArchived": {
+            "type": "boolean"
+          }
+        }
+      },
       "BoardColumn": {
         "type": "object",
         "required": [
@@ -655,6 +1718,16 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BoardTicket"
+            }
+          },
+          "mirrorCount": {
+            "type": "integer",
+            "description": "Mirror placements this viewer may see in the column. Not tickets: ticketCount and WIP never include them."
+          },
+          "mirrors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MirrorCard"
             }
           }
         }
@@ -750,7 +1823,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The Sprint goal: Markdown, at most 500 characters (markup counts)."
           },
           "state": {
             "type": "string"
@@ -845,7 +1919,8 @@
         ],
         "properties": {
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "Markdown writes can return content_field_renamed (400) or body_empty, body_too_large, body_invalid_character, reference_invalid, reference_forbidden, file_unusable, restricted_token_invalid (422). Other operations define their own codes."
           },
           "message": {
             "type": "string"
@@ -853,8 +1928,9 @@
           "version": {
             "type": "integer"
           },
-          "body": {
-            "description": "Current message body on version_conflict"
+          "bodyMd": {
+            "type": ["string", "null"],
+            "description": "Current message Markdown on version_conflict"
           },
           "generation": {
             "type": "integer"
@@ -1159,7 +2235,7 @@
           },
           "description": {
             "type": ["string", "null"],
-            "description": "Optional plain text; empty is null. No product-level length limit; the server refuses more than 2000 characters."
+            "description": "Optional Markdown; empty is null. The server refuses more than 2000 characters (markup counts). Markdown (the write contract of `mdbody`: no NUL, well-formed `penfii:` links); stored as sent. Text typed before this release was escaped once by `admin-cli migrate` so it still shows as typed."
           },
           "departmentId": {
             "type": ["string", "null"],
@@ -1224,6 +2300,10 @@
           "canManage": {
             "type": "boolean",
             "description": "Whether the person asking manages the Project (is a Project admin): settings, workflow, trash, channels."
+          },
+          "canEdit": {
+            "type": "boolean",
+            "description": "Whether the person asking may create and edit Tickets in the Project (Project editor or admin). A viewer takes part and reads only."
           }
         }
       },
@@ -1507,11 +2587,12 @@
           "version": {
             "type": "integer"
           },
-          "bodySchemaVersion": {
-            "type": "integer"
-          },
-          "body": {
-            "description": "Null when deleted"
+          "bodyMd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown text of the message; null when deleted (see docs/api.md#markdown)."
           },
           "deleted": {
             "type": "boolean"
@@ -1552,13 +2633,9 @@
           "version": {
             "type": "integer"
           },
-          "bodySchemaVersion": {
-            "type": "integer"
-          },
-          "body": {
-            "type": "object",
-            "additionalProperties": true,
-            "description": "RichText schema version 1 document. Empty content is only stored for a deleted tombstone."
+          "bodyMd": {
+            "type": "string",
+            "description": "Markdown text of this version; empty only for a deleted tombstone."
           },
           "changedBy": {
             "type": "string",
@@ -1582,15 +2659,16 @@
       },
       "ReferenceCandidate": {
         "type": "object",
-        "required": ["kind", "id", "title", "key", "context", "status", "restricted"],
+        "required": ["kind", "id", "title", "key", "context", "status", "restricted", "updatedAt"],
         "properties": {
           "kind": { "type": "string", "enum": ["TICKET", "DOC"] },
           "id": { "type": "string", "format": "uuid" },
           "title": { "type": "string" },
           "key": { "type": ["string", "null"], "description": "A Ticket's key." },
-          "context": { "type": ["string", "null"], "description": "A Ticket's Project name (none for a Doc)." },
+          "context": { "type": ["string", "null"], "description": "A Ticket's Project name; a Doc's place: its Project when the reader may open it, else its parent page when the reader may read it, else null." },
           "status": { "type": ["string", "null"], "description": "A Ticket's workflow status name." },
-          "restricted": { "type": "boolean", "description": "A Doc shared only with chosen people." }
+          "restricted": { "type": "boolean", "description": "A Doc shared only with chosen people." },
+          "updatedAt": { "type": ["string", "null"], "format": "date-time", "description": "When a Doc last changed, to tell same-titled Docs apart; null for a Ticket." }
         }
       },
       "MessageLocation": {
@@ -1703,6 +2781,18 @@
           }
         }
       },
+      "PublicProfileRequest": {
+        "type": "object",
+        "required": ["displayName"],
+        "properties": {
+          "displayName": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "jobTitle": { "type": ["string", "null"], "maxLength": 80 },
+          "timeZone": { "type": ["string", "null"], "description": "An IANA time zone name." },
+          "statusEmoji": { "type": ["string", "null"], "maxLength": 16 },
+          "statusText": { "type": ["string", "null"], "maxLength": 80 },
+          "statusClearAt": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -1792,7 +2882,7 @@
           },
           "description": {
             "type": ["string", "null"],
-            "description": "Optional plain text, the same rules as editing it later. Empty or omitted is none. The server refuses more than 2000 characters."
+            "description": "Optional Markdown, the same rules as editing it later. Empty or omitted is none. The server refuses more than 2000 characters (markup counts)."
           },
           "members": {
             "type": "array",
@@ -1814,6 +2904,13 @@
           "name": {
             "type": "string"
           },
+          "ticketPrefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ticket Key prefix: 2-10 letters or digits, starting with a letter, stored upper case. Leave it out to use the suggestion for the name (see GET /v1/workspaces/{id}/project-prefix). A name without Latin letters or digits, such as a Korean-only name, has no suggestion: then it is required (400 validation \"ticketPrefix is required for this project name\"). A prefix used by another project of the workspace is 409 ticket_prefix_taken."
+          },
           "teamIds": {
             "type": "array",
             "items": {
@@ -1832,6 +2929,13 @@
         "properties": {
           "name": {
             "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional purpose of the channel, at most 2000 characters, without control characters; blank means none."
           },
           "visibility": {
             "type": "string",
@@ -1913,18 +3017,12 @@
       "SendMessage": {
         "type": "object",
         "required": [
-          "bodySchemaVersion",
-          "body"
+          "bodyMd"
         ],
         "properties": {
-          "bodySchemaVersion": {
-            "type": "integer",
-            "const": 1
-          },
-          "body": {
-            "type": "object",
-            "additionalProperties": true,
-            "description": "RichText schema version 1 document. Empty content is only stored for a deleted tombstone."
+          "bodyMd": {
+            "type": "string",
+            "description": "Markdown text. Limits are UTF-8 bytes (limits.message_body_max_bytes); blank is body_empty unless files are attached."
           },
           "threadRootId": {
             "type": [
@@ -1969,16 +3067,15 @@
         "type": "object",
         "required": [
           "expectedVersion",
-          "body"
+          "bodyMd"
         ],
         "properties": {
           "expectedVersion": {
             "type": "integer"
           },
-          "body": {
-            "type": "object",
-            "additionalProperties": true,
-            "description": "RichText schema version 1 document. Empty content is only stored for a deleted tombstone."
+          "bodyMd": {
+            "type": "string",
+            "description": "Markdown text."
           }
         }
       },
@@ -2072,12 +3169,11 @@
             "properties": {
               "schemaVersion": {
                 "type": "integer",
-                "const": 1
+                "const": 2
               },
               "body": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "RichText schema version 1 document. Empty content is only stored for a deleted tombstone."
+                "type": "string",
+                "description": "Markdown text of the draft."
               }
             }
           }
@@ -3261,6 +4357,20 @@
           "createdAt"
         ]
       },
+      "DocProjectConflict": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "title": { "type": "string" },
+          "projectId": { "type": ["string", "null"], "format": "uuid" },
+          "parentId": { "type": "string", "format": "uuid" },
+          "parentTitle": { "type": "string" },
+          "parentProjectId": { "type": ["string", "null"], "format": "uuid" },
+          "subtreeSize": { "type": "integer" },
+          "canAdopt": { "type": "boolean" }
+        },
+        "required": ["id", "title", "projectId", "parentId", "parentTitle", "parentProjectId", "subtreeSize", "canAdopt"]
+      },
       "DocWithoutManager": {
         "type": "object",
         "properties": {
@@ -4421,6 +5531,16 @@
     "/v1/me/profile": {
       "patch": {
         "summary": "Change the caller's public profile",
+        "description": "Replaces the profile: a field that is left out or null is cleared (displayName is required). A status clear time in the past, or without a status emoji or text, stores no status.",
+        "parameters": [{ "$ref": "#/components/parameters/Client" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PublicProfileRequest" }
+            }
+          }
+        },
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
@@ -6986,9 +8106,6 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Client"
-          },
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -7127,6 +8244,1065 @@
         ]
       }
     },
+    "/v1/workspaces/{id}/automation/owner-candidates": {
+      "get": {
+        "operationId": "listAutomationOwnerCandidates",
+        "summary": "People who may own a rule: workspace owners and admins, or with projectId also that project's admins",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Candidates, at most 20",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "people"
+                  ],
+                  "properties": {
+                    "people": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AutomationOwnerCandidate"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/automation/rules": {
+      "get": {
+        "operationId": "listAutomationRules",
+        "summary": "Rules the caller may manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "rules"
+                  ],
+                  "properties": {
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AutomationRuleSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules": {
+      "post": {
+        "operationId": "createAutomationRule",
+        "summary": "Create a rule with an editable draft; it does not run until activated",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAutomationRuleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}": {
+      "get": {
+        "operationId": "getAutomationRule",
+        "summary": "Read a rule with its draft, active version and approval",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateAutomationRule",
+        "summary": "Change name, description, owner or the draft",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAutomationRuleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAutomationRule",
+        "summary": "Delete a rule (history stays until retention)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/validate": {
+      "post": {
+        "operationId": "validateAutomationRule",
+        "summary": "Check the draft as the caller would approve it",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Problems (none when valid) and the scope hash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationValidation"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/activate": {
+      "post": {
+        "operationId": "activateAutomationRule",
+        "summary": "Publish the draft as a new version, approved by the caller",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmAutomationScopeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/deactivate": {
+      "post": {
+        "operationId": "deactivateAutomationRule",
+        "summary": "Turn the rule off; nothing already done is undone",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/enable": {
+      "post": {
+        "operationId": "enableAutomationRule",
+        "summary": "Turn a disabled rule's active version back on, approved by the caller",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmAutomationScopeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/reapproval": {
+      "get": {
+        "operationId": "previewAutomationReapproval",
+        "summary": "The scope re-approval would approve and whether the caller may",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Scope, hash and problems",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationValidation"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/reapprove": {
+      "post": {
+        "operationId": "reapproveAutomationRule",
+        "summary": "Approve a suspended rule's version again as the caller",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmAutomationScopeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "automation_invalid (problems), scope_changed (scopeHash), version_conflict (draftRevision) or a state conflict"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/duplicate": {
+      "post": {
+        "operationId": "duplicateAutomationRule",
+        "summary": "A new draft rule with the same draft",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/versions": {
+      "get": {
+        "operationId": "listAutomationRuleVersions",
+        "summary": "Published versions, newest first",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "versions"
+                  ],
+                  "properties": {
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AutomationVersionInfo"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/versions/{versionNo}/restore": {
+      "post": {
+        "operationId": "restoreAutomationRuleVersion",
+        "summary": "Copy a published version into the draft",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          }
+        }
+      }
+    },
+    "/v1/projects/{id}/automation/manual-rules": {
+      "get": {
+        "operationId": "listAutomationManualRules",
+        "summary": "Manual rules the caller may run in this project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationManualRuns"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/run": {
+      "post": {
+        "operationId": "runAutomationRule",
+        "summary": "Run a manual rule on tickets or a project; the runs are queued and run as the rule's approver",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunAutomationRuleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunsAccepted"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not run this rule here"
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "not_runnable"
+          },
+          "422": {
+            "description": "input_required or too_many_targets"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/automation/runs": {
+      "get": {
+        "operationId": "listWorkspaceAutomationRuns",
+        "summary": "The runs of every rule the caller manages in the workspace, newest first",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "ruleId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/runs": {
+      "get": {
+        "operationId": "listAutomationRuns",
+        "summary": "The rule's runs, newest first",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/automation/rules/{id}/preview": {
+      "post": {
+        "operationId": "previewAutomationRule",
+        "summary": "What the draft would do for a ticket, judged as the caller; nothing is done",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationPreview"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "automation_invalid"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/automation/runs/{id}": {
+      "get": {
+        "operationId": "getAutomationRun",
+        "summary": "One run with its steps",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/automation/runs/{id}/retry": {
+      "post": {
+        "operationId": "retryAutomationRun",
+        "summary": "Queue a failed run again; it continues from the first step that did not succeed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not visible to the caller"
+          },
+          "409": {
+            "description": "not_retryable"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/automation/templates": {
+      "get": {
+        "operationId": "listAutomationTemplates",
+        "summary": "The ready-made rule drafts",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationTemplates"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/automation/templates/{id}/create": {
+      "post": {
+        "operationId": "createAutomationRuleFromTemplate",
+        "summary": "Make a draft rule in a Project from a template",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFromTemplateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRuleDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown template, or the Project is not visible"
+          },
+          "409": {
+            "description": "automation_invalid"
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        }
+      }
+    },
     "/v1/projects/{id}/workflow": {
       "get": {
         "operationId": "projectWorkflow",
@@ -7144,7 +9320,257 @@
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
-            "description": "Workflow and active states",
+            "description": "Workflow: version, mode, active states, transitions, canManage and (admins) the caller's draft",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{id}/workflow/draft": {
+      "put": {
+        "operationId": "saveWorkflowDraft",
+        "summary": "Save the caller's private workflow draft (Project admins)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode",
+                  "transitions",
+                  "baseVersion"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "FLEXIBLE",
+                      "CONTROLLED"
+                    ]
+                  },
+                  "transitions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "baseVersion": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The saved draft",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteWorkflowDraft",
+        "summary": "Discard the caller's workflow draft",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "204": {
+            "description": "Discarded"
+          }
+        }
+      }
+    },
+    "/v1/projects/{id}/workflow/validate": {
+      "post": {
+        "operationId": "validateWorkflow",
+        "summary": "Check a definition and report errors, warnings and the impact on tickets (writes nothing)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode",
+                  "transitions"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "FLEXIBLE",
+                      "CONTROLLED"
+                    ]
+                  },
+                  "transitions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Validation report: valid, errors, warnings, impact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{id}/workflow/apply": {
+      "post": {
+        "operationId": "applyWorkflow",
+        "summary": "Apply a complete definition if the workflow version is still current and every warning is acknowledged",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode",
+                  "transitions",
+                  "expectedWorkflowVersion"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "FLEXIBLE",
+                      "CONTROLLED"
+                    ]
+                  },
+                  "transitions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "expectedWorkflowVersion": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "acknowledgedWarnings": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The new definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "workflow_version_conflict (with the current definition) or workflow_warnings_unacknowledged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "workflow_invalid: errors",
             "content": {
               "application/json": {
                 "schema": {
@@ -7488,9 +9914,9 @@
                       "SUBTASK"
                     ]
                   },
-                  "description": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "descriptionMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
                   },
                   "parentId": {
                     "type": "string",
@@ -7508,6 +9934,7 @@
                     "type": "string",
                     "format": "uuid"
                   },
+                  "requesterId": {"type": "string", "format": "uuid", "description": "Who asked for the work (an active Workspace member); the caller when absent. Gives that person no access."},
                   "priority": {
                     "type": "string"
                   },
@@ -7540,6 +9967,16 @@
                     "type": ["string", "null"],
                     "format": "uuid",
                     "description": "The chat message the Ticket is made from (a reply keeps its own id). Its conversation and thread are read from the message. It must be a live message, in this Workspace, that the creator can read; otherwise the request fails with validation and no Ticket is made. Part of what an Idempotency-Key retry must repeat."
+                  },
+                  "derivedFrom": {
+                    "type": ["object", "null"],
+                    "required": ["docId"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "docId": { "type": "string", "format": "uuid" },
+                      "commentId": { "type": ["string", "null"], "format": "uuid" }
+                    },
+                    "description": "The Doc (or a comment of it) the title, quote and link were taken from. The creator must read it now, and every person who may read the Project must read the Doc too (the rule of GET /v1/docs/{id}/ticket-source, checked again here). A source the creator cannot read is refused with validation and says nothing about it; a Project that reaches people the Doc does not fails with 422 audience_wider. No Ticket is made in either case. Nothing is written into the Doc or the comment."
                   }
                 }
               }
@@ -7679,14 +10116,15 @@
                   "title": {
                     "type": "string"
                   },
-                  "description": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "descriptionMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
                   },
                   "assigneeId": {
                     "type": "string",
                     "format": "uuid"
                   },
+                  "requesterId": {"type": "string", "format": "uuid", "description": "Changes who asked for the work (an active Workspace member); it cannot be cleared."},
                   "priority": {
                     "type": "string"
                   },
@@ -7791,6 +10229,24 @@
                   "statusId": {
                     "type": "string",
                     "format": "uuid"
+                  },
+                  "transitionId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The path to take when several lead to statusId (GET /v1/tickets/{id}/transitions)."
+                  },
+                  "inputs": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "Values the path asks for, keyed by field: assignee, priority, dueOn, labels, description, type."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "comment": {
+                    "type": "string",
+                    "maxLength": 10000
                   }
                 }
               }
@@ -7919,12 +10375,12 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "body"
+                  "bodyMd"
                 ],
                 "properties": {
-                  "body": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "bodyMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
                   },
                   "fileIds": {
                     "type": "array",
@@ -7947,6 +10403,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["bodyMd", "version"],
+                  "properties": { "bodyMd": { "type": "string" }, "version": { "type": "integer" } },
                   "additionalProperties": true
                 }
               }
@@ -7996,12 +10454,21 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "body"
+                  "bodyMd"
                 ],
                 "properties": {
-                  "body": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "expectedVersion": { "type": "integer", "minimum": 1, "description": "The comment version. Required to keep restricted references." },
+                  "bodyMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
+                  },
+                  "fileIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "description": "Finished uploads of the editor to add to the comment in the same request. The comment's own files stay and need not be named. A file link in bodyMd must name one of the comment's files or one of these (file_unusable with its index); a file attached anywhere else fails the whole request with file_attached, and nothing is bound."
                   }
                 }
               }
@@ -8016,7 +10483,19 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["bodyMd", "version"],
+                  "properties": { "bodyMd": { "type": "string" }, "version": { "type": "integer" } },
                   "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A file is already attached (file_attached)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -8120,6 +10599,7 @@
     "/v1/ws/projects/{id}": {
       "get": {
         "operationId": "projectRealtime",
+        "description": "Cookie session. The client sends {v:1,type:hello,afterChangeSeq}; the server replays the Ticket changes after that position as project.ticket.change frames (ticketId, ticketRevisionNo, changeKind, changeSeq), then sends project.ready with headSeq, then live frames. project.resync_required means read the Project again (a change no Ticket record carries, such as a Sprint, Milestone, workflow or calendar change, or a socket that fell behind). A write that carried the header X-Penfii-Write-Id (the web client's random mark of one write: at most 64 letters, digits or dashes; anything else is ignored) has that mark as writeId on the project.ticket.change and project.resync_required frames of the change it caused, sent only to sockets opened with the session that made the request (its session cookie), so the tab that made the write and read again after the answer can tell its own echo. Every other socket, and every socket for a write without a mark or without a session, gets the frame without writeId, as it always was.",
         "parameters": [
           {
             "name": "id",
@@ -8302,6 +10782,1048 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tickets/{id}/transitions": {
+      "get": {
+        "operationId": "ticketTransitions",
+        "summary": "Workflow paths from the Ticket's State and what each asks for (dry run, nothing is written)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "toStatusId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Options: transitionId (null = free move), name, toStatusId, allowed, blocked {code,message}, inputs [{field,hasValue,current}], reasonRequired, commentRequired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tickets/{id}/mirrors": {
+      "get": {
+        "operationId": "listTicketMirrors",
+        "description": "The placements of this Ticket on other Projects' Boards that the caller may see: Projects they take part in, while they can read the Ticket.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Placements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TicketMirror"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found or not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addTicketMirror",
+        "description": "Shows the Ticket as a card on another Project's Board, in a column of that Project's workflow. A Mirror is not a Ticket: status, text, people and numbers stay the source's, and no count, plan or search result changes. Needs read access to the Ticket and edit rights in the target Project. Errors: mirror_exists, mirror_same_project, source_not_live, target_project_archived; a state that is not a column of the target is a validation error.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "projectId",
+                  "statusId"
+                ],
+                "properties": {
+                  "projectId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "statusId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "placement": {
+                    "type": "object",
+                    "description": "Where among the Mirror cards of the column: one of afterId, beforeId (a Ticket id with a Mirror there) or position first|last. Mirror cards sit after the real cards of a column.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "afterId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "beforeId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "position": {
+                        "type": "string",
+                        "enum": [
+                          "first",
+                          "last"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "201": {
+            "description": "The placement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketMirror"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "validation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project editor required in the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found or not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "mirror_exists, mirror_same_project, source_not_live or target_project_archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tickets/{id}/mirrors/{mirror_id}": {
+      "patch": {
+        "operationId": "placeTicketMirror",
+        "description": "Moves a Mirror card to another column and/or place of its own Project's Board. It is not a status change: no transition rule applies and neither the Ticket nor other Mirrors change. Needs edit rights in the Mirror's Project. A stale anchor is `stale_anchor`; a stale expectedVersion is `version_conflict` with currentVersion.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "mirror_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "statusId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "placement": {
+                    "type": "object",
+                    "description": "Where among the Mirror cards of the column: one of afterId, beforeId (a Ticket id with a Mirror there) or position first|last. Mirror cards sit after the real cards of a column.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "afterId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "beforeId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "position": {
+                        "type": "string",
+                        "enum": [
+                          "first",
+                          "last"
+                        ]
+                      }
+                    }
+                  },
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The placement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketMirror"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project editor required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found or not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_anchor or version_conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeTicketMirror",
+        "description": "Takes one placement away; the Ticket and its other placements stay. An editor of the Mirror's Project or an admin of the Ticket's Project may do it.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "mirror_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "removed"
+                  ],
+                  "properties": {
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found or not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tickets/{id}/commands/copy": {
+      "post": {
+        "operationId": "copyTicket",
+        "description": "Makes a new, independent Ticket from this one in the same or another Project of the Workspace (edit rights needed in the target). It starts in the target's initial state, its creator and requester are the caller, and comments, history, links, Sprint, Milestones, channel, watchers and chat origin are not copied. Values the target cannot hold are left out and listed in `excluded`. A Ticket from a private channel is refused (`channel_restricted`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "targetProjectId"
+                ],
+                "properties": {
+                  "targetProjectId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "include": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "What a copy carries besides title and text. Defaults: priority, ticketType, labels true; the rest false.",
+                    "properties": {
+                      "priority": {
+                        "type": "boolean"
+                      },
+                      "ticketType": {
+                        "type": "boolean"
+                      },
+                      "labels": {
+                        "type": "boolean"
+                      },
+                      "assignee": {
+                        "type": "boolean"
+                      },
+                      "estimate": {
+                        "type": "boolean"
+                      },
+                      "schedule": {
+                        "type": "boolean"
+                      },
+                      "attachments": {
+                        "type": "boolean"
+                      }
+                    }
+                  },
+                  "statusId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "State the copy ends in: a state of the target Project's workflow. It is reached from the initial state by a normal transition, so the workflow's rules apply (transition_not_allowed, transition_forbidden, transition_input_required) and a refusal refuses the whole copy. The initial state when absent."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "201": {
+            "description": "The new Ticket, what was left out and the source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ticket",
+                    "excluded",
+                    "source"
+                  ],
+                  "properties": {
+                    "ticket": {
+                      "$ref": "#/components/schemas/Ticket"
+                    },
+                    "excluded": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "detail": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "source": {
+                      "$ref": "#/components/schemas/TicketRef"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tickets/{id}/watchers": {
+      "get": {
+        "operationId": "ticketWatchers",
+        "description": "Who follows the Ticket and can read it now. A person who refused is never listed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Watchers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ticketId",
+                    "watchers",
+                    "myMode",
+                    "canManage"
+                  ],
+                  "properties": {
+                    "ticketId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "watchers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "userId",
+                          "displayName",
+                          "mode"
+                        ],
+                        "properties": {
+                          "userId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "AUTO",
+                              "EXPLICIT"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "myMode": {
+                      "type": "string",
+                      "enum": [
+                        "AUTO",
+                        "EXPLICIT",
+                        "OPT_OUT",
+                        "NONE"
+                      ],
+                      "description": "The caller's own mode."
+                    },
+                    "canManage": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addTicketWatcher",
+        "description": "Adds an explicit watcher (Project editors). A person who refused, cannot read the Ticket or is not active is answered with the same 409 `watcher_not_addable`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "userId"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Watchers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ticketId",
+                    "watchers",
+                    "myMode",
+                    "canManage"
+                  ],
+                  "properties": {
+                    "ticketId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "watchers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "userId",
+                          "displayName",
+                          "mode"
+                        ],
+                        "properties": {
+                          "userId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "AUTO",
+                              "EXPLICIT"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "myMode": {
+                      "type": "string",
+                      "enum": [
+                        "AUTO",
+                        "EXPLICIT",
+                        "OPT_OUT",
+                        "NONE"
+                      ],
+                      "description": "The caller's own mode."
+                    },
+                    "canManage": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tickets/{id}/watchers/{userId}": {
+      "delete": {
+        "operationId": "removeTicketWatcher",
+        "description": "Removes another person's AUTO or EXPLICIT watch (Project editors); their own refusal is left as it is.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Watchers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ticketId",
+                    "watchers",
+                    "myMode",
+                    "canManage"
+                  ],
+                  "properties": {
+                    "ticketId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "watchers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "userId",
+                          "displayName",
+                          "mode"
+                        ],
+                        "properties": {
+                          "userId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "AUTO",
+                              "EXPLICIT"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "myMode": {
+                      "type": "string",
+                      "enum": [
+                        "AUTO",
+                        "EXPLICIT",
+                        "OPT_OUT",
+                        "NONE"
+                      ],
+                      "description": "The caller's own mode."
+                    },
+                    "canManage": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/ticket-field-settings": {
+      "get": {
+        "operationId": "ticketFieldSettings",
+        "description": "Which Ticket fields the detail shows, and in what order, inside each fixed group. Display only: hidden fields stay in every API and MCP answer.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "groups"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "description": "0 while the Workspace uses the built-in layout."
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "key",
+                          "fields"
+                        ],
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "enum": [
+                              "basic",
+                              "stakeholders",
+                              "planning",
+                              "record"
+                            ]
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "key",
+                                "visible",
+                                "locked"
+                              ],
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "visible": {
+                                  "type": "boolean"
+                                },
+                                "locked": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "putTicketFieldSettings",
+        "description": "Replaces the layout (Workspace owner or admin). Every group lists each of its fields once; the status is locked (409 `field_locked`); a stale expectedVersion is 409 `version_conflict`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion",
+                  "groups"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer"
+                  },
+                  "groups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "key",
+                        "fields"
+                      ],
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "fields": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "key",
+                              "visible"
+                            ],
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "visible": {
+                                "type": "boolean"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "groups"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "description": "0 while the Workspace uses the built-in layout."
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "key",
+                          "fields"
+                        ],
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "enum": [
+                              "basic",
+                              "stakeholders",
+                              "planning",
+                              "record"
+                            ]
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "key",
+                                "visible",
+                                "locked"
+                              ],
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "visible": {
+                                  "type": "boolean"
+                                },
+                                "locked": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -8609,6 +12131,24 @@
                   "statusId": {
                     "type": "string",
                     "format": "uuid"
+                  },
+                  "transitionId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The path to take when several lead to statusId (GET /v1/tickets/{id}/transitions)."
+                  },
+                  "inputs": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "Values the path asks for, keyed by field: assignee, priority, dueOn, labels, description, type."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "comment": {
+                    "type": "string",
+                    "maxLength": 10000
                   },
                   "afterId": {
                     "type": "string",
@@ -9185,7 +12725,8 @@
                   },
                   "goal": {
                     "type": "string",
-                    "nullable": true
+                    "nullable": true,
+                    "description": "The Sprint goal: Markdown, at most 500 characters (markup counts)."
                   },
                   "startsOn": {
                     "type": "string",
@@ -9283,7 +12824,8 @@
                   },
                   "goal": {
                     "type": "string",
-                    "nullable": true
+                    "nullable": true,
+                    "description": "The Sprint goal: Markdown, at most 500 characters (markup counts)."
                   },
                   "startsOn": {
                     "type": "string",
@@ -10812,7 +14354,7 @@
             }
           },
           "400": {
-            "description": "Exactly one of ticketId or an http(s) url",
+            "description": "Exactly one of ticketId, docId (a key doc: a page in this Project that the caller may read) or an http(s) url",
             "content": {
               "application/json": {
                 "schema": {
@@ -10852,6 +14394,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "docId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
                   "ticketId": {
                     "type": "string",
                     "format": "uuid"
@@ -10900,6 +14446,37 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/drafts/kept": {
+      "get": {
+        "operationId": "getKeptDraftText",
+        "description": "The caller's own unsent text of a compose box, also when they can no longer open its conversation (removed from a private channel). Only the text, references they may not open masked; nothing of the conversation. 204 when the caller has no active draft there.",
+        "parameters": [
+          { "name": "contextKind", "in": "query", "required": true, "schema": { "type": "string", "enum": ["CHANNEL_COMPOSE", "THREAD_COMPOSE", "DM_COMPOSE"] } },
+          { "name": "contextId", "in": "query", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "The caller's own text",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["text"],
+                  "additionalProperties": false,
+                  "properties": { "text": { "type": "string" } }
+                }
+              }
+            }
+          },
+          "204": { "description": "No active draft of the caller there" },
+          "400": {
+            "description": "Unknown context kind",
+            "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } }
           }
         }
       }
@@ -11144,6 +14721,30 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "properties": {
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["snippet"],
+                        "properties": {
+                          "snippet": {
+                            "type": "array",
+                            "description": "Plain-text excerpt segments derived from Markdown, with search matches marked.",
+                            "items": {
+                              "type": "object",
+                              "required": ["text", "hit"],
+                              "properties": {
+                                "text": { "type": "string" },
+                                "hit": { "type": "boolean" }
+                              }
+                            }
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  },
                   "additionalProperties": true
                 }
               }
@@ -13121,7 +16722,7 @@
     "/v1/ws/user": {
       "get": {
         "operationId": "userSocket",
-        "summary": "WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes and {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one); it sends nothing else. The client then reads the Inbox or the Space through the API.",
+        "summary": "WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes, {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one), and {type:'unread.changed'} (at most about once a second) when a message came to a conversation whose unread messages the caller counts; the frame names no conversation; The client then reads the Inbox or the Space through the API.",
         "parameters": [],
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
@@ -13506,6 +17107,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["contentMd"],
+                  "properties": { "contentMd": { "type": "string" } },
                   "additionalProperties": true
                 }
               }
@@ -13522,7 +17125,7 @@
             }
           },
           "422": {
-            "description": "A rule was broken: doc_parent_invalid, doc_cycle, doc_manager_required, doc_content_invalid",
+            "description": "A rule was broken: doc_parent_invalid, doc_cycle, doc_project_mismatch, doc_manager_required, doc_content_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -13588,9 +17191,9 @@
                     "type": "string",
                     "format": "uuid"
                   },
-                  "content": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "contentMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
                   },
                   "scopeProjectId": {
                     "type": [
@@ -13641,6 +17244,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["contentMd"],
+                  "properties": { "contentMd": { "type": "string" } },
                   "additionalProperties": true
                 }
               }
@@ -13756,10 +17361,98 @@
         }
       }
     },
+    "/v1/docs/{id}/move-preview": {
+      "post": {
+      "operationId": "previewMoveDoc",
+      "summary": "Runs the same move and rolls it back: ok true with the plan (pages, fromProjectId, toProjectId, changesProject), or ok false with the rule code and message that would stop it. Nothing is changed and no event is written. Missing rights and unknown pages answer as the move does.",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "503": {
+          "$ref": "#/components/responses/DbUnavailable"
+        },
+        "200": {
+          "description": "ok",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "404": {
+          "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Error"
+              }
+            }
+          }
+        },
+        "422": {
+          "description": "A rule was broken: doc_parent_invalid, doc_cycle, doc_manager_required, doc_content_invalid",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Error"
+              }
+            }
+          }
+        }
+      },
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "parentId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "beforeId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "projectId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "Also move the page and its sub-pages to this Project (null: to no Project). Absent: the page keeps its Project. Needs manage on every page of the tree and a part in the Project."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+    },
     "/v1/docs/{id}/move": {
       "post": {
         "operationId": "moveDoc",
-        "summary": "Move a page under another parent (or to the top) before a sibling",
+        "summary": "Move a page under another parent (or to the top) before a sibling, and optionally to another Project with its tree. The answer has plan: pages moved, fromProjectId, toProjectId, changesProject",
         "parameters": [
           {
             "name": "id",
@@ -13825,6 +17518,14 @@
                       "null"
                     ],
                     "format": "uuid"
+                  },
+                  "projectId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid",
+                    "description": "Also move the page and its sub-pages to this Project (null: to no Project). Absent: the page keeps its Project. Needs manage on every page of the tree and a part in the Project."
                   }
                 },
                 "additionalProperties": false
@@ -14133,6 +17834,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["bodyMd", "version"],
+                  "properties": { "bodyMd": { "type": "string" }, "version": { "type": "integer" } },
                   "additionalProperties": true
                 }
               }
@@ -14156,9 +17859,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "body": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "bodyMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
                   },
                   "fileIds": {
                     "type": "array",
@@ -14171,7 +17874,7 @@
                 },
                 "additionalProperties": false,
                 "required": [
-                  "body"
+                  "bodyMd"
                 ]
               }
             }
@@ -14211,6 +17914,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["bodyMd", "version"],
+                  "properties": { "bodyMd": { "type": "string" }, "version": { "type": "integer" } },
                   "additionalProperties": true
                 }
               }
@@ -14234,14 +17939,23 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "body": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "expectedVersion": { "type": "integer", "minimum": 1, "description": "The comment version. Required to keep restricted references." },
+                  "bodyMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
+                  },
+                  "fileIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "description": "Finished uploads of the editor to add to the comment in the same request, as for a Ticket comment. The comment's own files stay and need not be named. A file link in bodyMd must name one of the comment's files or one of these (file_unusable with its index); a file attached anywhere else fails the whole request with file_attached, and nothing is bound."
                   }
                 },
                 "additionalProperties": false,
                 "required": [
-                  "body"
+                  "bodyMd"
                 ]
               }
             }
@@ -14350,48 +18064,6 @@
         }
       }
     },
-    "/v1/docs/{id}/collab": {
-      "get": {
-        "operationId": "docCollab",
-        "summary": "Co-editing WebSocket (Yjs sync + awareness + JSON control frames); requires edit right",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "101": {
-            "description": "Co-editing WebSocket"
-          },
-          "404": {
-            "description": "No access",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "collab_unavailable: another instance holds the collaboration lock",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/workspaces/{id}/doc-templates": {
       "get": {
         "operationId": "listDocTemplates",
@@ -14487,6 +18159,58 @@
       }
     },
     "/v1/workspaces/{id}/doc-templates/{templateId}": {
+      "get": {
+        "operationId": "getDocTemplate",
+        "summary": "A template with its content, for a preview before a page is made from it (any Workspace member)",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "templateId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": { "description": "id, name, createdBy, contentMd", "content": { "application/json": { "schema": { "type": "object", "required": ["contentMd"], "properties": { "contentMd": { "type": "string" } }, "additionalProperties": true } } } },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      },
+      "patch": {
+        "operationId": "updateDocTemplate",
+        "summary": "Rename a template or replace its content (creator or Workspace admin)",
+        "description": "The edit names the version it was made from (`expectedVersion`); a template changed meanwhile answers 409 `version_conflict` with `currentVersion`, and nothing is written. Content follows the rules of a created template: a reference the caller cannot read is refused, a hidden reference they were shown comes back as stored, and file links become their labels (a template carries no files). A Workspace member who did not create the template and is not an owner or admin gets 403.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "templateId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "contentMd": { "type": "string" },
+                  "expectedVersion": { "type": "integer", "format": "int64" }
+                },
+                "additionalProperties": false,
+                "required": ["expectedVersion"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": { "description": "id, name, createdBy, version, contentMd (as the caller sees it)", "content": { "application/json": { "schema": { "type": "object", "required": ["contentMd"], "properties": { "contentMd": { "type": "string" } }, "additionalProperties": true } } } },
+          "400": { "description": "validation (no change given, or a name that is not 1 to 100 characters)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "not the creator or an admin", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "version_conflict", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "422": { "description": "a rule of the content (reference_forbidden, restricted_token_invalid, size, characters)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      },
       "delete": {
         "operationId": "deleteDocTemplate",
         "summary": "Delete a template (creator or Workspace admin)",
@@ -14560,11 +18284,71 @@
         ]
       }
     },
+    "/v1/markdown/convert": {
+      "post": {
+        "operationId": "convertMarkdown",
+        "summary": "Convert a legacy local draft to Markdown without saving or resolving it",
+        "description": "Authenticated and rate limited. The JSON request is limited to 1 MiB.",
+        "security": [{ "sessionCookie": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["from", "value"],
+                "additionalProperties": false,
+                "properties": {
+                  "from": { "type": "string", "enum": ["doc_v1", "richtext_v1"] },
+                  "value": { "type": "object", "additionalProperties": true },
+                  "context": {
+                    "type": "string",
+                    "enum": ["document", "conversation"],
+                    "description": "Omit to use document for doc_v1 or conversation for richtext_v1."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Markdown and counts of representation changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["markdown", "losses"],
+                  "properties": {
+                    "markdown": { "type": "string" },
+                    "losses": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["kind", "count"],
+                        "properties": {
+                          "kind": { "type": "string" },
+                          "count": { "type": "integer" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "Invalid JSON, legacy document or request larger than 1 MiB" },
+          "401": { "description": "Authentication required" },
+          "429": { "description": "Rate limited" },
+          "503": { "$ref": "#/components/responses/DbUnavailable" }
+        }
+      }
+    },
     "/v1/workspaces/{id}/references/resolve": {
       "post": {
         "operationId": "resolveReferences",
-        "summary": "Titles for reference/mention nodes; a target the caller cannot read is available:false with no title",
-        "description": "A readable Ticket also reports whether it is archived. Unreadable targets omit that state.",
+        "summary": "Resolve Markdown references, mentions and files",
+        "description": "Only readable targets return metadata. A legacy RECORD resolves as unavailable because Databases have been removed.",
         "parameters": [
           {
             "name": "id",
@@ -14584,7 +18368,29 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "required": ["items"],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["kind", "id", "available"],
+                        "properties": {
+                          "kind": { "type": "string", "enum": ["TICKET", "DOC", "RECORD", "USER", "FILE"] },
+                          "id": { "type": "string", "format": "uuid" },
+                          "available": { "type": "boolean" },
+                          "title": { "type": "string" },
+                          "context": { "type": "string" },
+                          "projectId": { "type": "string", "format": "uuid" },
+                          "archived": { "type": "boolean" },
+                          "filename": { "type": "string" },
+                          "fileKind": { "type": "string", "enum": ["image", "video", "audio", "file"] },
+                          "mime": { "type": ["string", "null"] },
+                          "byteSize": { "type": "integer" }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -14599,6 +18405,7 @@
                 "properties": {
                   "items": {
                     "type": "array",
+                    "maxItems": 100,
                     "items": {
                       "type": "object",
                       "properties": {
@@ -14608,7 +18415,8 @@
                             "TICKET",
                             "DOC",
                             "RECORD",
-                            "USER"
+                            "USER",
+                            "FILE"
                           ]
                         },
                         "id": {
@@ -14634,10 +18442,36 @@
         }
       }
     },
+    "/v1/docs/{id}/ticket-source": {
+      "get": {
+        "operationId": "docTicketSource",
+        "summary": "Whether text taken from this Doc (or one of its comments) may go into a Ticket of the Project: `safe` is true only when every person who may read the Project may also read the Doc. Read-only. A Doc, comment or Project the caller cannot read (or one that is deleted or of another Workspace) is 404 with no further detail.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "projectId", "in": "query", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "commentId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["safe"],
+                  "properties": { "safe": { "type": "boolean" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/docs/{id}/references": {
       "get": {
         "operationId": "docReferences",
-        "summary": "Docs that reference this Doc. Only sources the caller may read are listed; there is no count and no placeholder for the others. The page itself is not listed. Tickets and conversations are not sources.",
+        "summary": "Docs and Tickets that really point at this Doc: a reference node or a link to the page inside the app, in a Doc body or comment or a Ticket description or comment. One entry per source. Only sources the caller may read are listed and counted (`count`); the page itself, chat, hierarchy alone and plain text or external URLs are not sources. `kind` (DOC or TICKET) narrows to one group.",
         "parameters": [
           {
             "name": "id",
@@ -14646,6 +18480,15 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["DOC", "TICKET"]
             }
           },
           {
@@ -15128,6 +18971,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["contentMd"],
+                  "properties": { "contentMd": { "type": "string" } },
                   "additionalProperties": true
                 }
               }
@@ -15164,7 +19009,7 @@
             }
           },
           "422": {
-            "description": "doc_content_invalid",
+            "description": "body_too_large, body_invalid_character, reference_invalid, reference_forbidden, file_unusable or restricted_token_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -15188,16 +19033,16 @@
                   "title": {
                     "type": "string"
                   },
-                  "content": {
-                    "type": "object",
-                    "additionalProperties": true
+                  "contentMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown)."
                   }
                 },
                 "additionalProperties": false,
                 "required": [
                   "expectedRevisionNo",
                   "title",
-                  "content"
+                  "contentMd"
                 ]
               }
             }
@@ -15354,7 +19199,7 @@
     "/v1/docs/{id}/versions/{versionNo}": {
       "get": {
         "operationId": "getDocVersion",
-        "summary": "One Version with its title and content; Restore reads this and offers it as the next draft (read right)",
+        "summary": "One Version with its title and content (read right); hidden references are placeholders valid for this Version only, restore it with restoreDocVersion",
         "parameters": [
           {
             "name": "id",
@@ -15382,6 +19227,8 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["contentMd"],
+                  "properties": { "contentMd": { "type": "string" } },
                   "additionalProperties": true
                 }
               }
@@ -15396,6 +19243,73 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/docs/{id}/versions/{versionNo}/restore": {
+      "post": {
+        "operationId": "restoreDocVersion",
+        "summary": "Restore a Version as a new revision of the page (edit right). The Version's stored text is restored by the server: references the person cannot read stay as stored and are not shown, files the person cannot read are not newly attached. A saved page that equals no Version is first frozen as the next Version (keptVersionNo). Answers the page as a save does, plus restoredVersionNo and keptVersionNo. History is not changed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expectedRevisionNo": { "type": "integer", "format": "int64" }
+                },
+                "additionalProperties": false,
+                "required": ["expectedRevisionNo"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["contentMd"],
+                  "properties": { "contentMd": { "type": "string" } },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No edit right",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown page or Version). Existence is not revealed.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "version_conflict (currentRevision)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "body_too_large, file_unusable",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         }
       }
@@ -18835,6 +22749,174 @@
         "security": [{ "sessionCookie": [] }]
       }
     },
+    "/v1/workspaces/{id}/docs/home": {
+      "get": {
+        "operationId": "getDocHome",
+        "summary": "Counts and key docs for the doc home. Without projectId: the Projects the caller takes part in (readable doc count, latest page, key docs up to five each) and the pages that are in no Project. With projectId: that Project only. Counts are of pages the caller can read now; a page in a Project the caller does not take part in is counted nowhere.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "projectId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": { "description": "Home data", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/workspaces/{id}/docs/recent": {
+      "get": {
+        "operationId": "listMyRecentDocs",
+        "summary": "The caller's own recent activity on pages they can read now: opened, edited, commented, one row per page, newest first. Never holds anyone else's activity. Cursor paged (nextCursor).",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "projectId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }, { "name": "kind", "in": "query", "required": false, "schema": { "type": "string", "enum": ["VIEWED", "EDITED", "COMMENTED"] } }, { "name": "cursor", "in": "query", "required": false, "schema": { "type": "string" } }, { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 50 } }],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": { "description": "items and nextCursor", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/workspaces/{id}/docs/activity": {
+      "get": {
+        "operationId": "listDocActivity",
+        "summary": "Doc activity of the Workspace from recorded events: CREATED, EDITED (content changes; one person's edits to a page within 30 minutes are one row with a count), COMMENTED (a link target, never the text) and VERSION. Views, deletions, moves and changes of title, sharing, layout or Project are not included. Only pages the caller can read now, from the last 90 days. Cursor paged (nextCursor).",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "projectId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }, { "name": "kind", "in": "query", "required": false, "schema": { "type": "string", "enum": ["CREATED", "EDITED", "COMMENTED", "VERSION"] } }, { "name": "cursor", "in": "query", "required": false, "schema": { "type": "string" } }, { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 50 } }],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": { "description": "items and nextCursor", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/docs/{id}/view": {
+      "post": {
+        "operationId": "recordDocView",
+        "summary": "Notes that the caller opened the page. Their own history only: the latest time and a count are kept and a repeat within a minute is ignored. The page, its revision and its last-edited time are not touched.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "204": { "description": "done" },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      },
+      "delete": {
+        "operationId": "deleteDocView",
+        "summary": "Removes the caller's own record of opening the page. Nothing else changes.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "204": { "description": "done" },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/workspaces/{id}/doc-views": {
+      "delete": {
+        "operationId": "clearDocViews",
+        "summary": "Removes every record of the caller opening pages in the Workspace. Documents, favourites and the Workspace's activity are unchanged.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "204": { "description": "done" },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/projects/{id}/pins/order": {
+      "post": {
+        "operationId": "moveProjectPin",
+        "summary": "Puts a pin before another pin (beforePinId) or last (null). Project admins and designated editors only.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "properties": { "pinId": { "type": "string", "format": "uuid" }, "beforePinId": { "type": ["string", "null"], "format": "uuid" } }, "additionalProperties": false, "required": ["pinId"] } } }
+        },
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": { "description": "the Project pins", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "not allowed to manage pins", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/workspaces/{id}/docs/project-conflicts": {
+      "get": {
+        "operationId": "listDocProjectConflicts",
+        "summary": "Pages whose Project differs from their parent's (trees made before a tree was kept to one Project). Only pages the caller manages and whose parent the caller can read are listed.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "The conflicts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": { "type": "array", "items": { "$ref": "#/components/schemas/DocProjectConflict" } }
+                  },
+                  "required": ["items"]
+                }
+              }
+            }
+          },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/docs/{id}/project-conflict-repair": {
+      "post": {
+        "operationId": "repairDocProjectConflict",
+        "summary": "Repairs one page whose Project differs from its parent's. ADOPT_PARENT_PROJECT gives a page that has no Project, and the pages below it (which must have none either), the Project of its parent; DETACH makes the page a top-level page that keeps its own Project. Needs manage on the page (and on every page below it for ADOPT_PARENT_PROJECT), participation in the target Project, and the parent the caller was shown (409 doc_project_conflict_changed otherwise). Sharing is never changed. Audited as doc.project_conflict_repaired.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "parentId": { "type": "string", "format": "uuid" },
+                  "action": { "type": "string", "enum": ["ADOPT_PARENT_PROJECT", "DETACH"] }
+                },
+                "additionalProperties": false,
+                "required": ["parentId", "action"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "ok",
+            "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } }
+          },
+          "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "not allowed to manage or move the page", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "doc_project_conflict_changed: the page was moved or repaired since it was listed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "422": { "description": "doc_project_explicit, doc_project_tree_mixed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        },
+        "security": [{ "sessionCookie": [] }]
+      }
+    },
     "/v1/workspaces/{id}/docs-without-manager": {
       "get": {
         "operationId": "listDocsWithoutManager",
@@ -20874,16 +24956,185 @@
     "/v1/hooks/{token}": {
       "post": {
         "operationId": "postWebhook",
-        "summary": "Post a plain-text message through an incoming webhook",
-        "parameters": [{ "name": "token", "in": "path", "required": true, "description": "URL secret token, or the webhook id when the body is signed.", "schema": { "type": "string" } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"], "additionalProperties": false } } } },
+        "summary": "Post a message through an incoming webhook: plain text by default, Markdown when the body says format \"markdown\"",
+        "parameters": [
+          { "name": "token", "in": "path", "required": true, "description": "URL secret token, or the webhook id when the body is signed.", "schema": { "type": "string" } },
+          { "name": "X-Penfii-Timestamp", "in": "header", "required": false, "description": "Signature webhooks only: Unix seconds, within 5 minutes of the server's clock.", "schema": { "type": "string" } },
+          { "name": "X-Penfii-Signature", "in": "header", "required": false, "description": "Signature webhooks only: v1=<hex>, the HMAC-SHA256 of \"<timestamp>.<raw request body>\" with the webhook's secret.", "schema": { "type": "string" } },
+          { "name": "X-Penfii-Delivery", "in": "header", "required": false, "description": "A value that is unique for each logical message, at most 200 bytes after trimming. Sending the same value with the same body to the same webhook again returns the first result (the same message) and makes no new message or event; the same value with another body is 409 idempotency_conflict. Without it, or blank, every post is a new message. Receipts do not expire.", "schema": { "type": "string", "maxLength": 200 } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "text": { "type": "string", "description": "The message. Plain text keeps every character as written (a line break starts a new paragraph); with format markdown it is read as Markdown." }, "format": { "type": "string", "enum": ["plain", "markdown"], "default": "plain", "description": "How text is read. Absent means plain. Markdown supports headings, bold, italic, strike, inline code, code blocks, quotes, lists and links to http(s) addresses; what a message cannot show (raw HTML, images, tables, links of another kind) stays in the text as written, and no mention is ever made from text." } }, "required": ["text"], "additionalProperties": false } } } },
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "201": { "description": "The message", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Message" } } } },
-          "400": { "description": "The body is not plain text, or it is too large", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "400": { "description": "The body is not an object with text and an optional format, the format is not plain or markdown, the text is empty or cannot be converted, or the body is too large", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Unknown credential, bad signature, revoked webhook, or disabled actor", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "Idempotency conflict, or the channel is read-only", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "429": { "description": "Too many authentication failures or posts", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "idempotency_conflict (the delivery id was used with another body or format), channel_read_only (the Team is archived) or message_limit_unconfigured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "429": { "description": "rate_limited: more than 60 posts a minute for this webhook, or repeated authentication failures from one address; the body carries retryAfterSeconds", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/v1/tickets/{id}/commands/move-to-project": {
+      "post": {
+        "operationId": "moveTicketToProject",
+        "description": "Moves the Ticket (same id, comments, files, history) to another Project of the Workspace; it gets the next key there and its old key keeps resolving. Edit rights are needed in both Projects. `dryRun` returns the plan (`needs`, `loss`, `tickets`) without writing. A missing choice fails with `mapping_required`, an unacknowledged loss with `confirmation_required`, a hierarchy without `hierarchyMode` with `hierarchy_split_requires_confirmation`; nothing changes then.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "targetProjectId",
+                  "expectedRevision"
+                ],
+                "properties": {
+                  "targetProjectId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expectedRevision": {
+                    "type": "integer"
+                  },
+                  "hierarchyMode": {
+                    "type": "string",
+                    "enum": [
+                      "SUBTREE",
+                      "DETACH"
+                    ]
+                  },
+                  "statusMap": {
+                    "type": "object",
+                    "description": "Source state id to target state id.",
+                    "additionalProperties": true
+                  },
+                  "typeMap": {
+                    "type": "object",
+                    "description": "Source type id to target type id or null.",
+                    "additionalProperties": true
+                  },
+                  "labelMap": {
+                    "type": "object",
+                    "description": "Source label id to target label id or null.",
+                    "additionalProperties": true
+                  },
+                  "estimate": {
+                    "type": "string",
+                    "enum": [
+                      "CLEAR",
+                      "KEEP_VALUE"
+                    ]
+                  },
+                  "assignee": {
+                    "type": "string",
+                    "enum": [
+                      "CLEAR"
+                    ]
+                  },
+                  "acknowledgeLoss": {
+                    "type": "boolean"
+                  },
+                  "dryRun": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The plan or the result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "same_project, version_conflict, channel_restricted"
+          },
+          "422": {
+            "description": "mapping_required, confirmation_required, hierarchy_split_requires_confirmation, subtree_has_trashed, subtree_too_large, no_compatible_state"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/tickets/by-key/{key}": {
+      "get": {
+        "operationId": "getTicketByKey",
+        "description": "Resolves a Ticket key, current or one it had before a move, to the Ticket the caller may read. Not found otherwise.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Ticket and how the key matched.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "ticket": {
+                      "type": "object"
+                    },
+                    "requestedKey": {
+                      "type": "string"
+                    },
+                    "matchedBy": {
+                      "type": "string",
+                      "enum": [
+                        "CURRENT",
+                        "PREVIOUS"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
         }
       }
     }

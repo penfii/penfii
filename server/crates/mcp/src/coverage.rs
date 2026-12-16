@@ -4,11 +4,12 @@
 //! table decides). The tests keep the matrix and the catalog honest.
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    const TABLES: &[(&str, &str)] = &[
+    pub(crate) const TABLES: &[(&str, &str)] = &[
         ("admin", include_str!("../coverage/admin.tsv")),
+        ("automation", include_str!("../coverage/automation.tsv")),
         ("conversation", include_str!("../coverage/conversation.tsv")),
         ("doc", include_str!("../coverage/doc.tsv")),
         ("file", include_str!("../coverage/file.tsv")),
@@ -19,11 +20,11 @@ mod tests {
         ("search", include_str!("../coverage/search.tsv")),
         ("tickets", include_str!("../coverage/tickets.tsv")),
     ];
-    const OPENAPI: &str = include_str!("../../../api/openapi.json");
+    pub(crate) const OPENAPI: &str = include_str!("../../../api/openapi.json");
 
-    type Rows = BTreeMap<(String, String), Vec<(&'static str, String, String)>>;
+    pub(crate) type Rows = BTreeMap<(String, String), Vec<(&'static str, String, String)>>;
 
-    fn rows() -> Rows {
+    pub(crate) fn rows() -> Rows {
         let mut rows: Rows = BTreeMap::new();
         for (area, text) in TABLES {
             for line in text
@@ -42,6 +43,33 @@ mod tests {
             }
         }
         rows
+    }
+
+    /// A route that MCP does not offer says why in one of three categories (the owner's rule: a business
+    /// capability is never kept out for convenience). Checked for the areas that have been through the review.
+    #[test]
+    fn a_kept_route_names_its_category() {
+        for (area, text) in TABLES {
+            if !["admin", "automation", "org", "plan", "project"].contains(area) {
+                continue;
+            }
+            for line in text
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            {
+                let cells: Vec<&str> = line.split('\t').collect();
+                if matches!(cells[2], "web" | "excluded") {
+                    assert!(
+                        ["KEEP-security: ", "KEEP-technical: ", "KEEP-ui: "]
+                            .iter()
+                            .any(|prefix| cells[3].starts_with(prefix)),
+                        "{area}.tsv: {} {} has no KEEP-security/technical/ui reason",
+                        cells[0],
+                        cells[1]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

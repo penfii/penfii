@@ -34,7 +34,7 @@ async function tool(name: string, args: Record<string, unknown>): Promise<Record
   return structured
 }
 
-test('PFI-008: a browser partial edit preserves other block identities and MCP updates respect read and draft modes', async ({ page, allowProblem }) => {
+test('PFI-008: a browser edit preserves the rest of the Markdown source and MCP updates respect read and draft modes', async ({ page, allowProblem }) => {
   test.setTimeout(120_000)
   await logIn(page, accountB.email)
   sessionStarted = true
@@ -42,83 +42,65 @@ test('PFI-008: a browser partial edit preserves other block identities and MCP u
   const workspaceId = (await (await request.get('/v1/workspaces')).json() as Array<{ id: string }>)[0]!.id
   const stamp = Date.now().toString(36)
   const file = await tool('file_create_small', { workspaceId, filename: `e2e-r3-${stamp}.png`, contentBase64: PNG_BASE64 })
+  const original = `## First section\n\nChange just this paragraph.\n\n| Name | Value |\n|---|---|\n| left | right |\n\n![pixel](penfii:file/${file.id})\n\nLast stable paragraph.`
   const created = await tool('doc_create', {
     workspaceId, title: `e2e-r3-${stamp}`, visibility: 'WORKSPACE', response: 'summary',
-    content: { format: 'markdown', value: `First stable paragraph.\n\nChange just this paragraph.\n\n| Name | Value |\n|---|---|\n| left | right |\n\n![pixel](/v1/files/${file.id}/content)\n\nLast stable paragraph.` },
   })
   const docId = String(created.id)
-  let outline = await tool('doc_get', { docId, representation: 'richtext' })
-  const initial = (outline.content as { blocks: Array<{ id: string; type: string; content?: unknown; children?: unknown[] }> }).blocks
-  expect(initial.map((block) => block.type)).toContain('table')
-  expect(initial.map((block) => block.type)).toContain('image')
-  const untouched = initial.filter((block) => !JSON.stringify(block).includes('Change just this paragraph.'))
-  const beforeIds = untouched.map((block) => block.id)
-  const beforeFileBlock = untouched.find((block) => block.type === 'image')
+  await tool('doc_file_attach', { docId, fileId: file.id })
+  await tool('doc_save', { docId, expectedRevision: created.revisionNo, content: { format: 'markdown', value: original } })
 
-  await page.goto(`/w/${workspaceId}/docs?doc=${docId}`)
-  await expect(page.locator('table tr')).toHaveCount(2)
-  await expect(page.locator('img[src*="/content"]')).toHaveJSProperty('naturalWidth', 1)
+  await page.goto(`/w/${workspaceId}/docs?doc=${docId}&file=${file.id}`)
+  await expect(page.locator('.doc-content table tr')).toHaveCount(2)
+  const image = page.locator(`.doc-content img[data-file-id="${file.id}"]`)
+  await expect(image).toHaveJSProperty('naturalWidth', 1)
+  await expect(page.locator('.doc-outline button', { hasText: 'First section' })).toBeVisible()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  const changedParagraph = page.getByText('Change just this paragraph.', { exact: true })
-  await changedParagraph.click()
-  await page.keyboard.press('End')
-  await page.keyboard.type(' with web edit')
-  // The typed text is on the page before Save; the MCP read below must come after the server has the save.
+  const draft = page.locator('[data-doc-editor] textarea.md-textarea')
+  const edited = original.replace('Change just this paragraph.', 'Change just this paragraph. with web edit')
+  await expect(draft).toHaveValue(original)
+  await draft.fill(edited)
   const saved = page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `/v1/docs/${docId}/content`)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   expect((await saved).ok(), 'the browser save was accepted').toBe(true)
+  // Saving keeps the writer in the text (M39); Finish editing shows the saved page.
+  await expect(page.locator('#doc-edit-status')).toHaveText(/^Saved · /)
+  await page.getByRole('button', { name: 'Finish editing' }).click()
   await expect(page.getByText('Change just this paragraph. with web edit')).toBeVisible()
-  outline = await tool('doc_get', { docId, representation: 'richtext' })
-  const afterBlocks = (outline.content as { blocks: Array<{ id: string; type: string; content?: unknown; children?: unknown[] }> }).blocks
-  const afterIds = afterBlocks.filter((block) => !JSON.stringify(block).includes('Change just this paragraph.')).map((block) => block.id)
-  expect(afterIds).toEqual(beforeIds)
-  expect(new Set(afterBlocks.map((block) => block.id)).size).toBe(afterBlocks.length)
-  expect(afterBlocks.find((block) => block.id === beforeFileBlock?.id)).toEqual(beforeFileBlock)
+  const stored = await tool('doc_get', { docId })
+  expect(stored.content).toBe(edited)
+  expect(stored.format).toBe('markdown')
+  expect(stored.contentVersion).toBe(2)
 
-  // Read mode follows both block edits without a reload and does not fetch the full page repeatedly.
-  await page.reload()
-  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
-  let reads = 0
-  page.on('request', (requestEvent) => {
-    if (requestEvent.method() === 'GET' && new URL(requestEvent.url()).pathname === `/v1/docs/${docId}`) reads += 1
+  // Read mode follows MCP writes without a reload.
+  const blockEdit = await tool('doc_text_edit', {
+    docId, expectedRevision: stored.revisionNo,
+    edits: [{ op: 'replace', find: 'Change just this paragraph. with web edit', with: 'Updated live by MCP text edit.' }],
   })
-  const blocks = (await tool('doc_get', { docId, representation: 'block' })).outline as Array<{ id: string; type: string }>
-  const firstParagraph = blocks.find((block) => block.type === 'paragraph')!
-  let current = Number(outline.revisionNo)
-  const blockEdit = await tool('doc_blocks_edit', { docId, expectedRevision: current, operations: [{ op: 'replace', blockId: firstParagraph.id, content: { format: 'plain', value: 'Updated live by MCP blocks.' } }] })
-  expect(blockEdit.changed).toBe(true)
-  current = Number(blockEdit.revisionNo)
-  await expect(page.getByText('Updated live by MCP blocks.')).toBeVisible()
-  const rich = (await tool('doc_get', { docId, representation: 'richtext' })).content
-  const richValue = rich as { blocks: Array<{ id: string; type: string; props: Record<string, unknown>; content: unknown; children: unknown[] }> }
-  const second = richValue.blocks.find((block) => block.type === 'paragraph' && JSON.stringify(block.content).includes('Last stable paragraph'))!
-  const saveContent = structuredClone(richValue)
-  const last = saveContent.blocks.find((block) => block.id === second.id)!
-  last.content = [{ type: 'text', text: 'Updated live by MCP richtext save.', styles: {} }]
-  const summary = await tool('doc_save', { docId, expectedRevision: current, content: { format: 'richtext', value: saveContent }, response: 'summary' })
+  await expect(page.getByText('Updated live by MCP text edit.')).toBeVisible()
+  const afterEdit = await tool('doc_get', { docId, representation: 'markdown' })
+  const changed = String(afterEdit.content).replace('Last stable paragraph.', 'Updated live by MCP save.')
+  const summary = await tool('doc_save', { docId, expectedRevision: blockEdit.revisionNo, content: { format: 'markdown', value: changed }, response: 'summary' })
   expect(summary.response).toBe('summary')
-  await expect(page.getByText('Updated live by MCP richtext save.')).toBeVisible()
-  await expect(page.locator('table')).toHaveCount(1)
-  await expect(page.locator('img[src*="/content"]')).toHaveCount(1)
-  expect(reads).toBeLessThanOrEqual(4)
+  await expect(page.getByText('Updated live by MCP save.')).toBeVisible()
+  await expect(page.locator('.doc-content table')).toHaveCount(1)
+  await expect(image).toHaveCount(1)
 
   // A local edit remains intact after another revision lands; save reports the version conflict.
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  const draft = page.locator('.bn-editor[contenteditable=true]').first()
-  await draft.click()
-  await page.keyboard.type('draft kept after MCP edit')
-  const afterSave = await tool('doc_get', { docId, representation: 'richtext' })
-  const content = structuredClone(afterSave.content as { blocks: Array<{ id: string; type: string; props: Record<string, unknown>; content: unknown; children: unknown[] }> })
-  const paragraph = content.blocks.find((block) => block.type === 'paragraph')!
-  paragraph.content = [{ type: 'text', text: 'MCP wins stored revision.', styles: {} }]
-  const landed = await tool('doc_save', { docId, expectedRevision: Number(afterSave.revisionNo), content: { format: 'richtext', value: content }, response: 'summary' })
-  expect(landed.changed).toBe(true)
-  await expect(draft).toContainText('draft kept after MCP edit')
+  await draft.fill(`${changed}\n\ndraft kept after MCP edit`)
+  await tool('doc_text_edit', {
+    docId, expectedRevision: summary.revisionNo,
+    edits: [{ op: 'replace', find: 'First section', with: 'MCP wins stored revision.' }],
+  })
+  await expect(draft).toHaveValue(/draft kept after MCP edit/)
   allowProblem(/409 PUT .*\/v1\/docs\/[^ ]+\/content/)
   allowProblem(/console\.error: Failed to load resource: the server responded with a status of 409/)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText(/Someone saved this page first/)).toBeVisible()
-  await expect(draft).toContainText('draft kept after MCP edit')
+  await expect(page.getByRole('region', { name: 'Someone else saved this page first' })).toBeVisible()
+  await expect(draft).toHaveValue(/draft kept after MCP edit/)
+  // The MCP edit is not saved over (M51).
+  expect(String((await tool('doc_get', { docId, representation: 'markdown' })).content)).toContain('MCP wins stored revision.')
 
   // PFI-015: MCP layout and comment attachment are reflected by the same user's document screen.
   await page.reload()
@@ -210,8 +192,7 @@ test('PFI-015: MCP sequence cursors match the Web UI newer timeline and older th
     const response = await api!.request.post(`/v1/conversations/${conversationId}/messages`, {
       headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
       data: {
-        bodySchemaVersion: 1,
-        body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+        bodyMd: text,
         threadRootId,
         replyToId: null,
       },

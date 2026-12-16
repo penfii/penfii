@@ -17,7 +17,7 @@ use crate::limits::Limits;
 
 mod email_change;
 mod external;
-mod mfa;
+pub(crate) mod mfa;
 mod password;
 pub mod provider;
 mod reset;
@@ -364,6 +364,16 @@ pub(crate) fn login_counters<'a>(
 
 /// The key of "this e-mail from this address". An unknown address (tests, direct calls) is one
 /// shared address, so the small per-account-and-address limit still applies there.
+/// Limits authenticated draft conversions independently from sign-in and proof checks.
+pub async fn admit_draft_conversion(pool: &PgPool, actor: Uuid) -> Result<(), CoreError> {
+    let key = actor.to_string();
+    let bucket = crate::limits::Bucket {
+        max_failures: 30,
+        window_seconds: 60,
+    };
+    throttle::admit_or_limited(pool, &[("markdown_convert", &key, bucket)]).await
+}
+
 fn account_address_key(email_key: &str, address: Option<&str>) -> String {
     format!("{email_key}\n{}", address.unwrap_or("-"))
 }
@@ -413,16 +423,18 @@ async fn authenticate_with(pool: &PgPool, token: &str, activity: bool) -> Result
     Ok(user_from_row(UserRow::from_row(&row)?))
 }
 
-pub async fn logout(pool: &PgPool, token: &str) -> Result<(), CoreError> {
+/// Ends the session of `token`; answers with its person when there was one still live, so that its sockets can be told.
+pub async fn logout(pool: &PgPool, token: &str) -> Result<Option<Uuid>, CoreError> {
     let hash = token_hash(token);
-    sqlx::query(
+    let user_id = sqlx::query_scalar(
         "UPDATE penfii.sessions SET revoked_at = now()
-         WHERE token_hash = $1 AND revoked_at IS NULL",
+         WHERE token_hash = $1 AND revoked_at IS NULL
+         RETURNING user_id",
     )
     .bind(hash)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(())
+    Ok(user_id)
 }
 
 pub async fn bootstrap(pool: &PgPool, input: BootstrapInput) -> Result<BootstrapOutput, CoreError> {
@@ -683,6 +695,8 @@ pub(crate) async fn hash_password(password: &str) -> Result<String, CoreError> {
 }
 
 pub(crate) async fn verify_password(password: &str, encoded: &str) -> bool {
+    #[cfg(feature = "test-hooks")]
+    hash_gate::pass(password).await;
     let (password, encoded) = (password.to_owned(), encoded.to_owned());
     tokio::task::spawn_blocking(move || argon2_verify(&password, &encoded))
         .await
@@ -691,8 +705,60 @@ pub(crate) async fn verify_password(password: &str, encoded: &str) -> bool {
 
 /// Spends the same work as a real check when there is no account, so the answer time does not tell.
 async fn verify_dummy(password: &str) {
+    #[cfg(feature = "test-hooks")]
+    hash_gate::pass(password).await;
     let password = password.to_owned();
     let _ = tokio::task::spawn_blocking(move || argon2_verify(&password, dummy_hash())).await;
+}
+
+/// A test controls when a sign-in leaves the password-hash step: a password registered here makes the sign-in that
+/// carries it report that it is inside the step and wait there until the test lets it go. Keyed by the password, so
+/// tests that run in parallel never meet each other's gate. Only built with the `test-hooks` feature.
+#[cfg(feature = "test-hooks")]
+pub mod hash_gate {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+    use tokio::sync::Semaphore;
+
+    pub struct Gate {
+        entered: Semaphore,
+        release: Semaphore,
+    }
+
+    static GATES: LazyLock<Mutex<HashMap<String, Arc<Gate>>>> = LazyLock::new(Default::default);
+
+    /// Registers the gate for sign-ins that use `password`.
+    pub fn register(password: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate {
+            entered: Semaphore::new(0),
+            release: Semaphore::new(0),
+        });
+        GATES
+            .lock()
+            .unwrap()
+            .insert(password.to_owned(), gate.clone());
+        gate
+    }
+
+    impl Gate {
+        /// Resolves once a sign-in is inside the hash step.
+        pub async fn entered(&self) {
+            self.entered.acquire().await.unwrap().forget();
+        }
+
+        /// Lets the waiting sign-in go on.
+        pub fn release(&self) {
+            self.release.add_permits(1);
+        }
+    }
+
+    pub(super) async fn pass(password: &str) {
+        let gate = GATES.lock().unwrap().get(password).cloned();
+        if let Some(gate) = gate {
+            gate.entered.add_permits(1);
+            gate.release.acquire().await.unwrap().forget();
+        }
+    }
 }
 
 fn argon2_hash(password: &str) -> Result<String, CoreError> {
@@ -939,7 +1005,7 @@ pub async fn load_user(pool: &PgPool, user_id: Uuid) -> Result<User, CoreError> 
     Ok(user_from_row(row))
 }
 
-const AVATAR_MAX_BYTES: usize = 512 * 1024;
+pub const AVATAR_MAX_BYTES: usize = 512 * 1024;
 
 /// Where one generation of a profile photo lives. A new photo uses the next revision, so a
 /// replacement never overwrites the object a reader might still be fetching.

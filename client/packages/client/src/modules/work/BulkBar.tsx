@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { PRIORITIES } from './ticketModel'
 import type { WorkTicket } from './viewModel'
+import { useStateGate } from './statePaths'
 import { queries } from '../../queries'
 
 export type Field = 'STATUS' | 'ASSIGNEE' | 'PRIORITY' | 'ADD_LABELS' | 'REMOVE_LABELS' | 'SPRINT' | 'ADD_MILESTONES' | 'REMOVE_MILESTONES'
@@ -27,6 +28,13 @@ export function failureKey(item: BulkItemResult): MessageKey | null {
       return 'work.move.unfinished'
     case 'forbidden':
       return 'bulk.fail.forbidden'
+    case 'transition_not_allowed':
+    case 'transition_forbidden':
+    case 'transition_input_required':
+    case 'transition_selection_required':
+    case 'transition_selection_invalid':
+    case 'transition_validation_failed':
+      return `bulk.fail.${item.code}`
     case 'not_found':
       return 'bulk.fail.notFound'
     case 'version_conflict':
@@ -46,6 +54,8 @@ export function failureKey(item: BulkItemResult): MessageKey | null {
 }
 
 /** The choice of one change for the chosen Tickets and its request; the desktop bar and the phone sheet both use it. */
+const PICK = '__pick__'
+
 export function useBulkForm(workspaceId: string, selected: WorkTicket[], onResult: (result: BulkResult | null) => void) {
   const { t } = useI18n()
   const projectIds = [...new Set(selected.map((ticket) => ticket.projectId))]
@@ -64,9 +74,15 @@ export function useBulkForm(workspaceId: string, selected: WorkTicket[], onResul
   const members = useQuery({ ...queries.projectMembers(first ?? ''), enabled: first !== null && field === 'ASSIGNEE' })
 
   const locked = single === null && ONE_PROJECT.includes(field)
-  const options: Array<{ value: string; label: string }> =
+  const gate = useStateGate(field === 'STATUS' ? single : null)
+  const options: Array<{ value: string; label: string; blocked?: string }> =
     field === 'STATUS'
-      ? (workflow.data?.states ?? []).map((state) => ({ value: state.id, label: state.name }))
+      ? (workflow.data?.states ?? []).map((state) => {
+          // A State none of the chosen Tickets can move to is shown disabled (M43); one some can is kept, and the result
+          // names the Tickets that could not move.
+          const open = selected.some((ticket) => ticket.statusId === state.id || gate(ticket, state.id) === null)
+          return { value: state.id, label: state.name, ...(open ? {} : { blocked: t('transition.noPathAny') }) }
+        })
       : field === 'ASSIGNEE'
         ? [{ value: '', label: t('bulk.value.unassign') }, ...(members.data ?? []).map((member) => ({ value: member.userId, label: member.displayName }))]
         : field === 'PRIORITY'
@@ -179,15 +195,18 @@ export function BulkBar({
   onResult: (result: BulkResult | null) => void
 }) {
   const { t } = useI18n()
-  const { field, setField, value, setValue, options, locked, needsValue, ready, apply, bulk } = useBulkForm(workspaceId, selected, onResult)
+  const { field, setField, value, setValue, options, locked, ready, apply, bulk } = useBulkForm(workspaceId, selected, onResult)
   const { plan, archive, archiving, dialog } = useArchiveAction({ workspaceId, selected, canArchive, onResult, onRefresh })
+  // "No priority", "no assignee" and "backlog" are real changes to every selected Ticket: the value is chosen by the person,
+  // never taken from what the list opens on, so one click on Apply cannot clear a field of them all.
+  const [chosen, setChosen] = useState(false)
   return (
     <div className="bulk-bar" role="region" aria-label={t('bulk.title')}>
       <div className="bulk-controls">
         <strong>{selected.length > 0 ? t('bulk.selected', { count: String(selected.length) }) : t('bulk.title')}</strong>
         <label className="view-select">
           <span>{t('bulk.field')}</span>
-          <select value={field} onChange={(event) => { setField(event.target.value as Field); setValue('') }}>
+          <select value={field} onChange={(event) => { setField(event.target.value as Field); setValue(''); setChosen(false) }}>
             {BULK_FIELDS.map((item) => (
               <option key={item} value={item}>{t(`bulk.field.${item}`)}</option>
             ))}
@@ -195,14 +214,14 @@ export function BulkBar({
         </label>
         <label className="view-select">
           <span>{t('bulk.value')}</span>
-          <select value={value} disabled={locked} onChange={(event) => setValue(event.target.value)}>
-            {needsValue ? <option value="">{t('bulk.value.pick')}</option> : null}
+          <select value={chosen ? value : PICK} disabled={locked} onChange={(event) => { setValue(event.target.value); setChosen(true) }}>
+            <option value={PICK} disabled>{t('bulk.value.pick')}</option>
             {options.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
+              <option key={option.value} value={option.value} disabled={option.blocked !== undefined}>{option.blocked ? `${option.label} — ${option.blocked}` : option.label}</option>
             ))}
           </select>
         </label>
-        <Button type="button" disabled={!ready || bulk.isPending || archiving !== null} onClick={apply}>{t('bulk.apply')}</Button>
+        <Button type="button" disabled={!ready || !chosen || bulk.isPending || archiving !== null} onClick={apply}>{t('bulk.apply')}</Button>
         <span className="bulk-sep" aria-hidden="true" />
         <Button type="button" variant="secondary" disabled={plan.ids.length === 0 || archiving !== null || bulk.isPending} onClick={() => void archive()}>{t('bulk.lifecycle.archiveCount', { count: String(plan.ids.length) })}</Button>
         <Button type="button" variant="ghost" disabled={archiving !== null} onClick={onClear}>{t('bulk.clear')}</Button>

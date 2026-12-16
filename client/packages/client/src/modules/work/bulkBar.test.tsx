@@ -20,13 +20,33 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+/** The value is chosen by the person: "No priority" is a change to every selected Ticket, not a starting point. */
+function choose(label: string) {
+  const value = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Value' })
+  fireEvent.change(value, { target: { value: [...value.options].find((option) => option.text === label)!.value } })
+}
+
 describe('Bulk bar', () => {
+  it('opens on "Choose…" and keeps Apply off until a value is chosen, also for "No priority", "No assignee" and "Backlog"', () => {
+    mount(() => undefined)
+    const apply = screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement
+    expect(apply.disabled).toBe(true)
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Value' }).selectedOptions[0]!.text).toBe('Choose…')
+    choose('No priority')
+    expect(apply.disabled).toBe(false)
+    // Another field starts over: its value is not the one chosen for the last field.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Change' }), { target: { value: 'ASSIGNEE' } })
+    expect(apply.disabled).toBe(true)
+    expect(api.bulkTickets).not.toHaveBeenCalled()
+  })
+
   it('locks Apply while the change is sent and hands the result to the page', async () => {
     let finish: (value: unknown) => void = () => undefined
     api.bulkTickets.mockReturnValue(new Promise((resolve) => { finish = resolve }))
     const onResult = vi.fn()
     mount(onResult)
     const apply = screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement
+    choose('No priority')
     fireEvent.click(apply)
     expect(onResult).toHaveBeenCalledWith(null)
     await waitFor(() => expect(apply.disabled).toBe(true))
@@ -40,6 +60,7 @@ describe('Bulk bar', () => {
   it('says so when the request fails, and clears that on the next try', async () => {
     api.bulkTickets.mockRejectedValueOnce(new Error('offline'))
     mount(() => undefined)
+    choose('No priority')
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(await screen.findByText('Could not send the bulk change. Try again.')).toBeTruthy()
     api.bulkTickets.mockReturnValue(new Promise(() => undefined))

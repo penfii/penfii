@@ -229,7 +229,7 @@ describe('hierarchy-aware columns', () => {
   const names = (rows: ReturnType<typeof buildColumns>[number]['rows']) => rows.map((row) => (row.kind === 'context' ? `[${row.parent.key}${row.stateName ? ` ${row.stateName}` : ''}]` : `${row.nested ? '  ' : ''}${row.ticket.id}`))
   const todoColumn = (tickets: ReturnType<typeof ticket>[]) => buildColumns(fixtureBoard(tickets), defaultDefinition(), [], [], labels)[0]
 
-  it('groups children under a parent in the same State, parents by their own update time', () => {
+  it('groups children under a parent in the same State, parents in the shared order whatever was updated last', () => {
     const column = todoColumn([
       ticket({ id: 'a', updatedAt: '2026-10-19T10:00:00Z' }),
       ticket({ id: 'b', updatedAt: '2026-10-19T12:00:00Z' }),
@@ -238,9 +238,9 @@ describe('hierarchy-aware columns', () => {
       child('a2', 'a'),
       ticket({ id: 'c', updatedAt: '2026-10-19T11:00:00Z' }),
     ])
-    // b newest, then c, then a — a child's late update does not lift its group.
-    expect(names(column.rows)).toEqual(['b', '  b1', 'c', 'a', '  a1', '  a2'])
-    expect(column.tickets.map((item) => item.id)).toEqual(['b', 'b1', 'c', 'a', 'a1', 'a2'])
+    // "Manual order" is the order of the Project (GET /board), the same for everybody: an update moves nothing (PR fix1, SI).
+    expect(names(column.rows)).toEqual(['a', '  a1', '  a2', 'b', '  b1', 'c'])
+    expect(column.tickets.map((item) => item.id)).toEqual(['a', 'a1', 'a2', 'b', 'b1', 'c'])
     expect(column.hierarchical).toBe(true)
   })
 
@@ -284,27 +284,18 @@ describe('hierarchy-aware columns', () => {
     expect(todo.total).toBe(2)
   })
 
-  it('keeps a parent that was put on top above newer updates, until something more recent happens', () => {
-    const old = '2026-10-19T08:00:00Z'
-    const column = todoColumn([
-      ticket({ id: 'a', updatedAt: '2026-10-19T12:00:00Z' }),
-      ticket({ id: 'b', updatedAt: old, movedToTopAt: '2026-10-19T13:00:00Z' }),
-      child('b1', 'b'),
-    ])
-    expect(names(column.rows)).toEqual(['b', '  b1', 'a'])
-    // A later update of a wins again.
-    const later = todoColumn([
-      ticket({ id: 'a', updatedAt: '2026-10-19T14:00:00Z' }),
-      ticket({ id: 'b', updatedAt: old, movedToTopAt: '2026-10-19T13:00:00Z' }),
-    ])
-    expect(names(later.rows)).toEqual(['a', 'b'])
+  it('places a group by its parent, so moving the parent moves the group even when a child ranks earlier', () => {
+    // b1 ranks before both parents; the group of b still sits where b is.
+    const column = todoColumn([child('b1', 'b'), ticket({ id: 'a' }), ticket({ id: 'b' })])
+    expect(names(column.rows)).toEqual(['a', 'b', '  b1'])
   })
 
-  it('positions a drop only against the siblings of the same parent', () => {
+  it('positions a drop against the siblings of the same parent, or against the top-level cards', () => {
     const column = todoColumn([ticket({ id: 'a' }), child('a1', 'a'), child('a2', 'a'), ticket({ id: 'z', updatedAt: '2026-10-18T00:00:00Z' })])
     expect(siblingIds(column, column.tickets.find((item) => item.id === 'a1') as never)).toEqual(['a1', 'a2'])
-    expect(siblingIds(column, column.tickets.find((item) => item.id === 'a') as never)).toEqual([])
-    expect(siblingIds(column, column.tickets.find((item) => item.id === 'z') as never)).toEqual([])
+    // A parent or a lone card is placed among the other top-level cards of the column, as they are shown.
+    expect(siblingIds(column, column.tickets.find((item) => item.id === 'a') as never)).toEqual(['a', 'z'])
+    expect(siblingIds(column, column.tickets.find((item) => item.id === 'z') as never)).toEqual(['a', 'z'])
     // A child arriving from another State is placed among the siblings already here.
     expect(siblingIds(column, child('a3', 'a'))).toEqual(['a1', 'a2'])
   })

@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react'
+import { MOBILE_MAX_WIDTH } from './layout'
 
-/** The width up to which Penfii shows its phone layout: a bottom tab bar and one full screen at a time. */
-export const MOBILE_MAX_WIDTH = 640
 const MOBILE_QUERY = `(max-width: ${String(MOBILE_MAX_WIDTH)}px)`
 
 // An environment without matchMedia (a test DOM) is never a phone.

@@ -3,9 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use super::access::grant_user;
-use super::inbox::{attention_now, member, mention_doc, send_doc};
+use super::inbox::{attention_now, member, mention_doc, read_through, send_doc};
 use super::{World, call, channel, get_as, make_ticket, new_project, workspace};
-use crate::common::doc;
 use axum::http::StatusCode;
 use penfii_core::push::{Outcome, PushFuture, PushService, PushTransport, Subscription};
 use serde_json::{Value, json};
@@ -323,7 +322,7 @@ async fn an_assignment_is_pushed_once_a_comment_never_and_nothing_during_quiet_h
         &format!("/v1/tickets/{ticket_id}/comments"),
         Some(&world.owner_cookie),
         None,
-        Some(json!({"body": crate::common::doc("hello")})),
+        Some(json!({"bodyMd": "hello"})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED);
@@ -537,11 +536,11 @@ async fn dms_mentions_replies_threads_assignments_and_reminders_are_pushed_but_c
     };
 
     // Plain channel message: nothing in the Inbox, nothing pushed.
-    post(world, &owner, general, doc("just talking"), None, None).await;
+    post(world, &owner, general, json!("just talking"), None, None).await;
     assert_eq!(step(1).await, 0, "channel chatter is not pushed");
 
     // A new message in a DM: an Inbox item and a push, opening that DM.
-    post(world, &owner, dm, doc("hello"), None, None).await;
+    post(world, &owner, dm, json!("hello"), None, None).await;
     assert_eq!(step(1).await, 1);
     let first = recorder.sent()[0].1.clone();
     assert_eq!(first["kind"], "dm.message");
@@ -566,12 +565,12 @@ async fn dms_mentions_replies_threads_assignments_and_reminders_are_pushed_but_c
     assert_eq!(recorder.sent()[1].1["kind"], "mention.user");
 
     // A direct reply to m's own message (inside a thread, as the app does it).
-    let thread_root = post(world, &owner, general, doc("a thread"), None, None).await;
+    let thread_root = post(world, &owner, general, json!("a thread"), None, None).await;
     let mine = post(
         world,
         &m,
         general,
-        doc("my answer"),
+        json!("my answer"),
         Some(thread_root),
         None,
     )
@@ -580,7 +579,7 @@ async fn dms_mentions_replies_threads_assignments_and_reminders_are_pushed_but_c
         world,
         &owner,
         general,
-        doc("answer"),
+        json!("answer"),
         Some(thread_root),
         Some(mine),
     )
@@ -593,7 +592,7 @@ async fn dms_mentions_replies_threads_assignments_and_reminders_are_pushed_but_c
         world,
         &owner,
         general,
-        doc("in the thread"),
+        json!("in the thread"),
         Some(thread_root),
         None,
     )
@@ -685,7 +684,7 @@ async fn direct_only_and_a_muted_channel_do_not_hold_back_dms_and_threads_but_qu
     assert!(s.is_success(), "{s}");
     let dm = dm_between(world, ws, m_id).await;
     let owner = world.owner_cookie.clone();
-    let root = post(world, &m, general, doc("root"), None, None).await;
+    let root = post(world, &m, general, json!("root"), None, None).await;
     let (s, _, _) = call(
         &app,
         "PUT",
@@ -705,13 +704,13 @@ async fn direct_only_and_a_muted_channel_do_not_hold_back_dms_and_threads_but_qu
     };
     assert_eq!(step().await, 0);
 
-    post(world, &owner, dm, doc("dm while direct-only"), None, None).await;
+    post(world, &owner, dm, json!("dm while direct-only"), None, None).await;
     assert_eq!(step().await, 1, "a DM is pushed at DIRECT_ONLY");
     post(
         world,
         &owner,
         general,
-        doc("thread reply in a muted channel"),
+        json!("thread reply in a muted channel"),
         Some(root),
         None,
     )
@@ -737,7 +736,7 @@ async fn direct_only_and_a_muted_channel_do_not_hold_back_dms_and_threads_but_qu
         Some(json!({"level":"DIRECT_ONLY","dnd":{"enabled":true,"schedule":null,"snoozeUntil":null},"external":{},"expectedVersion":prefs["version"]}))).await;
     assert_eq!(s, StatusCode::OK, "{p}");
     let before = super::inbox::kinds(&super::inbox::inbox(world, &m, ws, "").await).len();
-    post(world, &owner, dm, doc("dm in quiet hours"), None, None).await;
+    post(world, &owner, dm, json!("dm in quiet hours"), None, None).await;
     assert_eq!(step().await, 2, "DND sends nothing");
     let after = super::inbox::kinds(&super::inbox::inbox(world, &m, ws, "").await).len();
     assert_eq!(after, before + 1, "the Inbox still has it");
@@ -794,7 +793,7 @@ async fn a_stop_cancels_the_pushes_on_their_way_and_a_burst_is_capped(pool: sqlx
 
     // A direct message makes an Inbox item and one batch of pushes, which the push service never answers.
     let dm = dm_between(world, ws, m_id).await;
-    post(world, &world.owner_cookie, dm, doc("hello"), None, None).await;
+    post(world, &world.owner_cookie, dm, json!("hello"), None, None).await;
     let mut registry =
         penfii_core::consumers::registry_with_push(None, None, Some(service.clone()), None);
     registry.workspace = Some(ws);
@@ -834,4 +833,46 @@ async fn a_stop_cancels_the_pushes_on_their_way_and_a_burst_is_capped(pool: sqlx
         open, 1,
         "the pool still works and the subscription is untouched"
     );
+}
+
+/// R1: a DM message the person has already read (they are looking at the DM) is not pushed, and its
+/// item is read; the next one they have not read yet is pushed as before.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_dm_message_already_read_is_not_pushed(pool: sqlx::PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("push-read-{}", Uuid::new_v4())).await;
+    let (m_id, m) = member(world, ws, "m").await;
+    let (app, recorder, service) = push_world(world);
+    let (s, _, _) = call(
+        &app,
+        "POST",
+        "/v1/me/push-subscriptions",
+        Some(&m),
+        None,
+        Some(body("https://push.example.com/read")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let dm = dm_between(world, ws, m_id).await;
+    let owner = world.owner_cookie.clone();
+
+    let seen = send_doc(world, &owner, dm, json!("seen at once"), None, None).await;
+    read_through(
+        world,
+        &m,
+        &format!("/v1/conversations/{dm}/read"),
+        seen["streamSeq"].as_i64().unwrap(),
+    )
+    .await;
+    attention_with_push(ws, world, &service).await;
+    assert!(
+        recorder.sent().is_empty(),
+        "a message already read is not pushed"
+    );
+    let items = super::inbox::inbox(world, &m, ws, "").await;
+    assert_eq!(items["items"][0]["state"], "READ", "{items}");
+
+    send_doc(world, &owner, dm, json!("not seen yet"), None, None).await;
+    attention_with_push(ws, world, &service).await;
+    assert_eq!(recorder.sent().len(), 1, "an unread one is pushed");
 }

@@ -17,9 +17,13 @@ import { WatchButton } from '../modules/attention/WatchButton'
 import { ProjectSettings, SettingsLink } from '../modules/attention/ProjectSettings'
 import { StatusSummary } from '../modules/work/ReportPanels'
 import { TimelinePage } from '../modules/work/Timeline'
+import { useProjectLive } from '../modules/work/live'
 import { ConversationFrame } from './SpacePage'
 import { ProjectIndex } from './ProjectIndex'
+import { WorkflowEditor } from '../modules/work/WorkflowEditor'
 import { ProjectTitle, useRecordProjectVisit } from './ProjectSwitcher'
+import { useSession } from '../modules/identity'
+import { TeamRoleNote } from './TeamRoleNote'
 
 export function ProjectsPage() {
   const { workspaceId = '', projectId, view } = useParams()
@@ -29,26 +33,36 @@ export function ProjectsPage() {
   }
   // The tab that used to be named Board is Work now; old links keep working.
   if (view === 'board') return <Navigate to={`/w/${workspaceId}/projects/${projectId}/work${params.toString() ? `?${params.toString()}` : ''}`} replace />
-  const screen = view === 'work' || view === 'planning' || view === 'settings' || view === 'timeline' || view === 'docs' || view === 'chat' ? view : 'overview'
+  const screen = view === 'work' || view === 'planning' || view === 'settings' || view === 'timeline' || view === 'docs' || view === 'chat' || view === 'workflow' ? view : 'overview'
   return <ProjectScreen workspaceId={workspaceId} projectId={projectId} view={screen} />
 }
 
 export function ProjectChannelPage() {
   const { workspaceId = '', projectId = '' } = useParams()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
-  if (space.data?.projects.find((item) => item.id === projectId)?.participating === false) return <NotParticipating workspaceId={workspaceId} name={space.data.projects.find((item) => item.id === projectId)?.name} />
+  const project = space.data?.projects.find((item) => item.id === projectId)
+  if (project?.participating === false) return <NotParticipating workspaceId={workspaceId} name={project.name} teamIds={project.teamIds} />
   return <ConversationFrame />
 }
 
-/** A Project is found by everyone in the Workspace but opened only by its participants: say so, with nothing to create. */
-function NotParticipating({ name, workspaceId }: { name?: string; workspaceId: string }) {
+/**
+ * A Project is found by everyone in the Workspace but opened only by its participants: say so, with nothing to create.
+ * When one of my Teams is linked to it, that Team has no role there (a role would let me in): say which (PR-01). Who the
+ * admins are is not given to a non-participant, so the page does not name them.
+ */
+function NotParticipating({ name, workspaceId, teamIds = [] }: { name?: string; workspaceId: string; teamIds?: string[] }) {
   const { t } = useI18n()
+  const session = useSession()
+  const people = useQuery({ ...queries.people(workspaceId), enabled: workspaceId.length > 0 && teamIds.length > 0 })
+  const mine = (people.data ?? []).find((person) => person.userId === session.data?.id)?.teams ?? []
+  const linked = mine.filter((team) => teamIds.includes(team.id)).map((team) => team.name)
+  const body = linked.length > 0 ? t('projects.notParticipating.teamWithoutRole', { teams: linked.join(', ') }) : t('projects.notParticipating.body')
   return (
     <div className="page-scroll">
       <header className="page-intro">
         <h1>{name ?? ''}</h1>
       </header>
-      <EmptyState title={t('projects.notParticipating.title')} body={t('projects.notParticipating.body')}>
+      <EmptyState title={t('projects.notParticipating.title')} body={body}>
         <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.backToAll')}</Link>
       </EmptyState>
     </div>
@@ -88,7 +102,7 @@ function ProjectHeaderActions({ workspaceId, projectId, children }: { workspaceI
   )
 }
 
-function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; projectId: string; view: 'overview' | 'work' | 'planning' | 'settings' | 'timeline' | 'docs' | 'chat' }) {
+function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; projectId: string; view: 'overview' | 'work' | 'planning' | 'settings' | 'timeline' | 'docs' | 'chat' | 'workflow' }) {
   const { t } = useI18n()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const apiProject = space.data?.projects.find((item) => item.id === projectId)
@@ -106,7 +120,7 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
   }
   // Until the Space says whether the person takes part, nothing of the inside is asked for.
   if (!apiProject) return <div className="page-scroll"><p className="hint">{t('loading')}</p></div>
-  if (apiProject?.participating === false) return <NotParticipating workspaceId={workspaceId} name={name} />
+  if (apiProject?.participating === false) return <NotParticipating workspaceId={workspaceId} name={name} teamIds={apiProject.teamIds} />
   return (
     <div className={view === 'work' ? 'page-scroll board-page project-page' : 'page-scroll project-page'}>
       <header className="page-intro project-header">
@@ -122,7 +136,7 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
           ) : null}
         </div>
         <nav ref={tabs} className="project-tabs" aria-label={name ?? t('nav.projects')}>
-          {PROJECT_TABS.map(([id, key]) => (
+          {(view === 'workflow' ? [...PROJECT_TABS, ['workflow', 'workflow.title'] as const] : PROJECT_TABS).map(([id, key]) => (
             <NavLink key={id} end={id === 'overview'} to={id === 'overview' ? `/w/${workspaceId}/projects/${projectId}` : `/w/${workspaceId}/projects/${projectId}/${id}`}>{t(key)}</NavLink>
           ))}
         </nav>
@@ -133,6 +147,7 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
       {view === 'settings' ? <div className="project-pad"><ProjectSettings workspaceId={workspaceId} projectId={projectId} /></div> : null}
       {view === 'timeline' ? <div className="project-pad"><TimelinePage workspaceId={workspaceId} projectId={projectId} /></div> : null}
       {view === 'docs' ? <DocsScreen projectId={projectId} /> : null}
+      {view === 'workflow' ? <WorkflowEditor workspaceId={workspaceId} projectId={projectId} /> : null}
       {view === 'chat' ? <ProjectChat workspaceId={workspaceId} projectId={projectId} name={name ?? ''} /> : null}
     </div>
   )
@@ -140,6 +155,9 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
 
 function Overview({ workspaceId, projectId, name }: { workspaceId: string; projectId: string; name: string }) {
   const { t } = useI18n()
+  // The counts below are the Project's Tickets: a change by a teammate or a rule reaches them through the live feed,
+  // as it reaches the Board and the Plan.
+  useProjectLive(projectId)
   const board = useQuery(queries.projectBoard(projectId))
   const members = useQuery(queries.projectMembers(projectId))
   const real = board.data ? board.data.columns.flatMap((column) => column.tickets) : []
@@ -166,11 +184,12 @@ function Overview({ workspaceId, projectId, name }: { workspaceId: string; proje
           <strong>{memberCount}</strong>
         </article>
       </div>
+      <TeamRoleNote workspaceId={workspaceId} projectId={projectId} />
       {/* Where the Project stands comes before the notes and pins, which change rarely. */}
       <StatusSummary projectId={projectId} />
       <section className="doc-sheet">
         <p>{t('projects.overviewBody', { name })}</p>
-        <p><Link to={`/w/${workspaceId}/projects/${projectId}/work`}>{t('projects.openBoard')}</Link></p>
+        <p><Link className="standalone-link" to={`/w/${workspaceId}/projects/${projectId}/work`}>{t('projects.openBoard')}</Link></p>
         <PinsPanel projectId={projectId} />
       </section>
     </>

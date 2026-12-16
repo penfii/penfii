@@ -329,7 +329,10 @@ pub async fn run_due_notices(
             .execute(&mut *tx)
             .await?;
             if counts.archived > 0 {
-                notices.push(crate::ChangeNotice::Project { project_id });
+                notices.push(crate::ChangeNotice::Project {
+                    project_id,
+                    write_id: None,
+                });
             }
         } else {
             tracing::warn!(%sprint_id, "scheduled archive canceled: the scheduler is no longer a project admin");

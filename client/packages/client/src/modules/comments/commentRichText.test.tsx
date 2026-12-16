@@ -1,5 +1,5 @@
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
-import type { RichTextDoc, TicketComment } from '@penfii/contracts'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import type { TicketComment } from '@penfii/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
@@ -13,197 +13,117 @@ const api = vi.hoisted(() => ({
   editDocComment: vi.fn(),
   deleteDocComment: vi.fn(),
   searchDirectory: vi.fn(),
+  referenceCandidates: vi.fn(),
   resolveReferences: vi.fn(),
   createFile: vi.fn(),
   deleteFile: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
+const upload = vi.hoisted(() => ({ putFile: vi.fn() }))
+vi.mock('../files/upload', () => upload)
 
 import { CommentComposer, CommentList } from '../work/CommentsTab'
 import { DocComments } from '../docs/DocComments'
 import { renderWithProviders } from '../../test/renderWithProviders'
-import { editorOf, replaceTextIn, typeInto } from '../../test/richEditor'
 
-const text = (value: string, marks?: unknown[]) => ({ type: 'text', text: value, ...(marks ? { marks } : {}) })
-const para = (...content: unknown[]) => ({ type: 'paragraph', content })
-const mention = (occurrenceId: string, userId: string) => ({ type: 'mention', attrs: { occurrenceId, kind: 'USER', userId } })
 
-/** A body with every kind of thing the editor carries, so that changing one line shows whether the rest survived. */
-const complex = {
-  type: 'doc',
-  content: [
-    { type: 'heading', attrs: { level: 3 }, content: [text('Plan')] },
-    para(text('first line'), text(' bold ', [{ type: 'bold' }]), text('and'), text(' linked', [{ type: 'link', attrs: { href: 'https://example.com/spec' } }]), text(' code', [{ type: 'code' }])),
-    { type: 'orderedList', attrs: { start: 3 }, content: [
-      { type: 'listItem', content: [para(text('three')), { type: 'bulletList', content: [{ type: 'listItem', content: [para(text('nested'))] }] }] },
-      { type: 'listItem', content: [para(text('four'))] },
-    ] },
-    { type: 'blockquote', content: [para(text('quoted'))] },
-    { type: 'codeBlock', attrs: { language: 'rust' }, content: [text('fn main() {}')] },
-  ],
-} as unknown as RichTextDoc
+const complex = [
+  '### Plan',
+  'First **bold** and [linked](https://example.com/spec) with `code`',
+  '3. three\n   - nested\n4. four',
+  '> quoted',
+  '```rust\nfn main() {}\n```',
+].join('\n\n') + '  \n'
 
-const ticketComment = (id: string, body: unknown, rights: Partial<TicketComment> = {}): TicketComment => ({
-  id, ticketId: 't1', authorId: 'u1', authorName: 'Alice', body, createdAt: '2026-10-29T00:00:00Z', editedAt: null, attachments: [], canEdit: true, canDelete: true, ...rights,
-}) as TicketComment
+const ticketComment = (id: string, bodyMd: string): TicketComment => ({
+  id, version: 5, ticketId: 't1', authorId: 'u1', authorName: 'Alice', bodyMd, createdAt: '2026-10-29T00:00:00Z', editedAt: null, attachments: [], canEdit: true, canDelete: true,
+})
 
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   api.me.mockResolvedValue({ id: 'u1', displayName: 'Alice', email: 'a@example.com' })
   api.getDocComments.mockResolvedValue({ items: [], nextCursor: null })
   api.searchDirectory.mockResolvedValue({ results: [] })
+  api.referenceCandidates.mockResolvedValue({ tickets: [], docs: [] })
   api.resolveReferences.mockResolvedValue([])
 })
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vi.clearAllMocks()
 })
 
 function ticket() {
   return renderWithProviders(<><CommentList ticketId="t1" workspaceId="w1" /><CommentComposer ticketId="t1" workspaceId="w1" /></>)
 }
-const editBox = () => screen.getByRole('textbox', { name: 'Edit' })
+/** A Doc comment's Edit and Delete are in its "more" menu. */
+async function pickFromCommentMenu(item: string) {
+  fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: item }))
+}
+async function editBox() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  return screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Edit' })
+}
 
-describe('editing a ticket comment keeps what it holds (FEA-193)', () => {
-  it('starts the editor from the stored body and saves everything else as it was when one line is changed', async () => {
+describe('editing a ticket comment keeps the Markdown it holds (FEA-193)', () => {
+  it('renders the saved source and previews edits with the same formatting', async () => {
     api.getTicketComments.mockResolvedValue([ticketComment('c1', complex)])
     api.editTicketComment.mockResolvedValue({})
     ticket()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    // The box shows the heading, the lists, the quote and the code, not their text alone.
-    expect(editBox().querySelector('h3')?.textContent).toBe('Plan')
-    expect(editBox().querySelector('ol')?.getAttribute('start')).toBe('3')
-    expect(editBox().querySelector('pre code')?.textContent).toBe('fn main() {}')
-    // Change "four" to "five".
-    const editor = editorOf(editBox())
-    let from = 0
-    editor.state.doc.descendants((node, pos) => {
-      if (node.isText && node.text === 'four') from = pos
-    })
-    expect(from).toBeGreaterThan(0)
-    act(() => { editor.chain().focus().setTextSelection({ from, to: from + 4 }).insertContent('five').run() })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledTimes(1))
-    const sent = api.editTicketComment.mock.calls[0]![2] as RichTextDoc
-    // "four" is the one text of the second item of the ordered list; everything else is as it was stored.
-    const expected = structuredClone(complex) as unknown as { content: Array<{ content?: Array<{ content: Array<{ content: Array<{ text?: string }> }> }> }> }
-    expected.content[2]!.content![1]!.content[0]!.content[0]!.text = 'five'
-    expect(sent).toEqual(expected)
+    expect((await screen.findByRole('heading', { name: 'Plan' })).tagName).toBe('H3')
+    const box = await editBox()
+    expect(box.value).toBe(complex)
+    const changed = complex.replace('four', 'five')
+    fireEvent.change(box, { target: { value: changed } })
+    const section = within(box.closest('.comment-edit') as HTMLElement)
+    fireEvent.click(section.getByRole('button', { name: 'Format' })); fireEvent.click(section.getByRole('tab', { name: 'Preview' }))
+    expect(await section.findByRole('heading', { name: 'Plan' })).toBeTruthy()
+    expect(section.getAllByRole('list')[0].getAttribute('start')).toBe('3')
+    fireEvent.click(section.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledWith('t1', 'c1', changed, 5, []))
   })
 
-  it('saves nothing, and changes no history, when nothing was changed (Save, Escape and Cancel alike)', async () => {
+  it('skips unchanged saves and returns focus on Escape or Cancel', async () => {
     api.getTicketComments.mockResolvedValue([ticketComment('c1', complex)])
     ticket()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    await editBox()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    fireEvent.keyDown(editBox(), { key: 'Escape', keyCode: 27 })
-    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    replaceTextIn(editBox(), 'changed and then abandoned')
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(api.editTicketComment).not.toHaveBeenCalled()
-    // The comment shows as it was.
-    expect(screen.getByText('Plan')).toBeTruthy()
-  })
-
-  it('returns the keyboard to the Edit link when the box closes', async () => {
-    api.getTicketComments.mockResolvedValue([ticketComment('c1', complex)])
-    ticket()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    // A browser sends the key code with the key; ProseMirror prevents the default of keyCode 27 unless it is told not to.
-    fireEvent.keyDown(editBox(), { key: 'Escape', keyCode: 27 })
+    fireEvent.keyDown(await editBox(), { key: 'Escape', keyCode: 27 })
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit' })))
-  })
-
-  it('saves with Ctrl+Enter, and Enter alone breaks the line instead', async () => {
-    api.getTicketComments.mockResolvedValue([ticketComment('c1', { type: 'doc', content: [para(text('one'))] })])
-    api.editTicketComment.mockResolvedValue({})
-    ticket()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    typeInto(editBox(), ' more')
-    fireEvent.keyDown(editBox(), { key: 'Enter', keyCode: 13 })
+    fireEvent.change(await editBox(), { target: { value: 'changed and then abandoned' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }))
     expect(api.editTicketComment).not.toHaveBeenCalled()
-    fireEvent.keyDown(editBox(), { key: 'Enter', keyCode: 13, ctrlKey: true })
-    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledTimes(1))
-    expect((api.editTicketComment.mock.calls[0]![2] as RichTextDoc).content[0]).toEqual(para(text('one more')))
+    expect(await screen.findByRole('heading', { name: 'Plan' })).toBeTruthy()
   })
 
-  it('does not save while IME composition is under way', async () => {
-    api.getTicketComments.mockResolvedValue([ticketComment('c1', { type: 'doc', content: [para(text('안녕'))] })])
-    ticket()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    typeInto(editBox(), '하')
-    fireEvent.keyDown(editBox(), { key: 'Enter', keyCode: 229, ctrlKey: true, isComposing: true })
-    fireEvent.keyDown(editBox(), { key: 'Escape', keyCode: 229, isComposing: true })
-    expect(api.editTicketComment).not.toHaveBeenCalled()
-    expect(screen.queryByRole('textbox', { name: 'Edit' })).not.toBeNull()
-  })
-
-  it('keeps the box and the text when saving fails, and a second Save sends it again', async () => {
-    api.getTicketComments.mockResolvedValue([ticketComment('c1', { type: 'doc', content: [para(text('one'))] })])
+  it('submits with Ctrl+Enter and preserves input when refused', async () => {
+    api.getTicketComments.mockResolvedValue([ticketComment('c1', 'one')])
     api.editTicketComment.mockRejectedValueOnce(new Error('503')).mockResolvedValue({})
     ticket()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    typeInto(editBox(), ' two')
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const box = await editBox()
+    fireEvent.change(box, { target: { value: 'one\n**two**  ' } })
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 13 })
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229, ctrlKey: true, isComposing: true })
+    fireEvent.keyDown(box, { key: 'Escape', keyCode: 229, isComposing: true })
+    expect(api.editTicketComment).not.toHaveBeenCalled()
+    expect(box.isConnected).toBe(true)
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 13, ctrlKey: true })
     expect(await screen.findByRole('alert')).toBeTruthy()
-    expect(editBox().textContent).toBe('one two')
+    expect(box.value).toBe('one\n**two**  ')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledTimes(2))
-    expect(api.editTicketComment.mock.calls[1]![2]).toEqual(api.editTicketComment.mock.calls[0]![2])
+    expect(api.editTicketComment.mock.calls[1]![2]).toBe('one\n**two**  ')
   })
 
-  it('edits a body of another format as the text a person sees, and refuses an empty one', async () => {
-    api.getTicketComments.mockResolvedValue([ticketComment('c1', { schema: 'penfii.doc', version: 1, blocks: [{ id: 'b', type: 'paragraph', props: {}, content: [{ type: 'text', text: 'from a doc', styles: {} }], children: [] }] })])
-    api.editTicketComment.mockResolvedValue({})
-    ticket()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    expect(editBox().textContent).toBe('from a doc')
-    replaceTextIn(editBox(), '')
-    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
-    typeInto(editBox(), 'now text')
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledWith('t1', 'c1', { type: 'doc', content: [para(text('now text'))] }))
-  })
-
-  it('shows a plain comment as before, line by line', async () => {
-    api.getTicketComments.mockResolvedValue([ticketComment('c1', { type: 'doc', content: [para(text('first')), para(text('second'))] })])
+  it('keeps a single line break visible and refuses an empty edit', async () => {
+    api.getTicketComments.mockResolvedValue([ticketComment('c1', 'first\nsecond')])
     ticket()
     const shown = await screen.findByText(/first/)
-    expect(shown.tagName).toBe('P')
-    expect(shown.textContent).toBe('first\nsecond')
-  })
-})
-
-/** The body the MCP server's Markdown converter makes of a rich Markdown comment (`## Plan`, marks, a list from 3 with a nested list, a quote, a `rust` fence), verbatim. */
-const fromMcp = JSON.parse('{"content":[{"attrs":{"level":2},"content":[{"text":"Plan","type":"text"}],"type":"heading"},{"content":[{"text":"First ","type":"text"},{"marks":[{"type":"bold"}],"text":"bold","type":"text"},{"text":" and ","type":"text"},{"marks":[{"type":"italic"}],"text":"italic","type":"text"},{"text":" and ","type":"text"},{"marks":[{"type":"strike"}],"text":"gone","type":"text"},{"text":" with ","type":"text"},{"marks":[{"type":"code"}],"text":"code","type":"text"},{"text":" and a ","type":"text"},{"marks":[{"attrs":{"href":"https://example.com/spec"},"type":"link"}],"text":"link","type":"text"},{"text":".","type":"text"}],"type":"paragraph"},{"attrs":{"start":3},"content":[{"content":[{"content":[{"text":"three","type":"text"}],"type":"paragraph"},{"content":[{"content":[{"content":[{"text":"nested bullet","type":"text"}],"type":"paragraph"}],"type":"listItem"}],"type":"bulletList"}],"type":"listItem"},{"content":[{"content":[{"text":"four","type":"text"}],"type":"paragraph"}],"type":"listItem"}],"type":"orderedList"},{"content":[{"content":[{"text":"quoted","type":"text"}],"type":"paragraph"}],"type":"blockquote"},{"attrs":{"language":"rust"},"content":[{"text":"fn main() {}","type":"text"}],"type":"codeBlock"}],"type":"doc"}') as RichTextDoc
-
-describe('a comment written through MCP is edited in the web without loss (FEA-193)', () => {
-  it('shows it with its formatting, saves nothing when it is not changed, and keeps all of it when one word is', async () => {
-    api.getTicketComments.mockResolvedValue([ticketComment('c1', fromMcp)])
-    api.editTicketComment.mockResolvedValue({})
-    ticket()
-    // Read mode: the formatting is there.
-    expect((await screen.findByRole('heading', { name: 'Plan' })).tagName).toBe('H2')
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
-    expect(api.editTicketComment).not.toHaveBeenCalled()
-    // One word changed: the rest, down to the mark order, is as the MCP server stored it.
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    const editor = editorOf(editBox())
-    let from = 0
-    editor.state.doc.descendants((node, pos) => {
-      if (node.isText && node.text === 'four') from = pos
-    })
-    act(() => { editor.chain().focus().setTextSelection({ from, to: from + 4 }).insertContent('five').run() })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledTimes(1))
-    const expected = structuredClone(fromMcp) as unknown as { content: Array<{ content?: Array<{ content: Array<{ content: Array<{ text?: string }> }> }> }> }
-    expected.content[2]!.content![1]!.content[0]!.content[0]!.text = 'five'
-    expect(api.editTicketComment.mock.calls[0]![2]).toEqual(expected)
+    expect(shown.querySelector('br')).toBeTruthy()
+    fireEvent.change(await editBox(), { target: { value: '  ' } })
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
 
@@ -216,7 +136,7 @@ describe('Escape in the comment editor (FEA-193, FEA-198)', () => {
         <CommentComposer ticketId="t1" workspaceId="w1" />
       </div>,
     )
-    const box = screen.getByRole('textbox', { name: 'Write a comment' })
+    const box = await screen.findByRole('textbox', { name: 'Write a comment' })
     fireEvent.keyDown(box, { key: 'Escape', keyCode: 27 })
     expect(closed).toHaveBeenCalledTimes(1)
   })
@@ -230,8 +150,9 @@ describe('Escape in the comment editor (FEA-193, FEA-198)', () => {
         <DocComments workspaceId="w" docId="d" userId="u1" canManage={false} refreshTick={0} />
       </div>,
     )
-    const box = await screen.findByRole('textbox', { name: /Write a comment/ })
-    typeInto(box, '@Ca')
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: /Write a comment/ })
+    fireEvent.input(box, { target: { value: '@Ca' } })
+    box.setSelectionRange(3, 3)
     await screen.findByRole('option', { name: /Cara Doe/ })
     fireEvent.keyDown(box, { key: 'Escape', keyCode: 27 })
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
@@ -242,113 +163,197 @@ describe('Escape in the comment editor (FEA-193, FEA-198)', () => {
 })
 
 describe('writing a ticket comment (FEA-193)', () => {
-  const box = () => screen.getByRole('textbox', { name: 'Write a comment' })
-
-  it('sends what was formatted, breaks the line on Enter and sends on Ctrl+Enter', async () => {
+  it('previews Markdown, keeps the draft on failure and retries with the same idempotency key', async () => {
     api.getTicketComments.mockResolvedValue([])
-    api.createTicketComment.mockResolvedValue({})
+    api.createTicketComment.mockRejectedValueOnce(new Error('boom')).mockResolvedValue({})
     ticket()
-    await screen.findByText('No comments yet.')
-    typeInto(box(), 'plain ')
-    fireEvent.click(screen.getByRole('button', { name: 'Bold' }))
-    typeInto(box(), 'strong')
-    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 13 })
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Write a comment' })
+    const source = 'Plain **strong**  \n- item\n'
+    fireEvent.change(box, { target: { value: source } })
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 13 })
     expect(api.createTicketComment).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Bullet list' }))
-    typeInto(box(), 'item')
-    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 13, ctrlKey: true })
-    await waitFor(() => expect(api.createTicketComment).toHaveBeenCalledTimes(1))
-    const body = api.createTicketComment.mock.calls[0]![1] as RichTextDoc
-    expect(JSON.stringify(body)).toContain('"marks":[{"type":"bold"}]')
-    expect(body.content.map((block) => block.type)).toEqual(['paragraph', 'bulletList'])
-    // The box is empty again and the person can go on.
-    await waitFor(() => expect(box().textContent).toBe(''))
-  })
-
-  it('does not post an empty comment, nor one of blank lines', async () => {
-    api.getTicketComments.mockResolvedValue([])
-    ticket()
-    await screen.findByText('No comments yet.')
-    expect((screen.getByRole('button', { name: 'Comment' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 13, ctrlKey: true })
-    typeInto(box(), '   ')
-    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 13, ctrlKey: true })
-    expect(api.createTicketComment).not.toHaveBeenCalled()
-  })
-
-  it('keeps the text when posting fails', async () => {
-    api.getTicketComments.mockResolvedValue([])
-    api.createTicketComment.mockRejectedValue(new Error('boom'))
-    ticket()
-    await screen.findByText('No comments yet.')
-    typeInto(box(), 'keep me')
-    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Format' })); fireEvent.click(screen.getByRole('tab', { name: 'Preview' }))
+    expect((await screen.findByText('strong')).tagName).toBe('STRONG')
+    fireEvent.click(screen.getByRole('tab', { name: 'Write' }))
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 13, ctrlKey: true })
     expect(await screen.findByRole('alert')).toBeTruthy()
-    expect(box().textContent).toBe('keep me')
+    expect(box.value).toBe(source)
+    expect(api.createTicketComment).toHaveBeenCalledWith('t1', source, [], expect.any(String))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    await waitFor(() => expect(box.value).toBe(''))
+    expect(api.createTicketComment.mock.calls[1]).toEqual(api.createTicketComment.mock.calls[0])
+  })
+
+  it('refuses empty or whitespace-only comments', async () => {
+    api.getTicketComments.mockResolvedValue([])
+    ticket()
+    const box = await screen.findByRole('textbox', { name: 'Write a comment' })
+    expect((screen.getByRole('button', { name: 'Comment' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 13, ctrlKey: true })
+    fireEvent.change(box, { target: { value: '   ' } })
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 13, ctrlKey: true })
+    expect(api.createTicketComment).not.toHaveBeenCalled()
   })
 })
 
-describe('editing a Doc comment keeps its mentions (FEA-193)', () => {
-  const body = { type: 'doc', content: [para(mention('occ-1', 'u2'), text(' please look at '), text('this', [{ type: 'bold' }]), text(' and write @nobody'))] }
-  const docComment = { id: 'c1', authorId: 'u1', authorName: 'Alice', createdAt: '2026-10-20T00:00:00Z', editedAt: null, body, attachments: [] }
+describe('editing a Doc comment keeps its Markdown references', () => {
+  const bob = '10000000-0000-4000-8000-000000000002'
+  const cara = '10000000-0000-4000-8000-000000000003'
+  const bodyMd = `[@](penfii:user/${bob}) please look at **this** and write @nobody`
+  const docComment = { id: 'c1', version: 2, authorId: 'u1', authorName: 'Alice', createdAt: '2026-10-20T00:00:00Z', editedAt: null, bodyMd, attachments: [] }
 
   function docs() {
     return renderWithProviders(<DocComments workspaceId="w" docId="d" userId="u1" canManage={false} refreshTick={0} />)
   }
 
-  it('saves a changed line with the mention as it was (same person, same occurrence) and the typed @name as plain text', async () => {
+  it('saves a changed line with the same mention and the typed @name as plain text', async () => {
     api.getDocComments.mockResolvedValue({ items: [docComment], nextCursor: null })
-    api.resolveReferences.mockResolvedValue([{ kind: 'USER', id: 'u2', available: true, title: 'Bob Lee' }])
     api.editDocComment.mockResolvedValue({})
     docs()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    await pickFromCommentMenu('Edit')
     const box = screen.getByRole('textbox', { name: 'Edit' })
-    typeInto(box, '!')
+    fireEvent.change(box, { target: { value: `${bodyMd}!` } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.editDocComment).toHaveBeenCalledTimes(1))
-    const sent = api.editDocComment.mock.calls[0]![2] as { content: Array<{ content: Array<{ type: string; attrs?: { occurrenceId: string; userId: string }; text?: string }> }> }
-    const inline = sent.content[0]!.content
-    expect(inline.filter((node) => node.type === 'mention')).toEqual([{ type: 'mention', attrs: { occurrenceId: 'occ-1', kind: 'USER', userId: 'u2' } }])
-    expect(inline.filter((node) => node.type === 'text').map((node) => node.text).join('')).toContain('@nobody')
+    await waitFor(() => expect(api.editDocComment).toHaveBeenCalledWith('d', 'c1', `${bodyMd}!`, 2, []))
   })
 
-  it('adds a mention picked while editing, with a new occurrence, next to the one that was there', async () => {
+  it('adds a mention picked while editing next to the one that was there', async () => {
     api.getDocComments.mockResolvedValue({ items: [docComment], nextCursor: null })
-    api.searchDirectory.mockResolvedValue({ results: [{ type: 'person', id: 'u3', title: 'Cara', subtitle: '', person: { id: 'u3', displayName: 'Cara Doe', username: null, email: '', organizationId: 'o', organizationName: 'Acme', affiliation: [] } }] })
+    api.searchDirectory.mockResolvedValue({ results: [{ type: 'person', id: cara, title: 'Cara', person: { id: cara, displayName: 'Cara Doe' } }] })
     api.editDocComment.mockResolvedValue({})
     docs()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    await pickFromCommentMenu('Edit')
     const box = screen.getByRole('textbox', { name: 'Edit' })
-    typeInto(box, ' @Ca')
-    fireEvent.click(await screen.findByRole('option', { name: /Cara Doe/ }))
+    const next = `${bodyMd} @Ca`
+    fireEvent.input(box, { target: { value: next } })
+    ;(box as HTMLTextAreaElement).setSelectionRange(next.length, next.length)
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /Cara Doe/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.editDocComment).toHaveBeenCalledTimes(1))
-    const mentions = JSON.stringify(api.editDocComment.mock.calls[0]![2]).match(/"type":"mention","attrs":\{[^}]*\}/g) ?? []
-    expect(mentions).toHaveLength(2)
-    expect(mentions[0]).toContain('"occurrenceId":"occ-1"')
-    expect(mentions[1]).toContain('"userId":"u3"')
-    expect(mentions[1]).not.toContain('occ-1')
+    await waitFor(() => expect(api.editDocComment).toHaveBeenCalledWith('d', 'c1', `${bodyMd} [@](penfii:user/${cara}) `, 2, []))
+  })
+
+  it('adds a file while editing, as a Ticket comment edit does, and asks before closing with an unsaved one (area 4 item 2)', async () => {
+    const withFile = { ...docComment, attachments: [{ id: 'a1', fileId: 'f-old', filename: 'old.pdf', byteSize: 3, mime: 'application/pdf', state: 'AVAILABLE' }] }
+    api.getDocComments.mockResolvedValue({ items: [withFile], nextCursor: null })
+    api.createFile.mockResolvedValue({ id: 'f-new' })
+    upload.putFile.mockReturnValue({ done: Promise.resolve({ mime: 'text/plain', state: 'AVAILABLE' }), abort: vi.fn() })
+    api.editDocComment.mockResolvedValue({})
+    api.deleteFile.mockResolvedValue(undefined)
+    docs()
+    await pickFromCommentMenu('Edit')
+    const edit = screen.getByRole('textbox', { name: 'Edit' }).closest('.comment-surface') as HTMLElement
+    const input = edit.querySelector<HTMLInputElement>('input[type=file]')!
+    fireEvent.change(input, { target: { files: [new File(['x'], 'notes.txt', { type: 'text/plain' })] } })
+    expect(await within(edit).findByText(/notes\.txt/)).toBeTruthy()
+
+    // Cancel with an unsaved file asks; keeping goes on editing.
+    fireEvent.click(within(edit).getByRole('button', { name: 'Cancel edit' }))
+    const ask = await screen.findByRole('dialog', { name: 'Discard the added files?' })
+    fireEvent.click(within(ask).getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByRole('textbox', { name: 'Edit' })).toBeTruthy()
+
+    // An unchanged text with an added file is an edit: the file is sent, the old one is not named again.
+    await waitFor(() => expect((within(edit).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(within(edit).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.editDocComment).toHaveBeenCalledWith('d', 'c1', bodyMd, 2, ['f-new']))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
+    // Saved files are the comment's now: closing removed nothing.
+    expect(api.deleteFile).not.toHaveBeenCalled()
   })
 
   it('sends nothing when an unchanged comment is saved', async () => {
     api.getDocComments.mockResolvedValue({ items: [docComment], nextCursor: null })
     docs()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    await pickFromCommentMenu('Edit')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
     expect(api.editDocComment).not.toHaveBeenCalled()
   })
 
-  it('posts a new comment with formatting and keeps it when posting fails', async () => {
+  it('posts a new Markdown comment and keeps the source when posting fails', async () => {
     api.createDocComment.mockRejectedValueOnce(new Error('503')).mockResolvedValue({})
     docs()
-    const box = await screen.findByRole('textbox', { name: /Write a comment/ })
-    typeInto(box, 'first try')
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: /Write a comment/ })
+    const source = '**first try**'
+    fireEvent.change(box, { target: { value: source } })
     fireEvent.keyDown(box, { key: 'Enter', keyCode: 13, ctrlKey: true })
     expect(await screen.findByRole('alert')).toBeTruthy()
-    expect(box.textContent).toBe('first try')
+    expect(box.value).toBe(source)
     fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
     await waitFor(() => expect(api.createDocComment).toHaveBeenCalledTimes(2))
-    expect(api.createDocComment.mock.calls[1]![1]).toEqual({ type: 'doc', content: [para(text('first try'))] })
+    expect(api.createDocComment.mock.calls[1]![1]).toBe(source)
+  })
+})
+
+// C-5 (M63, no silent loss): the unsaved text of an edit box outlives a reload, is offered, and saves against the version it started from.
+describe('an unsaved comment edit outlives a reload (C-5)', () => {
+  const OFFER = 'You have an edit that was not saved'
+
+  it('Ticket comment: offered, continued with its text, saved against the started version; Cancel and Discard leave nothing', async () => {
+    api.getTicketComments.mockResolvedValue([ticketComment('c1', 'one')])
+    const first = ticket()
+    fireEvent.change(await editBox(), { target: { value: 'one, half edited' } })
+    first.unmount() // a reload: the tab's storage stays
+    api.getTicketComments.mockResolvedValue([{ ...ticketComment('c1', 'one, changed by someone else'), version: 6 }])
+    api.editTicketComment.mockResolvedValue({})
+    ticket()
+    expect(await screen.findByText(OFFER)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue editing' }))
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Edit' })
+    expect(box.value).toBe('one, half edited')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.editTicketComment).toHaveBeenCalledWith('t1', 'c1', 'one, half edited', 5, []))
+  })
+
+  it('Ticket comment: Cancel edit and Discard remove the kept text', async () => {
+    api.getTicketComments.mockResolvedValue([ticketComment('c1', 'one')])
+    const first = ticket()
+    fireEvent.change(await editBox(), { target: { value: 'abandoned' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
+    first.unmount()
+    const second = ticket()
+    expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy()
+    expect(screen.queryByText(OFFER)).toBeNull()
+    fireEvent.change(await editBox(), { target: { value: 'again' } })
+    second.unmount()
+    ticket()
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard the unsaved edit' }))
+    expect(screen.queryByText(OFFER)).toBeNull()
+  })
+
+  it('Doc comment: offered, continued with its text, saved against the started version', async () => {
+    const comment = { id: 'c1', version: 2, authorId: 'u1', authorName: 'Alice', createdAt: '2026-10-20T00:00:00Z', editedAt: null, bodyMd: 'plain', attachments: [] }
+    api.getDocComments.mockResolvedValue({ items: [comment], nextCursor: null })
+    const docs = () => renderWithProviders(<DocComments workspaceId="w" docId="d" userId="u1" canManage={false} refreshTick={0} />)
+    const first = docs()
+    await pickFromCommentMenu('Edit')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'plain, half edited' } })
+    first.unmount()
+    api.getDocComments.mockResolvedValue({ items: [{ ...comment, version: 3, bodyMd: 'plain, changed' }], nextCursor: null })
+    api.editDocComment.mockResolvedValue({})
+    docs()
+    expect(await screen.findByText(OFFER)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue editing' }))
+    expect((screen.getByRole('textbox', { name: 'Edit' }) as HTMLTextAreaElement).value).toBe('plain, half edited')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.editDocComment).toHaveBeenCalledWith('d', 'c1', 'plain, half edited', 2, []))
+  })
+
+  it('Doc comment: Cancel edit removes the kept text', async () => {
+    const comment = { id: 'c1', version: 2, authorId: 'u1', authorName: 'Alice', createdAt: '2026-10-20T00:00:00Z', editedAt: null, bodyMd: 'plain', attachments: [] }
+    api.getDocComments.mockResolvedValue({ items: [comment], nextCursor: null })
+    const docs = () => renderWithProviders(<DocComments workspaceId="w" docId="d" userId="u1" canManage={false} refreshTick={0} />)
+    const first = docs()
+    await pickFromCommentMenu('Edit')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'abandoned' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit' })).toBeNull())
+    first.unmount()
+    docs()
+    expect(await screen.findByRole('button', { name: /More actions for/ })).toBeTruthy()
+    expect(screen.queryByText(OFFER)).toBeNull()
   })
 })

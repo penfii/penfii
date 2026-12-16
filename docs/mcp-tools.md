@@ -59,56 +59,36 @@ person's own permission are checked on every call, listed or not.
 
 ## Writing text: `{format, value}`
 
-The tools that write text take it in the field named for its meaning: `description` (tickets),
-`body` (messages, thread replies, ticket and Doc comments) and `content` (Docs). The text can be given as
-an object with exactly two keys:
+Send an object with `format` and `value` in `description` (tickets), `body` (messages and comments), or
+`content` (Docs).
 
 ```json
 {"description": {"format": "markdown", "value": "## Goal\n- first\n- **second**"}}
 {"body": {"format": "plain", "value": "# kept literally"}}
-{"content": {"format": "richtext", "value": {"schema": "penfii.doc", "version": 1, "blocks": []}}}
+{"content": {"format": "markdown", "value": "# Plan\n\nNext steps"}}
 ```
 
-| `format` | `value` | Use |
+| `format` | `value` | Behavior |
 |---|---|---|
-| `markdown` | string | Anything with formatting. Converted to the stored shape; this is what an AI client should write by default |
-| `plain` | string | Text kept as written: symbols and `#`, `*` or `-` stay literal. A blank line starts a new paragraph, single line breaks stay. A ticket description given as `plain` is stored as before (chat-style paragraphs) |
-| `richtext` | the JSON the field already took | Exact structure: mentions, Doc tables and files, a read-modify-write of what `doc_get` returned |
+| `markdown` | String | Stores Markdown source, preserving whitespace and line endings. The server normalizes internal reference labels and IDs. |
+| `plain` | String | Escapes Markdown punctuation so the text displays literally. A newline in a Doc becomes a hard break. |
+| `richtext` | Legacy document object | Converts to Markdown and returns `warnings: ["richtext_deprecated"]` on writes. Supported during v0.6. |
 
-The object is an input form only: nothing is stored with `format`, and reads (`ticket_get`, `doc_get`,
-`message_list`, ...) return the same canonical JSON as before. `format` is lower case; `format` and
-`value` are both required and `value=null` is an error (different from leaving the field out); an object
-that also has `type`, `schema`, `markdown` or any other key is refused, and so is a `richtext` value that is
-itself a `{format, value}` object. Everything else is as before: a bare string is plain text (never read as
-Markdown), the old JSON documents are accepted unchanged, an omitted or `null` field means what it meant
-(no description on `ticket_create`, keep it on `ticket_update`, a file-only message), and
-an edit replaces the whole text. An invalid object is refused before anything is written, so no content,
-revision, notification or history entry changes; the refused call is still in the MCP call log.
-`markdown` is not an argument of these tools (a call that only passes it is refused, not ignored), with one
-exception: `doc_create` keeps its top-level `markdown` string for older clients, which must not be
-combined with `content` or `templateId`. Prefer `content` with `format: markdown`.
+Send the wrapper for every text field. A bare string, bare legacy object or the retired top-level
+`markdown` argument of `doc_create` returns `content_format_required` with a migration hint.
+Both wrapper keys are required and `value` must be present with the correct type.
 
-What Markdown becomes depends on where the text is stored. A **ticket description** is stored as a Doc, because that is what the web editor saves (and converts older descriptions to when it opens them), so it follows the Doc column; messages and comments are chat-style rich text.
+**Short fields** (`sprint_create`/`sprint_update` `goal`, `milestone_create`/`milestone_update` `description`, `team_create`/`team_update` `description`, `channel_create`/`channel_update` `description`, and `reason` of `ticket_change_status` and `ticket_move`) take either the wrapper above or, as before, a bare string. A bare string here is plain text and is escaped, so it shows as typed; send `{"format": "markdown", "value": "..."}` for Markdown. `null` clears a field that can be cleared. Limits (characters, markup included): goal 500, milestone description 500, Team and channel description 2000, reason 500. These fields are read back as Markdown.
 
-| Markdown | Rich text (messages, comments) | Doc (Docs and ticket descriptions) |
-|---|---|---|
-| Paragraphs, `# `..`###### ` | paragraphs, headings 1-6 | paragraphs, headings (4-6 become level 3) |
-| `**bold**`, `*italic*`, `~~strike~~`, `` `code` `` | bold, italic, strike, code marks | the same styles |
-| Bullet, numbered (with a start number) lists, nested | `bulletList` / `orderedList`, nested | list blocks, nested as children |
-| `- [ ]` / `- [x]` tasks | the text `[ ] ` / `[x] ` in the item (no checkbox node) | check list items |
-| `> quote`, fenced code with language | `blockquote`, `codeBlock` | `quote`, `codeBlock` |
-| `---` | the text `---` | divider |
-| `[text](https://...)` | link mark; only http(s) without credentials | link; http, https, mailto or a `/path` |
-| Other links (`javascript:` ...), images, raw HTML, tables | kept as the Markdown source text; nothing is executed, downloaded, attached or mentioned | the same (tables stay as text) |
+Read tools put viewer Markdown in `description`, `body` or `content` with `format: "markdown"` and `contentVersion: 2`. Hidden references appear as opaque placeholders.
 
-A **Doc** (`doc_create`, `doc_save`, `doc_blocks_edit`) read from Markdown goes further than the table above: see [Markdown in a Doc](#markdown-in-a-doc). Ticket descriptions and chat keep the rules above.
+Limits: a value of `description` and `body` of a Ticket or Doc comment is at most 20,000 bytes of UTF-8 as stored (`body_too_large`). A message and a message draft take the size the Web takes, `PENFII_MESSAGE_BODY_MAX_BYTES` (65,536 by default), so a message written in either can be edited in the other. Doc `content` is at most 200,000 characters and the page limit `PENFII_DOC_MAX_CONTENT_BYTES`. A NUL character is `body_invalid_character`; a malformed `penfii:` link is `reference_invalid`; a Ticket, Doc or record you cannot read is `reference_forbidden`; a file you cannot use is `file_unusable`; a placeholder that was not issued is `restricted_token_invalid`; a blank comment or message without files is `body_empty` (see [Markdown in the API](api.md#markdown), which lists the same codes). The tool answer carries `warnings` (`richtext_deprecated`) and `losses` when a legacy `richtext` input was converted.
 
-Content in code is never interpreted, and an `@name` is never turned into a mention: use `richtext`
-with the mention node for that. The same Markdown always converts to the same blocks (block ids follow from the text), so a retry with the same `idempotencyKey` is the same request. The size limits are the old ones: 20,000 bytes for text fields and
-200,000 characters for a Doc, and the converted result is checked by the same rules as before.
-`doc_save` replaces the whole page: with `markdown` or `plain`, tables, files and mentions the page had
-are not kept, so for a precise edit read the page with `doc_get`, change its JSON and send it back (bare
-or as `richtext`). An empty `plain` or `markdown` value on `doc_save` or `doc_create` is an explicit empty page.
+**Argument checks.** Before a tool runs, the gateway checks the arguments against the `inputSchema` the tool lists: every `required` argument is present, each argument has the JSON type, `enum` value and UUID form the schema names, nested objects and list items are checked the same way, and an argument the schema does not list is refused where the schema says `additionalProperties: false` (all tools do, at the top level). A failed check is `invalid_arguments` with the field path (`participants is required`, `` `carryToSprintId` must be a UUID ``) and nothing is written. Lengths and ranges are checked by the same code as on the Web, not here. The scope is checked first, then the shape of the arguments, then membership, policy and what the person may read, so an argument error never tells you anything about a resource you cannot see: a hidden and a missing id are refused alike. A required argument sent as `null` is refused. For an optional one it depends on the tool. In a tool that has an argument whose schema allows `null`, `null` means *clear this field* (`ticket_update` `assigneeId`, `priority`, `dueOn`, `parentId`; `doc_move` `parentId`; `me_update_profile` fields): there `null` is accepted only for those arguments, and `null` for any other optional argument is refused as `invalid_arguments` ("leave out an argument you do not use"), so a client that fills every optional field with `null` fails loudly instead of clearing the assignee, priority or due date by accident. In a tool with no such argument, an optional argument sent as `null` counts as absent. The description of every tool of the first kind says so and names the arguments that clear. A retired input is left out of the check and nothing else: the rest of the call is checked as before. The gateway's limit of 120 calls a minute for each grant counts refused calls too. A body that repeats a JSON key is refused as on every HTTP route (`-32700`). The retired inputs listed above (`markdown` on the text tools, `representation` of `doc_get`, `role` of `invitation_create`) and the retired `doc_blocks_edit` keep their own answers with a hint.
+
+Internal references use Markdown links such as `[@](penfii:user/<userId>)` and
+`[doc](penfii:doc/<docId>)`. In code, those sequences are literal text. To add a file link, see
+[Markdown in a Doc](#markdown-in-a-doc).
 
 ## Risk classes and the Workspace policy
 
@@ -121,20 +101,47 @@ Doc, a Ticket or Doc comment, a workflow state, an attachment, an upload). The s
 and turns the other two off; a Workspace owner or admin changes this in the web app (it needs a recent
 sign-in). `workspace_mcp_policy` shows the current setting.
 
+## Automation
+
+The `automation_*` tools manage the same rules as the web app: list and read them, make a draft (from a template
+or a definition), edit it with `expectedDraftRevision`, validate it, preview it on one ticket, activate it with the
+`scopeHash` that validation returned, deactivate it, enable a disabled rule again, approve a suspended rule again (`automation_rule_reapproval_get` shows
+the scope and its `scopeHash`, `automation_rule_reapprove` approves that scope), run a manual rule, and read or retry
+its runs. A rule acts as the logical Penfii Automation actor with the approver's permissions inside the approved
+scope. Besides the above, `automation_rule_duplicate` copies a rule's draft, `automation_rule_versions` and
+`automation_rule_version_restore` read the published versions and put one back as the draft, `automation_manual_rules`
+lists the manual rules a person may run on a Project, `automation_owner_candidates` finds who can own a rule, and
+`automation_rule_delete` (Destructive: off in the standard policy) deletes one. A rule is made with the same fields as in the web app: `description` and `ownerUserId` (default: you; an
+active member who may manage the rule) also with a template, and `scopeKind` `WORKSPACE` (no `projectId`, Workspace
+owner or admin, not from a template) for a rule over several Projects; `automation_rule_update` hands a rule to another
+owner. `automation_rule_preview` takes the web app's `exampleEvent` (`field`, `before`, `after`) to judge a rule that
+triggers on a change, and `automation_rule_runs` filters by `from` and `to` as the history screen does. Activating,
+enabling and re-approving are Administrative tools: they need `project:manage` and a Workspace
+policy that allows administrative tools, and each is refused (`scope_changed`) when the scope differs from the one
+whose hash you pass.
+
 ## What MCP never does
 
 These stay in the web app; a client's tool approval, an OAuth consent or a `*:manage` scope does not
 replace the recent sign-in the web app asks for. `workspace_web_only` lists them with the place in the
 web app.
 
-- Account security: password, e-mail, MFA and recovery codes, linked sign-ins, sessions, account recovery, OAuth approval, revoking all MCP access.
+- Account security: password, e-mail, MFA and recovery codes, linked sign-ins, sessions, account recovery, OAuth approval, and the list of connected apps and MCP grants with their revocation (`/me/oauth-grants`). One rule covers them: account security is web-only, so a connection cannot enumerate, widen or remove the access of any connection, its own included.
 - Browser or device registration for Web Push.
 - Making someone OWNER or ADMIN, taking those roles away, inviting with those roles (also guarded by a recent sign-in in the web app).
 - Removing a member by force, disabling or enabling an account.
 - Recovering a Project, Doc or Channel without a manager.
 - Deleting a Ticket permanently (trash and restore work).
-- Creating, rotating or revoking a Channel webhook.
+- Creating or rotating a Channel webhook (the answer carries the secret). Revoking one is `webhook_revoke`: a Destructive tool, which the standard policy turns off.
 - Changing the Workspace MCP policy.
+
+Every route of the HTTP API that has no tool says why in `server/crates/mcp/coverage/*.tsv`, and the reason starts
+with the category a reviewer can check: `KEEP-security` (account security and the actions above: a recent
+sign-in or a secret is involved), `KEEP-technical` (the route moves bytes or registers a browser or device, and a
+tool already reaches the same data another way) or `KEEP-ui` (it only serves how the web app lays a screen out, for
+example `ticket-field-settings`, which decides which Ticket fields the detail screen shows and in what order and
+changes no data a tool returns; a hidden field is still in every Ticket the API and MCP return). A route with
+none of the three reasons has a tool.
 
 `invitation_create` and `invitation_reissue` return the invitation id, e-mail, role, expiry, a mail
 status (`SENT`, `FAILED`, `NOT_CONFIGURED`) and `inviteLink`, the link to hand to the invited person. The link
@@ -152,94 +159,57 @@ OWNER or ADMIN, and re-issuing such an invitation, stay web-only.
 
 ## Markdown in a Doc
 
-A Doc written from Markdown (`doc_create`, `doc_save` and `doc_blocks_edit`, the same conversion in all
-three) has native blocks, not text, for what the editor shows as blocks:
-
-| Markdown | In the Doc |
-|---|---|
-| A GFM table | A table block (the first row is the header; cell text keeps bold, italic, strike, code and links; column alignment is not kept) |
-| `![alt](/v1/files/<fileId>/content)` alone in its paragraph | An image block of that file (`alt` is its caption). The file must be one the person can read and, for `doc_save` and `doc_blocks_edit`, one attached to the page (`doc_file_attach`) |
-| A picture of a file among words | Kept as the Markdown that was written, with the warning `image_in_text` |
-| `![alt](https://other.example/a.png)` (an image from another address) | Kept as text, never fetched or shown; the warning `external_image` says so |
-| Raw HTML, a table or image Markdown cannot express | Kept as text, as before (`doc_blocks_edit` refuses HTML with `unsupported_markdown` rather than turn it into text) |
-
-A picture the write cannot use (the file does not exist, the person cannot read it, or for a save it is not
-attached to the page) is **an error and the whole write is cancelled**: `doc_file_unusable`, the same answer
-whichever of the three it is, so it does not tell whether a file exists. Nothing is saved without the picture.
-The warnings come back in `warnings` of the answer, in both the summary and the full shape. A table or
-picture sent as richtext JSON (`doc_save` with `format: richtext`) keeps the earlier rule: a file the page
-does not hold is left out and `files_removed` says so. Ticket descriptions, comments and chat do not get
-native table or image blocks (their Markdown is converted as the table above says).
+Doc bodies store Markdown source. Use `![alt](penfii:file/<fileId>)` for media and
+`[name](penfii:file/<fileId>)` for a file link. On creation the caller must be able to use each file.
+For an edit, attach the file to the page with `doc_file_attach` first. A file the caller cannot use
+fails the whole write. Web rendering preserves GFM tables and displays external image links without
+fetching them. Copying a Doc into a template replaces its attachment links with their labels. To keep restricted references when editing a Doc comment, send the comment’s `version` as `expectedVersion`.
 
 ## Reading and saving a Doc with less text
 
-`doc_get` returns the whole page as rich-text JSON, as before, unless a `representation` is asked for:
+`doc_get` returns the caller's Markdown under `content` with `format: "markdown"` and
+`contentVersion: 2`. Use `representation: "metadata"` to get the title, revision, permissions and
+placement without the body. Requests for `richtext` or `block` return `representation_removed`
+with a hint to use Markdown.
 
-| `representation` | What comes back | Use it for |
-|---|---|---|
-| `richtext` (default) | The exact structure, the only form to edit from | Editing; `doc_save` |
-| `markdown` | A readable Markdown form in `markdown`, `lossy`, and `losses` (one entry per block and kind of loss) | Reading and summarising |
-| `metadata` | Everything but the content: title, `revisionNo`, visibility, permissions, parent, Project | Checking a revision or access |
-| `block` | With `blockIds`: those blocks (each with its children), their `parentId` and `path`, and the ids that are not in this revision (`missing`). Without: an `outline` of every block with `id`, `type`, `parentId`, `path` and a short `preview` | Finding a block to change |
+To replace a page, send `doc_save` the `revisionNo` as `expectedRevision` and wrap the new
+Markdown as `content: {"format": "markdown", "value": "..."}`. Hidden references appear as opaque
+placeholders. Keep whole placeholders for references you want to preserve. An empty Markdown value
+empties the page.
 
-Pass up to 200 block IDs per request. Each distinct ID appears once in the result, in request order.
-Selected subtrees must fit within the configured Doc content limit in total. When a parent and its children
-are all selected, reduce the selection if their combined content exceeds that limit.
+Both `doc_create` and `doc_save` accept `response: "summary"`. The answer includes `id`, `title`,
+`revisionNo`, `changed`, and `warnings`. A create with an idempotency key also returns
+`createdRevisionNo`. A save sets `changed` when it advances the revision.
 
-The Markdown form is **a reading view and not the page**: images and files become links, references and
-mentions are an id (`[TICKET:<id>]`, `@user:<id>`), text colours and other styles are dropped, and merged table
-cells are flattened. Children outside lists are displayed at the same level as their parent. Each loss is
-named in `losses` with the `blockId`. Never save it back as the page: edit from `richtext` (or `block`),
-because a save replaces the whole content.
+### Editing part of a Doc
 
-`doc_create` and `doc_save` take `response: "summary"` to leave the content out of the answer:
-`{id, title, revisionNo, changed, warnings}` (`createdRevisionNo` when a key was used). For a save,
-`changed` says whether the page moved to a new revision (saving the same content again does not). For a
-create it is always true (also for a retry with its key: read `createdRevisionNo`). `warnings` keeps what the
-server did to the content from being hidden: `content_normalized` (the saved page is not byte-for-byte what
-was sent, for example block ids made unique) and `files_removed` (files that are not attached to the page).
-`version_conflict` and the other errors are the same in both shapes; the default is the full page.
+Read with `doc_get`, then pass its `revisionNo` and up to 50 edits to `doc_text_edit`.
+Each edit operates on the result of the previous one.
 
-Measured on one page of about 240 blocks (60 sections), answer sizes in bytes: `doc_create` full 54,771;
-`doc_get` richtext 54,771, markdown 9,814, metadata 619, block outline 32,856, three blocks 1,580;
-`doc_save` summary 130. These are bytes of the answer, not tokens, and not the work the server does: reading
-a page costs the server about the same whatever the shape (11 to 24 ms here, one machine, one run). Run
-`cargo test --test integration -- measure_doc_answers --ignored --nocapture` to measure another page.
-The integration measurement needs `DATABASE_URL` set to a throwaway PostgreSQL server on a random port
-that permits `CREATE DATABASE`; see `tools/mcp-bench/response-sizes.sh` for the isolated setup pattern.
+```json
+{
+  "docId": "<docId>",
+  "expectedRevision": 7,
+  "edits": [
+    {"op": "replace", "find": "Draft", "with": "Reviewed"},
+    {"op": "insert_after", "find": "Reviewed", "text": " by the team"}
+  ]
+}
+```
 
-**Editing some blocks.** `doc_blocks_edit` changes a page without sending it whole. Read the blocks first
-(`doc_get` with `representation: block`: their ids and the `revisionNo`), then send `operations`, applied in
-order, each seeing the result of the ones before it (at most 50):
+- `replace`, `insert_before` and `insert_after` use a nonempty, literal `find`. Use `occurrence`
+  to select a match by its 1-based position. A missing match gives `edit_no_match`. Multiple matches
+  without an occurrence give `edit_ambiguous`, with the count in `details.matches`.
+- `replace_range` takes `start`, `end` and `with`. Offsets are zero-based UTF-8 bytes at
+  character boundaries and the end is exclusive. An invalid range gives `edit_bad_range`.
+- A partial change inside a restricted placeholder gives `edit_touches_restricted`. A whole
+  placeholder can be moved or removed. Any failed edit or save leaves the entire page unchanged.
+- On `version_conflict`, read the current page and recalculate the edits against its revision.
 
-- `{"op": "insert", "afterId" | "beforeId" | "at": "start" | "end" (with `parentId` for the inside of a block), "content": ...}`
-- `{"op": "replace", "blockId": ..., "content": ..., "keepChildren": true}` (the children of the old block go under the first new one; `false` drops them)
-- `{"op": "remove", "blockId": ...}` (a block takes its children with it)
+The result contains `revisionNo`, the SHA-256 `contentHash` of the saved viewer Markdown, and
+`changed` ranges with `start` and `end` in the edited draft before server reference substitution.
+The legacy `doc_blocks_edit` remains in v0.6 and returns `tool_replaced` with a migration hint.
 
-`content` is `{"format": "markdown" | "plain" | "richtext", "value": ...}`. Markdown and plain give general
-blocks (paragraphs, headings, lists, quotes, code, dividers). Markdown also turns GFM tables and a picture
-of a readable file already attached to the page into native blocks when the picture is alone in its
-paragraph. External images and inline HTML stay as text. Raw HTML blocks are refused
-(`unsupported_markdown`). Richtext accepts one block, a list of blocks or a document with blocks.
-`results` lists new block IDs present in the saved page. A supplied richtext ID is normalized by the
-same rules as a Doc save and retained when it is available. There is no `move`: insert the
-block at its new place and remove the old one. The tool reads the page, applies the operations in memory
-and saves the result through the same Core save as `doc_save` against `expectedRevision`, so the lock, the
-permission (`doc:write` and the person's own right to edit), the normalisation, the file rules and the live
-editors are those of a save. If the page has moved on it fails with `version_conflict` and `currentRevision`
-and changes nothing (nothing is merged: read again); if any operation cannot be applied (`block_not_found`,
-invalid content) nothing is saved. The answer is a summary (`{id, title, revisionNo, changed, warnings,
-results}`); `response: "full"` adds the page.
-
-**What holds of block ids** (what a block edit can rely on). The ids are the ones the writer sent, kept in the
-order sent: a save does not renumber the blocks it does not change, and a block that moves keeps its id. A
-Version keeps its ids and restoring one brings them back. If a page is saved with the same id twice, the
-first keeps it and the others get a new one, so an id always names one block. Markdown becomes the same
-blocks, with the same ids, every time (that is what makes a retry with a key the same request); the ids come
-from the text and place of each block, so a Markdown change that moves or edits a block can give it, and the
-blocks after it, other ids: read the ids again after any save, and do not carry an id across a Markdown
-rewrite. Ids are stable between revisions only as far as the writer keeps them; the web editor keeps the
-ids of the blocks it does not touch (checked in a real browser with the cumulative scenario, PFI-019).
 
 ## Same work as the web app (field parity)
 
@@ -251,7 +221,10 @@ the tools, with the rights, limits and errors of the web routes (nothing is chec
 | `doc_update` | `fullWidth` | Changes the layout only: the revision, the versions and the last edited time stay as they were. |
 | `doc_comment_create`, `ticket_comment` | `fileIds` | Attaches files the connected person uploaded and that are not attached elsewhere; another person's file or an attached one is refused and nothing is written. |
 | `ticket_create` | `originMessageId` | Links the Ticket to a chat message the creator can read; any other id gets the same refusal. |
-| `project_create` | `teamIds` | Teams of the Workspace that take part in the new Project. |
+| `ticket_create` | `derivedFrom` | `{docId, commentId?}`: declares that the title or description was taken from that Doc (or one of its comments), as the web app does for a Ticket made from a Doc selection. The server refuses with `audience_cannot_read` when the Project's readers could not read the Doc; a Doc or comment the creator cannot read is not found. The server cannot tell where text came from, so the declaration is the client's, on the web app and on MCP alike. |
+| `project_create` | `teamIds` | Teams of the Workspace to link to the new Project (a link gives the Team's members no access until a Project admin gives the Team a role). An archived Team is refused. |
+| `search` | `timeZone` | IANA zone (for example `Asia/Seoul`) whose midnight starts and ends the days of `before:` and `after:`; the web app sends its browser's zone. Default UTC, as when the web app sends none. An unknown zone is refused. |
+| `ticket_revisions_list` | `before` | The revision number the page gave as `nextBefore`, passed back as the integer it is (a string of digits is accepted too). |
 | `archive_list` | `text`, `kind`, `sort` | Filters and order of the web archive list. |
 | `trash_list` | `text`, `archived`, `sort` | Filters and order of the web trash list (Project admins only, as before). |
 | `message_list` | `afterSeq` | Reads toward newer messages (not together with `beforeSeq`); the page stays newest first and continues with `nextAfterSeq`. |
@@ -262,6 +235,28 @@ last seen `changeSeq`), and the web-only actions in [What MCP never does](#what-
 Large files can also move through MCP transfer links (see [Files](#files)). A test
 (`mcp_parity`) fails when one of the listed web fields disappears from a tool, and lists each meant difference with
 its reason.
+
+**Two checks keep a tool and its route the same, and a new pair joins both by adding a row.**
+
+- *The schema check*, `server/crates/mcp/src/parity_table.rs` (`cargo test -p penfii-mcp parity_table`, under a second,
+  no database), reads every `tool` row of `server/crates/mcp/coverage/*.tsv`, the route in `openapi.json` and the tool's
+  input schema, and fails when they ask for or promise different things: the revision token (`expectedRevision`,
+  `expectedVersion`, ...), the idempotency key, a text field that is not `{format, value}`, a limit
+  (`maxLength`, `maxItems`, `minimum`, `maximum`), a body field or a query filter that has no counterpart, and a tool
+  argument no route knows. A difference that is meant is written once, with its reason, in
+  `server/crates/mcp/coverage/parity-exceptions.tsv` (`rule`, `tool`, `key`, `reason`); an exception that no longer
+  matches a difference fails too, so the file cannot rot. `cargo test -p penfii-mcp print_parity_findings -- --ignored --nocapture`
+  prints a new pair's differences as exception lines to triage.
+- *The behaviour check*, `server/tests/integration/mcp_parity_behaviour.rs` (it runs with the integration suite, so in
+  `make ci`; the file's test takes a few seconds), calls the route and the tool on two fixtures of the same shape and
+  compares what the answers mean, not their words: missing, refused, conflict or invalid (`validation` on HTTP and
+  `invalid_arguments` in MCP are the same family), that a hidden thing is missing to a person who cannot see it, that
+  a stale revision conflicts, that a NUL is refused, that both take or both refuse blanks, the side effects (domain
+  events, audit, inbox, activity and the outbox that feeds search and realtime) and that a keyed create replays once.
+  The only side effect a route does not have is the Audit row the MCP layer writes for every destructive or
+  administrative call, denied or not; the test takes exactly that one away. Add a `Row` to `rows()` or `more_rows()`:
+  the tool, the route, the actor, the family both must answer with, and how to build the two calls from the fixture.
+  A row that expects "missing" is first run by the owner, so a wrong path cannot pass for the right reason.
 
 ## Which server and which catalog
 
@@ -277,10 +272,12 @@ from the server: reconnect it, or re-list the tools in the client. Every answer 
 
 ### Catalog size
 
-The full catalog under the standard Workspace policy is 194 tools and 208,323 bytes as a compact JSON
-array (roughly 52,081 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer).
-Descriptions are 37,163 bytes, input schemas 94,572, and the rest is annotations, security schemes and
-`_meta`.
+The full catalog under the standard Workspace policy is 241 tools and 273,590 bytes as a compact JSON
+array (roughly 68,397 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer).
+Descriptions are 53,946 bytes, input schemas 123,841, and the rest is annotations, security schemes and
+`_meta`. The Automation tools (PFI-072, with the parity tools after it) are 19 of them under the standard
+policy (23 when administrative and destructive tools are allowed: activating, enabling, re-approving and
+deleting a rule are hidden by default) and 20,231 bytes, 7.4% of the catalog (measured 2026-12-15).
 From the repository root, `tools/mcp-bench/response-sizes.sh` starts a throwaway PostgreSQL server on a
 random loopback port and prints the measurement. The direct command,
 `cargo test --test integration -- measure_catalog --ignored --nocapture` in `server/`, also needs
@@ -382,7 +379,7 @@ allowed limits vary by tool. `board_get` accepts `perColumnLimit` from 1 to 50 (
 column's `ticketsReturned`, and sets `ticketsTruncated: true` only when that column was cut; `ticketCount`
 remains the total. `work_list` sets `datasetTruncated` when the server's dataset cap cut its source data.
 Selected capped answers use a `truncated` object that maps each cut array path to its original length;
-this signal does not imply that every capped answer has a follow-up cursor. `doc_create` and `doc_save`
+this signal does not imply that every capped answer has a follow-up cursor. The personal lists (`later_list`, `favorite_list`, `favorite_folder_list`, `draft_list`, `subscription_list`, and the list `favorite_order` answers) are paged: `limit` (1 to 200, default 200) and `cursor`, and the answer is `{items, truncated, nextCursor}` where `truncated` is a boolean that is true exactly when more items follow (continue with `cursor` = `nextCursor`). The cursor is a position in the list as it is when asked, so a list that changes between two calls can repeat or skip an item. `doc_create` and `doc_save`
 also accept `response: "summary"` to omit the page content from the write answer while retaining its
 revision, `changed` and warnings. The [fixture measurements](../tools/mcp-bench/README.md#response-size-baseline-pfi-016)
 include the wire size and verify where the notice appears.
@@ -423,7 +420,9 @@ link, so the bytes never pass through the model:
   usable), and the file is attached like any upload (`ticket_attachment_add`, `doc_file_attach`, a message's
   `fileIds`).
 - `file_download_link` (`fileId`) answers `downloadUrl`; `GET downloadUrl` returns the bytes, ranged requests
-  included.
+  included. The `fileId` may be a file of a Doc page the person can read, their own finished upload, or a file attached
+  to a message, a Ticket or a Doc comment they can read (`message_list` and `ticket_attachment_list` carry it): the
+  same right as the web's attachment download, decided again on every use.
 
 The link is **a credential**, not a permission: it names one file and one direction, it adds no scope (the tools
 need `file:write` and `file:read` as before) and no extra consent, and each time it is used the person must still be
@@ -446,7 +445,7 @@ readable `fileId`. Use the web app for an attachment whose file is accessible on
 through the attachment ID.
 ## Conversation changes
 
-There is no WebSocket in MCP. `conversation_changes_list` returns what changed after a cursor; poll it.
+There is no WebSocket in MCP. `conversation_changes_list` returns what changed after a cursor; poll it. A cursor below the oldest change still kept (the replay floor, which the WebSocket answers with `resync_required`) is `resync_required` here and on `GET /v1/conversations/{id}/changes` too: read the messages again and follow from the newest `changeSeq`; `afterSeq` 0 starts at the oldest kept change. A write made through MCP tells the web app's open sockets exactly what the same write over HTTP tells them (same notices, same order, one `changeSeq` sequence).
 
 ## Who did it
 
@@ -469,7 +468,7 @@ is already used makes another channel, so a client retries it with the same key,
 **Which tools take a key.** Every tool whose repeat would make a second thing a person can see, unless the
 thing is unique by itself. With a key: `ticket_create` and the other Ticket writes, `message_send` and the
 reactions, `channel_create`, `doc_create`, `doc_comment_create`, `ticket_comment`, `invitation_create`,
-`invitation_reissue`, the planning tools (`sprint_*`, `milestone_create`, `dependency_add`, `view_create*`).
+`invitation_reissue`, `project_create`, `team_create`, `department_create`, `label_create`, `workflow_state_create`, `doc_version_create`, `automation_rule_create`, `automation_rule_duplicate`, the planning tools (`sprint_*`, `milestone_create`, `dependency_add`, `view_create*`).
 `doc_create` returns the page as it is now, read with the person's rights at the retry, together with
 `createdRevisionNo`, the revision it was created at: a `revisionNo` that is higher says someone saved it
 since, and nothing of theirs is overwritten. A comment retried with its key is returned as it is now; a
@@ -483,11 +482,10 @@ without a link (`linkProblem: link_not_recoverable`), never makes a second invit
 link of the first answer. A later tool that returns a short-lived transfer credential or a temporary
 download address follows the same rule.
 
-**Without a key by design.** `project_create` (the Ticket prefix is unique in a Workspace, so a repeat
-fails), `later_add` and `project_pin_add` (one active entry per item), and `favorite_add` repeat to the
-same result. For `team_create`, `department_create`, `label_create`, `workflow_state_create` and
-`doc_version_create` a repeat can make another one: read what exists (`workspace_overview`, `doc_version_list`, `label_list`, ...)
-before retrying a call whose answer was lost. File tools are covered with the file transfer.
+**Without a key by design.** `later_add` and `project_pin_add` (one active entry per item), and `favorite_add` repeat to the
+same result. File tools are covered with the file transfer. A retry of `workflow_state_create` returns the state
+and the workflow version it made, also when the workflow has moved on since; a retry of `doc_version_create`
+returns the Version it made and not the `doc_version_unchanged` refusal the repeat would otherwise meet.
 
 **A saved page whose answer was lost.** `doc_save` carries `expectedRevision`. If the answer was lost,
 read the page (`doc_get`): when its `revisionNo` moved and the content is what you saved, the save went
@@ -506,7 +504,36 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `recovery_docs_without_manager` | `admin:read` | read | Docs with no active manager |
 | `recovery_projects_without_admin` | `admin:read` | read | Projects of a Workspace with no active admin (owner/admin per Core) |
 | `trash_list` | `admin:read` | read | Trashed Tickets of a Project (key, title, deleted time and who deleted them) for a Project admin, most recently trashed first, paged (limit up to 50, opaque cursor; total counts the whole trash) |
+| `webhook_revoke` | `conversation:write` | destructive | Stop a channel webhook for good (no secret in the answer; cannot be undone; the standard policy turns it off) |
 | `webhook_list` | `admin:read` | read | Webhooks of a channel: id, name, auth mode, acting user, revoked flag and dates |
+### automation
+
+| Tool | Scope | Risk | What it does |
+|---|---|---|---|
+| `automation_rule_activate` | `project:manage` | administrative | Approve the validated scope and make the draft the active version |
+| `automation_rule_create` | `project:write` | write | Create a draft rule in a Project (or, with scopeKind WORKSPACE, over several Projects), from a template (templateId + templateInputs) or from a definition; with `idempotencyKey` a retry returns the rule that was made |
+| `automation_rule_deactivate` | `project:write` | write | Stop a rule |
+| `automation_manual_rules` | `project:read` | read | The active manual rules that can run on a Project's Tickets or on the Project: ruleId, name, button label, target kind, the inputs each asks for and the most targets per run |
+| `automation_owner_candidates` | `project:read member:read` | read | People who may own a rule of this scope (active members who may manage it), up to 20, owners and admins first |
+| `automation_rule_delete` | `project:manage` | destructive | Delete a rule: it stops at once, its queued runs are canceled and it leaves the lists |
+| `automation_rule_duplicate` | `project:write` | write | Make a new draft rule from this rule's draft, named "<name> (copy)" and owned by you; with `idempotencyKey` a retry returns the copy that was made |
+| `automation_rule_enable` | `project:manage` | administrative | Turn a DISABLED rule's published version back on, approved by you for its scope (scopeHash from `automation_rule_reapproval_get`) |
+| `automation_rule_get` | `project:read` | read | Read one rule: its draft (trigger, branches, scope, settings) and draftRevision, the active version, and the approval (who approved which scope, and whether it is still valid) |
+| `automation_rule_list` | `project:read` | read | List the Automation rules you may manage in a Workspace, with state (DRAFT, ACTIVE, DISABLED, SUSPENDED and why), owner and active version |
+| `automation_rule_preview` | `project:read` | read | Judge the saved draft against one Ticket you can read and say which branch would run and which actions with their parameters filled in |
+| `automation_rule_reapprove` | `project:manage` | administrative | Approve a SUSPENDED rule's published version and scope again as yourself |
+| `automation_rule_reapproval_get` | `project:read` | read | The scope of the published version, whether you may approve it, and its scopeHash |
+| `automation_rule_run` | `project:write` | write | Run an active manual rule on Tickets (or its Project) with the inputs it declares |
+| `automation_rule_runs` | `project:read` | read | The rule's runs, newest first: state (SUCCEEDED, NO_MATCH, PARTIAL, FAILED, BLOCKED_PERMISSION, BLOCKED_WORKFLOW, BLOCKED_MAPPING, BLOCKED_LOOP, SKIPPED, CANCELED), target, trigger and who triggered it |
+| `automation_workspace_runs` | `project:read` | read | The runs of every rule you may manage in the Workspace, newest first, with the rule's name; filter by rule, result (state) and the time they were queued |
+| `automation_rule_version_restore` | `project:write` | write | Replace the rule's draft with a published version; the active version keeps running |
+| `automation_rule_versions` | `project:read` | read | The versions the rule was activated with, newest first |
+| `automation_rule_update` | `project:write` | write | Change a rule's name, description, owner or draft |
+| `automation_rule_validate` | `project:read` | read | Check the saved draft without changing anything |
+| `automation_run_get` | `project:read` | read | One run with each step's state and error code, which branches were judged, and canRetry |
+| `automation_run_retry` | `project:write` | write | Queue a failed or blocked run again |
+| `automation_template_list` | `workspace:read` | read | The ready-made rule drafts (assign when a ticket reaches a status, triage new tickets, comment when done, due-date reminders, parent start and complete, weekly status, an escalate button, a recurring task, a sprint start notice, a move to another project or a QA-board Mirror at a status) and the inputs each needs; the two cross-project ones make a workspace rule, which a workspace admin creates |
+
 ### conversation
 | Tool | Scope | Risk | What it does |
 | `channel_create` | `conversation:write` | write | Create a channel (PUBLIC or PRIVATE), optionally linked to a Project the person may use (and narrowed to one of its Teams) |
@@ -525,9 +552,10 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `conversation_read_state` | `conversation:read` | read | This person's read position in a conversation (generation, readThroughSeq, manualUnreadFromSeq) |
 | `dm_create` | `conversation:write` | write | Open (or return) the direct message between exactly the people in userIds, who must include the connected person |
 | `message_delete` | `conversation:write` | write | Delete a message (the author, or a channel manager) |
-| `message_edit` | `conversation:write` | write | Replace the whole body of the connected person's own message (body as {"format":"markdown","value":"..."} when it has formatting) |
+| `message_edit` | `conversation:write` | write | Replace the whole body of the connected person's own message (body as {"format":"markdown","value":"..."} using the format wrapper) |
 | `message_history` | `conversation:read` | read | Read the earlier versions of one of the connected person's own messages (or of any message when they audit the channel) |
 | `message_list` | `conversation:read` | read | List a conversation's top-level messages, newest first (thread replies are in thread_messages_list) |
+| `message_locate` | `conversation:read` | read | Where one message sits: its conversation, thread root and `streamSeq`, to read the messages around a search hit |
 | `message_react` | `conversation:write` | write | Add an emoji reaction as the connected person |
 | `message_send` | `conversation:write` | write | Post a message in a channel or DM as the connected person (not as a bot); the MCP client is recorded in the audit trail |
 | `message_unreact` | `conversation:write` | write | Remove the connected person's own emoji reaction |
@@ -537,38 +565,48 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `thread_read_state` | `conversation:read` | read | This person's read position in one thread (generation, readThroughSeq) |
 ### doc
 | Tool | Scope | Risk | What it does |
-| `doc_comment_create` | `doc:write` | write | Add a comment to a Doc the person can read (body as {"format":"markdown","value":"..."} when it has formatting) |
+| `doc_activity_list` | `doc:read` | read | What happened to the pages you can read, newest first (CREATED, EDITED, COMMENTED, VERSION), as the web app's doc activity; paged by cursor |
+| `doc_blocks_edit` | `doc:write` | write | Compatibility stub returning `tool_replaced` with a hint to use `doc_text_edit` |
+| `doc_comment_create` | `doc:write` | write | Add a comment to a Doc the person can read (body as {"format":"markdown","value":"..."} using the format wrapper) |
 | `doc_comment_delete` | `doc:write` | destructive | Delete a comment (the person's own, or any as the page's manager, as the web app allows) |
-| `doc_comment_edit` | `doc:write` | write | Replace the whole body of a comment the person wrote (comment id from doc_comment_list); body as {"format":"markdown","value":"..."} when it has formatting |
+| `doc_comment_edit` | `doc:write` | write | Replace the whole body of a comment the person wrote (comment id from doc_comment_list); body as {"format":"markdown","value":"..."} using the format wrapper |
 | `doc_comment_list` | `doc:read` | read | List the comments of a Doc, oldest first, with cursor paging (limit 1 to 50) |
 | `doc_create` | `doc:write` | write | Create a Doc page in a Workspace |
 | `doc_delete` | `doc:delete` | destructive | Delete a Doc and, in the same step, the pages below it that the person may manage (restricted pages they were never given move up and are not revealed) |
-| `doc_file_attach` | `doc:write` | write | Attach a file the person uploaded (finished, not yet used by a message) to a Doc page so that an image or file block can reference /v1/files/{fileId}/content |
-| `doc_get` | `doc:read` | read | Read one Doc page: title, rich-text content (JSON), revisionNo (needed by doc_save), visibility, parent, Project, latest Version and whether live editing is open |
+| `doc_file_attach` | `doc:write` | write | Attach a file the person uploaded (finished, not yet used by a message) to a Doc page so Markdown can reference it as penfii:file/<fileId> |
+| `doc_get` | `doc:read` | read | Read viewer Markdown, revisionNo and metadata, or just metadata |
+| `doc_home` | `doc:read` | read | The doc home counts and key pages per Project (the pages you can read), or of one Project |
 | `doc_move` | `doc:write` | write | Move a Doc under another parent (parentId null: top level) and, with beforeId, before that sibling |
+| `doc_move_preview` | `doc:read` | read | What `doc_move` would do with the same arguments, or the rule that would stop it, changing nothing |
 | `doc_participants` | `doc:read` | read | List the people with an explicit role (MANAGER, EDITOR, VIEWER) on a Doc |
+| `doc_project_conflict_repair` | `doc:write` | write | Repair one page of a tree that mixes Projects: ADOPT_PARENT_PROJECT or DETACH (refused if the page was moved meanwhile) |
+| `doc_project_conflicts_list` | `doc:read` | read | The pages you manage whose Project differs from their parent's |
+| `doc_recent_list` | `doc:read` | read | Your own recently opened, edited or commented pages (opening is recorded by the web app only), paged by cursor |
 | `doc_references` | `doc:read` | read | List the Docs that reference this Doc (only sources the person can read), with cursor paging |
 | `doc_resolve_references` | `doc:read ticket:read` | read | Resolve Ticket/Doc/person ids to titles and places for the ones the person may see (what a chip in a page shows) |
 | `doc_save` | `doc:write` | write | Replace the title and the whole content of a Doc with the given content if expectedRevision is current |
-| `doc_blocks_edit` | `doc:write` | write | Insert, replace or remove some blocks of a Doc in one save against `expectedRevision` (no whole-page send); a conflict or a failing operation saves nothing |
 | `doc_set_participants` | `doc:write` | write | Replace the participant list of a Doc (the whole list; read doc_participants first) |
 | `doc_set_visibility` | `doc:write` | write | Set a Doc's visibility to WORKSPACE, PROJECT (with scopeProjectId, optionally scopeTeamId) or RESTRICTED (only participants, see doc_set_participants) |
 | `doc_template_create` | `doc:write` | write | Save a Doc the person can read as a template with a name |
 | `doc_template_delete` | `doc:write` | write | Delete a Doc template (its creator or a manager, as the web app allows) |
-| `doc_template_list` | `doc:read` | read | List the Doc templates of a Workspace (id, name) for doc_create |
+| `doc_template_get` | `doc:read` | read | One Doc template with its version and content |
+| `doc_template_list` | `doc:read` | read | List the Doc templates of a Workspace (id, name, version) for doc_create |
+| `doc_template_update` | `doc:write` | write | Rename a Doc template or replace its content (its creator or an admin), from the version `doc_template_list` gave |
+| `doc_text_edit` | `doc:write` | write | Apply ordered edits to viewer Markdown at `expectedRevision` and return the resulting revision, hash and changed ranges |
 | `doc_tree` | `doc:read` | read | List the Doc pages of a Workspace as a tree (id, title, parentId, projectId, visibility) that the person may see; restricted pages they cannot read are absent |
 | `doc_update` | `doc:write` | write | Change a Doc's title and/or the Project it belongs to (projectId null removes it from its Project) |
 | `doc_version_create` | `doc:write` | write | Freeze the saved Doc as the next Version (needs the current revisionNo) |
 | `doc_version_get` | `doc:read` | read | Read one frozen Version of a Doc with its content |
 | `doc_version_list` | `doc:read` | read | List the frozen Versions of a Doc, newest first (versionNo, title, author, time, whether it equals the saved page) |
-| `doc_version_restore` | `doc:write` | write | Make an older Version the current page, the way the web app does: its title and content are saved as a new revision (needs the current revisionNo; a stale one is version_conflict) |
+| `doc_version_restore` | `doc:write` | write | Restore an older Version as a new revision of the page, the one operation behind the web app's Restore and `POST /v1/docs/{id}/versions/{versionNo}/restore` (needs the current revisionNo; a stale one is version_conflict); references you cannot read stay as stored and are not shown; the page as it was is kept as a Version first when no Version holds it (keptVersionNo) |
+| `doc_views_forget` | `doc:write` | write | Remove your own record of opening one page (of `workspaceId`; a page of another Workspace is `not_found`) or, without `docId`, all pages of the Workspace |
 ### file
 | Tool | Scope | Risk | What it does |
 | `attachment_download` | `file:read` | read | Read the bytes of a file attached to a message, a Ticket or a Doc comment (attachmentId, not fileId) as base64, within the effective inline limit; use `file_download_link` with its `fileId` for a larger file |
 | `file_create_small` | `file:write` | write | Upload a file as base64 into a Workspace, within the server’s inline size limit |
 | `file_delete` | `file:write` | destructive | Delete one of YOUR uploads that is not attached to anything yet (fileId from file_create_small) |
-| `file_download` | `file:read` | read | Read the bytes of a file the person may open (a file of a Doc they can read, or their own finished upload) as base64, within the effective inline limit; use `file_download_link` for a larger file |
-| `file_download_link` | `file:read` | read | A short-lived link (about 5 minutes) to the bytes of a file the person may open, for a client that fetches them itself with `GET downloadUrl` (ranged requests work; no Authorization header is needed) |
+| `file_download` | `file:read` | read | Read the bytes of a file the person may open (a file of a Doc they can read, or their own finished upload; for an attached file use `attachment_download`) as base64, within the effective inline limit; use `file_download_link` for a larger file |
+| `file_download_link` | `file:read` | read | A short-lived link (about 5 minutes) to the bytes of a file the person may open (a file of a Doc they can read, their own finished upload, or the fileId of a file attached to a message, a Ticket or a Doc comment they can read), for a client that fetches them itself with `GET downloadUrl` (ranged requests work; no Authorization header is needed) |
 | `file_status` | `file:read` | read | The state of a file the person may ask about: their own upload (UPLOADING, QUARANTINED, AVAILABLE, REJECTED) or a file they can read |
 | `file_upload_start` | `file:write` | write | Start an upload for a file the client sends itself, outside this conversation: the answer has `uploadUrl`, which is a short-lived credential (about 10 minutes) for this one file |
 | `ticket_attachment_add` | `file:write ticket:write` | write | Attach a file you uploaded to the body of a Ticket |
@@ -588,12 +626,12 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `invitation_list` | `member:read` | read | Invitations of a Workspace with status, role, expiry and mail status (SENT, FAILED, NOT_CONFIGURED) |
 | `invitation_reissue` | `member:write` | write | Give an open MEMBER invitation a new link and expiry (the old link stops working), mail it when possible and return the new link |
 | `invitation_revoke` | `member:write` | write | Cancel an open invitation; its link stops working |
-| `member_directory` | `member:read` | read | Active people of a Workspace as every member sees them (name, e-mail, role) |
+| `member_directory` | `member:read` | read | People of a Workspace as every member sees them (name, e-mail, role, `state`: ACTIVE first, then INACTIVE) |
 | `member_list` | `member:read` | read | The Workspace's member roster with roles and states (needs an owner/admin per Core) |
 | `member_offboarding_impact` | `member:read` | read | Projects and channels that would be left without an admin or manager if the person left |
 | `team_archive` | `team:write` | write | Archive a Team (reversible with team_restore) |
 | `team_create` | `team:write` | write | Create a Team with its first members (at least one, each MANAGER or MEMBER) |
-| `team_member_remove` | `team:write` | write | Take a person out of a Team (not out of the Workspace) |
+| `team_member_remove` | `team:write` | write | Take a person out of a Team (not out of the Workspace); `removed: false` when the person was not a member |
 | `team_member_set` | `team:write` | write | Put an active member in a Team, or change their role |
 | `team_members` | `member:read` | read | A Team's roster with roles (MANAGER, MEMBER) |
 | `team_projects` | `workspace:read` | read | Projects linked to a Team with the Team's participation role |
@@ -627,11 +665,13 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `later_reminder_set` | `personal:write` | write | Remind you of a Later item at dueAt (in the future); a new reminder replaces the old one |
 | `later_remove` | `personal:write` | write | Remove one of your Later items (and its reminder) |
 | `later_update` | `personal:write` | write | Change the state (ACTIVE, DONE, ARCHIVED) or note of one of your Later items |
+| `me_avatar_remove` | `personal:write` | write | Remove your profile photo; people then see your initials |
+| `me_avatar_set` | `personal:write`, `file:read` | write | Use a finished file you can read (your own upload, or a file of a Doc you may read; by `fileId`) as your profile photo: PNG, JPEG, GIF or WebP, at most 512 KB, the same checks as the web upload |
 | `me_get` | `personal:read` | read | Your own account profile: id, name, e-mail, time zone, job title, status |
 | `me_update_profile` | `personal:write` | write | Change your display name, job title, time zone or status |
 | `notification_preferences_get` | `personal:read` | read | Your notification level (ALL or DIRECT_ONLY), quiet hours and current version |
 | `notification_preferences_set` | `personal:write` | write | Set your notification level and quiet hours (expectedVersion from notification_preferences_get) |
-| `subscription_get` | `personal:read` | read | Whether you follow a Ticket, a Project or a thread (its root message), and how (AUTO, EXPLICIT, MUTED) |
+| `subscription_get` | `personal:read` | read | Whether you follow a Ticket, a Project or a thread (its root message), and how (mode AUTO after taking part, EXPLICIT when chosen, OPT_OUT when refused, NONE when never followed) |
 | `subscription_list` | `personal:read` | read | List the Tickets, Projects and threads you follow in a Workspace |
 | `subscription_set` | `personal:write` | write | Follow or stop following a Ticket, a Project or a thread |
 ### plan
@@ -644,21 +684,21 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `dependency_waive` | `plan:write` | write | Let the blocked Ticket proceed although its blocker is open; a reason is recorded in history |
 | `milestone_create` | `plan:write` | write | Create a Milestone in a Project |
 | `milestone_update` | `plan:write` | write | Change name, description, target date or state (OPEN, REACHED, CANCELED) of a Milestone |
-| `plan_get` | `plan:read` | read | Sprints (with their ids, dates, state and `version`) and Milestones of a Project: the starting point for every other planning tool |
+| `plan_get` | `plan:read` | read | Sprints (newest first; with their ids, dates, state and `version`) and Milestones of a Project: the starting point for every other planning tool; Sprints newest first, Milestones in the web app's order, paged with `limit` (up to 100) and `cursor` (`totals`, `nextCursor`), nothing cut |
 | `plan_schedule` | `plan:read` | read | Tickets of a Project with their start/due schedule and the blocking dependencies between them, paged with `cursor` |
 | `report_project_activity` | `plan:read` | read | Latest Ticket activity of a Project, newest first (limit up to 50; the server keeps the latest 100) |
 | `report_status_summary` | `plan:read` | read | Ticket counts of a Project by workflow state category |
-| `report_velocity` | `plan:read` | read | Completed work of the Project's closed Sprints, newest first |
+| `report_velocity` | `plan:read` | read | Completed work of the Project's closed Sprints, newest first (default 6, at most 12) |
 | `sprint_archive_cancel` | `plan:write` | write | Cancel the scheduled archive of a closed Sprint |
 | `sprint_archive_reschedule` | `plan:write` | write | Set the future time at which a closed Sprint's finished work is archived |
 | `sprint_archive_schedule` | `plan:read` | read | The scheduled archive of a closed Sprint's finished work (or none), with its `version` |
 | `sprint_cancel` | `plan:write` | write | Cancel a Sprint that has not been closed; its Tickets return to the backlog per Core's rules |
-| `sprint_close_preview` | `plan:read` | read | What closing the Sprint would do: finished and unfinished Tasks and the Sprints that could take the rest |
+| `sprint_close_preview` | `plan:read` | read | What closing the Sprint would do: finished and unfinished Tasks and the Sprints that could take the rest; every list paged with `limit` (up to 100) and `cursor` (`totals`, `nextCursor`), so unfinished Tasks are never cut |
 | `sprint_complete` | `plan:write` | write | Close an ACTIVE Sprint: the results are frozen, unfinished Tasks go to carryToSprintId or the backlog, optionally archive the finished work |
 | `sprint_create` | `plan:write` | write | Create a Sprint in a Project (dates are inclusive, startsOn <= endsOn) |
-| `sprint_report` | `plan:read` | read | The figures of one Sprint (scope, completed, burndown) as the person may see them |
-| `sprint_results` | `plan:read` | read | The frozen results of a closed Sprint |
-| `sprint_start` | `plan:write` | write | Make a PLANNED Sprint ACTIVE |
+| `sprint_report` | `plan:read` | read | The figures of one Sprint (scope, completed, burndown) as the person may see them; `burndown` and `changes` newest first, `tickets` in the web app's order, paged with `limit` (up to 100) and `cursor` (`totals`, `nextCursor`) |
+| `sprint_results` | `plan:read` | read | The frozen results of a closed Sprint, paged with `limit` (up to 100) and `cursor` (`total`, `nextCursor`) |
+| `sprint_start` | `plan:write` | write | Make a PLANNED Sprint ACTIVE (several Sprints may be active at once) |
 | `sprint_update` | `plan:write` | write | Change name, goal, dates, time zone or estimate unit of a Sprint |
 | `ticket_assign_sprint` | `plan:write` | write | Assign a Ticket to a Sprint, or remove it (sprintId null) |
 | `ticket_set_milestones` | `plan:write` | write | Replace the Milestones of a Ticket with the given list (empty list clears) |
@@ -671,11 +711,11 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `work_list` | `plan:read` | read | Tickets across the Projects the person can read in a Workspace or Team (the My Work / team work dataset), by lens ALL, ASSIGNED, CREATED or WATCHING, paged with `cursor` (limit up to 50) |
 ### project
 | Tool | Scope | Risk | What it does |
-| `label_create` | `project:write` | write | Create a label in a Project (Project admins) |
+| `label_create` | `project:write` | write | Create a label in a Project (Project admins); the name is 1 to 50 characters |
 | `label_list` | `project:read` | read | List the labels of a Project (ids for ticket_create/ticket_update labelIds) |
 | `project_calendar_get` | `project:read` | read | Read the Project's work calendar (time zone, weekly working hours, holidays, version) used to derive planned ends; says when none is set |
 | `project_calendar_put` | `project:write` | write | Create (expectedVersion 0) or replace the Project's work calendar (Project admins) |
-| `project_create` | `project:write` | write | Create a Project in a Workspace (Workspace owner or admin only) |
+| `project_create` | `project:write` | write | Create a Project in a Workspace (Workspace owner or admin only); with `idempotencyKey` a retry returns the Project that was made |
 | `project_designation_set` | `project:manage` | administrative | Allow a direct EDITOR to waive dependencies and/or manage pins (Project admins) |
 | `project_get` | `project:read` | read | Read one Project: name, ticket prefix, estimate unit, its workflow states (with the workflow version), labels and ticket types |
 | `project_grant_remove` | `project:manage` | administrative | Remove a person's direct Project role (Project admins) |
@@ -683,6 +723,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `project_members_list` | `project:read` | read | List the active people a Ticket in this Project can be assigned to (Project participants) |
 | `project_permissions_get` | `project:read` | read | Read the Project's access: direct grants, Team participation and designations |
 | `project_pin_add` | `project:write` | write | Pin a Ticket or a link to the Project (people allowed to manage pins) |
+| `project_pin_order` | `project:write` | write | Put a pin of the Project in front of another pin, or last; the order is shared by everyone who sees the Project |
 | `project_pin_remove` | `project:write` | write | Remove a pin from a Project (people allowed to manage pins) |
 | `project_pins_list` | `project:read` | read | List the pinned Tickets and links of a Project |
 | `project_prefix_check` | `project:read` | read | Check that a ticket prefix (or one derived from a name) is free in a Workspace before project_create |
@@ -693,7 +734,10 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `project_team_unlink` | `project:manage` | administrative | Unlink a Team from a Project; its members lose the access that came through it (Project admins) |
 | `project_ticket_types` | `project:read` | read | List the ticket types of a Project (ids for ticket_create typeId) |
 | `project_update` | `project:write` | write | Change a Project setting (today: the estimate unit; Project admins) |
-| `workflow_state_create` | `project:write` | write | Add a state to a Project's workflow (Project admins) |
+| `workflow_draft_discard` | `project:write` | write | Delete your own private workflow draft of a Project (Project admins); the workflow is not changed |
+| `workflow_draft_save` | `project:write` | write | Save a workflow definition as your own private draft (Project admins) without changing the workflow; the admin applies it in the web editor or with `workflow_apply` |
+| `workflow_apply` | `project:write` | write | Replace a Project's workflow mode and transitions with a complete definition (Project admins); validateOnly reports errors, warnings and impact first. The system rules cannot be changed. |
+| `workflow_state_create` | `project:write` | write | Add a state to a Project's workflow (Project admins); the name is 1 to 80 characters |
 | `workflow_state_delete` | `project:manage` | destructive | Delete a workflow state of a Project (Project admin only) |
 | `workflow_state_update` | `project:write` | write | Rename, re-categorize, reorder, make initial or set the WIP limit of a workflow state (Project admins) |
 ### search
@@ -701,16 +745,23 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `search` | `search:read` | read | Search a Workspace with Penfii search syntax |
 ### ticket
 | Tool | Scope | Risk | What it does |
-| `project_workflow` | `ticket:read` | read | List the workflow states of a Project (id, name, category, position) and the workflow version |
+| `project_workflow` | `ticket:read` | read | List the workflow of a Project: states (id, name, category, position), the workflow version, the mode (FLEXIBLE or CONTROLLED) and the transitions (id, name, from, to, filters; admins also see their rules). Use the state ids with ticket_create (statusId) and ticket_change_status. |
 | `ticket_activity_list` | `ticket:read` | read | Read the activity feed of one Ticket, newest first, with who did it and through which client (web or an MCP client) |
-| `ticket_archive` | `ticket:write` | write | Archive a Ticket (Project admins): it stays readable but leaves the default lists |
+| `ticket_archive` | `ticket:write` | write | Archive a Ticket (Project admins; a person who is not an admin and cannot read the Ticket, because it belongs to a private channel they are not in, gets `not_found`, as the route does): it stays readable but leaves the default lists |
 | `ticket_bulk_update` | `ticket:write` | write | Apply one change (state, assignee, priority, labels, sprint, milestones, archive, trash) to up to 100 Tickets |
-| `ticket_change_status` | `ticket:write` | write | Move a Ticket to another workflow state |
+| `ticket_change_status` | `ticket:write` | write | Move a Ticket to another workflow state; optional `transitionId`, `inputs`, `reason`, `comment` for transitions that ask for them |
 | `ticket_children_list` | `ticket:read` | read | List the child Tickets (Tasks of an Epic, Subtasks of a Task) the person can see, as compact items |
 | `ticket_comment` | `ticket:write` | write | Add a comment to a Ticket the person can read |
 | `ticket_comment_delete` | `ticket:write` | destructive | Delete a comment (the author, a Project admin or a Channel manager may) |
-| `ticket_comment_edit` | `ticket:write` | write | Replace the whole text of a comment the person wrote (or may moderate) on a Ticket they can edit; pass the body as {"format":"markdown","value":"..."} when it has formatting |
+| `ticket_comment_edit` | `ticket:write` | write | Replace the whole text of a comment the person wrote (only the author edits a comment) on a Ticket they can read; pass the body as {"format":"markdown","value":"..."} using the format wrapper |
 | `ticket_comments_list` | `ticket:read` | read | Read the comments on one Ticket, oldest first |
+| `ticket_copy` | `ticket:write` (and `file:read`, `file:write` with `include.attachments`) | write | Make a new, independent Ticket from an existing one, in the same or another Project of the Workspace; `statusId` picks the state it ends in (reached by a normal transition, so the workflow's rules apply) |
+| `ticket_mirrors_list` | `ticket:read` | read | List the Boards a Ticket is also shown on (its Mirrors), only the placements the person may see |
+| `ticket_mirror_add` | `ticket:write` | write | Show a Ticket as a card on another Project's Board without copying it; nothing is counted twice |
+| `ticket_mirror_place` | `ticket:write` | write | Put a Mirror in another column or place of its own Board; not a status change |
+| `ticket_mirror_remove` | `ticket:write` | write | Take one Mirror off a Board; the Ticket stays |
+| `ticket_move_to_project` | `ticket:write` | write | Move a Ticket to another Project of the Workspace (same id, new key; old keys keep resolving); dryRun returns the plan |
+| `ticket_by_key` | `ticket:read` | read | Resolve a Ticket key, current or previous, to the Ticket |
 | `ticket_create` | `ticket:write` | write | Create a Ticket in a Project the person can edit, with the same fields as the web app (labels, type, estimate, schedule, parent, channel, already-uploaded files) |
 | `ticket_get` | `ticket:read` | read | Read one Ticket: title, description, status (statusId; names are in project_workflow), assignee, schedule, relations and the current revisionNo |
 | `ticket_list` | `ticket:read` | read | List the live Tickets of a Project the person can read (archived and trashed ones are left out), in board order, with filters by state, assignee, priority, kind, parent, label and title text |
@@ -720,9 +771,13 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `ticket_restore_revision` | `ticket:write` | write | Copy chosen fields from a past revision back onto the Ticket as a new revision (history is kept) |
 | `ticket_revision_get` | `ticket:read` | read | Read one past revision of a Ticket: who and when, what changed from the previous revision and compared with the current Ticket (field, from, to), and which fields ticket_restore_revision can bring back |
 | `ticket_revisions_list` | `ticket:read` | read | List the saved revisions of one Ticket (newest first): number, who, when, and the revision a restore copied from |
+| `ticket_transition_options` | `ticket:read` | read | List the workflow paths from a Ticket's current state (or to toStatusId): the transitionId and name, whether the person may use it now (and the code if not), the inputs it asks for with whether the Ticket already has them, and whether a reason or comment is required. Use it before ticket_change_status when a transition needs input. |
 | `ticket_trash` | `ticket:write` | write | Move a Ticket to the Project's trash (Project admins) |
 | `ticket_unarchive` | `ticket:write` | write | Bring an archived Ticket back into the default lists (Project admins) |
 | `ticket_update` | `ticket:write` | write | Change fields of one Ticket (title, description, assignee, priority, due date, labels, parent, type, estimate, schedule) in one revision; only the fields you pass change, null clears where allowed |
+| `ticket_watcher_add` | `ticket:write` | write | Add a person (user id from member_search) who can read the Ticket as a watcher (Project editors) |
+| `ticket_watcher_remove` | `ticket:write` | write | Stop another person following the Ticket (Project editors) |
+| `ticket_watchers_list` | `ticket:read` | read | Who follows the Ticket and can still read it, plus whether you follow it (myMode) and may manage watchers |
 ### workspace
 | Tool | Scope | Risk | What it does |
 | `workspace_list` | `workspace:read` | read | List the Workspaces the signed-in person belongs to and where MCP access is turned on |

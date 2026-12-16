@@ -1,4 +1,4 @@
-import { act, cleanup, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
@@ -29,10 +29,13 @@ afterEach(() => {
 // The WebKit end-to-end run typed a new ticket title into the comment box: the composer's late focus took the caret
 // from the title field the person had already clicked.
 describe('Comment box focus when a ticket opens', () => {
-  it('puts the caret in the comment box when the person has not moved focus', async () => {
+  // KB-PANEL: the box sits at the end of the panel; taking the focus there skipped the whole ticket for a keyboard and
+  // a screen reader, and a mouse user's typing landed in it. The panel's heading takes the focus instead.
+  it('does not take the focus when the ticket opens', async () => {
     renderWithProviders(<CommentComposer ticketId="t1" workspaceId="w1" />)
     const box = await screen.findByRole('textbox', { name: 'Write a comment' })
-    await waitFor(() => expect(box.contains(document.activeElement)).toBe(true))
+    await frames(5)
+    expect(box.contains(document.activeElement)).toBe(false)
   })
 
   it('leaves the focus where the person put it before the comment box was drawn', async () => {

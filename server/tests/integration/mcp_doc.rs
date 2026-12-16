@@ -29,10 +29,8 @@ async fn user_id(env: &Env, email: &str) -> Uuid {
         .unwrap()
 }
 
-fn text_doc(text: &str) -> Value {
-    json!({"schema": "penfii.doc", "version": 1, "blocks": [
-        {"id": "b1", "type": "paragraph", "props": {}, "children": [],
-         "content": [{"type": "text", "text": text, "styles": {}}]}]})
+fn markdown(text: &str) -> Value {
+    json!({"format": "markdown", "value": text})
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -41,13 +39,13 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
     let owner = token_for(&env, &env.owner_cookie, DOC_SCOPES).await;
     let ws = env.workspace_id.to_string();
 
-    // Create from Markdown: the page is what the web route would have made from the same blocks.
+    // The MCP create and the HTTP read expose the same Markdown.
     let created = call(
         &env,
         &owner,
         "doc_create",
         json!({"workspaceId": ws, "title": "Plan", "visibility": "WORKSPACE",
-               "markdown": "# Goal\n\n- one\n- two\n\nplain | table | row"}),
+               "content": markdown("# Goal\n\n- one\n- two\n\nplain | table | row")}),
     )
     .await;
     assert!(ok(&created), "{:?}", created.body);
@@ -62,27 +60,16 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
     )
     .await;
     assert_eq!(web.status, StatusCode::OK);
-    let kinds: Vec<&str> = web.body["content"]["blocks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|b| b["type"].as_str().unwrap())
-        .collect();
     assert_eq!(
-        kinds,
-        ["heading", "bulletListItem", "bulletListItem", "paragraph"]
-    );
-    assert!(
-        web.body["content"]
-            .to_string()
-            .contains("plain | table | row")
+        web.body["contentMd"],
+        "# Goal\n\n- one\n- two\n\nplain | table | row"
     );
 
     // Reads are the routes' answers and change nothing.
     let got = call(&env, &owner, "doc_get", json!({"docId": doc_id})).await;
     assert!(ok(&got), "{:?}", got.body);
     let revision = structured(&got)["revisionNo"].as_i64().unwrap();
-    assert_eq!(structured(&got)["content"], web.body["content"]);
+    assert_eq!(structured(&got)["content"], web.body["contentMd"]);
     let again = call(&env, &owner, "doc_get", json!({"docId": doc_id})).await;
     assert_eq!(structured(&again)["revisionNo"], revision);
     let tree_web = rest(
@@ -102,7 +89,7 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
         &env,
         &owner,
         "doc_save",
-        json!({"docId": doc_id, "expectedRevision": revision, "title": "Plan v2", "content": text_doc("second")}),
+        json!({"docId": doc_id, "expectedRevision": revision, "title": "Plan v2", "content": markdown("second")}),
     )
     .await;
     assert!(ok(&saved), "{:?}", saved.body);
@@ -112,17 +99,13 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
         &env,
         &owner,
         "doc_save",
-        json!({"docId": doc_id, "expectedRevision": revision, "content": text_doc("lost")}),
+        json!({"docId": doc_id, "expectedRevision": revision, "content": markdown("lost")}),
     )
     .await;
     assert_eq!(error_code(&stale), "version_conflict");
-    assert!(
-        stale.body["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("currentRevision"),
-        "{:?}",
-        stale.body
+    assert_eq!(
+        structured(&stale)["error"]["details"]["currentRevision"],
+        new_revision
     );
     let web = rest(
         &env,
@@ -134,7 +117,7 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
     )
     .await;
     assert_eq!(web.body["title"], "Plan v2");
-    assert!(web.body["content"].to_string().contains("second"));
+    assert!(web.body["contentMd"].to_string().contains("second"));
     // content that is not a document is refused, nothing is written.
     let bad = call(
         &env,
@@ -180,7 +163,7 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
         &env,
         &owner,
         "doc_save",
-        json!({"docId": doc_id, "expectedRevision": new_revision, "content": text_doc("third")}),
+        json!({"docId": doc_id, "expectedRevision": new_revision, "content": markdown("third")}),
     )
     .await;
     let third_revision = structured(&third)["revisionNo"].as_i64().unwrap();
@@ -222,7 +205,7 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
 
     // Comments.
     let comment_args =
-        json!({"docId": doc_id, "body": "looks good", "idempotencyKey": "doc-comment"});
+        json!({"docId": doc_id, "body": markdown("looks good"), "idempotencyKey": "doc-comment"});
     let comment = call(&env, &owner, "doc_comment_create", comment_args.clone()).await;
     assert!(ok(&comment), "{:?}", comment.body);
     let comment_id = structured(&comment)["id"].as_str().unwrap().to_string();
@@ -232,7 +215,7 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
         &env,
         &owner,
         "doc_comment_edit",
-        json!({"docId": doc_id, "commentId": comment_id, "body": "better"}),
+        json!({"docId": doc_id, "commentId": comment_id, "body": markdown("better")}),
     )
     .await;
     assert!(ok(&edited), "{:?}", edited.body);
@@ -279,6 +262,7 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
     let template_id = structured(&template)["id"].as_str().unwrap().to_string();
     let from_template = call(&env, &owner, "doc_create", json!({"workspaceId": ws, "title": "From template", "visibility": "WORKSPACE", "templateId": template_id})).await;
     assert!(ok(&from_template), "{:?}", from_template.body);
+    assert_eq!(structured(&from_template)["content"], "second");
     let child_id = structured(&from_template)["id"]
         .as_str()
         .unwrap()
@@ -296,7 +280,22 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
         "{:?}",
         structured(&templates)
     );
-    let both = call(&env, &owner, "doc_create", json!({"workspaceId": ws, "title": "x", "visibility": "WORKSPACE", "templateId": template_id, "markdown": "a"})).await;
+    // M33: the template is edited from the version the list gave; an edit from an older version is refused.
+    assert_eq!(structured(&templates)["items"][0]["version"], 1);
+    let edited = call(&env, &owner, "doc_template_update", json!({"workspaceId": ws, "templateId": template_id, "expectedVersion": 1, "name": "Weekly sync", "content": markdown("# Agenda")})).await;
+    assert!(ok(&edited), "{:?}", edited.body);
+    assert_eq!(structured(&edited)["name"], "Weekly sync");
+    assert_eq!(structured(&edited)["content"], "# Agenda");
+    assert_eq!(structured(&edited)["version"], 2);
+    let stale = call(
+        &env,
+        &owner,
+        "doc_template_update",
+        json!({"workspaceId": ws, "templateId": template_id, "expectedVersion": 1, "name": "Late"}),
+    )
+    .await;
+    assert!(!ok(&stale), "an edit from an older version is refused");
+    let both = call(&env, &owner, "doc_create", json!({"workspaceId": ws, "title": "x", "visibility": "WORKSPACE", "templateId": template_id, "content": markdown("a")})).await;
     assert!(!ok(&both), "template and markdown together are refused");
     let renamed = call(
         &env,
@@ -306,6 +305,7 @@ async fn doc_tools_are_ports_of_the_routes(pool: PgPool) {
     )
     .await;
     assert!(ok(&renamed), "{:?}", renamed.body);
+    assert_eq!(structured(&renamed)["content"], "second");
     let moved = call(
         &env,
         &owner,
@@ -365,7 +365,7 @@ async fn restricted_docs_follow_core_visibility_and_roles(pool: PgPool) {
     let outsider = token_for(&env, &env.outsider_cookie, DOC_SCOPES).await;
     let ws = env.workspace_id.to_string();
 
-    let created = call(&env, &owner, "doc_create", json!({"workspaceId": ws, "title": "Secret", "visibility": "RESTRICTED", "markdown": "hidden text"})).await;
+    let created = call(&env, &owner, "doc_create", json!({"workspaceId": ws, "title": "Secret", "visibility": "RESTRICTED", "content": markdown("hidden text")})).await;
     assert!(ok(&created), "{:?}", created.body);
     let doc_id = structured(&created)["id"].as_str().unwrap().to_string();
 
@@ -393,7 +393,7 @@ async fn restricted_docs_follow_core_visibility_and_roles(pool: PgPool) {
         &env,
         &member,
         "doc_save",
-        json!({"docId": doc_id, "expectedRevision": 1, "content": text_doc("x")}),
+        json!({"docId": doc_id, "expectedRevision": 1, "content": markdown("x")}),
     )
     .await;
     assert_eq!(error_code(&write), "not_found");
@@ -413,7 +413,7 @@ async fn restricted_docs_follow_core_visibility_and_roles(pool: PgPool) {
         &env,
         &member,
         "doc_save",
-        json!({"docId": doc_id, "expectedRevision": revision, "content": text_doc("x")}),
+        json!({"docId": doc_id, "expectedRevision": revision, "content": markdown("x")}),
     )
     .await;
     assert_eq!(error_code(&write), "forbidden");
@@ -497,7 +497,7 @@ async fn scopes_policy_and_audit_cover_doc_tools(pool: PgPool) {
         &env,
         &writer,
         "doc_create",
-        json!({"workspaceId": ws, "title": "Doomed", "visibility": "WORKSPACE", "markdown": "bye"}),
+        json!({"workspaceId": ws, "title": "Doomed", "visibility": "WORKSPACE", "content": markdown("bye")}),
     )
     .await;
     let doc_id = structured(&created)["id"].as_str().unwrap().to_string();

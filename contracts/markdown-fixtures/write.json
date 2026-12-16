@@ -1,0 +1,446 @@
+{
+ "cases": [
+  {
+   "id": "message-empty-no-files",
+   "surface": "message.send",
+   "request": {
+    "body": "",
+    "fileIds": []
+   },
+   "expect": {
+    "status": 422,
+    "code": "body_empty"
+   }
+  },
+  {
+   "id": "message-blank-no-files",
+   "surface": "message.send",
+   "request": {
+    "body": "  \n\t",
+    "fileIds": []
+   },
+   "expect": {
+    "status": 422,
+    "code": "body_empty"
+   },
+   "note": "trim is used for this check only"
+  },
+  {
+   "id": "message-blank-with-file",
+   "surface": "message.send",
+   "request": {
+    "body": "  \n",
+    "fileIds": [
+     "<attached-file>"
+    ]
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": "  \n"
+   },
+   "note": "files-only message: stored exactly as sent"
+  },
+  {
+   "id": "message-empty-with-file",
+   "surface": "message.send",
+   "request": {
+    "body": "",
+    "fileIds": [
+     "<attached-file>"
+    ]
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": ""
+   }
+  },
+  {
+   "id": "ticket-description-empty",
+   "surface": "ticket.create",
+   "request": {
+    "title": "t",
+    "description": ""
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": ""
+   }
+  },
+  {
+   "id": "doc-content-empty",
+   "surface": "doc.create",
+   "request": {
+    "title": "t",
+    "content": ""
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": ""
+   }
+  },
+  {
+   "id": "nul-char",
+   "surface": "any",
+   "request": {
+    "body": "a\u0000b"
+   },
+   "expect": {
+    "status": 422,
+    "code": "body_invalid_character"
+   }
+  },
+  {
+   "id": "crlf-kept",
+   "surface": "ticket.comment",
+   "request": {
+    "body": "a\r\nb\r\n"
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": "a\r\nb\r\n"
+   }
+  },
+  {
+   "id": "no-trim",
+   "surface": "ticket.comment",
+   "request": {
+    "body": "  x  \n\n"
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": "  x  \n\n"
+   }
+  },
+  {
+   "id": "unsupported-syntax-kept",
+   "surface": "doc.save",
+   "request": {
+    "content": "<details>\n<summary>x</summary>\n\n$$a$$\n\n[^1]: n\n</details>\n"
+   },
+   "expect": {
+    "status": 200,
+    "storedBody": "<details>\n<summary>x</summary>\n\n$$a$$\n\n[^1]: n\n</details>\n"
+   },
+   "note": "raw HTML and unsupported syntax are stored as written and never rendered as markup"
+  },
+  {
+   "id": "limit-counts-utf8-bytes",
+   "surface": "message.send",
+   "request": {
+    "body": "한한한",
+    "limitBytes": 8
+   },
+   "expect": {
+    "status": 422,
+    "code": "body_too_large"
+   },
+   "note": "3 x 3 bytes = 9 > 8"
+  },
+  {
+   "id": "limit-exact",
+   "surface": "message.send",
+   "request": {
+    "body": "한한ab",
+    "limitBytes": 8
+   },
+   "expect": {
+    "status": 201
+   }
+  },
+  {
+   "id": "http-legacy-object-body",
+   "surface": "http.message.send",
+   "request": {
+    "body": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "*x*"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "expect": {
+    "status": 400,
+    "code": "content_field_renamed",
+    "field": "body",
+    "hint": "send `bodyMd` as a Markdown string; see docs/api.md#markdown",
+    "stored": false
+   },
+   "note": "CONTRACT 6.1: the old JSON field is refused with its new name, never read; nothing is stored"
+  },
+  {
+   "id": "mcp-bare-string-refused",
+   "surface": "mcp.ticket_comment",
+   "request": {
+    "body": "hello"
+   },
+   "expect": {
+    "code": "content_format_required",
+    "hint": "send {\"format\":\"markdown\"|\"plain\",\"value\":\"...\"}"
+   }
+  },
+  {
+   "id": "mcp-plain-is-literal",
+   "surface": "mcp.ticket_comment",
+   "request": {
+    "body": {
+     "format": "plain",
+     "value": "*x* [a](b)"
+    }
+   },
+   "expect": {
+    "storedBody": "\\*x\\* \\[a\\](b)"
+   }
+  },
+  {
+   "id": "mcp-markdown-exact",
+   "surface": "mcp.ticket_comment",
+   "request": {
+    "body": {
+     "format": "markdown",
+     "value": "*x*  \n"
+    }
+   },
+   "expect": {
+    "storedBody": "*x*  \n"
+   }
+  },
+  {
+   "id": "mcp-richtext-compat",
+   "surface": "mcp.ticket_comment",
+   "request": {
+    "body": {
+     "format": "richtext",
+     "value": {
+      "type": "doc",
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "a"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "storedBody": "a",
+    "warnings": [
+     "richtext_deprecated"
+    ]
+   }
+  },
+  {
+   "id": "webhook-default-is-literal",
+   "surface": "webhook.post",
+   "request": {
+    "text": "*x* @here"
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": "\\*x\\* @here"
+   },
+   "note": "PFI-051: a post without format is literal text"
+  },
+  {
+   "id": "webhook-markdown-opt-in",
+   "surface": "webhook.post",
+   "request": {
+    "text": "*x*",
+    "format": "markdown"
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": "*x*",
+    "mentions": 0
+   },
+   "note": "no mention can be made by a webhook, in either format"
+  },
+  {
+   "id": "webhook-markdown-mention-link",
+   "surface": "webhook.post",
+   "request": {
+    "text": "[@](penfii:user/11111111-1111-4111-8111-111111111111)",
+    "format": "markdown"
+   },
+   "expect": {
+    "status": 201,
+    "mentions": 0
+   },
+   "note": "stored as text; a webhook author has no mention right, so the link notifies nobody (server drops it from derived mentions)"
+  },
+  {
+   "id": "delete-message-tombstone",
+   "surface": "message.delete",
+   "request": {},
+   "expect": {
+    "status": 200,
+    "body": "",
+    "deleted": true,
+    "previousVersionKept": true
+   },
+   "note": "CONTRACT 5.3: body is the stored body_md; a reader gets deleted: true and no bodyMd; the edit history keeps the text"
+  },
+  {
+   "id": "doc-text-edit-ambiguous",
+   "surface": "mcp.doc_text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "b"
+     }
+    ],
+    "currentText": "a a"
+   },
+   "expect": {
+    "code": "edit_ambiguous",
+    "matches": 2,
+    "saved": false
+   }
+  },
+  {
+   "id": "doc-text-edit-miss",
+   "surface": "mcp.doc_text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "zzz",
+      "with": "b"
+     }
+    ],
+    "currentText": "a a"
+   },
+   "expect": {
+    "code": "edit_no_match",
+    "saved": false
+   }
+  },
+  {
+   "id": "doc-text-edit-conflict",
+   "surface": "mcp.doc_text_edit",
+   "request": {
+    "expectedRevision": 2,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "b"
+     }
+    ],
+    "currentRevision": 3,
+    "currentText": "a"
+   },
+   "expect": {
+    "code": "version_conflict",
+    "saved": false
+   }
+  },
+  {
+   "id": "doc-text-edit-sequence",
+   "surface": "mcp.doc_text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "one",
+      "with": "two"
+     },
+     {
+      "op": "replace",
+      "find": "two",
+      "with": "three"
+     }
+    ],
+    "currentText": "one"
+   },
+   "expect": {
+    "storedBody": "three"
+   },
+   "note": "edits apply in order to the running text; each find must match exactly once"
+  },
+  {
+   "id": "file-not-attached",
+   "surface": "ticket.comment",
+   "request": {
+    "body": "![x](penfii:file/44444444-4444-4444-8444-444444444444)",
+    "fileIds": []
+   },
+   "expect": {
+    "status": 422,
+    "code": "file_unusable"
+   },
+   "note": "the file must be attached to the object or sent in fileIds by its uploader"
+  },
+  {
+   "id": "mention-of-user-who-cannot-read",
+   "surface": "message.send",
+   "request": {
+    "body": "[@](penfii:user/66666666-6666-4666-8666-666666666666)"
+   },
+   "expect": {
+    "status": 201,
+    "storedBody": "[@](penfii:user/66666666-6666-4666-8666-666666666666)",
+    "notified": false
+   },
+   "note": "same notification policy as today: the mention is kept as written, the person is notified only when they may read the target"
+  },
+  {
+   "id": "mention-of-nonmember-unknown-user",
+   "surface": "message.send",
+   "request": {
+    "body": "[@](penfii:user/99999999-9999-4999-8999-999999999999)"
+   },
+   "expect": {
+    "status": 400,
+    "code": "validation",
+    "stored": false
+   },
+   "note": "a person link to nobody (no active account) is refused as before v0.6 (generic validation, no detail code); a real person the reader cannot reach is mention-of-user-who-cannot-read"
+  },
+  {
+   "id": "idempotent-replay",
+   "surface": "message.send",
+   "request": {
+    "body": "a",
+    "idempotencyKey": "k"
+   },
+   "expect": {
+    "status": 201,
+    "replay": {
+     "status": 201,
+     "sameMessage": true
+    }
+   },
+   "note": "same key and same bytes replays; same key and other bytes is idempotency_conflict (the fingerprint is taken over the exact Markdown text)"
+  },
+  {
+   "id": "penfii-autolink",
+   "surface": "any",
+   "request": {
+    "body": "see <penfii:ticket/22222222-2222-4222-8222-222222222222>"
+   },
+   "expect": {
+    "status": 422,
+    "code": "reference_invalid"
+   },
+   "note": "an autolink has no label to replace and would hide the id from the reference rules: refused"
+  }
+ ]
+}

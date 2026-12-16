@@ -239,7 +239,7 @@ async fn transfer_download(
     let ticket = transfers::open_download(&state.pool, &secret, defaults)
         .await
         .map_err(closed)?;
-    let source = files::locate_owned(&state.pool, ticket.actor, ticket.file_id).await?;
+    let source = files::locate_readable(&state.pool, ticket.actor, ticket.file_id).await?;
     object_response(store, source, &headers).await
 }
 

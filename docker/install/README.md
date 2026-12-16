@@ -66,7 +66,7 @@ scripts/restore-rehearsal.sh down    "$backup"
 snapshot. Use it before upgrades and for scheduled disaster-recovery backups. The outage covers the database
 dump, reading and hashing each referenced object, archiving the volume and restarting the services. Larger
 stores and more objects extend the pause. The restore rehearsal proves archive integrity by comparing the
-restored hashes against the recorded hashes.
+restored hashes against the recorded hashes. `restore` also runs `ANALYZE` on the restored database: a dump carries no planner statistics.
 
 `--online` keeps the app up and produces a best-effort backup. PostgreSQL and the file store can represent
 different moments. The completion marker is authoritative. A completed best-effort backup writes

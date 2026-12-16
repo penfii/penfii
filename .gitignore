@@ -5,3 +5,5 @@ docker/compose.override.yaml
 .claude
 .playwright-mcp
 .vscode
+# Python bytecode (scripts/upgrade)
+__pycache__/

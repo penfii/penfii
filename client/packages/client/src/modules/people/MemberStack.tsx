@@ -9,7 +9,7 @@ export function MemberStack({ members }: { members: Array<{ userId: string; disp
   return (
     <span className="member-stack" title={members.map((member) => member.displayName).join(', ')}>
       {members.slice(0, SHOWN).map((member) => (
-        <Avatar key={member.userId} name={member.displayName} userId={member.userId} />
+        <Avatar key={member.userId} name={member.displayName} userId={member.userId} initial />
       ))}
       {rest > 0 ? <span className="member-more">+{rest}</span> : null}
     </span>

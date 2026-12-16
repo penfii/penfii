@@ -103,7 +103,7 @@ pub(crate) async fn record_failure_limit(
 /// turned away does not push a lock further out).
 ///
 /// Unlike `check` followed by `record_failure_limit`, nothing can come in between: each counter row is
-/// locked (`FOR UPDATE`) in the order given, tested and changed in one transaction, so requests that
+/// locked (a row lock, taken by the statement that makes the row) in the order given, tested and changed in one transaction, so requests that
 /// arrive together are let through one after the other and no more than `max_failures` pass in a
 /// window. The meaning of a counter is the one of the sign-in throttle: a window starts with its first
 /// request, and the counter locks for one `window_seconds` once it has counted `max_failures`.
@@ -184,21 +184,20 @@ pub(crate) async fn reserve(
     let mut next = Vec::with_capacity(counters.len());
     for &(scope, key, bucket) in counters {
         let hash = key_hash(key);
-        // The row has to exist to be locked; a new one starts empty.
-        sqlx::query!(
+        // The row has to exist and be locked: one statement makes a new empty row or locks the one there
+        // (the no-op update takes its row lock) and returns it. `DO UPDATE` is the form that always yields
+        // a row: with `DO NOTHING` followed by a `SELECT ... FOR UPDATE` a sign-in that succeeded in the
+        // meantime could `clear` (delete) the row between the two statements, and the select found
+        // nothing (a 500 under concurrent sign-ins of one account). If the row is deleted while this
+        // statement waits for its lock, the statement makes a new one.
+        let row = sqlx::query!(
             "INSERT INTO penfii.auth_throttle (scope, key_hash, window_start, failures)
-             VALUES ($1, $2, $3, 0) ON CONFLICT (scope, key_hash) DO NOTHING",
+             VALUES ($1, $2, $3, 0)
+             ON CONFLICT (scope, key_hash) DO UPDATE SET failures = penfii.auth_throttle.failures
+             RETURNING window_start, failures, locked_until",
             scope,
             &hash,
             now,
-        )
-        .execute(&mut *tx)
-        .await?;
-        let row = sqlx::query!(
-            "SELECT window_start, failures, locked_until FROM penfii.auth_throttle
-             WHERE scope = $1 AND key_hash = $2 FOR UPDATE",
-            scope,
-            &hash,
         )
         .fetch_one(&mut *tx)
         .await?;

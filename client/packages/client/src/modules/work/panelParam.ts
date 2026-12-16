@@ -5,7 +5,7 @@ import type { HierarchyKind } from '@penfii/contracts'
 export const TICKET_PANEL = 'ticket'
 export const CREATE_PANEL = 'ticket-new'
 
-export const CREATE_KEYS = ['newProject', 'newParent', 'newKind', 'newChannel', 'newAssignee', 'newFromConv', 'newFromMsg', 'newFromRoot'] as const
+export const CREATE_KEYS = ['newProject', 'newParent', 'newKind', 'newChannel', 'newAssignee', 'newFromConv', 'newFromMsg', 'newFromRoot', 'newFromDoc', 'newFromComment', 'newFromSel'] as const
 
 /** `?panel=ticket:<id>` is how a Ticket is opened beside the page it was opened from. */
 export function ticketIdFromPanel(panel: string | null): string | null {
@@ -23,6 +23,23 @@ export type CreateContext = {
   assigneeId?: string
   /** The Chat message the Ticket is made from; its thread is told once the Ticket exists. */
   source?: ChatSource
+  /** The Doc line, selection or Doc comment the Ticket is made from (PFI-105). */
+  docSource?: DocSource
+}
+
+/** `selKey` names the remembered excerpt of this tab; the text itself never goes into the address. */
+export type DocSource = { docId: string; commentId?: string; selKey: string }
+
+export function docSourceFromParams(params: URLSearchParams): DocSource | undefined {
+  const docId = params.get('newFromDoc')
+  const selKey = params.get('newFromSel')
+  return docId && selKey ? { docId, selKey, commentId: params.get('newFromComment') ?? undefined } : undefined
+}
+
+export function setDocSourceParams(next: URLSearchParams, source: DocSource): void {
+  next.set('newFromDoc', source.docId)
+  next.set('newFromSel', source.selKey)
+  if (source.commentId) next.set('newFromComment', source.commentId)
 }
 
 export type ChatSource = { conversationId: string; messageId: string; threadRootId: string }
@@ -32,6 +49,15 @@ export function chatSourceFromParams(params: URLSearchParams): ChatSource | unde
   const messageId = params.get('newFromMsg')
   const threadRootId = params.get('newFromRoot')
   return conversationId && messageId && threadRootId ? { conversationId, messageId, threadRootId } : undefined
+}
+
+/**
+ * Whether a navigation closes the open Ticket panel (or shows another Ticket in it): another page, or another `panel`
+ * value. Other query changes (a filter, a tab) keep the panel, and so keep its editors.
+ */
+export function leavesTicketPanel(current: { pathname: string; search: string }, next: { pathname: string; search: string }): boolean {
+  if (current.pathname !== next.pathname) return true
+  return new URLSearchParams(current.search).get('panel') !== new URLSearchParams(next.search).get('panel')
 }
 
 export function isCreatePanel(panel: string | null): boolean {
@@ -49,6 +75,7 @@ export function createContextFromParams(params: URLSearchParams): CreateContext 
     channelId: params.get('newChannel') ?? undefined,
     assigneeId: params.get('newAssignee') ?? undefined,
     source: chatSourceFromParams(params),
+    docSource: docSourceFromParams(params),
   }
 }
 
@@ -89,6 +116,7 @@ export function useTicketPanel() {
         next.set('newFromMsg', context.source.messageId)
         next.set('newFromRoot', context.source.threadRootId)
       }
+      if (context.docSource) setDocSourceParams(next, context.docSource)
       setParams(next)
     },
     [params, setParams],

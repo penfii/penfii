@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fixtureBoard, fixtureTicket } from './testFixtures'
+import { fixtureBoard, fixtureWorkflow, fixtureTicket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
   getProjectBoard: vi.fn(), getFavorites: vi.fn(), getLater: vi.fn(), getProjectPins: vi.fn(), getProjectWorkflow: vi.fn(), getSpace: vi.fn(), getTicket: vi.fn(), getTicketChildren: vi.fn(), getProjectLabels: vi.fn(),
   getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(), getTicketComments: vi.fn(), getTicketActivity: vi.fn(),
-  getTicketRevisions: vi.fn(), getTicketRevision: vi.fn(), createTicket: vi.fn(), updateTicket: vi.fn(),
+  getTicketRevisions: vi.fn(), getTicketRevision: vi.fn(), createTicket: vi.fn(), updateTicket: vi.fn(), getTicketAttachments: vi.fn(),
   changeTicketStatus: vi.fn(), createTicketComment: vi.fn(), restoreTicket: vi.fn(), createProjectLabel: vi.fn(),
   moveTicket: vi.fn(), getProjectViews: vi.fn(), getProjectPlanning: vi.fn(), getTicketDependencies: vi.fn(), assignSprint: vi.fn(),
   setTicketMilestones: vi.fn(), addTicketDependency: vi.fn(), removeDependency: vi.fn(), updateWorkflowState: vi.fn(),
@@ -28,6 +28,7 @@ const BOARD_PATH = '/w/w/projects/p/work'
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow())
   api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [] }], channels: [], dms: [] })
   api.getProjectLabels.mockResolvedValue([{ id: 'l1', name: 'backend', color: null }])
   api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'John Park' }])
@@ -40,15 +41,15 @@ beforeEach(() => {
   api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [], milestones: [] })
   api.getTicketDependencies.mockResolvedValue({ ticketId: 't1', blockedBy: [], blocks: [], related: [], canEdit: true, canWaive: false })
   api.getTicketComments.mockResolvedValue([])
+  api.getTicketAttachments.mockResolvedValue([])
   api.getTicketActivity.mockResolvedValue({ items: [], nextCursor: null })
   api.getTicketRevisions.mockResolvedValue({ items: [], nextBefore: null })
 })
 afterEach(cleanup)
 
 describe('Board', () => {
-  // The Create form loads the description editor (BlockNote) lazily; see the note in 'Ticket panel' below.
   beforeAll(async () => {
-    await import('./TicketDescriptionEditor')
+    await import('../markdown-editor/MarkdownEditor')
   }, 60_000)
 
   it('shows compact cards with child progress and hides subtasks on request', async () => {
@@ -81,7 +82,6 @@ describe('Board', () => {
     const create = await within(panel).findByRole('button', { name: 'Create' })
     expect((create as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(within(panel).getByLabelText('Title *'), { target: { value: 'Write release notes' } })
-    // The description is the Docs editor (its formatting and drafts are covered in ticketDraft.test.tsx).
     expect(await within(panel).findByRole('textbox', { name: 'Description' })).toBeTruthy()
     fireEvent.change(within(panel).getByLabelText('Assignee'), { target: { value: 'u1' } })
     fireEvent.change(within(panel).getByLabelText('Priority'), { target: { value: 'HIGH' } })
@@ -93,7 +93,7 @@ describe('Board', () => {
     fireEvent.click(create)
     await waitFor(() => expect(api.createTicket).toHaveBeenCalledTimes(1))
     expect(api.createTicket).toHaveBeenCalledWith('p', {
-      title: 'Write release notes',
+      title: 'Write release notes', descriptionMd: '',
       hierarchyKind: 'TASK', parentId: null, channelId: null, statusId: 's-todo', assigneeId: 'u1', priority: 'HIGH',
       dueOn: '2026-12-24', labelIds: ['l1'], typeId: null,
     }, expect.any(String))
@@ -166,11 +166,8 @@ describe('Ticket panel', () => {
   })
   const epic = ticket({ id: 'epic', key: 'PFI-010', title: 'Stability', hierarchyKind: 'EPIC' })
 
-  // The panel loads the description editor (BlockNote) lazily. Importing it for the first time in a test worker can take
-  // longer than a `waitFor` allows on a slow file system (a Windows checkout during the whole suite took over 13 s), so
-  // it is loaded here, outside the steps under test.
   beforeAll(async () => {
-    await import('./TicketDescriptionEditor')
+    await import('../markdown-editor/MarkdownEditor')
   }, 60_000)
 
   beforeEach(() => {
@@ -183,7 +180,7 @@ describe('Ticket panel', () => {
     mount(`${BOARD_PATH}?panel=ticket:task`)
     const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
     await within(panel).findByText('Collect logs')
-    const headings = [...panel.querySelectorAll('.ticket-section > h3, .ticket-section [role="tablist"]')].map((node) => (node.tagName === 'H3' ? (node.textContent ?? '') : 'tabs'))
+    const headings = [...panel.querySelectorAll('.ticket-section > h3, .ticket-section-head > h3, .ticket-section [role="tablist"]')].map((node) => (node.tagName === 'H3' ? (node.textContent ?? '') : 'tabs'))
     const at = (label: string) => headings.findIndex((text) => text.toLowerCase().includes(label))
     expect(at('description')).toBeGreaterThan(-1)
     expect(at('description')).toBeLessThan(at('hierarchy'))
@@ -192,18 +189,54 @@ describe('Ticket panel', () => {
     expect(at('dependenc')).toBeLessThan(headings.indexOf('tabs'))
   })
 
+  // KB-PANEL: a ticket that opens puts the focus on the panel's heading, which names it, so Tab goes on from the top of
+  // the panel and typing lands in no field; the comment box at the end never takes it.
+  it('puts the focus on the heading that names the ticket when it opens, and again when another ticket opens in it', async () => {
+    mount(`${BOARD_PATH}?panel=ticket:task`)
+    const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
+    await within(panel).findByText('Collect logs')
+    const heading = within(panel).getByRole('heading', { level: 2, name: /Fix login/ })
+    await waitFor(() => expect(document.activeElement).toBe(heading))
+    expect(heading.getAttribute('tabindex')).toBe('-1')
+    // The heading is its own element named by its text, not the row of controls (no div or button inside a heading).
+    expect(heading.hasAttribute('aria-label')).toBe(false)
+    expect(heading.querySelector('div, button, select')).toBeNull()
+    expect(heading.textContent).toBe('PFI-001 Fix login')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Open PFI-010' }))
+    await waitFor(() => expect(document.activeElement).toBe(within(panel).getByRole('heading', { level: 2, name: /Stability/ })))
+  })
+
+  // X2-08: a closed native select saved on every ArrowDown, so browsing walked the ticket through the states (each one
+  // recorded, notified, able to start automation) and lost the focus. The State is the same menu as in the List and Table.
+  it('changes the State only when one is chosen, and keeps the focus on the control', async () => {
+    api.changeTicketStatus.mockResolvedValue({ ...task, statusId: 's-doing', revisionNo: 4 })
+    mount(`${BOARD_PATH}?panel=ticket:task`)
+    const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
+    const control = await within(panel).findByRole('button', { name: 'Change state: Todo' })
+    control.focus()
+    fireEvent.keyDown(control, { key: 'ArrowDown' })
+    fireEvent.keyDown(control, { key: 'ArrowDown' })
+    expect(api.changeTicketStatus).not.toHaveBeenCalled()
+    fireEvent.click(control)
+    fireEvent.click(await within(panel).findByRole('button', { name: 'In Progress' }))
+    await waitFor(() => expect(api.changeTicketStatus).toHaveBeenCalledTimes(1))
+    expect(api.changeTicketStatus).toHaveBeenCalledWith('task', expect.objectContaining({ statusId: 's-doing' }), expect.any(String))
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toMatch(/^Change state: /))
+  })
+
   it('opens beside the board with parent, subtasks and progress', async () => {
     mount(`${BOARD_PATH}?panel=ticket:task`)
     const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
     expect(await within(panel).findByRole('button', { name: 'Open PFI-010' })).toBeTruthy()
     expect(await within(panel).findByText('Collect logs')).toBeTruthy()
     expect(within(panel).getByText('1/2 done')).toBeTruthy()
+    // The a11y pass (axe, aria-progressbar-name): the bar has a name.
+    expect(within(panel).getByRole('progressbar', { name: /1\/2 done/ })).toBeTruthy()
     expect(screen.getByText('Fix login', { selector: '.ticket-card-title' })).toBeTruthy()
   })
 
-  it('keeps the description in read mode on body click and enters the Docs editor only from Edit', async () => {
-    const legacyDescription = { type: 'doc', content: Array.from({ length: 12 }, (_, index) => ({ type: 'paragraph', content: [{ type: 'text', text: `Legacy paragraph ${index + 1}` }] })) }
-    const described = { ...task, description: legacyDescription }
+  it('keeps the description in read mode on body click and enters the Markdown editor only from Edit', async () => {
+    const described = { ...task, descriptionMd: Array.from({ length: 12 }, (_, index) => `Paragraph ${index + 1}`).join('\n\n') }
     api.getProjectBoard.mockResolvedValue(boardOf([described, epic]))
     api.getTicket.mockResolvedValue(described)
     mount(`${BOARD_PATH}?panel=ticket:task`)
@@ -211,37 +244,192 @@ describe('Ticket panel', () => {
     await within(panel).findByText('Collect logs')
     await waitFor(() => expect(panel.querySelector('.ticket-description-read')).toBeTruthy())
     const read = panel.querySelector('.ticket-description-read') as HTMLElement
-    expect(read.getAttribute('aria-label')).toBe('Show more')
+    // The a11y pass (axe, nested-interactive): the text holds links and checkboxes, so it is not a button itself; a real button
+    // beside it expands and folds it, and a click on the text still does.
+    expect(read.getAttribute('role')).toBeNull()
+    expect(read.getAttribute('tabindex')).toBeNull()
+    const toggle = read.parentElement!.querySelector('.description-toggle') as HTMLElement
+    expect(toggle.textContent).toBe('Show more')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(within(panel).queryByRole('textbox', { name: 'Description' })).toBeNull()
     fireEvent.click(read)
-    expect(read.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.textContent).toBe('Show less')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
     expect(within(panel).queryByRole('textbox', { name: 'Description' })).toBeNull()
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Edit description' }))
     // The description's editor, apart from the comment box below it (which is an editor too).
-    await waitFor(() => expect(panel.querySelector('.ticket-description-blocknote [contenteditable="true"]')).toBeTruthy())
-    fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(panel.querySelector('.ticket-description-blocknote [contenteditable="true"]')).toBeNull())
+    await waitFor(() => expect(panel.querySelector('.description-edit textarea')).toBeTruthy())
+    fireEvent.click(within(panel).getByRole('button', { name: 'Cancel edit' }))
+    await waitFor(() => expect(panel.querySelector('.description-edit textarea')).toBeNull())
     expect(within(panel).getByRole('button', { name: 'Edit description' })).toBeTruthy()
   })
 
+  describe('Escape in the description editor', () => {
+    const SAVED = 'Saved text'
+    const EDITOR = '.description-edit textarea'
+    afterEach(() => { vi.restoreAllMocks() })
+
+    async function openEditor() {
+      const described = { ...task, descriptionMd: SAVED }
+      api.getProjectBoard.mockResolvedValue(boardOf([described, epic]))
+      api.getTicket.mockResolvedValue(described)
+      mount(`${BOARD_PATH}?panel=ticket:task`)
+      const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
+      fireEvent.click(await within(panel).findByRole('button', { name: 'Edit description' }))
+      await waitFor(() => expect(panel.querySelector(EDITOR)).toBeTruthy())
+      return { panel, editor: panel.querySelector(EDITOR) as HTMLTextAreaElement }
+    }
+    const escape = (target: Element, extra: KeyboardEventInit & { keyCode?: number } = {}) =>
+      fireEvent.keyDown(target, { key: 'Escape', code: 'Escape', keyCode: 27, ...extra })
+
+    it('leaves only the edit when nothing was changed, and keeps the ticket open', async () => {
+      const { panel, editor } = await openEditor()
+      escape(editor)
+      await waitFor(() => expect(panel.querySelector(EDITOR)).toBeNull())
+      expect(screen.getByRole('complementary', { name: 'Ticket detail' })).toBeTruthy()
+      expect(within(panel).getByRole('button', { name: 'Edit description' })).toBeTruthy()
+      expect(api.updateTicket).not.toHaveBeenCalled()
+    })
+
+    it('asks before dropping a change: keep editing keeps it, discard leaves the edit and the ticket stays open', async () => {
+      const { panel, editor } = await openEditor()
+      fireEvent.change(editor, { target: { value: 'Saved text more' } })
+      escape(editor)
+      const question = await screen.findByRole('dialog', { name: 'Leave the description?' })
+      fireEvent.click(within(question).getByRole('button', { name: 'Keep editing' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Leave the description?' })).toBeNull())
+      expect(editor.value).toBe('Saved text more')
+      escape(panel.querySelector(EDITOR)!)
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the description?' })).getByRole('button', { name: 'Discard' }))
+      await waitFor(() => expect(panel.querySelector(EDITOR)).toBeNull())
+      expect(screen.getByRole('complementary', { name: 'Ticket detail' })).toBeTruthy()
+      expect(api.updateTicket).not.toHaveBeenCalled()
+    })
+
+    it('asks before dropping a change when Escape is pressed on the Preview tab, and the ticket stays open', async () => {
+      const { panel, editor } = await openEditor()
+      fireEvent.change(editor, { target: { value: 'Saved text more' } })
+      const edit = within(editor.closest('.description-edit') as HTMLElement)
+      const preview = edit.getByRole('tab', { name: 'Preview' })
+      fireEvent.click(preview)
+      escape(preview)
+      const question = await screen.findByRole('dialog', { name: 'Leave the description?' })
+      expect(screen.getByRole('complementary', { name: 'Ticket detail' })).toBeTruthy()
+      fireEvent.click(within(question).getByRole('button', { name: 'Keep editing' }))
+      fireEvent.click(edit.getByRole('tab', { name: 'Write' }))
+      await waitFor(() => expect((panel.querySelector(EDITOR) as HTMLTextAreaElement).value).toBe('Saved text more'))
+      expect(api.updateTicket).not.toHaveBeenCalled()
+    })
+
+    it('leaves only the edit when Escape is pressed on its Save button with nothing changed', async () => {
+      const { panel, editor } = await openEditor()
+      escape(within(editor.closest('.description-edit') as HTMLElement).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(panel.querySelector(EDITOR)).toBeNull())
+      expect(screen.getByRole('complementary', { name: 'Ticket detail' })).toBeTruthy()
+      expect(api.updateTicket).not.toHaveBeenCalled()
+    })
+
+    it('keeps a written comment and the ticket when Escape is pressed in the comment box; an empty box closes the ticket', async () => {
+      api.getProjectBoard.mockResolvedValue(boardOf([task, epic]))
+      api.getTicket.mockResolvedValue(task)
+      mount(`${BOARD_PATH}?panel=ticket:task`)
+      const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
+      const box = await within(panel).findByRole<HTMLTextAreaElement>('textbox', { name: 'Write a comment' })
+      fireEvent.change(box, { target: { value: 'half a thought' } })
+      escape(box)
+      expect(screen.getByRole('complementary', { name: 'Ticket detail' })).toBeTruthy()
+      expect(box.value).toBe('half a thought')
+      fireEvent.change(box, { target: { value: '' } })
+      escape(box)
+      await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Ticket detail' })).toBeNull())
+    })
+
+    it('leaves the edit alone while an IME is composing', async () => {
+      const { panel, editor } = await openEditor()
+      escape(editor, { isComposing: true })
+      escape(editor, { keyCode: 229 })
+      expect(panel.querySelector(EDITOR)).toBeTruthy()
+    })
+
+    it('leaves the edit alone while the / menu is open, and closes the menu first', async () => {
+      const { panel, editor } = await openEditor()
+      editor.focus()
+      fireEvent.change(editor, { target: { value: 'Saved text\n/' } })
+      editor.setSelectionRange(editor.value.length, editor.value.length)
+      fireEvent.input(editor)
+      const section = within(editor.closest('.description-edit') as HTMLElement)
+      await section.findByRole('listbox', { name: 'Commands' })
+      escape(editor)
+      expect(section.queryByRole('listbox')).toBeNull()
+      expect(panel.querySelector(EDITOR)).toBeTruthy()
+      expect(screen.queryByRole('dialog', { name: 'Leave the description?' })).toBeNull()
+    })
+  })
+
   it('does not expand or collapse the description when a link inside it is clicked', async () => {
-    const paragraph = (text: string) => ({ type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] })
-    const description = { schema: 'penfii.doc', version: 1, blocks: [
-      { type: 'paragraph', props: {}, content: [{ type: 'link', href: 'https://example.com', content: [{ type: 'text', text: 'the spec', styles: {} }] }], children: [] },
-      ...Array.from({ length: 12 }, (_, index) => paragraph(`Line ${index + 1}`)),
-    ] }
-    const described = { ...task, description }
+    const descriptionMd = ['[the spec](https://example.com)', ...Array.from({ length: 12 }, (_, index) => `Line ${index + 1}`)].join('\n\n')
+    const described = { ...task, descriptionMd }
     api.getProjectBoard.mockResolvedValue(boardOf([described, epic]))
     api.getTicket.mockResolvedValue(described)
     mount(`${BOARD_PATH}?panel=ticket:task`)
     const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
     await waitFor(() => expect(panel.querySelector('.ticket-description-read a[href="https://example.com"]')).toBeTruthy())
     const read = panel.querySelector('.ticket-description-read') as HTMLElement
+    const toggle = read.parentElement!.querySelector('.description-toggle') as HTMLElement
     fireEvent.click(panel.querySelector('.ticket-description-read a') as HTMLElement)
-    expect(read.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(within(read).getByText('Line 3'))
-    expect(read.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('previews a description and saves the identical Markdown against the edit revision', async () => {
+    const markdown = '## Edited\n\nFirst line\nsecond line  \n'
+    api.updateTicket.mockImplementationOnce(async () => {
+      const saved = { ...task, descriptionMd: markdown, revisionNo: 4 }
+      api.getTicket.mockResolvedValue(saved)
+      return saved
+    })
+    mount(`${BOARD_PATH}?panel=ticket:task`)
+    const panel = await screen.findByRole('complementary', { name: 'Ticket detail' })
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Edit description' }))
+    const editor = await within(panel).findByRole<HTMLTextAreaElement>('textbox', { name: 'Description' })
+    const section = within(editor.closest('.description-edit') as HTMLElement)
+    fireEvent.change(editor, { target: { value: markdown } })
+    fireEvent.click(section.getByRole('tab', { name: 'Preview' }))
+    expect(await section.findByRole('heading', { name: 'Edited' })).toBeTruthy()
+    fireEvent.click(section.getByRole('tab', { name: 'Write' }))
+    expect(editor.value).toBe(markdown)
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(api.updateTicket).toHaveBeenCalledWith('task', { descriptionMd: markdown, expectedRevision: 3 }, expect.any(String)))
+    expect(await within(panel).findByRole('heading', { name: 'Edited' })).toBeTruthy()
+  })
+
+  it('M63: a description is merged in its Editor, never sent whole over the latest; its reference is carried', async () => {
+    const before = { ...task, descriptionMd: 'Base\n\nmiddle\n\nref [restricted](penfii:restricted/old-token)' }
+    const latest = { ...task, revisionNo: 4, descriptionMd: 'Base\n\nmiddle (theirs)\n\nref [restricted](penfii:restricted/new-token)' }
+    const merged = 'My edit\n\nmiddle (theirs)\n\nref [restricted](penfii:restricted/new-token)'
+    api.getTicket.mockResolvedValue(before)
+    api.updateTicket.mockImplementationOnce(async () => {
+      api.getTicket.mockResolvedValue(latest)
+      throw Object.assign(new Error('conflict'), { code: 'version_conflict', status: 409 })
+    }).mockResolvedValueOnce({ ...latest, revisionNo: 5, descriptionMd: merged })
+    mount(`${BOARD_PATH}?panel=ticket:task`)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit description' }))
+    const draft = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Description' })
+    fireEvent.change(draft, { target: { value: before.descriptionMd.replace('Base', 'My edit') } })
+    fireEvent.keyDown(draft, { key: 'Enter', ctrlKey: true })
+    const reapply = await screen.findByRole('button', { name: 'Re-apply on the latest' })
+    // The banner does not send my whole description over theirs.
+    expect(screen.queryByRole('button', { name: 'Re-apply on latest' })).toBeNull()
+    expect(draft.value).toContain('old-token')
+    fireEvent.click(reapply)
+    await waitFor(() => expect(draft.value).toBe(merged))
+    fireEvent.keyDown(draft, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(api.updateTicket).toHaveBeenLastCalledWith('task', { descriptionMd: merged, expectedRevision: 4 }, expect.any(String)))
   })
 
   it('saves a title edit against the revision that was read', async () => {
@@ -299,7 +487,7 @@ describe('Ticket panel', () => {
     api.getTicket.mockRejectedValue(Object.assign(new Error('nf'), { name: 'ApiError', status: 404, code: 'not_found' }))
     api.getProjectBoard.mockResolvedValue(boardOf([]))
     mount(`${BOARD_PATH}?panel=ticket:ghost`)
-    expect(await screen.findByText(/does not exist or you cannot see it|Could not load the ticket/)).toBeTruthy()
+    expect(await screen.findByText(/Can't open this ticket|Could not load the ticket/)).toBeTruthy()
   })
 
   it('is read only for viewers', async () => {

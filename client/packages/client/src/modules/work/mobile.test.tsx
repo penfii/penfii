@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fixtureBoard, fixtureTicket as ticket } from './testFixtures'
+import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 // The same set of calls the Work and Ticket panel tests make; the phone path reads the same data.
 const api = vi.hoisted(() => ({
@@ -29,6 +29,7 @@ const tickets = [
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow())
   api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [] }], channels: [], dms: [] })
   api.getProjectLabels.mockResolvedValue([])
   api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'John Park' }])
@@ -60,6 +61,15 @@ describe('Work on a phone', () => {
     expect(screen.queryByRole('button', { name: 'List' })).toBeNull()
   })
 
+  // The a11y pass (axe, heading-order): the groups of the List are second-level headings under the page's first-level one.
+  it('heads each List group with a second-level heading', async () => {
+    mount(`${PATH}?layout=list`)
+    await screen.findByText('High')
+    const heads = Array.from(document.querySelectorAll('.list-section-head'))
+    expect(heads.length).toBeGreaterThan(0)
+    expect(heads.map((head) => head.tagName)).toEqual(heads.map(() => 'H2'))
+  })
+
   it('chooses the fields a List row shows in the Display sheet', async () => {
     mount(`${PATH}?layout=list`)
     expect(await screen.findByText('High')).toBeTruthy()
@@ -89,12 +99,12 @@ describe('Work on a phone', () => {
   it('changes the State of a Ticket from a sheet in its own screen', async () => {
     api.changeTicketStatus.mockResolvedValue({ ...tickets[0], statusId: 's-doing' })
     mount(`${PATH}?panel=ticket:a`)
-    fireEvent.click(await screen.findByRole('button', { name: 'Change state' }))
-    const sheet = await screen.findByRole('dialog', { name: 'Change state' })
+    fireEvent.click(await screen.findByRole('button', { name: /^Change state: / }))
+    const sheet = await screen.findByRole('dialog', { name: /^Change state: / })
     fireEvent.click(within(sheet).getByRole('button', { name: /In Progress/ }))
     await waitFor(() => expect(api.changeTicketStatus).toHaveBeenCalled())
     expect(api.changeTicketStatus.mock.calls[0][1]).toMatchObject({ statusId: 's-doing' })
-    expect(screen.queryByRole('dialog', { name: 'Change state' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: /^Change state: / })).toBeNull()
   })
 
   it('saves a Ticket to Favorites or Later from one sheet', async () => {
@@ -230,9 +240,10 @@ describe('Work on a desktop-sized window', () => {
     expect(screen.queryByRole('button', { name: 'Move PFI-001' })).toBeNull()
   })
 
-  it('keeps the two Ticket save buttons and the native status menu', async () => {
+  it('keeps the two Ticket save buttons and the State menu', async () => {
     mount(`${PATH}?panel=ticket:a`)
     expect(await screen.findByRole('button', { name: 'Add to Favorites' })).toBeTruthy()
-    expect(screen.getByRole('combobox', { name: 'Change state' })).toBeTruthy()
+    // The same State menu as on a phone, not a native select that saves while browsing with the arrow keys (X2-08).
+    expect(screen.getByRole('button', { name: /^Change state: / })).toBeTruthy()
   })
 })

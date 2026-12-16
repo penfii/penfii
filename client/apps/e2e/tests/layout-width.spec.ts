@@ -6,7 +6,7 @@ import { apiAs, logIn } from '../support/api'
 // How Docs and Chat use the room they have: the Doc page width, the chat block, and a thread wider than the room beside it.
 
 test.describe('a document uses the room it has', () => {
-  test('by default the page takes 88% of its column, at full width all but 32px on each side, and every part shares one edge', async ({ page, request }) => {
+  test('by default the page takes 88% of its column, at full width all but 32px on each side, and the head, the comments and the form share the left edge', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const doc = await api.createDoc(workspaceId, `QA room ${randomUUID().slice(0, 5)}`)
@@ -19,7 +19,11 @@ test.describe('a document uses the room it has', () => {
         column: column.width,
         left: parts[0].left - column.left,
         right: column.right - parts[0].right,
+        // The head, the comments and the comment form start at one edge; by default the comments stop at the reading measure (58rem, PFI-092) and
+        // never run past the head, and the form fills the comments.
         sameEdges: parts.every((part) => Math.abs(part.left - parts[0].left) < 1 && Math.abs(part.right - parts[0].right) < 1),
+        sameLeft: parts.every((part) => Math.abs(part.left - parts[0].left) < 1) && Math.abs(parts[1].right - parts[2].right) < 1,
+        commentsWithinMeasure: parts[1].right <= parts[0].right + 1 && parts[1].width <= 928 + 1,
         hscroll: document.documentElement.scrollWidth > innerWidth,
       }
     })
@@ -32,7 +36,7 @@ test.describe('a document uses the room it has', () => {
       const side = Math.max(32, shown.column * 0.06)
       expect(Math.abs(shown.left - side), `left side at ${width}`).toBeLessThan(1.5)
       expect(Math.abs(shown.right - side), `right side at ${width}`).toBeLessThan(1.5)
-      expect(shown.sameEdges && !shown.hscroll).toBe(true)
+      expect(shown.sameLeft && shown.commentsWithinMeasure && !shown.hscroll).toBe(true)
     }
     // 1920: the column between the navigation panel and the outline is 1316, so the page is 1158 (it was 632).
     await page.setViewportSize({ width: 1920, height: 1000 })
@@ -55,10 +59,10 @@ test.describe('a wide thread scrolls the conversation sideways', () => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `qa-sideways-${randomUUID().slice(0, 5)}`)
-    const body = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Sideways scroll beside a wide thread. '.repeat(10) }] }] }
+    const bodyMd = 'Sideways scroll beside a wide thread. '.repeat(10)
     const sent = await request.post(`/v1/conversations/${channel.conversationId}/messages`, {
       headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
-      data: { bodySchemaVersion: 1, body, threadRootId: null, replyToId: null },
+      data: { bodyMd, threadRootId: null, replyToId: null },
     })
     expect(sent.status()).toBe(201)
     const root = (await sent.json()) as { id: string }
@@ -67,7 +71,7 @@ test.describe('a wide thread scrolls the conversation sideways', () => {
     await page.evaluate(() => { localStorage.setItem('penfii.threadWidth', '420'); localStorage.removeItem('penfii.contextNavWidth') })
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}/t/${root.id}`)
     await expect(page.locator('.thread-column')).toBeVisible()
-    const main = page.locator('.conversation > .column:not(.thread-column) .composer .ProseMirror')
+    const main = page.locator('.conversation > .column:not(.thread-column) .composer textarea.md-textarea')
     await main.click()
     await page.keyboard.type('draft beside the thread')
     const state = () => page.evaluate(() => {
@@ -140,10 +144,10 @@ test.describe('a thread opens without a sideways scroll on a narrow desktop', ()
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `qa-fit-${randomUUID().slice(0, 5)}`)
-    const body = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A thread on a narrow desktop. '.repeat(8) }] }] }
+    const bodyMd = 'A thread on a narrow desktop. '.repeat(8)
     const sent = await request.post(`/v1/conversations/${channel.conversationId}/messages`, {
       headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
-      data: { bodySchemaVersion: 1, body, threadRootId: null, replyToId: null },
+      data: { bodyMd, threadRootId: null, replyToId: null },
     })
     expect(sent.status()).toBe(201)
     const root = (await sent.json()) as { id: string }

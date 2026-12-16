@@ -56,7 +56,10 @@ async fn exists(pool: &PgPool, table: &str) -> bool {
 async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(pool: PgPool) {
     let _turn = crate::common::MIGRATING.acquire().await.unwrap();
     apply_migrations(&pool).await.expect("first run");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii' AND tablename <> '_sqlx_migrations'",
     )
@@ -71,7 +74,10 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
         .unwrap();
     apply_migrations(&pool).await.expect("second run");
     apply_migrations(&pool).await.expect("third run");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.foundation_state WHERE key = 'kept'")
             .fetch_one(&pool)
@@ -100,7 +106,10 @@ async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     for run in runs {
         run.await.unwrap().expect("every instance succeeds");
     }
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
@@ -391,7 +400,10 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
 
     // What admin-cli migrate does on the upgrade: 0002 and the later files are applied, and the build accepts the result.
     apply_migrations(&pool).await.expect("0002 over v0.1.0");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
     penfii_core::require_current_schema(&pool)
         .await
         .expect("the history matches this build");
@@ -437,7 +449,10 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     assert!(duplicate.is_err());
     // Applying again changes nothing.
     apply_migrations(&pool).await.expect("second run");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
 }
 
 /// The migrations a development build between v0.3.1 and the consolidated 0003 recorded: 0001 and 0002
@@ -541,7 +556,7 @@ async fn the_split_0003_history_becomes_the_consolidated_0003(pool: PgPool) {
     let after = history(&pool).await;
     // The consolidated 0003 stands in for the five split files, and the build's own later
     // migrations (0004 onward) are applied after it.
-    assert_eq!(after.len(), 7);
+    assert_eq!(after.len(), 8);
     assert_eq!(after[3].0, 4);
     assert_eq!(after[3].1, "after v0 4 1");
     assert_eq!(after[4].0, 5);
@@ -588,7 +603,10 @@ async fn instances_that_start_together_consolidate_the_split_history_once(pool: 
         }
     }
     assert_eq!(rewrote, 1);
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
 }
 
 /// A history with only some of the split files, one with a split file changed, and one whose tables
@@ -729,7 +747,7 @@ async fn the_split_0004_history_becomes_the_consolidated_0004_and_keeps_the_data
     assert!(!run.consolidated_split_0003);
     let after = history(&pool).await;
     // The consolidated 0004 stands in for the two split files; the later ones are applied after it.
-    assert_eq!(after.len(), 7);
+    assert_eq!(after.len(), 8);
     assert_eq!(after[4].0, 5);
     assert_eq!(after[..3], before[..3], "0001 to 0003 are untouched");
     assert_eq!(after[3].0, 4);
@@ -781,7 +799,10 @@ async fn instances_that_start_together_consolidate_the_split_0004_once(pool: PgP
         }
     }
     assert_eq!(rewrote, 1);
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
 }
 
 /// Only one of the two split files, a split file with another checksum, and a missing column are refused and
@@ -838,7 +859,10 @@ async fn a_v0_4_1_database_upgrades_through_the_consolidated_0004(pool: PgPool) 
     run_migrator(&pool, &v0_4_1, "penfii").await.unwrap();
     let run = apply_migrations(&pool).await.expect("upgrade");
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
     penfii_core::require_current_schema(&pool).await.unwrap();
     // Existing pages and sessions behave as they did: off and ordinary.
     let columns: Vec<String> = sqlx::query_scalar(
@@ -917,7 +941,10 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
             .unwrap();
 
     apply_migrations(&pool).await.expect("upgrade");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
     let after: Vec<(String, i64, Option<Uuid>)> =
         sqlx::query_as("SELECT kind, position, folder_id FROM penfii.favorites ORDER BY position")
             .fetch_all(&pool)
@@ -966,11 +993,229 @@ async fn a_v0_5_1_database_takes_ticket_origins_without_guessing_any(pool: PgPoo
     run_migrator(&pool, &released, "penfii").await.unwrap();
     assert!(!exists(&pool, "penfii.ticket_origins").await);
     apply_migrations(&pool).await.expect("upgrade");
-    assert_eq!(recorded(&pool, "penfii").await, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8]
+    );
     assert!(exists(&pool, "penfii.ticket_origins").await);
     let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_origins")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(origins, 0);
+}
+
+/// PFI-095: the upgrade (0008, the Markdown conversion, then the back-reference rebuild of `admin-cli migrate`) builds the
+/// backreference index from what older releases stored. The rows are written by hand as they were
+/// (Doc bodies and Ticket descriptions in the `penfii.doc` format, comments in rich text) on a database at 0007, then the upgrade runs: native references and in-app links give rows, external URLs, plain ids, deleted comments, purged Tickets,
+/// another Workspace and the page itself do not.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_backreference_index_is_rebuilt_from_converted_legacy_documents_by_the_upgrade(
+    pool: PgPool,
+) {
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    let released = migrator(&[
+        (
+            1,
+            include_str!("../../../database/migrations/0001_initial.sql"),
+        ),
+        (
+            2,
+            include_str!("../../../database/migrations/0002_after_v0_1_0.sql"),
+        ),
+        (
+            3,
+            include_str!("../../../database/migrations/0003_after_v0_3_1.sql"),
+        ),
+        (
+            4,
+            include_str!("../../../database/migrations/0004_after_v0_4_1.sql"),
+        ),
+        (
+            5,
+            include_str!("../../../database/migrations/0005_after_v0_5_0.sql"),
+        ),
+        (
+            6,
+            include_str!("../../../database/migrations/0006_after_v0_5_1.sql"),
+        ),
+        (
+            7,
+            include_str!("../../../database/migrations/0007_after_v0_5_2.sql"),
+        ),
+    ]);
+    run_migrator(&pool, &released, "penfii").await.unwrap();
+    assert!(!exists(&pool, "penfii.doc_backrefs").await);
+
+    let (ws, other_ws, project, user) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let target = Uuid::new_v4();
+    let reference = |id: Uuid| {
+        json!({"schema":"penfii.doc","version":1,"blocks":[{"id":"a","type":"paragraph","props":{},
+        "content":[{"type":"reference","props":{"kind":"DOC","id":id}}],"children":[]}]})
+    };
+    let link = |href: String| {
+        json!({"schema":"penfii.doc","version":1,"blocks":[{"id":"a","type":"paragraph","props":{},
+        "content":[{"type":"link","href":href,"content":[{"type":"text","text":"x","styles":{}}]}],"children":[]}]})
+    };
+    let plain = |text: String| {
+        json!({"schema":"penfii.doc","version":1,"blocks":[{"id":"a","type":"paragraph","props":{},
+        "content":[{"type":"text","text":text,"styles":{}}],"children":[]}]})
+    };
+    let rich = |id: Uuid| json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"reference","attrs":{"kind":"DOC","id":id}}]}]});
+
+    // The rows are legacy fixtures: foreign keys are not what is under test, so they are not enforced while inserting.
+    let mut conn = pool.acquire().await.unwrap();
+    // The tickets' creator exists, as in a real database: 0008 gives every Ticket a requester (its creator) with a foreign key.
+    sqlx::query("INSERT INTO penfii.users (id, email, email_key, display_name) VALUES ($1, 'legacy@x.test', 'legacy@x.test', 'Legacy')")
+        .bind(user)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let doc = |id: Uuid, workspace: Uuid, title: &str, content: Value| {
+        sqlx::query("INSERT INTO penfii.doc_pages(id,workspace_id,title,visibility,content,content_schema_version,content_hash,created_by) VALUES($1,$2,$3,'WORKSPACE',$4,1,'h',$5)")
+            .bind(id).bind(workspace).bind(title.to_owned()).bind(content).bind(user)
+    };
+    let ids: Vec<Uuid> = (0..8).map(|_| Uuid::new_v4()).collect();
+    doc(target, ws, "target", reference(target))
+        .execute(&mut *conn)
+        .await
+        .unwrap(); // itself: not listed
+    doc(ids[0], ws, "native", reference(target))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    doc(
+        ids[1],
+        ws,
+        "in-app link",
+        link(format!("/w/{ws}/docs?doc={target}&x=1")),
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    doc(
+        ids[2],
+        ws,
+        "external url",
+        link(format!("https://example.com/w/{ws}/docs?doc={target}")),
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    doc(ids[3], ws, "plain id", plain(format!("see {target}")))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    doc(ids[4], ws, "comment only", plain("nothing".into()))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    doc(ids[5], ws, "deleted comment only", plain("nothing".into()))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    doc(ids[6], other_ws, "other workspace", reference(target))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    for (page, deleted) in [(ids[4], false), (ids[5], true)] {
+        sqlx::query("INSERT INTO penfii.doc_comments(id,page_id,author_id,body,deleted_at) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() END)")
+            .bind(Uuid::new_v4()).bind(page).bind(user).bind(rich(target)).bind(deleted)
+            .execute(&mut *conn).await.unwrap();
+    }
+    let ticket = |n: i64, description: Value, purged: bool| {
+        let id = Uuid::new_v4();
+        (id, sqlx::query("INSERT INTO penfii.tickets(id,workspace_id,project_id,public_key,title,hierarchy_kind,status_id,created_by,description,project_sequence,purged_at) VALUES($1,$2,$3,$4,$5,'TASK',$6,$7,$8,$9,CASE WHEN $10 THEN now() END)")
+            .bind(id).bind(ws).bind(project).bind(format!("OLD-{n}")).bind(format!("old ticket {n}")).bind(Uuid::new_v4()).bind(user).bind(description).bind(n).bind(purged))
+    };
+    let (k1, q) = ticket(1, reference(target), false);
+    q.execute(&mut *conn).await.unwrap();
+    let (k2, q) = ticket(2, link(format!("/w/{ws}/docs?doc={target}")), false);
+    q.execute(&mut *conn).await.unwrap();
+    let (k3, q) = ticket(3, plain("comment only".into()), false);
+    q.execute(&mut *conn).await.unwrap();
+    let (_, q) = ticket(4, plain(format!("{target}")), false);
+    q.execute(&mut *conn).await.unwrap();
+    let (_, q) = ticket(5, reference(target), true);
+    q.execute(&mut *conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO penfii.ticket_comments(id,ticket_id,author_id,body) VALUES($1,$2,$3,$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(k3)
+    .bind(user)
+    .bind(rich(target))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    // What v0.5.4 left of a deleted comment (`{}`), and a comment its API took as a block document: both must convert.
+    let blanked = Uuid::new_v4();
+    let blocks = Uuid::new_v4();
+    for (id, body, deleted) in [
+        (blanked, json!({}), true),
+        (blocks, plain("block comment".into()), false),
+    ] {
+        sqlx::query("INSERT INTO penfii.ticket_comments(id,ticket_id,author_id,body,deleted_at) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() END)")
+            .bind(id).bind(k3).bind(user).bind(body).bind(deleted)
+            .execute(&mut *conn).await.unwrap();
+    }
+    sqlx::query("SET session_replication_role = DEFAULT")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+
+    apply_migrations(&pool).await.expect("upgrade");
+    let report =
+        penfii_core::markdown_migration::run(&pool, &penfii_core::markdown_migration::Legacy, 100)
+            .await
+            .unwrap();
+    assert!(report.is_clean(), "{:?}", report.failures);
+    for (id, text) in [(blanked, ""), (blocks, "block comment")] {
+        let md: String =
+            sqlx::query_scalar("SELECT body_md FROM penfii.ticket_comments WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(md.trim(), text);
+    }
+    penfii_core::docs::backrefs::rebuild_all(&pool)
+        .await
+        .unwrap();
+    let rows: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT source_kind, source_id FROM penfii.doc_backrefs WHERE target_doc_id=$1",
+    )
+    .bind(target)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut got: Vec<(String, Uuid)> = rows;
+    got.sort();
+    let mut want = vec![
+        ("DOC".to_string(), ids[0]),
+        ("DOC".to_string(), ids[1]),
+        ("DOC".to_string(), ids[4]),
+        ("TICKET".to_string(), k1),
+        ("TICKET".to_string(), k2),
+        ("TICKET".to_string(), k3),
+    ];
+    want.sort();
+    assert_eq!(got, want);
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.doc_backrefs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 6, "nothing else is indexed");
 }

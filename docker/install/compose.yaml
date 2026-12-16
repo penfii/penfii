@@ -42,7 +42,10 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U penfii -d penfii"]
+      # Over TCP (-h), the way db-setup and core-api connect. Without -h it asks on the Unix socket, which the image's
+      # temporary init server also answers before the real server listens, so the service was reported healthy too early
+      # and db-setup got "Connection refused". docker/scripts/test-postgres-health.sh holds that phase open and checks it.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U penfii -d penfii"]
       interval: 5s
       timeout: 5s
       retries: 20

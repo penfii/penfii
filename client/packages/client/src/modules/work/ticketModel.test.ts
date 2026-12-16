@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ProjectBoard, Ticket } from '@penfii/contracts'
 import { fixtureTicket } from './testFixtures'
-import { childKind, descriptionText, eligibleParents, isOverdue, parentKind, progressPercent, sortFields } from './ticketModel'
+import { childKind, eligibleParents, isOverdue, parentKind, progressPercent, sortFields } from './ticketModel'
 
 const ticket = fixtureTicket
 
@@ -13,14 +13,6 @@ describe('hierarchy kinds', () => {
     expect(parentKind('SUBTASK')).toBe('TASK')
     expect(parentKind('TASK')).toBe('EPIC')
     expect(parentKind('EPIC')).toBeNull()
-  })
-})
-
-describe('description text', () => {
-  it('reads text from documents with nested inline content', () => {
-    const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] }] }
-    expect(descriptionText(doc)).toBe('ab')
-    expect(descriptionText(null)).toBe('')
   })
 })
 

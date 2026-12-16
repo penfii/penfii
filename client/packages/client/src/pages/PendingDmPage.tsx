@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '../api'
@@ -8,9 +8,10 @@ import { Composer } from '../modules/conversations'
 import { useSession } from '../modules/identity'
 import { queryKeys } from '../queryKeys'
 import { queries } from '../queries'
-import { EMPTY_RICH_TEXT, isBlankDoc, sameRichText } from '../richtext'
+import { isBlankMarkdown } from '../modules/conversations/chatMarkdown'
 import { readPeers, startedConversation, type PendingPeer } from '../shell/pendingDm'
 import { errorText } from '../ui/errorText'
+import { isOfflineRefusal, useClearWhenOnline } from '../app/offlineWrites'
 import { NotFoundState } from '../ui/NotFoundState'
 
 export function PendingDmPage() {
@@ -26,9 +27,11 @@ export function PendingDmPage() {
   const peers = (statePeers?.length ? statePeers : readPeers(ids)).filter((peer) => ids.includes(peer.id))
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const serverInfo = useQuery(queries.serverInfo())
-  const [doc, setDoc] = useState(EMPTY_RICH_TEXT)
+  const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const clearOffline = useCallback(() => setError((now) => (now === t('offline.write') ? null : now)), [t])
+  useClearWhenOnline(error === t('offline.write'), clearOffline)
 
   if (session.isPending) return <p className="hint">{t('loading')}</p>
   if (!session.data || ids.length === 0) return <NotFoundState />
@@ -41,22 +44,22 @@ export function PendingDmPage() {
 
   async function send(fileIds: string[]): Promise<boolean> {
     if (!session.data || busy) return false
-    if (isBlankDoc(doc) && fileIds.length === 0) return false
+    if (isBlankMarkdown(text) && fileIds.length === 0) return false
     setBusy(true)
     setError(null)
     try {
       const dm = await api.createDm(workspaceId, { userIds: [session.data.id, ...ids] })
       await api.sendMessage(
         dm.conversationId,
-        { bodySchemaVersion: 1, body: doc, threadRootId: null, replyToId: null, fileIds },
+        { bodyMd: text, threadRootId: null, replyToId: null, fileIds },
         newIdempotencyKey(),
       )
-      setDoc((current) => (sameRichText(current, doc) ? EMPTY_RICH_TEXT : current))
+      setText((current) => (current === text ? '' : current))
       await queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
       void navigate(`/w/${workspaceId}/c/${dm.conversationId}`, { replace: true })
       return true
     } catch (caught) {
-      setError(errorText(caught, t('message.failed')))
+      setError(isOfflineRefusal(caught) ? t('offline.write') : errorText(caught, t('message.failed')))
       return false
     } finally {
       setBusy(false)
@@ -78,10 +81,10 @@ export function PendingDmPage() {
               <p className="hint">{t('timeline.empty')}</p>
             </div>
           </section>
-          {error ? <p className="form-error">{error}</p> : null}
+          {error ? <p className="form-error" role="alert">{error}</p> : null}
           <Composer
-            value={doc}
-            onChange={setDoc}
+            value={text}
+            onChange={setText}
             workspaceId={workspaceId}
             onSend={send}
             messageBodyMaxBytes={maxBytes}

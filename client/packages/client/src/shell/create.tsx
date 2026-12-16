@@ -7,6 +7,8 @@ import { useNavigate } from 'react-router'
 import { useSession } from '../modules/identity'
 import { api } from '../api'
 import { Button, Dialog, Field, Select } from '../design/ui'
+import { MultiSelect } from '../design/MultiSelect'
+import { useSubmitOnce } from '../design/useSubmitOnce'
 import { useI18n } from '../i18n/I18nProvider'
 import { queryKeys } from '../queryKeys'
 import { queries } from '../queries'
@@ -19,15 +21,23 @@ import { PersonPicker } from '../modules/spaces/PersonPicker'
 import { TEAM_ROLES } from '../modules/spaces/TeamMembersPanel'
 import { visibilityHint, visibilityLabel } from '../modules/spaces/visibilityLabel'
 import { InviteResult } from '../modules/admin/InviteResult'
+import { ShortMarkdownField } from '../modules/markdown-editor/ShortField'
+import { shortLength, shortText } from '../modules/markdown-editor/shortCount'
+import type { MarkdownEditorHandle } from '../modules/markdown-editor/types'
 
 export type CreateKind = 'team' | 'project' | 'channel' | 'dm' | 'group' | 'invite' | 'task' | 'document'
 
-const CreateContext = createContext<((kind: CreateKind, projectId?: string) => void) | null>(null)
+export const CreateContext = createContext<((kind: CreateKind, projectId?: string) => void) | null>(null)
 
 export function useCreate(): (kind: CreateKind, projectId?: string) => void {
   const open = useContext(CreateContext)
   if (!open) throw new Error('CreateProvider is required')
   return open
+}
+
+/** The same as `useCreate`, or null outside the shell (a screen shown on its own, or in a test). */
+export function useCreateIfAvailable(): ((kind: CreateKind, projectId?: string) => void) | null {
+  return useContext(CreateContext)
 }
 
 export function CreateProvider({
@@ -92,25 +102,23 @@ function CreateDialogs({
   // One request at a time for every form that goes through `saved`: a second click or Enter while the first is on the
   // wire would create a second Team, Project or channel. While it runs the dialog also cannot be closed, or a result
   // the person never saw would leave a channel behind.
-  const working = useRef(false)
-  const [busy, setBusy] = useState(false)
+  const { busy, run, isWorking } = useSubmitOnce()
 
-  /** Runs `action`, then closes. A failure is shown above the form, or by `onFailure` when the form says it its own way. */
+  /**
+   * Runs `action`, then closes. A failure is shown above the form, or by `onFailure` when the form says it its own way; the
+   * form keeps what was typed. A second submit while the first is on its way is skipped (`useSubmitOnce`).
+   */
   async function saved(action: () => Promise<void>, onFailure?: (caught: unknown) => Promise<void>) {
-    if (working.current) return
-    working.current = true
-    setBusy(true)
+    if (isWorking()) return
     setNotice(null)
-    try {
+    const result = await run(async () => {
       await action()
       await refresh()
-      onClose()
-    } catch (caught) {
-      if (onFailure) await onFailure(caught)
-      else setNotice(isNotFound(caught) ? t('notFound') : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
-    } finally {
-      working.current = false
-      setBusy(false)
+    })
+    if (result.status === 'done') onClose()
+    else if (result.status === 'failed') {
+      if (onFailure) await onFailure(result.error)
+      else setNotice(isNotFound(result.error) ? t('notFound') : errorText(result.error, t('error.generic'), t('error.dbUnavailable')))
     }
   }
 
@@ -144,13 +152,13 @@ function CreateDialogs({
                   : ''
 
   return (
-    <Dialog open={kind != null} title={title} onClose={() => { if (!working.current) onClose() }} presentation="full">
+    <Dialog open={kind != null} title={title} onClose={() => { if (!isWorking()) onClose() }} presentation="full">
       {notice ? <p className="form-error" role="alert">{notice}</p> : null}
       {unavailable ? (
         <>
           <p>{t('create.unavailableBody')}</p>
           <Button variant="secondary" onClick={onClose}>
-            {t('message.cancel')}
+            {t('cancel')}
           </Button>
         </>
       ) : null}
@@ -164,6 +172,7 @@ function CreateDialogs({
         <ProjectDialog
           workspaceId={workspaceId}
           teams={offerTeams}
+          busy={busy}
           onSubmit={(name, teamIds, ticketPrefix) => void saved(async () => {
             const project = await api.createProject(workspaceId, { name, teamIds, ticketPrefix })
             void navigate(`/w/${workspaceId}/projects/${project.id}`)
@@ -298,10 +307,12 @@ function TeamDialog({ workspaceId, onSubmit }: { workspaceId: string; onSubmit: 
 function ProjectDialog({
   workspaceId,
   teams,
+  busy = false,
   onSubmit,
 }: {
   workspaceId: string
   teams: Array<{ id: string; name: string }>
+  busy?: boolean
   onSubmit: (name: string, teamIds: string[], ticketPrefix: string) => void
 }) {
   const { t } = useI18n()
@@ -315,10 +326,10 @@ function ProjectDialog({
         if (prefix.usable) onSubmit(name.trim(), teamIds, prefix.value.trim().toUpperCase())
       }}
     >
-      <Field label={t('workspaces.name')}>
+      <Field label={t('workspaces.name')} need="required">
         <input required value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
-      <Field label={t('work.prefix.label')} hint={prefix.hint}>
+      <Field label={t('work.prefix.label')} hint={prefix.hint} need={prefix.need}>
         <input
           required
           value={prefix.value}
@@ -329,24 +340,16 @@ function ProjectDialog({
         />
       </Field>
       {prefix.value ? <p className="hint prefix-preview">{t('work.prefix.preview', { key: `${prefix.value.trim().toUpperCase()}-001` })}</p> : null}
-      <fieldset className="field">
-        <legend>{t('project.teams')}</legend>
-        <p className="hint">{t('project.teams.hint')}</p>
-        {teams.length === 0 ? <p className="hint">{t('channel.needParents')}</p> : null}
-        {teams.map((team) => (
-          <label key={team.id}>
-            <input
-              type="checkbox"
-              checked={teamIds.includes(team.id)}
-              onChange={(event) => {
-                setTeamIds((current) => (event.target.checked ? [...current, team.id] : current.filter((id) => id !== team.id)))
-              }}
-            />{' '}
-            {team.name}
-          </label>
-        ))}
-      </fieldset>
-      <Button type="submit" disabled={!prefix.usable}>{t('create.project.submit')}</Button>
+      <MultiSelect
+        label={t('project.teams')}
+        hint={t('project.teams.hint')}
+        need="optional"
+        options={teams.map((team) => ({ value: team.id, label: team.name }))}
+        value={teamIds}
+        onChange={setTeamIds}
+        emptyText={t('channel.needParents')}
+      />
+      <Button type="submit" disabled={!prefix.usable || busy}>{t('create.project.submit')}</Button>
     </form>
   )
 }
@@ -371,7 +374,7 @@ function ChannelDialog({
   const [submitted, setSubmitted] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
   const nameRef = useRef<HTMLInputElement>(null)
-  const descriptionRef = useRef<HTMLInputElement>(null)
+  const descriptionRef = useRef<MarkdownEditorHandle>(null)
   const errorId = useId()
   const problem = submitted ? channelNameProblem(name) : null
   const nameError = problem
@@ -380,7 +383,8 @@ function ChannelDialog({
   const [description, setDescription] = useState('')
   const descriptionId = useId()
   // The server refuses a description it would also refuse for a name's reasons; said here so a refusal is never blamed on the name.
-  const descriptionError = submitted && descriptionProblem(description) ? t('channel.descriptionInvalid') : null
+  // Over the limit is said by the field's own count; this is for what the count cannot show (a control character).
+  const descriptionError = submitted && descriptionProblem(description) && shortLength(description) <= CHANNEL_DESCRIPTION_MAX ? t('channel.descriptionInvalid') : null
   const [visibility, setVisibility] = useState<'PUBLIC' | 'PRIVATE'>('PUBLIC')
   // A Team narrows a Project's channel to the people who are also in it; it is offered only inside a Project.
   const [teamId, setTeamId] = useState('')
@@ -407,7 +411,7 @@ function ChannelDialog({
         }
         void onSubmit({
           name: name.trim(),
-          description: description.trim() === '' ? null : description.trim(),
+          description: shortText(description) === '' ? null : shortText(description),
           visibility,
           teamId: projectId && visibility === 'PUBLIC' && teamId ? teamId : null,
           projectId,
@@ -434,16 +438,18 @@ function ChannelDialog({
       </Field>
       {/* Outside the label: the field's accessible name stays "Channel name"; aria-describedby adds the error. */}
       {nameError ? <small id={errorId} className="field-error field-error-block" role="alert">{nameError}</small> : null}
-      <Field label={t('shell.channel.description')}>
-        <input
+      {/* The short Markdown field as on the channel's own page (PFI-106/118): counted as the server counts, never cut. */}
+      <div className="field short-markdown-host">
+        <span className="field-label">{t('shell.channel.description')}</span>
+        <ShortMarkdownField
           ref={descriptionRef}
+          label={t('shell.channel.description')}
           value={description}
-          maxLength={CHANNEL_DESCRIPTION_MAX}
-          aria-invalid={descriptionError ? true : undefined}
-          aria-describedby={descriptionError ? descriptionId : undefined}
-          onChange={(event) => setDescription(event.target.value)}
+          maxChars={CHANNEL_DESCRIPTION_MAX}
+          describedBy={descriptionError ? descriptionId : undefined}
+          onChange={setDescription}
         />
-      </Field>
+      </div>
       {descriptionError ? <small id={descriptionId} className="field-error field-error-block" role="alert">{descriptionError}</small> : null}
       <Field label={t('channel.visibility')}>
         <select value={visibility} onChange={(event) => setVisibility(event.target.value === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC')}>
@@ -463,7 +469,7 @@ function ChannelDialog({
         </Field>
       ) : null}
       <div className="dialog-actions">
-        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>{t('message.cancel')}</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>{t('cancel')}</Button>
         <Button type="submit" disabled={busy}>{busy ? t('channel.creating') : t('shell.channel.create')}</Button>
       </div>
     </form>

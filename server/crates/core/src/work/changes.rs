@@ -26,7 +26,7 @@ pub(super) async fn snapshot_value(
     Ok(json!({
         "key": ticket.key,
         "title": ticket.title,
-        "description": ticket.description,
+        "description": ticket.description_md,
         "hierarchyKind": ticket.hierarchy_kind,
         "projectId": ticket.project_id,
         "channelId": ticket.channel_id,
@@ -37,6 +37,8 @@ pub(super) async fn snapshot_value(
         "statusCategory": status_category,
         "assigneeId": ticket.assignee_id,
         "assigneeName": ticket.assignee_name,
+        "requesterId": ticket.requester_id,
+        "requesterName": ticket.requester_name,
         "priority": ticket.priority,
         "dueOn": ticket.due_on,
         "typeId": ticket.ticket_type.as_ref().map(|t| t.id),
@@ -61,15 +63,16 @@ pub(super) async fn save_snapshot(
     restore: Option<(i64, Value)>,
 ) -> Result<(), CoreError> {
     let snapshot = snapshot_value(conn, ticket).await?;
+    let (kind, recorded, initiated_by) = crate::origin::recorded_actor(actor_id);
     let (restore_source, restore_metadata) = match restore {
         Some((source, metadata)) => (Some(source), Some(metadata)),
         None => (None, None),
     };
     sqlx::query(
         "INSERT INTO penfii.ticket_revisions(ticket_id,revision_no,actor_kind,actor_user_id,initiated_by_user_id,command_id,snapshot_schema_version,snapshot,security_context,restore_source_revision_no,restore_metadata)
-         VALUES($1,$2,'USER',$3,$3,$4,1,$5,jsonb_build_object('projectId',$6::text,'channelId',$7::text),$8,$9)",
-    ).bind(ticket.id).bind(ticket.revision_no).bind(actor_id).bind(crate::origin::command_id(command_id)).bind(snapshot)
-     .bind(ticket.project_id).bind(ticket.channel_id).bind(restore_source).bind(restore_metadata).execute(&mut *conn).await?;
+         VALUES($1,$2,$10,$3,$11,$4,2,$5,jsonb_build_object('projectId',$6::text,'channelId',$7::text),$8,$9)",
+    ).bind(ticket.id).bind(ticket.revision_no).bind(recorded).bind(crate::origin::command_id(command_id)).bind(snapshot)
+     .bind(ticket.project_id).bind(ticket.channel_id).bind(restore_source).bind(restore_metadata).bind(kind).bind(initiated_by).execute(&mut *conn).await?;
     Ok(())
 }
 
@@ -87,7 +90,9 @@ pub(super) async fn status_names(
 }
 
 /// Appends one entry to the Project change feed. The Project row lock serializes writers, so
-/// sequence numbers never repeat.
+/// sequence numbers never repeat. It is `FOR NO KEY UPDATE`: the writer has usually inserted rows that refer to the
+/// Project already (a key-share lock from their foreign key), and `FOR UPDATE` would wait for the same key-share lock
+/// of another writer while that writer waits for ours, a deadlock (PFI-070 #7). Writers still exclude each other.
 pub(crate) async fn project_change(
     conn: &mut PgConnection,
     project_id: Uuid,
@@ -95,7 +100,7 @@ pub(crate) async fn project_change(
     revision_no: i64,
     kind: &str,
 ) -> Result<i64, CoreError> {
-    sqlx::query("SELECT id FROM penfii.projects WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM penfii.projects WHERE id=$1 FOR NO KEY UPDATE")
         .bind(project_id)
         .fetch_one(&mut *conn)
         .await?;
@@ -123,6 +128,7 @@ fn filterable(snapshot: &Value) -> Value {
         "typeId": snapshot.get("typeId"),
         "priority": snapshot.get("priority"),
         "assigneeId": snapshot.get("assigneeId"),
+        "requesterId": snapshot.get("requesterId"),
         "labelIds": labels,
         "dueOn": snapshot.get("dueOn"),
         "parentId": snapshot.get("parentId"),
@@ -192,11 +198,12 @@ pub(crate) async fn record_change(
     facts: Value,
 ) -> Result<(i64, Uuid), CoreError> {
     let seq = project_change(conn, ticket.project_id, ticket.id, ticket.revision_no, kind).await?;
+    let (actor_kind, recorded, _) = crate::origin::recorded_actor(actor_id);
     sqlx::query(
         "INSERT INTO penfii.activity_entries(id,workspace_id,origin_project_id,origin_channel_id,ticket_id,ticket_revision_no,actor_kind,actor_user_id,command_id,activity_kind,data,security_context)
-         VALUES($1,$2,$3,$4,$5,$6,'USER',$7,$8,$9,$10,jsonb_build_object('projectId',$3::text,'channelId',$4::text))",
+         VALUES($1,$2,$3,$4,$5,$6,$11,$7,$8,$9,$10,jsonb_build_object('projectId',$3::text,'channelId',$4::text))",
     ).bind(Uuid::new_v4()).bind(ticket.workspace_id).bind(ticket.project_id).bind(ticket.channel_id)
-     .bind(ticket.id).bind(ticket.revision_no).bind(actor_id).bind(crate::origin::command_id(command_id)).bind(kind).bind(facts.clone())
+     .bind(ticket.id).bind(ticket.revision_no).bind(recorded).bind(crate::origin::command_id(command_id)).bind(kind).bind(crate::origin::event_facts(facts.clone())).bind(actor_kind)
      .execute(&mut *conn).await?;
     let facts = with_before_after(conn, ticket, kind, facts).await?;
     let event_id = crate::events::emit(

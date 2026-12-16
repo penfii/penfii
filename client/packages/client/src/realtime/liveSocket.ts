@@ -13,6 +13,11 @@ import { isApiError } from '@penfii/api-client'
  *    connections that never got an answer, `probe` (one ordinary request) asks. When it says the person may not
  *    open this (401, 403, 404) the socket stops and `onStop` is told; any other answer is a server that is down, and
  *    the attempts go on.
+ *  - A server that knows the person lost what the socket shows (removed from the channel or the Project) ends it with
+ *    close code 4404 (`CLOSE_GONE`). That is a normal end: `onStop(404)` at once, no probe and no further attempt, so
+ *    the browser shows no failed request.
+ *  - A server that ends it because the session is over (close code 4401) has `probe` asked at once, so the sign-in shows
+ *    without waiting for three refused attempts.
  *  - Offline, no attempt is made; coming back online, or the tab becoming visible, tries at once.
  */
 const BASE_MS = 1000
@@ -21,6 +26,10 @@ const CAP_MS = 30000
 const STABLE_MS = 10000
 /** Connections in a row that got no answer before `probe` is asked. */
 const UNANSWERED_BEFORE_PROBE = 3
+/** Close code of a server that says the person may no longer open what this socket shows. */
+export const CLOSE_GONE = 4404
+/** Close code of a server that says the session this socket was opened with is over. */
+export const CLOSE_SESSION = 4401
 
 export type LiveSocketOptions = {
   /** The path of the socket, e.g. `/v1/ws/user`; called for every connection. */
@@ -143,12 +152,21 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
       }
       options.onFrame(event.data)
     }
-    current.onclose = () => {
+    current.onclose = (event) => {
       if (socket === current) socket = null
       window.clearTimeout(stableTimer)
       if (stopped) return
+      if (event.code === CLOSE_GONE) {
+        stopped = true
+        clearTimers()
+        options.onStop?.(404)
+        return
+      }
+      // The session ended: ask the one ordinary request now (it answers 401 and the app shows the sign-in) instead of
+      // after three refused attempts. If this browser still has a session, it goes on as for any other close.
+      const sessionEnded = event.code === CLOSE_SESSION
       if (!answered) unanswered += 1
-      if (unanswered >= UNANSWERED_BEFORE_PROBE) {
+      if (sessionEnded || unanswered >= UNANSWERED_BEFORE_PROBE) {
         void checkAllowed().then((allowed) => {
           if (allowed) schedule()
         })

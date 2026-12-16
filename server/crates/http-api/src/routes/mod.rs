@@ -2,6 +2,7 @@
 //! command and the outcome into a response; the rules live in `penfii_core`. Each module owns its
 //! slice of the route table in `routes()`, and its handlers and request bodies stay private to it.
 
+mod automation;
 mod conversation;
 mod directory;
 pub(crate) mod files;
@@ -39,6 +40,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(directory::routes())
         .merge(project::routes())
         .merge(workflow::routes())
+        .merge(automation::routes())
         .merge(tickets::routes())
         .merge(planning::routes())
         .merge(reports::routes())

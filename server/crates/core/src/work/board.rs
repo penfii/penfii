@@ -42,6 +42,9 @@ pub struct FullBoardColumn {
     pub ticket_count: i64,
     pub wip_limit: Option<i32>,
     pub tickets: Vec<Ticket>,
+    /// Mirror placements the viewer may see. Not tickets: no count, limit or total above includes them.
+    pub mirror_count: i64,
+    pub mirrors: Vec<penfii_contracts::MirrorCard>,
 }
 
 impl FullBoard {
@@ -82,6 +85,8 @@ pub async fn board(
                 ticket_count: column.ticket_count,
                 wip_limit: column.wip_limit,
                 tickets: column.tickets.into_iter().map(Into::into).collect(),
+                mirror_count: column.mirror_count,
+                mirrors: column.mirrors,
             })
             .collect(),
     })
@@ -116,7 +121,7 @@ async fn load(
     let columns = if with_description {
         TICKET_COLUMNS.to_owned()
     } else {
-        TICKET_COLUMNS.replacen("t.description,", "'{}'::jsonb AS description,", 1)
+        TICKET_COLUMNS.replacen("t.description_md,", "''::text AS description_md,", 1)
     };
     let rows = sqlx::query_as::<_, TicketRow>(
         &format!(
@@ -139,6 +144,12 @@ async fn load(
         item.channel_id
             .is_none_or(|channel_id| channel_access.get(&channel_id).copied().unwrap_or(false))
     });
+    // Whole Tickets are read as a single Ticket is: each description masked for this reader (CONTRACT section 4).
+    if with_description {
+        for item in &mut tickets {
+            super::tickets::project_ticket(&mut tx, actor_id, item).await?;
+        }
+    }
     attach_labels_batch(&mut tx, &mut tickets).await?;
     planning::attach_planning(&mut tx, &mut tickets, actor_id).await?;
     super::attach_planned_ends(&mut tx, &mut tickets).await?;
@@ -163,9 +174,12 @@ async fn load(
             item.child_summary = summary;
         }
     }
+    let mut mirror_cards =
+        super::mirror::board_cards(&mut tx, actor_id, project_id, &role, with_description).await?;
     let columns = states
         .iter()
         .map(|s| {
+            let mirrors = mirror_cards.remove(&s.id).unwrap_or_default();
             let in_column: Vec<Ticket> = tickets
                 .iter()
                 .filter(|t| t.status_id == s.id)
@@ -181,6 +195,8 @@ async fn load(
                 ticket_count: in_column.len() as i64,
                 wip_limit: s.wip_limit,
                 tickets: in_column,
+                mirror_count: mirrors.len() as i64,
+                mirrors,
             }
         })
         .collect();
@@ -205,24 +221,43 @@ async fn load(
 /// Project (otherwise `NotFound`: the socket closes) and can read the Ticket's channel, if it has one. The
 /// Ticket's own state does not matter, so a Ticket that was just archived, trashed or purged is still
 /// announced to the people who could see it. Reads a few rows; it never loads the Board.
-/// `Ticket` of another Project, or unknown: not visible.
+/// A Ticket that is no longer in this Project: its own `ticket.moved_out` row is told to everyone who reads the
+/// Project (the card leaves their Board). Any other row about it (a Mirror placed back here) is told only to who may
+/// read the Ticket where it is now: a role in its Project and its channel gate.
+/// Unknown Ticket: not visible.
 pub async fn ticket_change_visible(
     pool: &PgPool,
     project_id: Uuid,
     ticket_id: Uuid,
+    change_kind: &str,
     actor_id: Uuid,
 ) -> Result<bool, CoreError> {
     let mut conn = pool.acquire().await?;
     require_project_role(&mut conn, project_id, actor_id, false).await?;
-    let channel: Option<Option<Uuid>> =
-        sqlx::query_scalar("SELECT channel_id FROM penfii.tickets WHERE id=$1 AND project_id=$2")
+    let row: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT project_id, channel_id FROM penfii.tickets WHERE id=$1")
             .bind(ticket_id)
-            .bind(project_id)
             .fetch_optional(&mut *conn)
             .await?;
-    match channel {
-        None => Ok(false),
-        Some(channel_id) => channel_allowed(&mut conn, channel_id, actor_id).await,
+    let Some((home, channel_id)) = row else {
+        return Ok(false);
+    };
+    if home == project_id {
+        return channel_allowed(&mut conn, channel_id, actor_id).await;
+    }
+    if change_kind == "ticket.moved_out" {
+        return Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM penfii.project_ticket_changes WHERE project_id=$1 AND ticket_id=$2 AND change_kind='ticket.moved_out')",
+        )
+        .bind(project_id)
+        .bind(ticket_id)
+        .fetch_one(&mut *conn)
+        .await?);
+    }
+    match require_project_role(&mut conn, home, actor_id, false).await {
+        Ok(_) => channel_allowed(&mut conn, channel_id, actor_id).await,
+        Err(CoreError::NotFound | CoreError::Forbidden(_)) => Ok(false),
+        Err(other) => Err(other),
     }
 }
 
@@ -270,12 +305,39 @@ pub async fn create_project_label(
     name: &str,
     color: Option<String>,
 ) -> Result<TicketLabel, CoreError> {
+    create_project_label_keyed(pool, actor_id, project_id, name, color, None).await
+}
+
+/// [`create_project_label`] with an optional idempotency key: a retry returns the label that was made, the same key
+/// with another request is `idempotency_conflict`; the receipt is written in the label's transaction.
+pub async fn create_project_label_keyed(
+    pool: &PgPool,
+    actor_id: Uuid,
+    project_id: Uuid,
+    name: &str,
+    color: Option<String>,
+    idempotency_key: Option<&str>,
+) -> Result<TicketLabel, CoreError> {
     let name = name.trim();
-    if name.is_empty() || name.len() > 50 {
+    if name.is_empty() || name.chars().count() > 50 {
         return Err(CoreError::validation("label name must be 1..50 characters"));
     }
     let mut tx = pool.begin().await?;
-    require_project_role(&mut tx, project_id, actor_id, true).await?;
+    let (workspace, _) = require_project_role(&mut tx, project_id, actor_id, true).await?;
+    if let Some(key) = idempotency_key
+        && let Some(done) = crate::platform::replay::<TicketLabel>(
+            &mut tx,
+            workspace,
+            actor_id,
+            key,
+            "label.create",
+            &serde_json::json!({"projectId": project_id, "name": name, "color": color}),
+        )
+        .await?
+    {
+        tx.commit().await?;
+        return Ok(done);
+    }
     let id = Uuid::new_v4();
     let row = sqlx::query("INSERT INTO penfii.labels(id,project_id,name,color) VALUES($1,$2,$3,$4) RETURNING id,name,color")
         .bind(id).bind(project_id).bind(name).bind(color)
@@ -285,6 +347,9 @@ pub async fn create_project_label(
         name: row.try_get("name")?,
         color: row.try_get("color")?,
     };
+    if let Some(key) = idempotency_key {
+        crate::platform::finish(&mut tx, workspace, actor_id, key, 201, &label).await?;
+    }
     tx.commit().await?;
     Ok(label)
 }

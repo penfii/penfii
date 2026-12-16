@@ -1,8 +1,9 @@
-import type { MessageAttachment, RichTextDoc } from '@penfii/contracts'
+import type { MessageAttachment } from '@penfii/contracts'
 import { useParams } from 'react-router'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
-import { RichTextView, type DisplayNames } from '../../richtext'
+import type { DisplayNames } from '../../markdown/env'
+import { ChatBody } from './chatMarkdown'
 import { AttachmentList } from '../files/AttachmentList'
 import { IconButton } from '../../design/ui'
 import { BookmarkIcon } from '../../design/icons'
@@ -10,9 +11,12 @@ import { BookmarkIcon } from '../../design/icons'
 export function MessageBody({
   message,
   names,
+  linkFiles,
 }: {
-  message: { deleted: boolean; body: RichTextDoc | null; attachments?: MessageAttachment[] }
+  message: { deleted: boolean; bodyMd: string | null; attachments?: MessageAttachment[] }
   names?: DisplayNames
+  /** The files the text's file links open through when `message` lists none of its own (an earlier version, a conflict copy). */
+  linkFiles?: MessageAttachment[]
 }) {
   const { t } = useI18n()
   if (message.deleted) {
@@ -23,10 +27,10 @@ export function MessageBody({
     )
   }
   const attachments = message.attachments ?? []
-  if (!message.body && attachments.length === 0) return null
+  if (!message.bodyMd?.trim() && attachments.length === 0) return null
   return (
     <>
-      {message.body ? <RichTextView doc={message.body} names={names} /> : null}
+      {message.bodyMd?.trim() ? <ChatBody source={message.bodyMd} names={names} attachments={message.attachments ?? linkFiles} /> : null}
       <MessageAttachments items={attachments} />
     </>
   )

@@ -17,12 +17,13 @@ use uuid::Uuid;
 use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
-    Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, object_schema,
-    resolve, text_or_doc, uuid_property, workspace_id_property,
+    Dedupe, Operation, Toolset, WorkspaceResolver, idempotency_key_property, markdown_input,
+    object_schema, resolve, short_markdown_input, uuid_property, workspace_id_property,
 };
+use crate::content_input::{Feedback, Target};
 use crate::tools::{
-    Done, Failure, announce, idempotency, int_arg, limit_arg, optional_uuid, rich_text, string_arg,
-    to_value, uuid_arg,
+    Done, Failure, announce, idempotency, int_arg, limit_arg, markdown_items, markdown_output,
+    optional_uuid, string_arg, to_value, uuid_arg,
 };
 
 const CHANNEL: WorkspaceResolver = WorkspaceResolver::Query {
@@ -53,7 +54,7 @@ fn schema_channel_create() -> Value {
         json!({
             "workspaceId": workspace_id_property(),
             "name": {"type": "string", "minLength": 1, "description": "Channel name."},
-            "description": {"type": "string", "maxLength": 2000},
+            "description": short_markdown_input("The channel description, at most 2000 characters.", false),
             "visibility": {"type": "string", "enum": ["PUBLIC", "PRIVATE"]},
             "teamId": uuid_property("Team the channel belongs to."),
             "projectId": uuid_property("Project the channel is linked to."),
@@ -67,7 +68,7 @@ fn schema_channel_update() -> Value {
     object_schema(
         json!({
             "channelId": channel_id(),
-            "description": {"type": "string", "maxLength": 2000},
+            "description": short_markdown_input("The channel description, at most 2000 characters. null clears it.", true),
             "allowMemberInvites": {"type": "boolean", "description": "Whether ordinary members may add people."}
         }),
         &["channelId"],
@@ -136,6 +137,16 @@ fn schema_message_list() -> Value {
     )
 }
 
+fn schema_message_locate() -> Value {
+    object_schema(
+        json!({
+            "conversationId": conversation_id(),
+            "messageId": uuid_property("Message id, e.g. from search (kind message) or message_list.")
+        }),
+        &["conversationId", "messageId"],
+    )
+}
+
 fn schema_thread_list() -> Value {
     object_schema(
         json!({
@@ -152,7 +163,7 @@ fn schema_changes() -> Value {
     object_schema(
         json!({
             "conversationId": conversation_id(),
-            "afterSeq": {"type": "integer", "minimum": 0, "description": "changeSeq you have already seen; 0 or absent starts at the oldest kept change."},
+            "afterSeq": {"type": "integer", "minimum": 0, "description": "changeSeq you have already seen; 0 or absent starts at the oldest kept change. A cursor below what is still kept is resync_required: read the messages again and follow from the newest changeSeq."},
             "limit": limit_property()
         }),
         &["conversationId"],
@@ -170,7 +181,7 @@ fn schema_message_send() -> Value {
     object_schema(
         json!({
             "conversationId": conversation_id(),
-            "body": text_or_doc("Message text (mentions need format richtext with the mention node). May be omitted when fileIds is given."),
+            "body": markdown_input("Message body. A Markdown person link uses [@](penfii:user/<id>). Omit the body for a files-only message."),
             "threadRootId": message_id("Reply inside the thread of this root message (a message that is not itself a reply)."),
             "replyToId": message_id("Message this one answers (quoted)."),
             "fileIds": {"type": "array", "items": {"type": "string", "format": "uuid"},
@@ -186,7 +197,7 @@ fn schema_message_edit() -> Value {
         json!({
             "messageId": message_id("Message id (own message)."),
             "expectedVersion": {"type": "integer", "description": "version from message_list / thread_messages_list; a stale value is refused (version_conflict)."},
-            "body": text_or_doc("New message text; replaces the whole body."),
+            "body": markdown_input("New message text; replaces the whole body."),
             "idempotencyKey": idempotency_key_property()
         }),
         &["messageId", "expectedVersion", "body"],
@@ -290,6 +301,17 @@ pub static OPS: &[Operation] = &[
         RiskClass::Read,
         resolve::CONVERSATION,
         schema_message_list,
+    ),
+    Operation::new(
+        Toolset::Conversation,
+        "message.locate",
+        "message_locate",
+        "Find where a message sits",
+        "Say where one message sits in its conversation: the conversation, the thread root when it is a reply, and its streamSeq. Use it for a message found by search (a hit has conversationId and threadRootId but no position) to read the messages around it: message_list with beforeSeq or afterSeq around streamSeq, or thread_messages_list for a reply. A message that does not exist, is deleted, is in another conversation or cannot be read is not found, the same way in every case.",
+        &["conversation:read"],
+        RiskClass::Read,
+        resolve::CONVERSATION,
+        schema_message_locate,
     ),
     Operation::new(
         Toolset::Conversation,
@@ -451,7 +473,7 @@ pub static OPS: &[Operation] = &[
         "message.send",
         "message_send",
         "Send a message",
-        "Post a message in a channel or DM as the connected person (not as a bot); the MCP client is recorded in the audit trail. Write the body as {\"format\":\"markdown\",\"value\":\"...\"} when it has formatting. Use threadRootId to reply in a thread. Pass the same idempotencyKey to retry safely; the same key returns the first message instead of posting twice. Files must already be uploaded.",
+        "Post a message in a channel or DM as the connected person (not as a bot); the MCP client is recorded in the audit trail. Wrap the body in {format, value}. Use threadRootId to reply in a thread. Pass the same idempotencyKey to retry safely; the same key returns the first message instead of posting twice. Files must already be uploaded.",
         &["conversation:write"],
         RiskClass::Write,
         resolve::CONVERSATION,
@@ -463,7 +485,7 @@ pub static OPS: &[Operation] = &[
         "message.edit",
         "message_edit",
         "Edit a message",
-        "Replace the whole body of the connected person's own message (body as {\"format\":\"markdown\",\"value\":\"...\"} when it has formatting). Needs the current version; a stale version is refused. The earlier body stays in message_history.",
+        "Replace the whole body of the connected person's own message using the body format wrapper. Needs the current version; a stale version is refused. The earlier body stays in message_history.",
         &["conversation:write"],
         RiskClass::Write,
         resolve::MESSAGE,
@@ -570,18 +592,14 @@ fn raw_of(args: &Value) -> Value {
     Value::Object(map)
 }
 
-fn required_body(args: &Value) -> Result<Value, Failure> {
-    crate::tools::reject_markdown_argument(args, "body")?;
-    rich_text(args.get("body"), "body")?.ok_or_else(|| Failure::invalid("body is required"))
-}
-
 fn message_done<T: serde::Serialize>(
     outcome: penfii_core::Outcome<T>,
     ctx: &McpContext,
     id_of: impl Fn(&T) -> (Uuid, Option<i64>),
 ) -> Result<Done, Failure> {
     let (id, version) = id_of(&outcome.value);
-    let value = to_value(&outcome.value)?;
+    let mut value = to_value(&outcome.value)?;
+    markdown_output(&mut value, "bodyMd", "body");
     announce(ctx, outcome.changes);
     Ok(Done::about(value, "message", id).revision(version))
 }
@@ -632,7 +650,7 @@ async fn execute(
                 conversation::list_messages(pool, user, id, before, after, Some(limit)).await?;
             let full = messages.len() as i64 == limit;
             // The page is newest first either way; the cursor continues in the direction that was asked for.
-            let answer = if after.is_some() {
+            let mut answer = if after.is_some() {
                 let next = full
                     .then(|| messages.iter().map(|m| m.stream_seq).max())
                     .flatten();
@@ -643,7 +661,14 @@ async fn execute(
                     .flatten();
                 json!({"messages": to_value(&messages)?, "nextBeforeSeq": next})
             };
+            markdown_items(&mut answer["messages"], "bodyMd", "body");
             Ok(Done::about(answer, "conversation", id))
+        }
+        "message.locate" => {
+            let id = uuid_arg(args, "conversationId")?;
+            let location =
+                conversation::locate_message(pool, user, id, uuid_arg(args, "messageId")?).await?;
+            Ok(Done::about(to_value(&location)?, "conversation", id))
         }
         "thread.list" => {
             let id = uuid_arg(args, "messageId")?;
@@ -656,7 +681,7 @@ async fn execute(
                 conversation::list_thread(pool, user, id, before, after, Some(limit)).await?;
             let full = messages.len() as i64 == limit;
             // The page is oldest first either way; the cursor continues in the direction that was asked for.
-            let answer = if before.is_some() {
+            let mut answer = if before.is_some() {
                 let next = full
                     .then(|| messages.iter().map(|m| m.stream_seq).min())
                     .flatten();
@@ -667,12 +692,15 @@ async fn execute(
                     .flatten();
                 json!({"messages": to_value(&messages)?, "nextAfterSeq": next})
             };
+            markdown_items(&mut answer["messages"], "bodyMd", "body");
             Ok(Done::about(answer, "message", id))
         }
         "message.history" => {
             let id = uuid_arg(args, "messageId")?;
             let history = conversation::message_history(pool, user, id).await?;
-            Ok(Done::about(to_value(&history)?, "message", id))
+            let mut value = to_value(&history)?;
+            markdown_items(&mut value["versions"], "bodyMd", "body");
+            Ok(Done::about(value, "message", id))
         }
         "conversation.changes" => {
             let id = uuid_arg(args, "conversationId")?;
@@ -699,22 +727,29 @@ async fn execute(
         }
         "channel.create" => {
             let workspace_id = uuid_arg(args, "workspaceId")?;
+            let mut feedback = Feedback::default();
+            let description = feedback.read_short(args, "description")?.flatten();
             let channel = conversation::create_channel(
                 pool,
                 user,
                 workspace_id,
                 string_arg(args, "name").unwrap_or(""),
-                string_arg(args, "description"),
+                description.as_deref(),
                 string_arg(args, "visibility").unwrap_or(""),
                 optional_uuid(args, "teamId")?,
                 optional_uuid(args, "projectId")?,
                 Some(&idempotency(args)?),
             )
             .await?;
-            Ok(Done::about(to_value(&channel)?, "channel", channel.id))
+            Ok(feedback.apply(Done::about(to_value(&channel)?, "channel", channel.id)))
         }
         "channel.update" => {
             let id = uuid_arg(args, "channelId")?;
+            let mut feedback = Feedback::default();
+            // Absent leaves it; null or an empty text clears it.
+            let description = feedback
+                .read_short(args, "description")?
+                .map(|text| text.unwrap_or_default());
             let allow = match args.get("allowMemberInvites") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(
@@ -723,17 +758,11 @@ async fn execute(
                         .ok_or_else(|| Failure::invalid("allowMemberInvites must be a boolean"))?,
                 ),
             };
-            let (channel, notices) = conversation::update_channel(
-                pool,
-                user,
-                id,
-                None,
-                string_arg(args, "description"),
-                allow,
-            )
-            .await?;
+            let (channel, notices) =
+                conversation::update_channel(pool, user, id, None, description.as_deref(), allow)
+                    .await?;
             announce(ctx, notices);
-            Ok(Done::about(to_value(&channel)?, "channel", id))
+            Ok(feedback.apply(Done::about(to_value(&channel)?, "channel", id)))
         }
         "channel.set_visibility" => {
             let id = uuid_arg(args, "channelId")?;
@@ -823,13 +852,19 @@ async fn execute(
                 Some(_) => return Err(Failure::invalid("fileIds must be a list of UUIDs")),
             };
             crate::tools::reject_markdown_argument(args, "body")?;
-            let body = match rich_text(args.get("body"), "body")? {
+            let mut feedback = Feedback::default();
+            let body = match feedback.read(
+                args.get("body"),
+                "body",
+                Target::Conversation,
+                crate::tools::message_limits(ctx),
+            )? {
                 Some(body) => body,
-                None if !file_ids.is_empty() => {
-                    json!({"type": "doc", "content": [{"type": "paragraph", "content": []}]})
-                }
+                None if !file_ids.is_empty() => String::new(),
                 None => return Err(Failure::invalid("body is required")),
             };
+            let mut raw = raw_of(args);
+            raw["body"] = json!(&body);
             let outcome = conversation::send_message(
                 pool,
                 &ctx.services.limits,
@@ -837,19 +872,27 @@ async fn execute(
                     actor_id: user,
                     conversation_id,
                     idempotency_key: idempotency(args)?,
-                    body_schema_version: 1,
                     body,
                     thread_root_id: optional_uuid(args, "threadRootId")?,
                     reply_to_id: optional_uuid(args, "replyToId")?,
                     file_ids,
-                    raw: raw_of(args),
+                    draft_generation: None,
+                    raw,
                 },
             )
             .await?;
-            message_done(outcome, ctx, |m| (m.id, Some(m.version)))
+            message_done(outcome, ctx, |m| (m.id, Some(m.version))).map(|done| feedback.apply(done))
         }
         "message.edit" => {
             let id = uuid_arg(args, "messageId")?;
+            let mut feedback = Feedback::default();
+            let body = crate::tools::required_body_within(
+                args,
+                &mut feedback,
+                crate::tools::message_limits(ctx),
+            )?;
+            let mut raw = raw_of(args);
+            raw["body"] = json!(&body);
             let outcome = conversation::edit_message(
                 pool,
                 &ctx.services.limits,
@@ -858,12 +901,12 @@ async fn execute(
                     message_id: id,
                     idempotency_key: idempotency(args)?,
                     expected_version: int_arg(args, "expectedVersion")?,
-                    body: required_body(args)?,
-                    raw: raw_of(args),
+                    body,
+                    raw,
                 },
             )
             .await?;
-            message_done(outcome, ctx, |m| (m.id, Some(m.version)))
+            message_done(outcome, ctx, |m| (m.id, Some(m.version))).map(|done| feedback.apply(done))
         }
         "message.delete" => {
             let id = uuid_arg(args, "messageId")?;

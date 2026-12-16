@@ -1,0 +1,15 @@
+import { lazy, Suspense, type ComponentProps } from 'react'
+import { useI18n } from '../../i18n/I18nProvider'
+
+// The Docs tree (with the dialogs it opens) is the size of a screen of its own and is needed only where the Docs list is shown,
+// not by every page that has a side list: it is its own chunk, loaded the first time a list shows Docs.
+const DocTree = lazy(async () => ({ default: (await import('./DocTree')).DocTree }))
+
+export function LazyDocTree(props: ComponentProps<typeof import('./DocTree').DocTree>) {
+  const { t } = useI18n()
+  return (
+    <Suspense fallback={<p className="hint" role="status">{t('loading')}</p>}>
+      <DocTree {...props} />
+    </Suspense>
+  )
+}

@@ -1,23 +1,35 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { RichTextDoc } from '@penfii/contracts'
+import type { TicketComment } from '@penfii/contracts'
+import { isApiError, isVersionConflict, newIdempotencyKey } from '@penfii/api-client'
 import { api } from '../../api'
 import { Avatar, Button, useConfirm } from '../../design/ui'
 import { AuthorCard } from '../people/AuthorCard'
-import { formatMessageTime } from '../../format'
+import { formatDate, formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
+import { hasFreshQueryResult } from '../../queryRead'
 import { useSession } from '../identity'
+import { isOfflineRefusal, useClearWhenOnline } from '../../app/offlineWrites'
+import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase } from '../../app/keptEdit'
+import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
+import { commentDraftBase, useKeptDraft } from '../../app/useKeptDraft'
+import { useUnsent } from '../../app/unsent'
 import { AttachButton } from '../files/AttachButton'
 import { AttachmentList, UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
 import { useFileUploads } from '../files/useFileUploads'
-import { EMPTY_RICH_TEXT, focusEditorOnOpen, isBlankDoc, RichTextEditor, RichTextView, type RichTextEditorHandle } from '../../richtext'
-import { CommentEditBox, focusEditButton } from '../comments/CommentEditBox'
-import { useDirectoryMentionSearch } from '../conversations/useMentionSearch'
-import { editableBody, showsRich, withoutBlankEdges } from '../comments/commentBody'
-import { descriptionText } from './ticketModel'
+import { focusEditButton } from '../comments/focusEditButton'
+import { fileMarkdown } from '../markdown-editor/references'
+import { useShortConflict } from '../markdown-editor/conflict'
+import type { MarkdownEditorHandle } from '../markdown-editor/types'
+import { markdownFits } from './ticketModel'
+import { TicketMarkdownEditor, TicketMarkdownView, useTicketMarkdownUploads } from './TicketMarkdown'
+import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
+import { leavesTicketPanel } from './panelParam'
+
+type EditResult = 'saved' | 'failed' | TicketComment
 
 const INITIAL_VISIBLE = 5
 const SEEN_PREFIX = 'penfii.ticketSeen.'
@@ -48,9 +60,11 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
   const queryClient = useQueryClient()
   const comments = useQuery(queries.ticketComments(ticketId))
   const session = useSession()
-  const searchPeople = useDirectoryMentionSearch(workspaceId)
   const meId = session.data?.id
-  const [editing, setEditing] = useState<{ id: string; initial: RichTextDoc } | null>(null)
+  const [editing, setEditing] = useState<TicketComment | null>(null)
+  // C-5: an unsaved edit kept by this tab is continued with its text; the comment then stands as it was when the edit started.
+  const [resumed, setResumed] = useState<string | null>(null)
+  const keptBase = (commentId: string) => keptEditBase(meId, 'ticket-comment', commentId)
   const listRef = useRef<HTMLDivElement>(null)
   const [actionFailed, setActionFailed] = useState(false)
   const [showAll, setShowAll] = useState(false)
@@ -85,19 +99,34 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
 
   /** Back from the editor: the keyboard returns to the comment's Edit link, where it was. */
   function finishEditing(commentId: string) {
+    dropKeptEdit(keptBase(commentId))
+    setResumed(null)
     setEditing(null)
     focusEditButton(listRef.current, commentId)
   }
 
-  async function saveEdit(commentId: string, body: RichTextDoc) {
+  /** `saved`, the newer comment on a version conflict, or `failed` (the box stays, with what was typed and added). */
+  async function saveEdit(commentId: string, bodyMd: string, expectedVersion: number, fileIds: string[]): Promise<EditResult> {
     setActionFailed(false)
     try {
-      await api.editTicketComment(ticketId, commentId, body)
-      finishEditing(commentId)
-      await refresh()
-    } catch {
+      await api.editTicketComment(ticketId, commentId, bodyMd, expectedVersion, fileIds)
+      // The edit closes itself once its files are the comment's (TicketCommentEdit), so closing never removes them.
+      void refresh()
+      return 'saved'
+    } catch (cause) {
+      if (isVersionConflict(cause)) {
+        const previousUpdatedAt = comments.dataUpdatedAt
+        const refreshed = await comments.refetch({ cancelRefetch: false })
+        if (!hasFreshQueryResult(refreshed, previousUpdatedAt) || !refreshed.isSuccess) {
+          setActionFailed(true)
+          return 'failed'
+        }
+        const latest = refreshed.data.find((comment) => comment.id === commentId)
+        if (latest && latest.version !== expectedVersion) return latest
+      }
       // The box stays, with what was typed in it.
       setActionFailed(true)
+      return 'failed'
     }
   }
 
@@ -133,30 +162,32 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
               <div>
                 <div className="comment-head">
                   <AuthorCard workspaceId={workspaceId} userId={comment.authorId} name={comment.authorName ?? t('work.actor.unknown')} />
-                  <time dateTime={comment.createdAt} title={new Date(comment.createdAt).toLocaleString(locale)}>
+                  <time dateTime={comment.createdAt} title={formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, new Date(comment.createdAt))}>
                     {formatMessageTime(comment.createdAt, locale)}
                   </time>
                   {comment.editedAt ? <small> · {t('work.comments.edited')}</small> : null}
                 </div>
                 {editing?.id === comment.id ? (
-                  <CommentEditBox
-                    initial={editing.initial}
-                    label={t('work.comments.edit')}
-                    saveLabel={t('work.comments.save')}
-                    cancelLabel={t('work.comments.cancel')}
-                    onSave={(body) => saveEdit(comment.id, body)}
+                  <TicketCommentEdit
+                    key={editing.id}
+                    comment={editing}
+                    initialDraft={resumed ?? undefined}
+                    keptBase={keptBase(editing.id)}
+                    workspaceId={workspaceId}
+                    onSave={(bodyMd, version, fileIds) => saveEdit(comment.id, bodyMd, version, fileIds)}
                     onCancel={() => finishEditing(comment.id)}
-                    mentions={{ search: searchPeople }}
                   />
                 ) : (
-                  // A comment written with formatting (here or by MCP) is shown with it; a plain one keeps its line breaks as before.
-                  showsRich(comment.body) ? <div className="comment-text"><RichTextView doc={comment.body} /></div> : <p className="comment-text">{descriptionText(comment.body)}</p>
+                  <div className="comment-text"><TicketMarkdownView source={comment.bodyMd} attachments={comment.attachments} /></div>
                 )}
                 <AttachmentList items={comment.attachments} />
+                {editing?.id !== comment.id && comment.canEdit ? (
+                  <KeptEditOffer base={keptBase(comment.id)} onContinue={(kept) => { setResumed(kept.text); setEditing({ ...comment, bodyMd: kept.initial, version: kept.version }) }} />
+                ) : null}
                 {editing?.id !== comment.id && (comment.canEdit || comment.canDelete) ? (
                   <p className="comment-actions">
                     {comment.canEdit ? (
-                      <button type="button" className="link-button" data-edit-comment={comment.id} onClick={() => setEditing({ id: comment.id, initial: editableBody(comment.body, descriptionText) })}>{t('work.comments.edit')}</button>
+                      <button type="button" className="link-button" data-edit-comment={comment.id} onClick={() => { if (focusKeptEdit(keptBase(comment.id))) return; setResumed(null); setEditing(comment) }}>{t('work.comments.edit')}</button>
                     ) : null}
                     {comment.canDelete ? (
                       <button type="button" className="link-button" onClick={() => void removeComment(comment.id)}>{t('work.comments.delete')}</button>
@@ -175,37 +206,194 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
   )
 }
 
+/** The question a changed comment edit asks before it is left, by Esc or by a navigation. */
+const COMMENT_LEAVE: UnsavedCopy = {
+  title: 'work.comments.leave.title',
+  body: 'work.description.leave.body',
+  keep: 'work.description.leave.keep',
+  leave: 'work.description.leave.discard',
+  saveAndLeave: 'work.description.leave.discard',
+}
+
+function TicketCommentEdit({ comment, initialDraft, keptBase, workspaceId, onSave, onCancel }: {
+  comment: TicketComment
+  initialDraft?: string
+  keptBase: string | null
+  workspaceId: string
+  onSave: (markdown: string, version: number, fileIds: string[]) => Promise<EditResult>
+  onCancel: () => void
+}) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState(initialDraft ?? comment.bodyMd)
+  const [base, setBase] = useState(comment)
+  // Kept for as long as the edit is open and changed (C-5); the parent drops it when the edit ends.
+  useEffect(() => { keepEdit(keptBase, { text: draft, initial: base.bodyMd, version: base.version }) }, [draft, base.bodyMd, base.version, keptBase])
+  const [conflict, setConflict] = useState<{ latest: TicketComment } | null>(null)
+  const shortConflict = useShortConflict()
+  const [busy, setBusy] = useState(false)
+  const saving = useRef(false)
+  const root = useRef<HTMLDivElement>(null)
+  const editRef = useRef<MarkdownEditorHandle>(null)
+  const { confirm, dialog: leaveDialog } = useConfirm()
+  // Files added while editing, as in the comment box: attached ones (cards) and ones written into the text. They are
+  // sent with the edit and bound by it; unsent ones are deleted when the edit closes.
+  const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
+  const inlineFiles = useTicketMarkdownUploads(workspaceId)
+  const added = uploads.length > 0 || inlineFiles.uploads.length > 0
+  const blank = draft.trim() === ''
+  const uploading = blocking || inlineFiles.blocking
+  const ready = !conflict && !shortConflict.marked(draft) && (!blank || base.attachments.length > 0 || readyIds.length > 0) && markdownFits(draft) && !uploading
+  useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest' }) }, [])
+
+  function resolveConflict(next: string) {
+    if (!conflict) return
+    setBase(conflict.latest)
+    setDraft(next)
+    setConflict(null)
+  }
+
+  // Escape leaves an unchanged edit at once and asks before it drops a changed text, as the description does.
+  async function cancelByKey() {
+    if (busy) return
+    if (draft === base.bodyMd && !added) { onCancel(); return }
+    const ok = await confirm({ title: t('work.comments.leave.title'), body: t('work.description.leave.body'), confirmLabel: t('work.description.leave.discard'), dismissLabel: t('work.description.leave.keep') })
+    if (ok) onCancel()
+  }
+
+  const [saved, setSaved] = useState(false)
+  useEffect(() => { if (saved && uploads.length === 0 && inlineFiles.uploads.length === 0) onCancel() }, [saved, uploads.length, inlineFiles.uploads.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function save() {
+    if (!ready || saving.current) return
+    const fileIds = [...readyIds, ...inlineFiles.readyIds()]
+    if (draft === base.bodyMd && fileIds.length === 0) {
+      onCancel()
+      return
+    }
+    saving.current = true
+    setBusy(true)
+    try {
+      const result = await onSave(draft, base.version, fileIds)
+      if (result === 'saved') {
+        // The files now belong to the comment: the edit closes once the emptied lists are drawn, so closing (which
+        // removes unsent uploads) never asks to delete them.
+        settle()
+        inlineFiles.settle()
+        setSaved(true)
+      } else if (result !== 'failed') setConflict({ latest: result })
+    } finally {
+      saving.current = false
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="comment-edit" ref={root} onKeyDown={(event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || busy) return
+      if (event.target instanceof Element && event.target.closest('dialog[open]')) return
+      event.preventDefault()
+      void cancelByKey()
+    }}>
+      {/* Back, Forward or an in-app navigation that closes the panel asks the same question as Esc (PFI-049). */}
+      <UnsavedBlocker active={draft !== base.bodyMd || added} copy={COMMENT_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" />
+      <FileDropZone onFiles={addFiles} disabled={busy} className="comment-surface">
+      <TicketMarkdownEditor
+        ref={editRef}
+        workspaceId={workspaceId}
+        value={draft}
+        onChange={setDraft}
+        context="comment"
+        toolbar="compact"
+        attach={<AttachButton onFiles={(files) => { addFiles(files); editRef.current?.focus({ immediate: true }) }} disabled={busy} />}
+        send={(
+          <>
+            <Button variant="ghost" onClick={onCancel} disabled={busy}>{t('edit.cancel')}</Button>
+            <Button disabled={!ready || busy} onClick={() => void save()}>{t('work.comments.save')}</Button>
+          </>
+        )}
+        label={t('work.comments.edit')}
+        autoFocus
+        disabled={busy}
+        attachments={base.attachments}
+        files={inlineFiles.provider}
+        uploads={inlineFiles.uploads}
+        onUploadsChange={inlineFiles.onUploadsChange}
+        onSubmit={() => void save()}
+        onCancel={() => void cancelByKey()}
+        // M63: the same choice as a Doc; my text is never swapped for the latest without being asked.
+        conflict={conflict ? {
+          onReapply: () => {
+            const merged = shortConflict.reapply(base.bodyMd, draft, conflict.latest.bodyMd)
+            resolveConflict(merged.text)
+            return merged
+          },
+          onDiscard: () => resolveConflict(conflict.latest.bodyMd),
+        } : null}
+      />
+      <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
+      {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
+      </FileDropZone>
+      {leaveDialog}
+    </div>
+  )
+}
+
 /** The comment box lives outside the scrolling area so it is always at the bottom of the panel. */
 export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; workspaceId: string }) {
   const { t } = useI18n()
-  const searchPeople = useDirectoryMentionSearch(workspaceId)
   const queryClient = useQueryClient()
-  const [draft, setDraft] = useState<RichTextDoc>(EMPTY_RICH_TEXT)
+  // SI-12/M52: what is typed outlives a reload, a closed tab and the end of the session.
+  const session = useSession()
+  const [draft, setDraft, clearDraft] = useKeptDraft(commentDraftBase(session.data?.id, 'ticket', ticketId))
+  useUnsent(`ticket:${ticketId}`, 'comment', draft)
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  // M53: a Ticket the person can no longer see or comment on is said, not offered for another try.
+  const [failed, setFailed] = useState<false | 'error' | 'offline' | 'accessEnded'>(false)
+  const clearOffline = useCallback(() => setFailed((now) => (now === 'offline' ? false : now)), [])
+  useClearWhenOnline(failed === 'offline', clearOffline)
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
-  const editorRef = useRef<RichTextEditorHandle>(null)
-  // Opening a ticket puts the caret in the comment box, unless the person has already focused the title or a field.
-  useEffect(() => focusEditorOnOpen(editorRef), [ticketId])
-  const blank = isBlankDoc(draft)
+  const inlineFiles = useTicketMarkdownUploads(workspaceId)
+  const running = useRef(false)
+  const key = useRef<{ signature: string; key: string } | null>(null)
+  // The box never takes the focus when the ticket opens: the panel's heading does (KB-PANEL). It is kept for the attach
+  // button, which puts the caret back in the box after adding files.
+  const focusEditor = useRef<MarkdownEditorHandle | null>(null)
+  const editorRef = useCallback((editor: MarkdownEditorHandle | null) => {
+    focusEditor.current = editor
+  }, [])
+  const blank = draft.trim() === ''
+  const canSubmit = (!blank || readyIds.length > 0) && markdownFits(draft) && !busy && !blocking && !inlineFiles.blocking
 
   async function submit() {
-    if ((blank && readyIds.length === 0) || busy || blocking) return
+    if (!canSubmit || running.current) return
+    running.current = true
     setBusy(true)
     setFailed(false)
+    const fileIds = [...readyIds, ...inlineFiles.readyIds()]
+    const bodyMd = blank ? uploads.flatMap((file) => {
+      if (!file.fileId || file.phase !== 'available') return []
+      const link = fileMarkdown({ id: file.fileId, name: file.filename, kind: 'file' })
+      return link ? [link] : []
+    }).join('\n') : draft
+    const signature = JSON.stringify({ bodyMd, fileIds })
+    if (key.current?.signature !== signature) key.current = { signature, key: newIdempotencyKey() }
     try {
-      // A comment of attachments alone has no text: an empty document, as before.
-      await api.createTicketComment(ticketId, blank ? { type: 'doc', content: [] } : withoutBlankEdges(draft), readyIds)
-      setDraft(EMPTY_RICH_TEXT)
+      await api.createTicketComment(ticketId, bodyMd, fileIds, key.current.key)
+      key.current = null
+      clearDraft()
       settle()
+      inlineFiles.settle()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.ticketComments(ticketId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.ticketActivity(ticketId) }),
       ])
-    } catch {
+    } catch (cause) {
       // The text stays in the box for another try.
-      setFailed(true)
+      const ended = isApiError(cause) && (cause.status === 404 || cause.status === 403)
+      setFailed(ended ? 'accessEnded' : isOfflineRefusal(cause) ? 'offline' : 'error')
+      if (ended) void queryClient.invalidateQueries({ queryKey: queryKeys.ticket(ticketId) })
     } finally {
+      running.current = false
       setBusy(false)
     }
   }
@@ -219,24 +407,29 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
       }}
     >
       <FileDropZone onFiles={addFiles} disabled={busy} className="comment-surface">
-        <RichTextEditor
+        <TicketMarkdownEditor
           ref={editorRef}
+          workspaceId={workspaceId}
           value={draft}
           onChange={setDraft}
-          onSend={() => void submit()}
-          sendWith="mod-enter"
-          onFiles={addFiles}
+          onSubmit={() => void submit()}
+          // Escape with something written keeps the text and the Ticket open, and the focus stays in the box (CC-29).
+          // The text is kept as a draft (M52), files waiting to be sent are not. An empty box lets Escape close the Ticket.
+          onCancel={blank && uploads.length === 0 && inlineFiles.uploads.length === 0 ? undefined : () => undefined}
+          context="comment"
+          toolbar="compact"
+          attach={<AttachButton onFiles={(files) => { addFiles(files); focusEditor.current?.focus({ immediate: true }) }} disabled={busy} />}
+          send={<Button type="submit" disabled={!canSubmit}>{t('work.comments.submit')}</Button>}
+          disabled={busy}
           label={t('work.comments.placeholder')}
           placeholder={t('work.comments.placeholder')}
-          mentions={{ search: searchPeople }}
+          files={inlineFiles.provider}
+          uploads={inlineFiles.uploads}
+          onUploadsChange={inlineFiles.onUploadsChange}
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
-        {failed ? <p className="board-error" role="alert">{t('work.comments.error')}</p> : null}
-        <div className="dialog-actions">
-          <AttachButton onFiles={addFiles} disabled={busy} />
-          <Button type="submit" disabled={(blank && readyIds.length === 0) || busy || blocking}>{t('work.comments.submit')}</Button>
-        </div>
+        {failed ? <p className="board-error" role="alert">{t(failed === 'accessEnded' ? 'work.comments.accessEnded' : 'work.comments.error')}</p> : null}
       </FileDropZone>
     </form>
   )

@@ -175,6 +175,7 @@ pub fn startup_checks(lookup: Lookup<'_>) -> Result<(), String> {
         "PENFII_MCP_LOG_RETENTION_DAYS",
         "PENFII_MCP_AUDIT_LOG_RETENTION_DAYS",
         "PENFII_MCP_GRANT_RETENTION_DAYS",
+        "PENFII_AUTOMATION_RUN_RETENTION_DAYS",
     ] {
         integer(lookup, name, 0)?;
     }

@@ -1,7 +1,8 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
-const API = 'http://127.0.0.1:8080'
+// PENFII_DEV_API points the proxy at another core-api, for example one per git worktree.
+const API = process.env.PENFII_DEV_API ?? 'http://127.0.0.1:8080'
 
 export default defineConfig({
   plugins: [
@@ -19,8 +20,8 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      '/healthz': { target: 'http://127.0.0.1:8080', changeOrigin: true },
-      '/readyz': { target: 'http://127.0.0.1:8080', changeOrigin: true },
+      '/healthz': { target: API, changeOrigin: true },
+      '/readyz': { target: API, changeOrigin: true },
       '/v1': {
         target: API,
         changeOrigin: true,
@@ -33,9 +34,9 @@ export default defineConfig({
         },
       },
       // MCP OAuth Authorization Server, discovery documents and the MCP endpoint (one origin).
-      '/oauth': { target: 'http://127.0.0.1:8080', changeOrigin: true, xfwd: true },
-      '/mcp': { target: 'http://127.0.0.1:8080', changeOrigin: true, xfwd: true },
-      '/.well-known': { target: 'http://127.0.0.1:8080', changeOrigin: true, xfwd: true },
+      '/oauth': { target: API, changeOrigin: true, xfwd: true },
+      '/mcp': { target: API, changeOrigin: true, xfwd: true },
+      '/.well-known': { target: API, changeOrigin: true, xfwd: true },
     },
   },
 })

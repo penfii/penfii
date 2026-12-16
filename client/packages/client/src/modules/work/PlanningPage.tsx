@@ -18,8 +18,13 @@ import { refreshTicket } from './refresh'
 import { SprintReportPanel, SprintSummaryStrip, VelocityPanel, velocityAverage } from './ReportPanels'
 import { errorCode } from './ticketModel'
 import { useNow } from '../../ui/useNow'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { ShortMarkdownEdit } from '../markdown-editor/ShortEdit'
+import { ShortMarkdownField, ShortMarkdownView } from '../markdown-editor/ShortField'
+import { shortLength, shortText } from '../markdown-editor/shortCount'
 import { browserZone, formatZoned, instantToLocalInput, localInputToInstant, timeZones } from './zonedTime'
 import { buildSections, defaultDefinition, emptyFilter, workTicketsFromBoard, type WorkTicket } from './viewModel'
+import { afterOwnWrite } from './ownWrites'
 
 type Mode = 'sprints' | 'milestones'
 type Failure = 'generic' | 'conflict' | 'state' | null
@@ -40,27 +45,25 @@ export function PlanningPage({ workspaceId, projectId }: { workspaceId: string; 
   const planning = useQuery(queries.projectPlanning(projectId))
   useProjectLive(projectId)
 
-  async function refresh() {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectPlanning(projectId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintResults }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintReport }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectVelocity(projectId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.projectStatusSummary(projectId) }),
-    ])
-  }
+  /** What a Sprint or Milestone command changes; read again after it, also when it was refused. */
+  const shown = [
+    queryKeys.projectPlanning(projectId),
+    queryKeys.projectBoard(projectId),
+    queryKeys.all.sprintResults,
+    queryKeys.all.sprintReport,
+    queryKeys.projectVelocity(projectId),
+    queryKeys.projectStatusSummary(projectId),
+  ]
 
   async function run(action: () => Promise<unknown>): Promise<boolean> {
     setFailure(null)
     try {
-      await action()
-      await refresh()
+      // The Project socket's frame of this command does not read again what is read here after the answer.
+      await afterOwnWrite(queryClient, shown, action)
       return true
     } catch (cause) {
       const code = errorCode(cause)
       setFailure(code === 'version_conflict' ? 'conflict' : code === 'invalid_sprint_state' ? 'state' : 'generic')
-      await refresh()
       return false
     }
   }
@@ -93,6 +96,9 @@ export function PlanningPage({ workspaceId, projectId }: { workspaceId: string; 
     </div>
   )
 }
+
+/** The most a Sprint goal or a Milestone description may hold, in characters (the server's limit). */
+const SHORT_TEXT_MAX = 500
 
 type Run = (action: () => Promise<unknown>) => Promise<boolean>
 
@@ -144,8 +150,8 @@ function SprintSection({ projectId, workspaceId, planning, run, detail }: { proj
           <div className="view-form">
             <p>{t('planning.cancel.body', { name: canceling.name })}</p>
             <div className="dialog-actions">
-              <Button type="button" variant="secondary" onClick={() => setCanceling(null)}>{t('view.cancel')}</Button>
-              <Button type="button" onClick={() => void run(() => api.sprintCommand(canceling.id, 'cancel', canceling.version, newIdempotencyKey())).then(() => setCanceling(null))}>{t('planning.sprint.cancel')}</Button>
+              <Button type="button" variant="secondary" data-autofocus onClick={() => setCanceling(null)}>{t('goBack')}</Button>
+              <Button type="button" variant="danger" onClick={() => void run(() => api.sprintCommand(canceling.id, 'cancel', canceling.version, newIdempotencyKey())).then(() => setCanceling(null))}>{t('planning.sprint.cancel')}</Button>
             </div>
           </div>
         ) : null}
@@ -169,12 +175,26 @@ function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint,
         {sprint.timeZone && sprint.estimateUnit ? <small className="sprint-basis">{t('planning.sprint.zoneUnit', { zone: sprint.timeZone, unit: t(`work.estimate.unit.${sprint.estimateUnit}`) })}</small> : null}
         {detail ? null : (
           <button type="button" className="btn btn-ghost" aria-expanded={onDetail ? undefined : expanded} onClick={() => (onDetail ? onDetail(sprint) : setOpen((value) => !value))}>
-            {expanded ? t('planning.sprint.hideTickets') : t('planning.sprint.showTickets')}
+            {/* An ended Sprint opens its final report (burndown, scope changes, results per ticket): say so (PR-12). */}
+            {isOpen
+              ? (expanded ? t('planning.sprint.hideTickets') : t('planning.sprint.showTickets'))
+              : (expanded ? t('planning.sprint.hideReport') : t('planning.sprint.showReport'))}
           </button>
         )}
         <Link className="btn btn-ghost" to={`/w/${workspaceId}/projects/${projectId}/work?sprint=${sprint.id}&layout=board`}>{t('planning.sprint.board')}</Link>
       </div>
-      {sprint.goal ? <p className="hint">{sprint.goal}</p> : null}
+      {sprint.goal || (manage && isOpen) ? (
+        <ShortMarkdownEdit
+          value={sprint.goal}
+          label={t('planning.sprint.goal')}
+          canEdit={manage && isOpen}
+          maxChars={SHORT_TEXT_MAX}
+          empty={t('planning.sprint.goalEmpty')}
+          editLabel={t('planning.sprint.goalEdit')}
+          save={async (goal) => { if (!(await run(() => api.updateSprint(sprint.id, { expectedVersion: sprint.version, goal })))) throw new Error('sprint goal not saved') }}
+          errorText={() => t('planning.sprint.goalFailed')}
+        />
+      ) : null}
       {sprint.state === 'ACTIVE' ? <SprintSummaryStrip sprint={sprint} /> : null}
       {manage && isOpen ? (
         <div className="planning-actions">
@@ -367,22 +387,23 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
   const [zone, setZone] = useState('')
   const [unit, setUnit] = useState<'' | EstimateUnit>('')
   const [busy, setBusy] = useState(false)
-  const ready = name.trim() !== '' && starts !== '' && ends !== '' && ends >= starts
+  const ready = name.trim() !== '' && starts !== '' && ends !== '' && ends >= starts && shortLength(goal) <= SHORT_TEXT_MAX
 
   async function create(event: FormEvent) {
     event.preventDefault()
     if (!ready || busy) return
     setBusy(true)
-    const ok = await run(() => api.createSprint(projectId, { name: name.trim(), ...(goal.trim() ? { goal: goal.trim() } : {}), startsOn: starts, endsOn: ends, ...(zone.trim() ? { timeZone: zone.trim() } : {}), ...(unit ? { estimateUnit: unit } : {}) }, newIdempotencyKey()))
+    const ok = await run(() => api.createSprint(projectId, { name: name.trim(), ...(shortText(goal) ? { goal: shortText(goal) } : {}), startsOn: starts, endsOn: ends, ...(zone.trim() ? { timeZone: zone.trim() } : {}), ...(unit ? { estimateUnit: unit } : {}) }, newIdempotencyKey()))
     setBusy(false)
     if (ok) onDone()
   }
 
   return (
     <Dialog open title={t('planning.sprint.new')} onClose={onDone} presentation="full">
+      <ShortLeaveGuard active={!busy && (name.trim() !== '' || goal.trim() !== '')} />
       <form className="view-form planning-form" onSubmit={(event) => void create(event)}>
         <input aria-label={t('planning.sprint.name')} placeholder={t('planning.sprint.name')} value={name} maxLength={80} autoFocus onChange={(event) => setName(event.target.value)} />
-        <input aria-label={t('planning.sprint.goal')} placeholder={t('planning.sprint.goal')} value={goal} maxLength={500} onChange={(event) => setGoal(event.target.value)} />
+        <ShortMarkdownField label={t('planning.sprint.goal')} placeholder={t('planning.sprint.goal')} value={goal} maxChars={SHORT_TEXT_MAX} onChange={setGoal} />
         <div className="planning-dates">
           <label>
             <span>{t('planning.sprint.starts')}</span>
@@ -445,7 +466,7 @@ function SprintStartDialog({ sprint, workspaceId, run, onDone }: { sprint: Sprin
     <Dialog open title={t('planning.start.title', { name: sprint.name })} onClose={onDone}>
       <div className="view-form">
         <p>{sprint.startsOn} – {sprint.endsOn}</p>
-        {sprint.goal ? <p className="hint">{sprint.goal}</p> : null}
+        {sprint.goal ? <ShortMarkdownView source={sprint.goal} /> : null}
         <p>{unit && unit !== 'NONE'
           ? t('planning.start.included', { count: String(included.length), estimate: t(`report.unit.${unit}`, { value: estimate }) })
           : t('planning.start.includedCount', { count: String(included.length) })}</p>
@@ -584,8 +605,8 @@ function CloseDialog({ sprint, run, onDone }: { sprint: Sprint; run: Run; onDone
             <small className="field-hint">{t('planning.close.archive.note')}</small>
           </fieldset>
           <div className="dialog-actions">
-            <Button type="button" variant="secondary" onClick={onDone}>{t('view.cancel')}</Button>
-            <Button type="button" disabled={busy || !archiveReady} onClick={() => void confirm()}>{t('planning.close.confirm')}</Button>
+            <Button type="button" variant="secondary" onClick={onDone}>{t('goBack')}</Button>
+            <Button type="button" variant="danger" disabled={busy || !archiveReady} onClick={() => void confirm()}>{t('planning.close.confirm')}</Button>
           </div>
         </div>
       ) : null}
@@ -598,37 +619,52 @@ function CloseDialog({ sprint, run, onDone }: { sprint: Sprint; run: Run; onDone
 function MilestoneSection({ projectId, workspaceId, planning, run }: { projectId: string; workspaceId: string; planning: ProjectPlanning; run: Run }) {
   const { t } = useI18n()
   const manage = planning.canManage
-  const [name, setName] = useState('')
-  const [target, setTarget] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  async function create(event: FormEvent) {
-    event.preventDefault()
-    if (!name.trim() || busy) return
-    setBusy(true)
-    const ok = await run(() => api.createMilestone(projectId, { name: name.trim(), targetOn: target || null }, newIdempotencyKey()))
-    setBusy(false)
-    if (ok) {
-      setName('')
-      setTarget('')
-    }
-  }
+  const [creating, setCreating] = useState(false)
   return (
     <div className="planning-body">
+      {/* Made the way a Sprint is made: a button at the top that opens a dialog (PR-12). */}
+      {manage ? <div className="planning-head-actions"><Button type="button" onClick={() => setCreating(true)}>{t('planning.milestone.new')}</Button></div> : null}
+      {creating ? <MilestoneCreateDialog projectId={projectId} run={run} onDone={() => setCreating(false)} /> : null}
       {planning.milestones.length === 0 ? <p className="hint" data-empty="milestones">{t(manage ? 'planning.milestone.empty' : 'planning.milestone.emptyReadOnly')}</p> : null}
       {planning.milestones.map((milestone) => (
         <MilestoneCard key={milestone.id} milestone={milestone} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} />
       ))}
       <small className="field-hint">{t('planning.milestone.hint')}</small>
-      {manage ? (
-        <form className="planning-form" onSubmit={(event) => void create(event)}>
-          <strong>{t('planning.milestone.new')}</strong>
-          <input aria-label={t('planning.milestone.name')} placeholder={t('planning.milestone.name')} value={name} maxLength={80} onChange={(event) => setName(event.target.value)} />
-          <label className="planning-target"><span>{t('planning.milestone.target')}</span><input type="date" value={target} onChange={(event) => setTarget(event.target.value)} /></label>
-          <Button type="submit" disabled={!name.trim() || busy}>{t('planning.milestone.create')}</Button>
-        </form>
-      ) : null}
     </div>
+  )
+}
+
+function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; run: Run; onDone: () => void }) {
+  const { t } = useI18n()
+  const [name, setName] = useState('')
+  const [target, setTarget] = useState('')
+  const [description, setDescription] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function create(event: FormEvent) {
+    event.preventDefault()
+    if (!name.trim() || busy || shortLength(description) > SHORT_TEXT_MAX) return
+    setBusy(true)
+    const ok = await run(() => api.createMilestone(projectId, { name: name.trim(), ...(shortText(description) ? { description: shortText(description) } : {}), targetOn: target || null }, newIdempotencyKey()))
+    setBusy(false)
+    if (ok) onDone()
+  }
+  return (
+    <Dialog open title={t('planning.milestone.new')} onClose={onDone}>
+      <ShortLeaveGuard active={!busy && (name.trim() !== '' || description.trim() !== '')} />
+      <form className="view-form planning-form" onSubmit={(event) => void create(event)}>
+        <label className="field"><span>{t('planning.milestone.name')}</span><input autoFocus aria-label={t('planning.milestone.name')} value={name} maxLength={80} onChange={(event) => setName(event.target.value)} /></label>
+        <div className="field">
+          <span className="field-label">{t('planning.milestone.description')}</span>
+          <ShortMarkdownField label={t('planning.milestone.description')} value={description} maxChars={SHORT_TEXT_MAX} onChange={setDescription} />
+        </div>
+        <label className="field planning-target"><span>{t('planning.milestone.target')}</span><input type="date" value={target} onChange={(event) => setTarget(event.target.value)} /></label>
+        <div className="dialog-actions">
+          <Button type="button" variant="secondary" onClick={onDone}>{t('view.cancel')}</Button>
+          <Button type="submit" disabled={!name.trim() || busy}>{t('planning.milestone.create')}</Button>
+        </div>
+      </form>
+    </Dialog>
   )
 }
 
@@ -676,6 +712,18 @@ function MilestoneCard({ milestone, projectId, workspaceId, manage, run }: { mil
           {expanded ? t('planning.sprint.hideTickets') : t('planning.sprint.showTickets')}
         </button>
       </div>
+      {milestone.description || manage ? (
+        <ShortMarkdownEdit
+          value={milestone.description}
+          label={t('planning.milestone.description')}
+          canEdit={manage}
+          maxChars={SHORT_TEXT_MAX}
+          empty={t('planning.milestone.descriptionEmpty')}
+          editLabel={t('planning.milestone.descriptionEdit')}
+          save={async (description) => { if (!(await run(() => api.updateMilestone(milestone.id, { expectedVersion: milestone.version, description })))) throw new Error('milestone description not saved') }}
+          errorText={() => t('planning.milestone.descriptionFailed')}
+        />
+      ) : null}
       {manage ? (
         <div className="planning-actions">
           {milestone.state === 'OPEN' ? (

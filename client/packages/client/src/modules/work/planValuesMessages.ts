@@ -1,6 +1,9 @@
 /* Texts of the planning values: Task estimate, schedule, the Project estimate unit and work calendar. */
 
 export const planValuesKo = {
+  'work.field.changedElsewhere': '다른 곳에서 “{value}”(으)로 바뀌었습니다. 저장하면 두 값을 함께 보여 주고 어느 쪽도 덮어쓰지 않습니다.',
+  'work.field.changedElsewhereBelow': '수정하는 동안 다른 곳에서 바뀌었습니다. 저장하면 두 값을 함께 보여 주고 어느 쪽도 덮어쓰지 않습니다.',
+  'work.field.useTheirs': '그 값 쓰기',
   'work.field.estimate': '추정치',
   'work.field.schedule': '작업 일정',
   'work.activity.estimate': '{actor}님이 추정치를 변경했습니다',
@@ -9,7 +12,7 @@ export const planValuesKo = {
   'work.estimate.none': '미추정',
   'work.estimate.clear': '추정치 지우기',
   'work.estimate.invalid': '숫자만, 소수점 이하 두 자리까지 입력할 수 있습니다.',
-  'work.estimate.taskOnly': '작업(Task)만 추정할 수 있습니다.',
+  'work.estimate.taskOnly': '작업만 추정할 수 있습니다.',
   'work.estimate.noUnit': '이 프로젝트는 추정 단위를 정하지 않았습니다. 프로젝트 설정에서 정할 수 있습니다.',
   'work.estimate.otherUnit': '{stored} 단위로 기록된 값입니다. 프로젝트 단위({unit})와 달라 리포트 합계에 더해지지 않고 따로 표시됩니다. 단위를 변환하지 않습니다.',
   'work.estimate.retype': '{unit} 단위로 다시 입력',
@@ -40,7 +43,7 @@ export const planValuesKo = {
   'work.schedule.unit.minutes': '분',
   'work.schedule.unitLabel': '{field} 단위',
   'work.schedule.save': '저장',
-  'work.schedule.cancel': '취소',
+  'work.schedule.cancel': '편집 취소',
   'work.schedule.clear': '작업 일정 지우기',
   'work.schedule.invalid': '계획 시작은 날짜와 시간, 작업 시간은 0보다 큰 정수여야 합니다. 0은 일정 마일스톤만 쓸 수 있습니다.',
   'work.schedule.hourShort': '시간',
@@ -65,7 +68,7 @@ export const planValuesKo = {
   'projectSettings.estimate.error': '단위를 바꾸지 못했습니다. 다시 시도해 주세요.',
   'projectSettings.estimate.saved': '단위를 저장했습니다.',
   'projectSettings.calendar.title': '업무 달력',
-  'projectSettings.calendar.help': '예정 종료를 계산할 때 근무 시간만 작업 시간으로 셉니다. 달력을 바꿔도 작업의 변경 이력은 생기지 않고 예정 종료만 새 달력으로 다시 계산됩니다.',
+  'projectSettings.calendar.help': '예정 종료를 계산할 때 근무 시간만 작업 시간으로 셉니다. 달력을 바꿔도 티켓의 변경 이력은 생기지 않고 예정 종료만 새 달력으로 다시 계산됩니다.',
   'projectSettings.calendar.missing': '이 프로젝트에는 아직 업무 달력이 없습니다. 아래 제안을 확인하고 만들기를 누르면 저장됩니다.',
   'projectSettings.calendar.zone': '시간대',
   'projectSettings.calendar.week': '요일별 근무 시간',

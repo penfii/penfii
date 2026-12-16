@@ -20,7 +20,7 @@ function AmountNotes({ amount }: { amount: ReportAmount }) {
     amount.unestimated > 0 ? t('report.note.unestimated', { count: String(amount.unestimated) }) : '',
     amount.otherUnit > 0 ? t('report.note.otherUnit', { count: String(amount.otherUnit) }) : '',
   ].filter(Boolean)
-  return <small className="report-notes">{notes.length > 0 ? notes.join(' · ') : t('report.note.none')}</small>
+  return <dd className="report-notes">{notes.length > 0 ? notes.join(' · ') : t('report.note.none')}</dd>
 }
 
 const WIDTH = 480
@@ -218,12 +218,12 @@ export function SprintReportPanel({ sprint }: { sprint: Sprint }) {
           <div>
             <dt>{t('report.figure.adherence')}</dt>
             <dd>{adherence.notApplicable || adherence.percent === null ? t('report.adherence.na') : `${adherence.percent}%`}</dd>
-            {adherence.notApplicable ? null : <small className="report-notes">{t('report.adherence.detail', { done: amountText(adherence.completedFromPlan, unit, t), plan: amountText(plan, unit, t) })}</small>}
+            {adherence.notApplicable ? null : <dd className="report-notes">{t('report.adherence.detail', { done: amountText(adherence.completedFromPlan, unit, t), plan: amountText(plan, unit, t) })}</dd>}
           </div>
           <div>
             <dt>{t('report.figure.remaining')}</dt>
             <dd>{amountText(remaining, unit, t)}</dd>
-            <small className="report-notes">{t('report.tasks', { count: String(remaining.tasks) })}</small>
+            <dd className="report-notes">{t('report.tasks', { count: String(remaining.tasks) })}</dd>
           </div>
         </dl>
       ) : null}

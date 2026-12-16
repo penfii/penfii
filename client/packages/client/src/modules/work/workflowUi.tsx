@@ -58,7 +58,14 @@ export function WorkflowUiProvider({ projectId, canManage, children }: { project
   useEffect(() => {
     if (covered) setActive(null)
   }, [covered])
-  useEffect(() => setActive(null), [mobile])
+  // Only a real change of the width clears it: React StrictMode runs every effect twice on mount, and that second run
+  // would otherwise close what the intent below has just opened.
+  const wasMobile = useRef(mobile)
+  useEffect(() => {
+    if (wasMobile.current === mobile) return
+    wasMobile.current = mobile
+    setActive(null)
+  }, [mobile])
   // "Open workflow" in Project settings: handled once (a reload, Back or another Project never opens it again), and not
   // while a ticket panel covers the Board (the person reaches the button once it is closed).
   const intent = (location.state as Partial<OpenWorkflowIntent> | null)?.openWorkflow

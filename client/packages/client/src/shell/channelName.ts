@@ -1,13 +1,14 @@
 import { isApiError } from '@penfii/api-client'
+import { shortLength, shortText } from '../modules/markdown-editor/shortCount'
 
 export { LABEL_MAX as CHANNEL_NAME_MAX, labelProblem as channelNameProblem } from '../ui/labelRule'
 
-/** The server's rule for a channel description: optional; trimmed, at most 2000 characters, no control characters (a pasted tab is one). */
+/** The server's rule for a channel description: optional; trimmed, at most 2000 characters, no control characters except a line break and a tab (the description is Markdown, PFI-106). */
 export const CHANNEL_DESCRIPTION_MAX = 2000
 
 export function descriptionProblem(value: string): boolean {
-  const trimmed = value.trim()
-  return trimmed !== '' && ([...trimmed].length > CHANNEL_DESCRIPTION_MAX || /\p{Cc}/u.test(trimmed))
+  const trimmed = shortText(value)
+  return trimmed !== '' && (shortLength(trimmed) > CHANNEL_DESCRIPTION_MAX || /(?![\n\r\t])\p{Cc}/u.test(trimmed))
 }
 
 /**

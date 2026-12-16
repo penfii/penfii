@@ -1,20 +1,7 @@
-import { request as playwrightRequest, type Locator, type Page } from '@playwright/test'
+import { request as playwrightRequest } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
-
-const suggestion = (page: Page, name: string) => page.locator('.bn-suggestion-menu-item', { hasText: name }).first()
-
-/**
- * Clicks a BlockNote menu item where it is on screen, as a person does. Playwright's WebKit click scrolls the
- * Ticket panel first even when the item is in view; the menu then follows its caret out of sight and hides.
- */
-async function clickMenuItem(page: Page, item: Locator) {
-  await expect(item).toBeVisible()
-  const box = await item.boundingBox()
-  expect(box).not.toBeNull()
-  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
-}
 
 test.describe('FEA-104–107 channel and ticket editing', () => {
   test('keeps the Context Nav conversation menu visible and operable at the viewport edge', async ({ page, request }) => {
@@ -29,8 +16,11 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     await page.locator('.workspace-nav').getByRole('button', { name: 'Show more' }).first().click()
 
     const nav = page.locator('.workspace-nav')
-    const trigger = nav.getByRole('button', { name: 'Conversation menu' }).last()
-    await trigger.scrollIntoViewIfNeeded()
+    // A row's menu shows on hover or keyboard focus in the row (CA-05, L2).
+    const lastRow = nav.locator('li.conv-slot').last()
+    await lastRow.scrollIntoViewIfNeeded()
+    await lastRow.hover()
+    const trigger = lastRow.getByRole('button', { name: 'Conversation menu' })
     await trigger.click()
     const menu = page.getByRole('menu')
     await expect(menu).toBeVisible()
@@ -97,6 +87,10 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `settings-${Date.now()}`)
     const privateChannel = await api.createChannel(workspaceId, `private-settings-${Date.now()}`, 'PRIVATE')
+    // The side list shows 10 channels and then Show more: this test makes more than that itself instead of counting on the
+    // channels earlier specs left (it failed when run alone or first; PFI-121).
+    const stamp = Date.now().toString(36)
+    for (let index = 0; index < 11; index += 1) await api.createChannel(workspaceId, `settings-fill-${stamp}-${String(index).padStart(2, '0')}`)
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/chat`)
 
@@ -106,6 +100,7 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     const channelLink = page.locator(`.workspace-nav a.tree-link[href*="/c/${channel.conversationId}"]`)
     await expect(channelLink).toHaveCount(1)
     const channelRow = channelLink.locator('xpath=..')
+    await channelRow.hover()
     await channelRow.getByRole('button', { name: 'Channel settings' }).click()
     await expect(page).toHaveURL(new RegExp(`/w/${workspaceId}/c/${channel.conversationId}\\?settings=1`))
     const panel = page.getByRole('dialog', { name: 'Channel settings' })
@@ -117,12 +112,12 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     const webhooksDialog = page.getByRole('dialog', { name: 'Incoming webhooks' })
     await expect(webhooksDialog).toBeVisible()
     await expect(webhooksDialog.getByText('This channel has no webhooks.')).toBeVisible()
-    await webhooksDialog.getByRole('button', { name: 'Done' }).click()
+    await webhooksDialog.locator('.dialog-actions').getByRole('button', { name: 'Close', exact: true }).click()
     const visibility = panel.getByLabel('Visibility')
     await visibility.selectOption('PRIVATE')
     const confirmVisibility = page.getByRole('dialog', { name: 'Visibility' })
     await expect(confirmVisibility).toBeVisible()
-    await confirmVisibility.getByRole('button', { name: 'Cancel' }).click()
+    await confirmVisibility.getByRole('button', { name: 'Go back' }).click()
     await expect(page.getByRole('heading', { name: `# ${channel.name}` })).toBeVisible()
     await panel.getByRole('button', { name: 'Close' }).click()
     await expect(page).not.toHaveURL(/settings=1/)
@@ -135,6 +130,7 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     const privateLink = page.locator(`.workspace-nav a.tree-link[href*="/c/${privateChannel.conversationId}"]`)
     await expect(privateLink).toHaveCount(1)
     const privateRow = privateLink.locator('xpath=..')
+    await privateRow.hover()
     await privateRow.getByRole('button', { name: 'Channel settings' }).click()
     const privatePanel = page.getByRole('dialog', { name: 'Channel settings' })
     await expect(privatePanel).toBeVisible()
@@ -146,163 +142,90 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     await expect(page).toHaveURL(`/w/${workspaceId}/c/${privateChannel.conversationId}`)
   })
 
-  test('edits a legacy ticket description through the Docs BlockNote model and stores v1 content', async ({ page, request }) => {
+  test('previews, saves and reopens the exact ticket description Markdown', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
-    const project = await api.createProject(workspaceId, `Ticket rich text ${Date.now()}`)
-    const legacy = { type: 'doc', content: [
-      ...Array.from({ length: 12 }, (_, index) => ({ type: 'paragraph', content: [{ type: 'text', text: `Legacy description line ${index + 1}` }] })),
-      { type: 'bulletList', content: [{ type: 'listItem', content: [
-        { type: 'paragraph', content: [{ type: 'text', text: 'Legacy parent item' }] },
-        { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Legacy nested item' }] }] }] },
-      ] }] },
-      { type: 'blockquote', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Legacy quote', marks: [{ type: 'bold' }] }] }] },
-      { type: 'paragraph', content: [{ type: 'text', text: 'Legacy link', marks: [{ type: 'link', attrs: { href: 'https://example.org' } }] }] },
-      { type: 'legacyWidget', attrs: { label: 'preserve safely' }, content: [] },
-    ] }
-    const ticket = await api.createTicket(project.id, 'Legacy description', legacy)
-
-    await logIn(page, accountA.email)
-    await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
-    expect(await page.evaluate(() => isSecureContext && navigator.onLine), 'writes require a secure, online browser context').toBe(true)
-    const panel = page.getByRole('complementary', { name: 'Ticket detail' })
-    const read = page.locator('.ticket-description-read')
-    await expect(read).toContainText('Legacy description line 1')
-    await expect(read).toContainText('Unsupported legacy node')
-    await expect(read).toHaveAttribute('aria-expanded', 'false')
-    await read.click()
-    await expect(read).toHaveAttribute('aria-expanded', 'true')
-    await read.click()
-    await expect(read).toHaveAttribute('aria-expanded', 'false')
-    await read.click()
-    await expect(read).toHaveAttribute('aria-expanded', 'true')
-    // The description's editor; the comment box under the panel is an editor too.
-    await expect(panel.locator('.ticket-description-blocknote [contenteditable="true"]')).toHaveCount(0)
-
-    await panel.getByRole('button', { name: 'Edit description' }).click()
-    const editor = panel.locator('.ticket-description-blocknote [contenteditable="true"]').first()
-    await expect(editor).toBeVisible()
-    await editor.click()
-    await page.keyboard.press('Control+End')
-    await page.keyboard.press('Enter')
-    await page.keyboard.press('Control+B')
-    await page.keyboard.type('Bold paragraph')
-    await page.keyboard.press('Control+B')
-    await page.keyboard.type(' ')
-    await page.keyboard.press('Control+I')
-    await page.keyboard.type('italic text')
-    await page.keyboard.press('Control+I')
-
-    for (const [command, title, text] of [
-      ['heading', 'Heading 1', 'Rich heading'],
-      ['bullet list', 'Bullet List', 'Bullet item'],
-      ['check list', 'Check List', 'Checklist item'],
-      ['quote', 'Quote', 'Quoted text'],
-    ]) {
-      await page.keyboard.press('Enter')
-      await page.keyboard.type(`/${command}`)
-      const option = page.getByText(title, { exact: true }).last()
-      await expect(option).toBeVisible()
-      await option.click()
-      await page.keyboard.type(text)
-    }
-    await page.keyboard.press('Enter')
-    await page.keyboard.type('https://example.com ')
-    await page.keyboard.press('Enter')
-    await page.keyboard.type('/code block')
-    const codeBlockOption = page.getByText('Code Block', { exact: true }).last()
-    await expect(codeBlockOption).toBeVisible()
-    await codeBlockOption.click()
-    await page.keyboard.type('const answer = 42')
-    await panel.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(panel.locator('.ticket-description-blocknote [contenteditable="true"]')).toHaveCount(0)
-    await expect(panel.locator('.ticket-description-read')).toContainText('Bold paragraph')
-    await expect(panel.locator('.ticket-description-read')).toContainText('Rich heading')
-    await expect(panel.locator('.ticket-description-read')).toContainText('Checklist item')
-    await expect(panel.locator('.ticket-description-read')).toContainText('Quoted text')
-    await expect(panel.locator('.ticket-description-read')).toContainText('const answer = 42')
-    await expect(panel.locator('.ticket-description-read a[href="https://example.com"]')).toBeVisible()
-    const stored = await api.ticket(ticket.id)
-    expect(stored.description).toMatchObject({ schema: 'penfii.doc', version: 1 })
-    const saved = JSON.stringify(stored.description)
-    // The converted legacy content went through the server's document rules with the edit.
-    for (const legacyText of ['Legacy nested item', 'Legacy quote', 'https://example.org', 'preserve safely']) expect(saved).toContain(legacyText)
-    for (const blockType of ['"type":"heading"', '"type":"bulletListItem"', '"type":"checkListItem"', '"type":"quote"', '"type":"codeBlock"', '"bold":true', '"italic":true', '"type":"link"']) expect(saved).toContain(blockType)
-    await panel.getByRole('button', { name: 'Close' }).click()
-    await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
-    await expect(page.locator('.ticket-description-read')).toContainText('Bold paragraph')
-    await page.getByRole('button', { name: 'Edit description' }).click()
-    const reopenedEditor = page.locator('.ticket-description-blocknote [contenteditable="true"]').first()
-    await reopenedEditor.click()
-    await page.keyboard.press('Control+A')
-    await page.keyboard.type('Canceled edit should not persist')
-    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await expect(page.locator('.ticket-description-read')).toContainText('Bold paragraph')
-    expect(JSON.stringify((await api.ticket(ticket.id)).description)).toContain('Bold paragraph')
-    expect(JSON.stringify((await api.ticket(ticket.id)).description)).not.toContain('Canceled edit should not persist')
-  })
-
-  test('inserts a mention and a Ticket reference, and Escape in a menu or the picker keeps the draft', async ({ page, request }) => {
-    const api = await apiAs(request, accountA.email)
-    const workspaceId = await api.workspaceId()
-    const project = await api.createProject(workspaceId, `Ticket references ${Date.now()}`)
-    const target = await api.createTicket(project.id, `Reference target ${Date.now()}`)
-    const ticket = await api.createTicket(project.id, 'Mentions and references')
-
+    const project = await api.createProject(workspaceId, `QA ticket Markdown ${Date.now()}`)
+    const original = Array.from({ length: 12 }, (_, index) => `Description line ${index + 1}`).join('\n\n')
+    const ticket = await api.createTicket(project.id, 'Markdown description', original)
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
     const panel = page.getByRole('complementary', { name: 'Ticket detail' })
-    await panel.getByRole('button', { name: 'Edit description' }).click()
-    const editor = panel.locator('.ticket-description-blocknote [contenteditable="true"]').first()
-    await expect(editor).toBeVisible()
-    await editor.click()
-    await page.keyboard.type('Ask ')
-    await page.keyboard.type(`@${accountB.name.split(' ')[0]}`)
-    // The directory search leaves the signed-in person out: mention whoever else it offers first.
-    const person = page.getByRole('group', { name: 'People' }).getByRole('option').first()
-    await expect(person).toBeVisible()
-    const personName = (await person.locator('.mention-name').textContent())?.trim() ?? ''
-    expect(personName).not.toBe('')
-    await clickMenuItem(page, person)
-    await expect(editor.locator('.doc-chip-user')).toHaveCount(1)
-
-    // Escape closes the slash menu, not the edit.
-    await page.keyboard.type('/')
-    await expect(suggestion(page, 'Reference a Ticket')).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(page.locator('.bn-suggestion-menu')).toHaveCount(0)
-    await expect(editor).toBeVisible()
-
-    // Escape closes the picker, not the edit; what was typed is still there.
-    await page.keyboard.type('/Reference a Ticket')
-    await clickMenuItem(page, suggestion(page, 'Reference a Ticket'))
-    const picker = page.getByRole('dialog', { name: 'Choose a Ticket' })
-    await expect(picker).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(picker).toHaveCount(0)
-    await expect(editor).toBeVisible()
-    await expect(editor.locator('.doc-chip-user')).toHaveCount(1)
-
-    await page.keyboard.type('/Reference a Ticket')
-    await clickMenuItem(page, suggestion(page, 'Reference a Ticket'))
-    await expect(picker).toBeVisible()
-    await picker.getByRole('searchbox').fill(target.key)
-    await picker.getByRole('button', { name: new RegExp(target.key) }).click()
-    await expect(picker).toHaveCount(0)
-    await expect(editor.locator('.doc-chip-ticket')).toContainText('Reference target')
-
-    await panel.getByRole('button', { name: 'Save', exact: true }).click()
     const read = panel.locator('.ticket-description-read')
-    await expect(panel.locator('.ticket-description-blocknote [contenteditable="true"]')).toHaveCount(0)
-    await expect(read.locator('.doc-chip-user')).toContainText(personName)
-    await expect(read.locator('.doc-chip-ticket')).toContainText('Reference target')
-    const saved = JSON.stringify((await api.ticket(ticket.id)).description)
-    expect(saved).toContain('"type":"mention"')
-    expect(saved).toContain(`"id":"${target.id}"`)
+    await expect(read).toContainText('Description line 1')
+    // The text is no button (it holds links): a real button beside it expands it, and a click on the text still does.
+    const toggle = panel.locator('.description-toggle')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await read.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+    const editor = panel.getByRole('textbox', { name: 'Description' })
+    await expect(editor).toHaveCount(0)
+    await panel.getByRole('button', { name: 'Edit description' }).click()
+    await expect(editor).toHaveValue(original)
+    const source = '## Steps\n\n**Bold paragraph** and *italic text*\n\n- [x] Checklist item\n\n> Quoted text\n\n[the spec](https://example.com)\n\n```js\nconst answer = 42\n```\n'
+    await editor.fill(source)
+    const edit = panel.locator('.description-edit')
+    await edit.getByRole('tab', { name: 'Preview' }).click()
+    const preview = edit.getByRole('tabpanel')
+    await expect(preview.getByRole('heading', { name: 'Steps' })).toBeVisible()
+    await expect(preview.getByRole('link', { name: 'the spec' })).toHaveAttribute('href', 'https://example.com')
+    await expect(preview).toContainText('const answer = 42')
+    await edit.getByRole('tab', { name: 'Write' }).click()
+    await expect(editor).toHaveValue(source)
+    await editor.press('Control+Enter')
+    await expect(editor).toHaveCount(0)
+    await expect(read.getByRole('heading', { name: 'Steps' })).toBeVisible()
+    expect((await api.ticket(ticket.id)).descriptionMd).toBe(source)
 
     await page.reload()
-    await expect(read.locator('.doc-chip-user')).toContainText(personName)
-    await read.locator('.doc-chip-ticket').click()
+    await expect(read).toContainText('Bold paragraph')
+    await panel.getByRole('button', { name: 'Edit description' }).click()
+    await editor.fill('Canceled edit should not persist')
+    await edit.getByRole('button', { name: 'Cancel edit', exact: true }).click()
+    await expect(read).toContainText('Bold paragraph')
+    expect((await api.ticket(ticket.id)).descriptionMd).toBe(source)
+  })
+
+  test('inserts a mention and a Ticket reference, and Escape in a menu keeps the draft', async ({ page, request }) => {
+    const api = await apiAs(request, accountA.email)
+    const workspaceId = await api.workspaceId()
+    const project = await api.createProject(workspaceId, `QA ticket references ${Date.now()}`)
+    const target = await api.createTicket(project.id, `Reference target ${Date.now()}`)
+    const ticket = await api.createTicket(project.id, 'Mentions and references')
+    await logIn(page, accountA.email)
+    await page.goto(`/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
+
+    const panel = page.getByRole('complementary', { name: 'Ticket detail' })
+    await panel.getByRole('button', { name: 'Edit description' }).click()
+    const editor = panel.getByRole('textbox', { name: 'Description' })
+    const edit = panel.locator('.description-edit')
+    // The last word of the name ("Bravo"), not "E2E": every person the specs make is "E2E …" and the list shows 8 (PFI-121).
+    await editor.fill(`Ask @${accountB.name.split(' ').at(-1)}`)
+    await edit.getByRole('option', { name: new RegExp(accountB.name) }).click()
+    // The box shows the name (M38); what is saved is checked on the read view below.
+    await expect(editor).toHaveValue(/^Ask \[@[^\]]+\]\(penfii:user\//)
+    const mention = await editor.inputValue()
+    await editor.press('Enter')
+    await editor.pressSequentially('/reference')
+    const commands = edit.getByRole('listbox', { name: 'Commands' })
+    await expect(commands).toBeVisible()
+    await editor.press('Escape')
+    await expect(commands).toHaveCount(0)
+    await expect(editor).toBeVisible()
+
+    await editor.fill(`${mention}\n@${target.key}`)
+    await edit.getByRole('option', { name: /Reference target/ }).click()
+    await expect(editor).toHaveValue(new RegExp(`penfii:ticket/${target.id}`))
+    await edit.getByRole('button', { name: 'Save', exact: true }).click()
+    const read = panel.locator('.ticket-description-read')
+    await expect(editor).toHaveCount(0)
+    await expect(read.locator('[data-ref-kind="user"]')).toContainText(accountB.name)
+    await expect(read.locator('[data-ref-kind="ticket"]')).toContainText('Reference target')
+    const saved = (await api.ticket(ticket.id)).descriptionMd
+    expect(saved).toContain('[@](penfii:user/')
+    expect(saved).toContain(`[#](penfii:ticket/${target.id})`)
+    await read.locator('[data-ref-kind="ticket"]').click()
     await expect(page).toHaveURL(new RegExp(`panel=ticket:${target.id}`))
   })
 })

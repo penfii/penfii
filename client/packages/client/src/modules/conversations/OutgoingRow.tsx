@@ -1,4 +1,5 @@
-import { RichTextView, type DisplayNames } from '../../richtext'
+import type { DisplayNames } from '../../markdown/env'
+import { ChatBody } from './chatMarkdown'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { Button } from '../../design/ui'
@@ -24,7 +25,7 @@ export function OutgoingRow({
         <strong>{names[userId] ?? userId}</strong>
         <span>{attempt.phase === 'sending' ? t('message.sending') : t('message.failed')}</span>
       </header>
-      <RichTextView doc={attempt.doc} names={names} />
+      <ChatBody source={attempt.text} names={names} />
       {attempt.phase === 'failed' ? (
         <Button type="button" variant="secondary" onClick={onRetry}>
           {t('message.retry')}

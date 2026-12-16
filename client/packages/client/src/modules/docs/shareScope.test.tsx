@@ -30,6 +30,20 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+describe('Projects with the same name', () => {
+  it('are told apart by their key prefix in the sharing list, and only then', async () => {
+    api.getSpace.mockResolvedValue({ ...space, projects: [
+      { id: 'pa', name: '한글 이름 프로젝트', ticketPrefix: 'SIA', teamIds: [] },
+      { id: 'pb', name: '한글 이름 프로젝트', ticketPrefix: 'SIB', teamIds: [] },
+      { id: 'pc', name: 'Alpha', ticketPrefix: 'ALP', teamIds: [] },
+    ] })
+    renderWithProviders(<Harness onValue={() => undefined} />)
+    fireEvent.click(await screen.findByRole('radio', { name: '프로젝트' }))
+    const select = await screen.findByRole('combobox', { name: '프로젝트' })
+    expect([...(select as HTMLSelectElement).options].map((option) => option.text)).toEqual(['한글 이름 프로젝트 (SIA)', '한글 이름 프로젝트 (SIB)', 'Alpha'])
+  })
+})
+
 describe('share scope', () => {
   it('names the scope the way people read it', () => {
     const t = (key: string, params?: Record<string, string>) => ({ 'docs.scope.workspace': 'W', 'docs.scope.private': 'P', 'docs.scope.project': 'Project', 'docs.scope.projectNamed': 'Project {project}', 'docs.scope.projectTeam': '{team} of Project {project}' } as Record<string, string>)[key]?.replace(/\{(\w+)\}/g, (_, k: string) => params?.[k] ?? '') ?? key

@@ -1,7 +1,7 @@
 //! Creating a Doc with an Idempotency-Key: a retry of the same save after a lost answer makes no second page and
 //! never writes over what others changed since; without a key, or with another key, a page is made each time.
 
-use super::docs::{api, page_content, save_doc};
+use super::docs::{api, page_md, save_doc};
 use super::{World, call, invite_member, workspace};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ async fn a_repeated_save_with_its_key_makes_one_page_and_answers_it_again(pool: 
     let world = &World::new(pool).await;
     let ws = world.workspace_id;
     let owner = world.owner_cookie.clone();
-    let body = json!({"title": "Release notes", "visibility": "WORKSPACE", "content": page_content("first draft")});
+    let body = json!({"title": "Release notes", "visibility": "WORKSPACE", "contentMd": page_md("first draft")});
 
     // The first answer is lost; the retry with the same key and body answers the same page.
     let (status, first) = create(world, &owner, ws, Some("doc-save-1"), &body).await;
@@ -68,7 +68,7 @@ async fn a_repeated_save_with_its_key_makes_one_page_and_answers_it_again(pool: 
     assert_eq!(created_events(world, id).await, 1);
 
     // The same key with something else in it is refused, and makes nothing.
-    let changed = json!({"title": "Release notes", "visibility": "WORKSPACE", "content": page_content("second draft")});
+    let changed = json!({"title": "Release notes", "visibility": "WORKSPACE", "contentMd": page_md("second draft")});
     let (status, refused) = create(world, &owner, ws, Some("doc-save-1"), &changed).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["code"], "idempotency_conflict");
@@ -114,7 +114,7 @@ async fn a_key_belongs_to_one_person_in_one_workspace(pool: PgPool) {
     let owner = world.owner_cookie.clone();
     let (_, member) = invite_member(world, ws, "MEMBER").await;
     let body =
-        json!({"title": "Shared key", "visibility": "WORKSPACE", "content": page_content("text")});
+        json!({"title": "Shared key", "visibility": "WORKSPACE", "contentMd": page_md("text")});
     let (_, mine) = create(world, &owner, ws, Some("same-key"), &body).await;
     // Someone else with the same key and body gets a page of their own, not the owner's answer.
     let (status, theirs) = create(world, &member, ws, Some("same-key"), &body).await;
@@ -137,8 +137,7 @@ async fn a_late_retry_shows_the_page_as_it_is_now_and_respects_who_may_read_it(p
     let ws = world.workspace_id;
     let owner = world.owner_cookie.clone();
     let (_, editor) = invite_member(world, ws, "MEMBER").await;
-    let body =
-        json!({"title": "Plan", "visibility": "WORKSPACE", "content": page_content("my text")});
+    let body = json!({"title": "Plan", "visibility": "WORKSPACE", "contentMd": page_md("my text")});
     let (_, made) = create(world, &editor, ws, Some("plan-1"), &body).await;
     let id = made["id"].as_str().unwrap().to_owned();
     // Meanwhile someone else saves the page.
@@ -151,9 +150,9 @@ async fn a_late_retry_shows_the_page_as_it_is_now_and_respects_who_may_read_it(p
     assert_eq!(again["id"], id.as_str());
     assert_eq!(again["createdRevisionNo"], 1);
     assert_eq!(again["revisionNo"], 2);
-    assert!(again["content"].to_string().contains("their text"));
+    assert!(again["contentMd"].to_string().contains("their text"));
     let (_, now) = api(world, "GET", &owner, &format!("/v1/docs/{id}"), None).await;
-    assert!(now["content"].to_string().contains("their text"));
+    assert!(now["contentMd"].to_string().contains("their text"));
     assert_eq!(pages_titled(world, "Plan").await, 1);
 
     // When the person can no longer read it (here it is deleted), the retry says not found instead of making it again.

@@ -1,15 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { commentDraftBase, useKeptDraft } from '../../app/useKeptDraft'
+import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase } from '../../app/keptEdit'
+import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { DocComment, RichTextDoc } from '@penfii/contracts'
+import type { DocComment } from '@penfii/contracts'
 import { api } from '../../api'
 import { Avatar, Button, useConfirm } from '../../design/ui'
+import { ActionMenu } from '../../design/ActionMenu'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
-import { EMPTY_RICH_TEXT, focusEditorOnOpen, RichTextEditor, RichTextView, isBlankDoc, plainText, type MentionCandidate, type RichTextEditorHandle } from '../../richtext'
-import { CommentEditBox, focusEditButton } from '../comments/CommentEditBox'
-import { editableBody, withoutBlankEdges } from '../comments/commentBody'
+import { hasFreshQueryResult } from '../../queryRead'
+import { isApiError } from '@penfii/api-client'
+import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
+import type { MarkdownEditorHandle } from '../markdown-editor/types'
+import { useShortConflict } from '../markdown-editor/conflict'
+import type { Reapplied } from '../markdown-editor/restrictedMerge'
+import { markdownFits } from '../work/ticketModel'
+import { DocMarkdown } from './DocMarkdown'
+import { useDocProviders } from './markdownProviders'
+import { focusEditButton } from '../comments/CommentEditBox'
 import { AttachButton } from '../files/AttachButton'
 import { AttachmentList, UploadCards } from '../files/AttachmentList'
 import { FileDropZone } from '../files/FileDropZone'
@@ -20,14 +31,17 @@ import { quoted, useRevealTarget } from './revealTarget'
  * Comments of a page (`doc_comments`). They are a flat list with no anchor in the text. Anyone who can
  * read the page may comment; typing `@` offers members, and a picked name mentions that person.
  */
+/** The server's limit for one Doc comment (`core/src/docs` MAX_COMMENT_BYTES). */
+export const DOC_COMMENT_MAX_BYTES = 65_536
+
 export function DocComments({
   workspaceId,
   docId,
   userId,
   canManage,
   refreshTick,
-  autoFocus = false,
   targetCommentId = null,
+  onMakeTicket,
 }: {
   workspaceId: string
   docId: string
@@ -36,9 +50,10 @@ export function DocComments({
   /** Changes when the co-editing socket says comments changed. */
   refreshTick: number
   /** The comment box is the writing surface while the page is not being edited. */
-  autoFocus?: boolean
   /** The comment a link pointed at: brought into view once the comments are drawn. */
   targetCommentId?: string | null
+  /** "Create ticket" of a comment's menu: opens the common Ticket form from this comment. */
+  onMakeTicket?: (comment: DocComment) => void | Promise<void>
 }) {
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
@@ -46,50 +61,42 @@ export function DocComments({
   useRevealTarget(targetCommentId && comments.isSuccess ? `.doc-comments [data-comment-id="${quoted(targetCommentId)}"]` : null)
   const { confirm, dialog: confirmDialog } = useConfirm()
   const [removing, setRemoving] = useState<string | null>(null)
-  const [draft, setDraft] = useState<RichTextDoc>(EMPTY_RICH_TEXT)
+  // SI-12/M52: what is typed outlives a reload, a closed tab and the end of the session.
+  const [draft, setDraft, clearDraft] = useKeptDraft(commentDraftBase(userId, 'doc', docId))
+  const composerRef = useRef<MarkdownEditorHandle>(null)
   const [failed, setFailed] = useState(false)
   const [posting, setPosting] = useState(false)
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy: posting })
-  const blank = isBlankDoc(draft)
+  const blank = draft.trim() === ''
+  const postingNow = useRef(false)
   const post = useMutation({
-    // A comment of attachments alone has no text: one empty paragraph, as before.
-    mutationFn: () => api.createDocComment(docId, blank ? { type: 'doc', content: [{ type: 'paragraph', content: [] }] } : withoutBlankEdges(draft), readyIds),
+    mutationFn: () => api.createDocComment(docId, draft, readyIds),
     onSuccess: async () => {
-      setDraft(EMPTY_RICH_TEXT)
+      clearDraft()
       settle()
       await refresh()
     },
     // The text stays in the box for another try.
     onError: () => setFailed(true),
+    onSettled: () => { postingNow.current = false },
   })
   const busy = post.isPending
   useEffect(() => setPosting(busy), [busy])
-  const [editing, setEditing] = useState<{ id: string; initial: RichTextDoc } | null>(null)
-  const editorRef = useRef<RichTextEditorHandle>(null)
-  const listRef = useRef<HTMLOListElement>(null)
+  const [editing, setEditing] = useState<{ id: string; draft: string; initial: string; version: number; conflict?: number } | null>(null)
+  // C-5: the unsaved text of an edit, kept per tab with the version it started from; it ends with the edit (saved or cancelled).
+  const keptBase = (commentId: string) => keptEditBase(userId, 'doc-comment', commentId)
+  const editingBefore = useRef<string | null>(null)
   useEffect(() => {
-    if (!autoFocus) return
-    // The title can take focus as soon as editing starts; the comment box never takes it back.
-    return focusEditorOnOpen(editorRef)
-  }, [autoFocus, docId])
-  // `@` lists the people of the Workspace by name; what is picked is stored as the person's id, and the server decides who is told.
-  const searchMentions = useCallback(
-    async (query: string): Promise<MentionCandidate[]> => {
-      const found = await api.searchDirectory(workspaceId, { q: query, types: 'person', limit: 8 })
-      return found.results.flatMap((hit) => (hit.type === 'person' && hit.person ? [{ id: hit.person.id, name: hit.person.displayName, member: true }] : []))
-    },
-    [workspaceId],
-  )
-
-  const mentionIds = Array.from(new Set((comments.data?.items ?? []).flatMap((c) => mentionedIds(c.body)))).sort()
-  const names = useQuery({
-    queryKey: queryKeys.docCommentNames(workspaceId, mentionIds),
-    queryFn: async () => {
-      const resolved = await api.resolveReferences(workspaceId, mentionIds.map((id) => ({ kind: 'USER' as const, id })))
-      return Object.fromEntries(resolved.filter((r) => r.available && r.title).map((r) => [r.id, r.title!]))
-    },
-    enabled: mentionIds.length > 0,
-  })
+    const before = editingBefore.current
+    if (before !== null && before !== editing?.id) dropKeptEdit(keptBase(before))
+    editingBefore.current = editing?.id ?? null
+    if (editing) keepEdit(keptBase(editing.id), { text: editing.draft, initial: editing.initial, version: editing.version })
+  }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
+  const shortConflict = useShortConflict()
+  const [saving, setSaving] = useState(false)
+  const savingNow = useRef(false)
+  const listRef = useRef<HTMLOListElement>(null)
+  const { mentions } = useDocProviders(workspaceId)
   useEffect(() => {
     if (refreshTick > 0) void queryClient.invalidateQueries({ queryKey: queryKeys.docComments(docId) })
   }, [refreshTick, docId, queryClient])
@@ -99,7 +106,8 @@ export function DocComments({
   }
 
   function submit() {
-    if ((blank && readyIds.length === 0) || busy || blocking) return
+    if ((blank && readyIds.length === 0) || !markdownFits(draft, DOC_COMMENT_MAX_BYTES) || postingNow.current || blocking) return
+    postingNow.current = true
     setFailed(false)
     post.mutate()
   }
@@ -110,16 +118,42 @@ export function DocComments({
     focusEditButton(listRef.current, commentId)
   }
 
-  async function saveEdit(commentId: string, body: RichTextDoc) {
+  /** True when the edit is saved (the files added to it now belong to the comment) or there was nothing to save. */
+  async function saveEdit(comment: DocComment, fileIds: string[]): Promise<boolean> {
+    if (!editing || editing.id !== comment.id || editing.conflict !== undefined || savingNow.current) return false
+    if (editing.draft === editing.initial && fileIds.length === 0) return true
+    if (!editing.draft.trim() && !comment.attachments?.length && fileIds.length === 0) return false
+    if (!markdownFits(editing.draft, DOC_COMMENT_MAX_BYTES) || shortConflict.marked(editing.draft)) return false
+    savingNow.current = true
+    setSaving(true)
     setFailed(false)
     try {
-      await api.editDocComment(docId, commentId, body)
-      finishEditing(commentId)
-      await refresh()
-    } catch {
-      // The box stays, with what was typed in it.
-      setFailed(true)
+      await api.editDocComment(docId, comment.id, editing.draft, editing.version, fileIds)
+      void refresh()
+      return true
+    } catch (error) {
+      if (isApiError(error) && (error.status === 409 || error.code === 'restricted_token_invalid')) {
+        // The text stays as written, hidden references included; the Editor offers the choice (M63).
+        setEditing({ ...editing, conflict: 1 })
+      } else setFailed(true)
+      return false
+    } finally {
+      savingNow.current = false
+      setSaving(false)
     }
+  }
+
+  /** My edit re-applied on top of the latest comment (hidden references carried), or dropped for it once asked (M63). */
+  async function resolveEdit(reapply: boolean): Promise<Reapplied | null> {
+    if (!editing) return null
+    const previousUpdatedAt = comments.dataUpdatedAt
+    const fresh = await comments.refetch({ cancelRefetch: false })
+    if (!hasFreshQueryResult(fresh, previousUpdatedAt) || !fresh.isSuccess) { setFailed(true); return null }
+    const comment = fresh.data.items.find((item) => item.id === editing.id)
+    if (!comment) { setEditing(null); return null }
+    const merged = reapply ? shortConflict.reapply(editing.initial, editing.draft, comment.bodyMd) : null
+    setEditing({ id: comment.id, draft: merged ? merged.text : comment.bodyMd, initial: comment.bodyMd, version: comment.version })
+    return merged
   }
 
   async function removeComment(commentId: string) {
@@ -157,32 +191,36 @@ export function DocComments({
                   {comment.editedAt ? <small> · {t('docs.comments.edited')}</small> : null}
                 </p>
                 {editing?.id === comment.id ? (
-                  <CommentEditBox
-                    initial={editing.initial}
-                    label={t('docs.comments.edit')}
-                    saveLabel={t('docs.comments.save')}
-                    cancelLabel={t('docs.cancel')}
-                    onSave={(body) => saveEdit(comment.id, body)}
-                    onCancel={() => finishEditing(comment.id)}
-                    mentions={{ search: searchMentions }}
+                  <DocCommentEdit
+                    workspaceId={workspaceId}
+                    comment={comment}
+                    draft={editing.draft}
+                    inConflict={editing.conflict !== undefined}
+                    saving={saving}
+                    mentions={mentions}
+                    onDraft={(draft) => setEditing({ ...editing, draft })}
+                    onSave={(fileIds) => saveEdit(comment, fileIds)}
+                    onClose={() => finishEditing(comment.id)}
+                    onResolve={resolveEdit}
                   />
                 ) : (
-                  <div className="comment-text"><RichTextView doc={comment.body} names={names.data} /></div>
+                  <div className="comment-text"><DocMarkdown workspaceId={workspaceId} source={comment.bodyMd} context="conversation" density="compact" headingIdPrefix={`comment-${comment.id}-`} anchorPrefix={`doc-${docId}-`} /></div>
                 )}
                 <AttachmentList items={comment.attachments ?? []} />
-                {editing?.id !== comment.id && (comment.authorId === userId || canManage) ? (
+                {editing?.id !== comment.id && comment.authorId === userId ? (
+                  <KeptEditOffer base={keptBase(comment.id)} onContinue={(kept) => setEditing({ id: comment.id, draft: kept.text, initial: kept.initial, version: kept.version })} />
+                ) : null}
+                {editing?.id !== comment.id ? (
                   <p className="comment-actions">
-                    {comment.authorId === userId ? (
-                      <button type="button" className="link-button" data-edit-comment={comment.id} onClick={() => setEditing({ id: comment.id, initial: editableBody(comment.body, (body) => plainText(body as RichTextDoc)) })}>{t('docs.comments.edit')}</button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="link-button"
-                      disabled={removing !== null}
-                      onClick={() => void removeComment(comment.id)}
-                    >
-                      {t('docs.delete')}
-                    </button>
+                    <ActionMenu
+                      label={t('docs.comments.actions', { name: comment.authorName })}
+                      triggerProps={{ 'data-edit-comment': comment.id }}
+                      items={[
+                        ...(onMakeTicket ? [{ key: 'ticket', label: t('work.create.fromDoc.menu'), onSelect: () => onMakeTicket(comment) }] : []),
+                        ...(comment.authorId === userId ? [{ key: 'edit', label: t('docs.comments.edit'), onSelect: () => { if (!focusKeptEdit(keptBase(comment.id))) setEditing({ id: comment.id, draft: comment.bodyMd, initial: comment.bodyMd, version: comment.version }) } }] : []),
+                        ...(comment.authorId === userId || canManage ? [{ key: 'delete', label: t('docs.delete'), danger: true, disabled: removing !== null, onSelect: () => void removeComment(comment.id) }] : []),
+                      ]}
+                    />
                   </p>
                 ) : null}
               </div>
@@ -198,38 +236,112 @@ export function DocComments({
         }}
       >
         <FileDropZone onFiles={addFiles} disabled={busy} className="comment-surface">
-        <RichTextEditor
-          ref={editorRef}
+        <MarkdownEditor
+          ref={composerRef}
+          context="comment"
+          toolbar="compact"
+          attach={<AttachButton onFiles={(files) => { addFiles(files); composerRef.current?.focus({ immediate: true }) }} disabled={busy} />}
+          send={<Button type="submit" disabled={(blank && readyIds.length === 0) || !markdownFits(draft, DOC_COMMENT_MAX_BYTES) || busy || blocking}>{t('docs.comments.submit')}</Button>}
+          disabled={busy}
           value={draft}
           onChange={setDraft}
-          onSend={submit}
-          sendWith="mod-enter"
-          onFiles={addFiles}
-          mentions={{ search: searchMentions }}
+          onSubmit={submit}
+          submit="mod-enter"
+          mentions={mentions}
+          maxBytes={DOC_COMMENT_MAX_BYTES}
+          renderPreview={(source, context) => <DocMarkdown workspaceId={workspaceId} source={source} context={context} density="compact" />}
           label={t('docs.comments.placeholder')}
           placeholder={t('docs.comments.placeholder')}
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
         {failed ? <p className="board-error" role="alert">{t('docs.comments.error')}</p> : null}
-        <div className="dialog-actions">
-          <AttachButton onFiles={addFiles} disabled={busy} />
-          <Button type="submit" disabled={(blank && readyIds.length === 0) || busy || blocking}>{t('docs.comments.submit')}</Button>
-        </div>
         </FileDropZone>
       </form>
     </section>
   )
 }
 
-function mentionedIds(body: unknown): string[] {
-  const out: string[] = []
-  const walk = (node: unknown) => {
-    if (typeof node !== 'object' || node === null) return
-    const record = node as { type?: string; attrs?: { userId?: string }; content?: unknown[] }
-    if (record.type === 'mention' && record.attrs?.userId) out.push(record.attrs.userId)
-    for (const child of record.content ?? []) walk(child)
+/**
+ * Editing one's own comment, as a Ticket comment's edit does (area 4 item 2): the comment's files stay, and files can be
+ * added by the button, a drop or a paste; they are sent with the edit and bound by it. Closing with added files that were
+ * not saved asks first, since they would be removed.
+ */
+function DocCommentEdit({ workspaceId, comment, draft, inConflict, saving, mentions, onDraft, onSave, onClose, onResolve }: {
+  workspaceId: string
+  comment: DocComment
+  draft: string
+  inConflict: boolean
+  saving: boolean
+  mentions: ReturnType<typeof useDocProviders>['mentions']
+  onDraft: (draft: string) => void
+  onSave: (fileIds: string[]) => Promise<boolean>
+  onClose: () => void
+  onResolve: (reapply: boolean) => Promise<Reapplied | null>
+}) {
+  const { t } = useI18n()
+  const editRef = useRef<MarkdownEditorHandle>(null)
+  const { confirm, dialog } = useConfirm()
+  const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy: saving })
+  const hasFiles = (comment.attachments?.length ?? 0) > 0 || readyIds.length > 0
+  const ready = !saving && !inConflict && !blocking && (draft.trim() !== '' || hasFiles) && markdownFits(draft, DOC_COMMENT_MAX_BYTES)
+
+  // Saved: the files now belong to the comment. The edit closes once the emptied list is drawn, so closing (which removes
+  // unsent uploads) never sees them.
+  const [saved, setSaved] = useState(false)
+  useEffect(() => { if (saved && uploads.length === 0) onClose() }, [saved, uploads.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function save() {
+    if (!ready) return
+    if (await onSave(readyIds)) {
+      settle()
+      setSaved(true)
+    }
   }
-  walk(body)
-  return out
+
+  async function close() {
+    if (saving) return
+    if (uploads.length > 0) {
+      const ok = await confirm({
+        title: t('docs.comments.dropFilesTitle'),
+        body: t('docs.comments.dropFilesBody', { count: String(uploads.length) }),
+        confirmLabel: t('docs.comments.dropFilesConfirm'),
+        dismissLabel: t('docs.comments.dropFilesKeep'),
+      })
+      if (!ok) return
+    }
+    onClose()
+  }
+
+  return (
+    <FileDropZone onFiles={addFiles} disabled={saving} className="comment-surface">
+      {dialog}
+      <MarkdownEditor
+        ref={editRef}
+        value={draft}
+        onChange={onDraft}
+        context="comment"
+        submit="mod-enter"
+        label={t('docs.comments.edit')}
+        autoFocus
+        disabled={saving}
+        toolbar="compact"
+        attach={<AttachButton onFiles={(files) => { addFiles(files); editRef.current?.focus({ immediate: true }) }} disabled={saving} />}
+        send={(
+          <>
+            <Button variant="ghost" disabled={saving} onClick={() => void close()}>{t('edit.cancel')}</Button>
+            <Button disabled={!ready} onClick={() => void save()}>{t('docs.comments.save')}</Button>
+          </>
+        )}
+        mentions={mentions}
+        maxBytes={DOC_COMMENT_MAX_BYTES}
+        onSubmit={() => void save()}
+        onCancel={() => void close()}
+        renderPreview={(source, context) => <DocMarkdown workspaceId={workspaceId} source={source} context={context} density="compact" />}
+        conflict={inConflict ? { onReapply: () => onResolve(true), onDiscard: () => void onResolve(false) } : null}
+      />
+      <UploadCards items={uploads} busy={saving} onRetry={retry} onRemove={remove} />
+      {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
+    </FileDropZone>
+  )
 }

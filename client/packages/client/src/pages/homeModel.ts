@@ -73,16 +73,23 @@ export function recentChats(dms: Dm[], channels: Channel[], workspaceId: string,
   return [...dated, ...unread].slice(0, limit)
 }
 
-/** Projects, in the order of the latest change to my Tickets in them. */
-export function recentProjects(tickets: ScopedTicket[], projects: Project[], workspaceId: string, limit: number): RecentItem[] {
+/**
+ * Projects I worked in: the ones I opened on this device, newest first (PR-29: a lead who plans a Project may hold no ticket
+ * in it), then the ones in the order of the latest change to my Tickets in them.
+ */
+export function recentProjects(tickets: ScopedTicket[], projects: Project[], workspaceId: string, limit: number, visited: string[] = []): RecentItem[] {
   const latest = new Map<string, string>()
   for (const ticket of tickets) {
     const seen = latest.get(ticket.projectId)
     if (!seen || ticket.updatedAt > seen) latest.set(ticket.projectId, ticket.updatedAt)
   }
-  return projects
-    .filter((project) => latest.has(project.id) && project.participating !== false)
-    .sort((a, b) => (latest.get(b.id) ?? '').localeCompare(latest.get(a.id) ?? ''))
+  const open = new Map(projects.filter((project) => project.participating !== false).map((project) => [project.id, project]))
+  const byTickets = [...latest.keys()].sort((a, b) => (latest.get(b) ?? '').localeCompare(latest.get(a) ?? ''))
+  return [...new Set([...visited, ...byTickets])]
+    .flatMap((id) => {
+      const project = open.get(id)
+      return project ? [project] : []
+    })
     .slice(0, limit)
     .map((project) => ({ id: project.id, title: project.name, to: `/w/${workspaceId}/projects/${project.id}`, at: latest.get(project.id) ?? null }))
 }

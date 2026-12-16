@@ -12,59 +12,41 @@ use uuid::Uuid;
 
 use crate::access;
 use crate::error::CoreError;
+use crate::restricted::{self, Body};
 
 const KINDS: &[&str] = &["CHANNEL_COMPOSE", "THREAD_COMPOSE", "DM_COMPOSE"];
 const PREVIEW_CHARS: usize = 140;
 
-/// Text of a rich text document in reading order, for a preview and for telling blank from filled.
-///
-/// A mention counts as content (a box holding only a mention is not blank, the same as in the
-/// client). It reads `@Name` when `names` knows the person and a bare `@` otherwise.
-fn plain_text(value: &Value, names: &HashMap<Uuid, String>, out: &mut String) {
-    if let Some(text) = value.get("text").and_then(Value::as_str) {
-        out.push_str(text);
-    }
-    if value.get("type").and_then(Value::as_str) == Some("mention") {
-        out.push('@');
-        if let Some(name) = mentioned_user(value).and_then(|id| names.get(&id)) {
-            out.push_str(name);
-        }
-    }
-    // A Ticket or Doc picked from `@` stores no title; a neutral mark stands for it (and makes the draft not blank).
-    if value.get("type").and_then(Value::as_str) == Some("reference") {
-        out.push('↗');
-    }
-    if let Some(children) = value.get("content").and_then(Value::as_array) {
-        for child in children {
-            plain_text(child, names, out);
-        }
-        if matches!(
-            value.get("type").and_then(Value::as_str),
-            Some("paragraph" | "heading" | "codeBlock")
-        ) {
-            out.push(' ');
-        }
-    }
+fn text_of(payload: &Value) -> Result<&str, CoreError> {
+    payload
+        .as_str()
+        .or_else(|| payload.get("body").and_then(Value::as_str))
+        .ok_or_else(|| CoreError::Internal("draft payload is not Markdown".into()))
 }
 
-fn mentioned_user(node: &Value) -> Option<Uuid> {
-    node.pointer("/attrs/userId")
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok())
-}
-
-fn mentioned_users(value: &Value, out: &mut Vec<Uuid>) {
-    if value.get("type").and_then(Value::as_str) == Some("mention") {
-        out.extend(mentioned_user(value));
+async fn validate_body(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    existing: Option<(Body, &str)>,
+    body: &str,
+) -> Result<String, CoreError> {
+    if body.trim().is_empty() {
+        return Err(CoreError::validation(
+            "an empty draft is not stored; delete it instead",
+        ));
     }
-    for child in value
-        .get("content")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        mentioned_users(child, out);
+    if body.len() > 200_000 {
+        return Err(CoreError::validation("the draft is too large"));
     }
+    let body = restricted::restore(conn, actor, existing, body).await?;
+    Ok(crate::mdbody::check(
+        &body,
+        crate::mdbody::Rules {
+            max_bytes: 200_000,
+            allow_blank: false,
+        },
+    )?
+    .text)
 }
 
 /// The conversation a compose box belongs to, and the thread root for a thread box. The caller
@@ -104,16 +86,37 @@ async fn context(
     Ok((access.workspace_id, conversation_id, thread, canonical))
 }
 
-fn draft_from(row: &sqlx::postgres::PgRow) -> Result<Draft, CoreError> {
+async fn draft_from(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    row: &sqlx::postgres::PgRow,
+) -> Result<Draft, CoreError> {
+    let id = row.try_get("id")?;
+    let version = row.try_get("version")?;
+    let stored: Value = row.try_get("payload")?;
+    let body = restricted::viewer_text(
+        conn,
+        actor,
+        Body::new("draft", id, version),
+        text_of(&stored)?,
+    )
+    .await?;
+    let payload = if let Value::Object(mut fields) = stored {
+        fields.insert("schemaVersion".into(), 2.into());
+        fields.insert("body".into(), body.into());
+        Value::Object(fields)
+    } else {
+        json!({"schemaVersion": 2, "body": body})
+    };
     Ok(Draft {
-        id: row.try_get("id")?,
+        id,
         context_kind: row.try_get("context_kind")?,
         context_id: row.try_get("context_id")?,
         generation: row.try_get("generation")?,
-        version: row.try_get("version")?,
+        version,
         consumed_version: row.try_get("consumed_version")?,
         state: row.try_get("state")?,
-        payload: json!({"schemaVersion":row.try_get::<i16,_>("payload_schema_version")?,"body":row.try_get::<Value,_>("payload")?}),
+        payload,
         updated_at: row.try_get("updated_at")?,
     })
 }
@@ -140,18 +143,8 @@ pub async fn save_draft(
     context_id: Uuid,
     generation: Uuid,
     expected_version: Option<i64>,
-    body: Value,
+    body: String,
 ) -> Result<(Draft, bool), CoreError> {
-    let mut text = String::new();
-    plain_text(&body, &HashMap::new(), &mut text);
-    if text.trim().is_empty() {
-        return Err(CoreError::validation(
-            "an empty draft is not stored; delete it instead",
-        ));
-    }
-    if body.to_string().len() > 200_000 {
-        return Err(CoreError::validation("the draft is too large"));
-    }
     let mut tx = pool.begin().await?;
     let (workspace_id, _, _, kind) = context(&mut tx, actor_id, kind, context_id).await?;
     let select = format!(
@@ -171,9 +164,10 @@ pub async fn save_draft(
         }
         // Nothing to lock yet: two first saves of one box race on the unique key. The one that loses finds the other's row
         // on the second read and is judged against it.
+        let clean = validate_body(&mut tx, actor_id, None, &body).await?;
         let inserted = sqlx::query(&format!(
             "INSERT INTO penfii.drafts(id,user_id,workspace_id,context_kind,context_id,generation,payload_schema_version,payload)
-             VALUES($1,$2,$3,$4,$5,$6,1,$7)
+             VALUES($1,$2,$3,$4,$5,$6,2,to_jsonb($7::text))
              ON CONFLICT (user_id,workspace_id,context_kind,context_id) DO NOTHING RETURNING {COLUMNS}"
         ))
         .bind(Uuid::new_v4())
@@ -182,11 +176,11 @@ pub async fn save_draft(
         .bind(kind)
         .bind(context_id)
         .bind(generation)
-        .bind(&body)
+        .bind(&clean)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(row) = inserted {
-            let draft = draft_from(&row)?;
+            let draft = draft_from(&mut tx, actor_id, &row).await?;
             tx.commit().await?;
             return Ok((draft, true));
         }
@@ -212,16 +206,23 @@ pub async fn save_draft(
                 .unwrap_or_default(),
         ));
     }
+    let previous: Value = row.try_get("payload")?;
+    let edit = if generation == stored && expected_version.is_some() {
+        Some((Body::new("draft", id, current), text_of(&previous)?))
+    } else {
+        None
+    };
+    let clean = validate_body(&mut tx, actor_id, edit, &body).await?;
     let created = state != "ACTIVE";
     let updated = sqlx::query(&format!(
-        "UPDATE penfii.drafts SET generation=$2,payload=$3,payload_schema_version=1,version=version+1,state='ACTIVE',updated_at=now() WHERE id=$1 RETURNING {COLUMNS}"
+        "UPDATE penfii.drafts SET generation=$2,payload=CASE WHEN generation=$2 AND jsonb_typeof(payload)='object' AND payload ? 'body' THEN jsonb_set(payload,'{{body}}',to_jsonb($3::text)) ELSE to_jsonb($3::text) END,payload_schema_version=2,version=version+1,state='ACTIVE',updated_at=now() WHERE id=$1 RETURNING {COLUMNS}"
     ))
     .bind(id)
     .bind(generation)
-    .bind(&body)
+    .bind(&clean)
     .fetch_one(&mut *tx)
     .await?;
-    let draft = draft_from(&updated)?;
+    let draft = draft_from(&mut tx, actor_id, &updated).await?;
     tx.commit().await?;
     Ok((draft, created))
 }
@@ -238,11 +239,34 @@ pub async fn close_draft(
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
     let (workspace_id, _, _, kind) = context(&mut tx, actor_id, kind, context_id).await?;
+    end_session(
+        &mut tx,
+        actor_id,
+        workspace_id,
+        kind,
+        context_id,
+        generation,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Ends the input session `generation` of one box (`close_draft`), inside the caller's transaction: sending a message ends
+/// the session it was typed in with the same command. `kind` is the stored (canonical) name of the box.
+pub(crate) async fn end_session(
+    conn: &mut PgConnection,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    kind: &str,
+    context_id: Uuid,
+    generation: Uuid,
+) -> Result<(), CoreError> {
     sqlx::query(
         "INSERT INTO penfii.drafts(id,user_id,workspace_id,context_kind,context_id,generation,state,payload_schema_version,payload)
-         VALUES($1,$2,$3,$4,$5,$6,'SENT',1,'{}'::jsonb)
+         VALUES($1,$2,$3,$4,$5,$6,'SENT',2,to_jsonb(''::text))
          ON CONFLICT (user_id,workspace_id,context_kind,context_id) DO UPDATE
-           SET generation=EXCLUDED.generation,state='SENT',payload='{}'::jsonb,version=penfii.drafts.version+1,updated_at=now()
+           SET generation=EXCLUDED.generation,state='SENT',payload_schema_version=2,payload=to_jsonb(''::text),version=penfii.drafts.version+1,updated_at=now()
            WHERE penfii.drafts.generation <= EXCLUDED.generation",
     )
     .bind(Uuid::new_v4())
@@ -251,9 +275,8 @@ pub async fn close_draft(
     .bind(kind)
     .bind(context_id)
     .bind(generation)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -274,15 +297,65 @@ pub async fn load_draft(
     .bind(context_id)
     .fetch_optional(&mut *tx)
     .await?;
+    let draft = if let Some(row) = row {
+        Some(draft_from(&mut tx, actor_id, &row).await?)
+    } else {
+        None
+    };
     tx.commit().await?;
-    row.as_ref().map(draft_from).transpose()
+    Ok(draft)
+}
+
+/// The caller's own unsent text of a compose box, whether or not they can still open its conversation (M53): someone
+/// removed from a private channel with a message half written gets it back after a reload. Only the text, masked for
+/// them as everywhere (a reference they may no longer open reads `[restricted]`); nothing of the conversation, and
+/// nothing at all for a box where they have no active draft. A channel box and a direct-message box are one to the
+/// client, as in [`save_draft`].
+pub async fn kept_text(
+    pool: &PgPool,
+    actor_id: Uuid,
+    kind: &str,
+    context_id: Uuid,
+) -> Result<Option<String>, CoreError> {
+    if !KINDS.contains(&kind) {
+        return Err(CoreError::validation("unknown draft context"));
+    }
+    let kinds: &[&str] = if kind == "THREAD_COMPOSE" {
+        &["THREAD_COMPOSE"]
+    } else {
+        &["CHANNEL_COMPOSE", "DM_COMPOSE"]
+    };
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT id, version, payload FROM penfii.drafts
+         WHERE user_id=$1 AND context_kind = ANY($2) AND context_id=$3 AND state='ACTIVE'
+         ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(actor_id)
+    .bind(kinds)
+    .bind(context_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let payload: Value = row.try_get("payload")?;
+    let text = restricted::viewer_text(
+        &mut tx,
+        actor_id,
+        Body::new("draft", row.try_get("id")?, row.try_get("version")?),
+        text_of(&payload)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(text))
 }
 
 /// Discards a Draft (from the Drafts list). Like a sent one it stays as the memory of its session, so a save that was
 /// still on its way cannot bring it back.
 pub async fn delete_draft(pool: &PgPool, actor_id: Uuid, draft_id: Uuid) -> Result<(), CoreError> {
     let closed = sqlx::query(
-        "UPDATE penfii.drafts SET state='SENT',payload='{}'::jsonb,version=version+1,updated_at=now()
+        "UPDATE penfii.drafts SET state='SENT',payload_schema_version=2,payload=to_jsonb(''::text),version=version+1,updated_at=now()
          WHERE id=$1 AND user_id=$2 AND state='ACTIVE'",
     )
     .bind(draft_id)
@@ -305,7 +378,7 @@ pub async fn list_drafts(
     let mut tx = pool.begin().await?;
     access::require_member(&mut tx, workspace_id, actor_id).await?;
     let rows = sqlx::query(
-        "SELECT id,context_kind,context_id,payload,updated_at FROM penfii.drafts
+        "SELECT id,context_kind,context_id,payload,version,updated_at FROM penfii.drafts
          WHERE user_id=$1 AND workspace_id=$2 AND state='ACTIVE' ORDER BY updated_at DESC, id LIMIT 200",
     )
     .bind(actor_id)
@@ -325,31 +398,37 @@ pub async fn list_drafts(
             .bind(conversation_id)
             .fetch_optional(&mut *tx)
             .await?;
-        let body: Value = row.try_get("payload")?;
-        let mut ids = Vec::new();
-        mentioned_users(&body, &mut ids);
+        let id = row.try_get("id")?;
+        let version = row.try_get("version")?;
+        let payload: Value = row.try_get("payload")?;
+        let body = restricted::viewer_text(
+            &mut tx,
+            actor_id,
+            Body::new("draft", id, version),
+            text_of(&payload)?,
+        )
+        .await?;
+        let ids: Vec<Uuid> = crate::mdderive::derive(&body)
+            .mentions
+            .into_iter()
+            .map(|mention| mention.user_id)
+            .collect();
         let names: HashMap<Uuid, String> = if ids.is_empty() {
             HashMap::new()
         } else {
-            sqlx::query("SELECT id,display_name FROM penfii.users WHERE id = ANY($1)")
+            sqlx::query_as("SELECT id, display_name FROM penfii.users WHERE id = ANY($1)")
                 .bind(&ids)
                 .fetch_all(&mut *tx)
                 .await?
                 .into_iter()
-                .map(|r| -> Result<_, sqlx::Error> {
-                    Ok((r.try_get("id")?, r.try_get("display_name")?))
-                })
-                .collect::<Result<HashMap<_, _>, sqlx::Error>>()?
+                .collect()
         };
-        let mut text = String::new();
-        plain_text(&body, &names, &mut text);
-        let preview: String = text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(PREVIEW_CHARS)
-            .collect();
+        let preview: String = crate::mdderive::excerpt_with_mentions(&body, usize::MAX, |id| {
+            names.get(&id).map(String::as_str)
+        })
+        .chars()
+        .take(PREVIEW_CHARS)
+        .collect();
         items.push(DraftItem {
             id: row.try_get("id")?,
             context_kind: kind,

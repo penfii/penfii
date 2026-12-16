@@ -3003,3 +3003,106 @@ async fn sprint_close_is_one_decision_in_one_transaction_and_the_result_is_recor
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
 }
+
+/// The edges query of a Ticket read must not depend on the planner's estimates. A database restored from a dump has no
+/// statistics until ANALYZE or autovacuum has run (PFI-111): PostgreSQL then estimated every table at one row and chose a
+/// nested loop over two full index scans of `tickets`, quadratic in the number of Tickets (30 s, the statement timeout, at
+/// 20,000). The test counts rows, not time: it runs the query under EXPLAIN (ANALYZE) on a Project of 3,000 Tickets with no
+/// statistics and bounds what is read from `tickets`.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_dependency_query_reads_few_tickets_without_statistics(pool: PgPool) {
+    let world = &World::new(pool).await;
+    // Nothing may analyze these tables from here on: the plan is the one a freshly restored database gets.
+    sqlx::raw_sql(
+        "ALTER TABLE penfii.tickets SET (autovacuum_enabled = false);
+         ALTER TABLE penfii.ticket_dependencies SET (autovacuum_enabled = false);
+         ALTER TABLE penfii.workflow_statuses SET (autovacuum_enabled = false)",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let (project_id, _) = new_project(world, world.workspace_id, "Stats").await;
+    let (status, seed) = make_ticket(world, &project_id, "stats-0", json!({"title":"seed"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{seed}");
+    let seed_id = seed["id"].as_str().unwrap();
+    sqlx::raw_sql(&format!(
+        "INSERT INTO penfii.tickets (id, workspace_id, project_id, channel_id, public_key, title, hierarchy_kind, status_id, created_by, project_sequence)
+         SELECT gen_random_uuid(), t.workspace_id, t.project_id, t.channel_id, 'STATS-'||g, 'Stats '||g, 'TASK', t.status_id, t.created_by, 1000 + g
+           FROM penfii.tickets t, generate_series(1, 3000) g WHERE t.id = '{seed_id}';
+         INSERT INTO penfii.ticket_dependencies (id, workspace_id, project_id, predecessor_id, successor_id, created_by, kind)
+         SELECT gen_random_uuid(), p.workspace_id, p.project_id, p.id, s.id, p.created_by, 'BLOCKS'
+           FROM (SELECT t.*, row_number() OVER (ORDER BY project_sequence) AS rn FROM penfii.tickets t WHERE project_sequence > 1000) p
+           JOIN (SELECT id, row_number() OVER (ORDER BY project_sequence) AS rn FROM penfii.tickets WHERE project_sequence > 1000) s
+             ON s.rn = p.rn + 1
+          WHERE p.rn % 2 = 1 AND p.rn < 200"
+    ))
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let statistics: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stats WHERE schemaname = 'penfii' AND tablename IN ('tickets', 'ticket_dependencies', 'workflow_statuses')",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(statistics, 0, "the database must have no statistics here");
+    let edges: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_dependencies")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert!(edges >= 90, "{edges}");
+
+    // A page of Tickets, some of them with edges.
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM penfii.tickets WHERE project_sequence > 1000 ORDER BY project_sequence LIMIT 40",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    let list = ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = penfii_core::planning::DEPENDENCY_EDGES_SQL
+        .replace("$1", &format!("ARRAY[{list}]::uuid[]"));
+    let plan: Value = sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"))
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    /// Rows read from `tickets` over all loops of the plan.
+    fn ticket_rows(node: &Value) -> f64 {
+        let own = if node["Relation Name"] == "tickets" {
+            node["Actual Rows"].as_f64().unwrap_or(0.0)
+                * node["Actual Loops"].as_f64().unwrap_or(1.0)
+        } else {
+            0.0
+        };
+        own + node["Plans"]
+            .as_array()
+            .map(|children| children.iter().map(ticket_rows).sum::<f64>())
+            .unwrap_or(0.0)
+    }
+    let read = ticket_rows(&plan[0]["Plan"]);
+    // One row per end of an edge of the page (about 80 here), not a pass over the table: the old plan read 3,000 x 3,000.
+    assert!(
+        read <= 500.0,
+        "the query read {read} rows of tickets over all loops:\n{plan:#}"
+    );
+
+    // And it still finds what the Ticket read needs: both ends of every edge of the page, once.
+    let found = sqlx::query(penfii_core::planning::DEPENDENCY_EDGES_SQL)
+        .bind(&ids)
+        .fetch_all(&world.pool)
+        .await
+        .unwrap();
+    let expected: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.ticket_dependencies WHERE kind = 'BLOCKS' AND (predecessor_id = ANY($1) OR successor_id = ANY($1))",
+    )
+    .bind(&ids)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert!(expected > 0);
+    assert_eq!(found.len() as i64, expected);
+}

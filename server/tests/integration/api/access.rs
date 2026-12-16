@@ -1,6 +1,6 @@
 //! Who may see and change what: roles, grants, share scope and the visibility matrix.
 
-use super::docs::{api, make_doc, node_ids, page_content, save_doc};
+use super::docs::{api, make_doc, node_ids, page_md, save_doc};
 use super::inbox::member;
 use super::search::{find, index_now, search_world, titles};
 use super::tickets::state_id;
@@ -8,7 +8,6 @@ use super::{
     World, call, channel, get_as, grant, make_ticket, new_project, post_as, send, user_id_of,
     viewer_cookie, workspace,
 };
-use crate::common::doc;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -841,9 +840,7 @@ async fn access_a_project_and_its_chat_docs_and_tickets_follow_one_rule_everywhe
                     "{label} {who} GET {path}"
                 );
             }
-            let post = Some(
-                json!({"bodySchemaVersion":1,"body":doc("nope"),"threadRootId":null,"replyToId":null}),
-            );
+            let post = Some(json!({"bodyMd": "nope","threadRootId":null,"replyToId":null}));
             let s = status_of(
                 world,
                 cookie,
@@ -885,7 +882,7 @@ async fn access_a_project_and_its_chat_docs_and_tickets_follow_one_rule_everywhe
             &bob,
             "PATCH",
             &format!("/v1/messages/{m_public}"),
-            Some(json!({"expectedVersion":1,"body":doc("x")}))
+            Some(json!({"expectedVersion":1,"bodyMd": "x"}))
         )
         .await,
         StatusCode::NOT_FOUND
@@ -1036,7 +1033,7 @@ async fn access_a_project_and_its_chat_docs_and_tickets_follow_one_rule_everywhe
         "POST",
         &owner,
         &format!("/v1/docs/{rid}/comments"),
-        Some(json!({"body": doc("restricted comment")})),
+        Some(json!({"bodyMd": "restricted comment"})),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{c}");
@@ -1068,12 +1065,12 @@ async fn access_a_project_and_its_chat_docs_and_tickets_follow_one_rule_everywhe
         (
             "POST",
             format!("/v1/docs/{rid}/comments"),
-            Some(json!({"body": doc("x")})),
+            Some(json!({"bodyMd": "x"})),
         ),
         (
             "PUT",
             format!("/v1/docs/{rid}/content"),
-            Some(json!({"expectedRevisionNo":3,"title":"x","content":page_content("x")})),
+            Some(json!({"expectedRevisionNo":3,"title":"x","contentMd":page_md("x")})),
         ),
         (
             "POST",

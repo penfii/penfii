@@ -7,6 +7,7 @@
 pub mod client;
 pub mod docs;
 pub mod index;
+pub mod korean;
 pub mod mapping;
 pub mod query;
 
@@ -648,9 +649,16 @@ fn kind_query(
         filter.push(json!({"range": {field: range}}));
     }
     for word in &parsed.keywords {
-        let text = json!({"multi_match": {"query": word, "fields": text_fields(kind), "type": "best_fields", "operator": "and"}});
+        let typed = json!({"multi_match": {"query": word, "fields": text_fields(kind), "type": "best_fields", "operator": "and"}});
+        // PR-27: a Korean word typed with a particle ("기획서를") also matches by its stem; the word as typed stays.
+        let text = match korean::particle_stem(word) {
+            Some(stem) => {
+                json!({"bool": {"should": [typed, {"multi_match": {"query": stem, "fields": text_fields(kind), "type": "best_fields", "operator": "and"}}], "minimum_should_match": 1}})
+            }
+            None => typed,
+        };
         if kind == "ticket" && query::looks_like_ticket_key(word) {
-            must.push(json!({"bool": {"should": [text, {"term": {"key": {"value": word.to_lowercase(), "boost": 50}}}], "minimum_should_match": 1}}));
+            must.push(json!({"bool": {"should": [text, {"term": {"key": {"value": word.to_lowercase(), "boost": 50}}}, {"term": {"previousKeys": {"value": word.to_lowercase(), "boost": 40}}}], "minimum_should_match": 1}}));
         } else {
             must.push(text);
         }
@@ -1050,7 +1058,7 @@ pub async fn search(
     } else {
         None
     };
-    let results = display(pool, collected).await?;
+    let results = display(pool, actor, workspace_id, collected).await?;
     let stale = {
         let oldest: Option<i64> = sqlx::query_scalar(
             "SELECT extract(epoch FROM now() - min(updated_at))::bigint FROM penfii.consumer_receipts
@@ -1217,6 +1225,8 @@ async fn rows_by_id(
 /// and one that is gone by now is left out.
 async fn display(
     pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
     collected: Vec<(Candidate, Option<String>, Option<FileLink>)>,
 ) -> Result<Vec<SearchResult>, SearchError> {
     let mut conn = pool.acquire().await?;
@@ -1231,7 +1241,7 @@ async fn display(
     };
     let messages = rows_by_id(
         &mut conn,
-        "SELECT m.id, m.conversation_id, m.thread_root_id, m.version, m.body, m.created_at, u.display_name,
+        "SELECT m.id, m.conversation_id, m.thread_root_id, m.version, m.body_md, m.created_at, u.display_name, u.kind AS author_kind,
                 ch.name AS channel_name, c.kind AS conv_kind
          FROM penfii.messages m JOIN penfii.users u ON u.id=m.author_id
          JOIN penfii.conversations c ON c.id=m.conversation_id
@@ -1241,7 +1251,7 @@ async fn display(
     .await?;
     let tickets = rows_by_id(
         &mut conn,
-        "SELECT t.id, t.public_key, t.title, t.description, t.revision_no, t.project_id, t.created_at, p.name AS project_name,
+        "SELECT t.id, t.public_key, t.title, t.description_md, t.revision_no, t.project_id, t.created_at, p.name AS project_name,
                 ws.name AS status_name, ws.category, au.display_name AS assignee_name
          FROM penfii.tickets t JOIN penfii.projects p ON p.id=t.project_id
          JOIN penfii.workflow_statuses ws ON ws.id=t.status_id
@@ -1286,7 +1296,7 @@ async fn display(
     .await?;
     let pages = rows_by_id(
         &mut conn,
-        "SELECT d.id, d.title, d.content, d.revision_no, d.project_id, d.parent_id, d.created_at, d.updated_at, u.display_name
+        "SELECT d.id, d.title, d.content_md, d.revision_no, d.project_id, d.parent_id, d.created_at, d.updated_at, u.display_name
          FROM penfii.doc_pages d JOIN penfii.users u ON u.id = d.created_by
          WHERE d.id = ANY($1) AND d.deleted_at IS NULL",
         &ids_of("doc", None),
@@ -1298,13 +1308,49 @@ async fn display(
         &ids_of("view", None),
     )
     .await?;
-    drop(conn);
-
+    // L23: the text of each message, Ticket and Doc as this person may read it, and the names of
+    // the people, Tickets and Docs it refers to, looked up once for the whole page.
+    let mut bodies: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
+    for (candidate, _, _) in &collected {
+        let (row, body_kind, version_column, text_column) = match candidate.kind.as_str() {
+            "message" => (messages.get(&candidate.id), "message", "version", "body_md"),
+            "ticket" => (
+                tickets.get(&candidate.id),
+                "ticket",
+                "revision_no",
+                "description_md",
+            ),
+            "doc" => (pages.get(&candidate.id), "doc", "revision_no", "content_md"),
+            _ => continue,
+        };
+        let Some(row) = row else { continue };
+        let body = crate::restricted::viewer_text(
+            &mut conn,
+            actor,
+            crate::restricted::Body::new(body_kind, candidate.id, row.try_get(version_column)?),
+            &row.try_get::<String, _>(text_column)?,
+        )
+        .await?;
+        bodies.insert(candidate.id, body);
+    }
+    let texts: Vec<&str> = bodies.values().map(String::as_str).collect();
+    let labels =
+        crate::message_view::Labels::for_bodies(&mut conn, actor, workspace_id, &texts).await?;
+    let named = |id: Uuid| labels.index_text(bodies.get(&id).map_or("", String::as_str), 4096);
     let mut out = Vec::new();
     for (candidate, highlight, file_link) in collected {
-        let snippet_of = |current_version: i64, text: &str| -> Vec<Segment> {
+        let snippet_of = |current_version: i64, text: &str, title: &str| -> Vec<Segment> {
             match &highlight {
-                Some(fragment) if candidate.source_version >= current_version => segments(fragment),
+                Some(fragment) if candidate.source_version >= current_version => {
+                    // L4: a mark in Hangul covers the whole word ("온보딩", not "보딩").
+                    let parts = segments(&korean::widen_marks(fragment, MARK_OPEN, MARK_CLOSE));
+                    let plain: String = parts.iter().map(|part| part.text.as_str()).collect();
+                    if text.contains(&plain) || title.contains(&plain) {
+                        parts
+                    } else {
+                        excerpt(text, 160)
+                    }
+                }
                 _ => excerpt(text, 160),
             }
         };
@@ -1313,21 +1359,22 @@ async fn display(
                 let Some(row) = messages.get(&candidate.id) else {
                     continue;
                 };
-                let body: Value = row.try_get("body")?;
-                let text = crate::work_history::description_text(&body);
                 let version: i64 = row.try_get("version")?;
+                let text = named(candidate.id);
                 let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
                 SearchResult {
                     kind: "message".into(),
                     id: candidate.id,
                     title: row.try_get("display_name")?,
                     subtitle: row.try_get::<Option<String>, _>("channel_name")?,
-                    snippet: snippet_of(version, &text),
+                    snippet: snippet_of(version, &text, ""),
                     created_at: Some(created.to_rfc3339()),
                     fields: json!({
                         "conversationId": row.try_get::<Uuid, _>("conversation_id")?,
                         "threadRootId": row.try_get::<Option<Uuid>, _>("thread_root_id")?,
                         "conversationKind": row.try_get::<String, _>("conv_kind")?,
+                        // `INTEGRATION` for a webhook's message: its name is chosen by whoever made the webhook (M50).
+                        "authorKind": row.try_get::<String, _>("author_kind")?,
                     }),
                 }
             }
@@ -1335,20 +1382,21 @@ async fn display(
                 let Some(row) = tickets.get(&candidate.id) else {
                     continue;
                 };
-                let description =
-                    crate::work_history::description_text(&row.try_get::<Value, _>("description")?);
                 let version: i64 = row.try_get("revision_no")?;
+                let description = named(candidate.id);
+                let title: String = row.try_get("title")?;
+                let snippet = snippet_of(version, &description, &title);
                 let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
                 SearchResult {
                     kind: "ticket".into(),
                     id: candidate.id,
-                    title: row.try_get("title")?,
+                    title,
                     subtitle: Some(format!(
                         "{} · {}",
                         row.try_get::<String, _>("public_key")?,
                         row.try_get::<String, _>("project_name")?
                     )),
-                    snippet: snippet_of(version, &description),
+                    snippet,
                     created_at: Some(created.to_rfc3339()),
                     fields: json!({
                         "key": row.try_get::<String, _>("public_key")?,
@@ -1413,17 +1461,18 @@ async fn display(
                 let Some(row) = pages.get(&candidate.id) else {
                     continue;
                 };
-                let content: Value = row.try_get("content")?;
-                let (body, _) = crate::docs::content::plain_text(&content, 4096);
                 let version: i64 = row.try_get("revision_no")?;
+                let body = named(candidate.id);
+                let title: String = row.try_get("title")?;
+                let snippet = snippet_of(version, &body, &title);
                 let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
                 let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at")?;
                 SearchResult {
                     kind: "doc".into(),
                     id: candidate.id,
-                    title: row.try_get("title")?,
+                    title,
                     subtitle: Some(row.try_get::<String, _>("display_name")?),
-                    snippet: snippet_of(version, &body),
+                    snippet,
                     created_at: Some(created.to_rfc3339()),
                     fields: json!({
                         "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,

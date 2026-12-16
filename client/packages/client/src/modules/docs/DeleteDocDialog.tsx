@@ -153,7 +153,7 @@ export function DeleteDocDialog({
         <p className="hint">{t('docs.del.noRestore')}</p>
       </div>
       <div className="dialog-actions">
-        <Button variant="secondary" data-autofocus disabled={deleting} onClick={onClose}>{t('docs.cancel')}</Button>
+        <Button variant="secondary" data-autofocus disabled={deleting} onClick={onClose}>{t('docs.dismiss')}</Button>
         {phase.kind === 'checkFailed' && !phase.forbidden ? (
           <Button variant="secondary" onClick={() => void check()}>{t('docs.del.recheck')}</Button>
         ) : null}

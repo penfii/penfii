@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{self, Person, Reply, doc};
+use crate::common::{self, Person, Reply};
 
 /// [`common::call`], or with `bytes` an upload body.
 async fn raw(
@@ -278,7 +278,7 @@ async fn body_and_comment_files_bind_once_and_follow_the_ticket(pool: PgPool) {
             &editor,
             "POST",
             &comments,
-            Some(json!({"body": doc("see attached"), "fileIds": [photo]})),
+            Some(json!({"bodyMd": "see attached", "fileIds": [photo]})),
         )
         .await;
     assert_eq!(comment.status, StatusCode::CREATED, "{}", comment.body);
@@ -293,7 +293,7 @@ async fn body_and_comment_files_bind_once_and_follow_the_ticket(pool: PgPool) {
             &editor,
             "POST",
             &comments,
-            Some(json!({"body": doc("again"), "fileIds": [photo]})),
+            Some(json!({"bodyMd": "again", "fileIds": [photo]})),
         )
         .await;
     assert_eq!(reused.status, StatusCode::CONFLICT, "{}", reused.body);
@@ -302,7 +302,7 @@ async fn body_and_comment_files_bind_once_and_follow_the_ticket(pool: PgPool) {
             &editor,
             "POST",
             &comments,
-            Some(json!({"body": doc("steal"), "fileIds": [notes]})),
+            Some(json!({"bodyMd": "steal", "fileIds": [notes]})),
         )
         .await;
     assert_eq!(on_body.status, StatusCode::CONFLICT);
@@ -321,7 +321,7 @@ async fn body_and_comment_files_bind_once_and_follow_the_ticket(pool: PgPool) {
             &editor,
             "POST",
             &comments,
-            Some(json!({"body": doc("no files")})),
+            Some(json!({"bodyMd": "no files"})),
         )
         .await;
     assert_eq!(plain.status, StatusCode::CREATED);
@@ -381,7 +381,7 @@ async fn body_and_comment_files_bind_once_and_follow_the_ticket(pool: PgPool) {
             &outsider,
             "POST",
             &comments,
-            Some(json!({"body": doc("x"), "fileIds": []}))
+            Some(json!({"bodyMd": "x", "fileIds": []}))
         )
         .await
         .status,
@@ -458,7 +458,7 @@ async fn body_and_comment_files_bind_once_and_follow_the_ticket(pool: PgPool) {
             &editor,
             "PATCH",
             &format!("{comments}/{comment_id}"),
-            Some(json!({"body": doc("reworded")})),
+            Some(json!({"bodyMd": "reworded"})),
         )
         .await;
     assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
@@ -506,7 +506,7 @@ async fn trash_hides_files_restore_returns_them_and_purge_erases_them(pool: PgPo
             &env.owner,
             "POST",
             &format!("/v1/tickets/{ticket}/comments"),
-            Some(json!({"body": doc("proof"), "fileIds": [comment_file]})),
+            Some(json!({"bodyMd": "proof", "fileIds": [comment_file]})),
         )
         .await;
     assert_eq!(comment.status, StatusCode::CREATED, "{}", comment.body);
@@ -676,9 +676,9 @@ async fn a_file_bound_to_a_ticket_message_or_page_is_not_free_for_another(pool: 
             &env.owner,
             "POST",
             &format!("/v1/workspaces/{}/docs", env.ws),
-            Some(json!({"title": "Page", "visibility": "WORKSPACE", "content": {"schema": "penfii.doc", "version": 1, "blocks": [
+            Some(json!({"title": "Page", "visibility": "WORKSPACE", "contentMd": crate::common::md_doc(&json!({"schema": "penfii.doc", "version": 1, "blocks": [
                 {"id": Uuid::new_v4().to_string(), "type": "paragraph", "props": {}, "content": [{"type": "text", "text": "Page", "styles": {}}], "children": []}
-            ]}})),
+            ]}), true)})),
         )
         .await;
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
@@ -723,7 +723,7 @@ async fn a_file_bound_to_a_ticket_message_or_page_is_not_free_for_another(pool: 
                     .as_str()
                     .unwrap_or_else(|| channel.body["id"].as_str().unwrap())
             ),
-            Some(json!({"bodySchemaVersion": 1, "body": doc("hi"), "fileIds": [on_ticket]})),
+            Some(json!({"bodyMd": "hi", "fileIds": [on_ticket]})),
         )
         .await;
     assert_ne!(message.status, StatusCode::CREATED, "{}", message.body);
@@ -885,9 +885,8 @@ async fn doc_comments_carry_files_that_follow_the_page_and_the_comment(pool: PgP
             &env.owner,
             "POST",
             &format!("/v1/workspaces/{}/docs", env.ws),
-            Some(json!({"title": "Notes", "visibility": "RESTRICTED", "content":
-                {"schema":"penfii.doc","version":1,"blocks":[
-                    {"id":"b1","type":"paragraph","props":{},"content":[{"type":"text","text":"x","styles":{}}],"children":[]}]}})),
+            Some(json!({"title": "Notes", "visibility": "RESTRICTED", "contentMd": crate::common::md_doc(&json!({"schema":"penfii.doc","version":1,"blocks":[
+                    {"id":"b1","type":"paragraph","props":{},"content":[{"type":"text","text":"x","styles":{}}],"children":[]}]}), true)})),
         )
         .await;
     assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
@@ -903,7 +902,7 @@ async fn doc_comments_carry_files_that_follow_the_page_and_the_comment(pool: PgP
             &env.owner,
             "POST",
             &comments,
-            Some(json!({"body": {"type":"doc","content":[]}, "fileIds": [shot]})),
+            Some(json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[]}), false), "fileIds": [shot]})),
         )
         .await;
     assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
@@ -914,10 +913,16 @@ async fn doc_comments_carry_files_that_follow_the_page_and_the_comment(pool: PgP
             &env.owner,
             "POST",
             &comments,
-            Some(json!({"body": {"type":"doc","content":[]}})),
+            Some(json!({"bodyMd": crate::common::md_doc(&json!({"type":"doc","content":[]}), false)})),
         )
         .await;
-    assert_eq!(empty.status, StatusCode::BAD_REQUEST, "{}", empty.body);
+    assert_eq!(
+        empty.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        empty.body
+    );
+    assert_eq!(empty.body["code"], "body_empty");
 
     // The file is bound to this comment only.
     let twice = env
@@ -925,7 +930,7 @@ async fn doc_comments_carry_files_that_follow_the_page_and_the_comment(pool: PgP
             &env.owner,
             "POST",
             &comments,
-            Some(json!({"body": doc("again"), "fileIds": [shot]})),
+            Some(json!({"bodyMd": "again", "fileIds": [shot]})),
         )
         .await;
     assert_eq!(twice.status, StatusCode::CONFLICT, "{}", twice.body);
@@ -1020,14 +1025,18 @@ async fn a_description_or_comment_body_that_is_not_a_document_is_refused(pool: P
     let project = project_with_editor(&env, &editor).await;
     let tickets = format!("/v1/projects/{project}/tickets");
 
-    // `openapi.json` says object: a string, a number or a list would be stored but never shown.
-    for bad in [json!("plain text"), json!(7), json!(["a"])] {
+    // `openapi.json` says string: a number, a list or an old rich-text object would be stored but never shown.
+    for bad in [
+        json!(7),
+        json!(["a"]),
+        json!({"type": "doc", "content": []}),
+    ] {
         let created = env
             .send(
                 &editor,
                 "POST",
                 &tickets,
-                Some(json!({"title": "bad", "hierarchyKind": "TASK", "description": bad})),
+                Some(json!({"title": "bad", "hierarchyKind": "TASK", "descriptionMd": bad})),
             )
             .await;
         assert_eq!(
@@ -1043,13 +1052,13 @@ async fn a_description_or_comment_body_that_is_not_a_document_is_refused(pool: P
         0,
         "nothing was stored"
     );
-    for ok in [json!({"type": "doc", "content": []}), json!(null)] {
+    for ok in [json!(""), json!("# a heading")] {
         let created = env
             .send(
                 &editor,
                 "POST",
                 &tickets,
-                Some(json!({"title": "ok", "hierarchyKind": "TASK", "description": ok})),
+                Some(json!({"title": "ok", "hierarchyKind": "TASK", "descriptionMd": ok})),
             )
             .await;
         assert_eq!(
@@ -1092,15 +1101,15 @@ async fn a_description_or_comment_body_that_is_not_a_document_is_refused(pool: P
     );
     let accepted = patch(
         "accepted-edit",
-        json!({"expectedRevision": revision, "description": doc("fine")}),
+        json!({"expectedRevision": revision, "descriptionMd": "fine"}),
     )
     .await;
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
 
     let comments = format!("{path}/comments");
-    for bad in [json!("plain text"), json!(null), json!(["a"])] {
+    for bad in [json!(7), json!(null), json!(["a"])] {
         let refused = env
-            .send(&editor, "POST", &comments, Some(json!({"body": bad})))
+            .send(&editor, "POST", &comments, Some(json!({"bodyMd": bad})))
             .await;
         assert_eq!(
             refused.status,
@@ -1110,12 +1119,7 @@ async fn a_description_or_comment_body_that_is_not_a_document_is_refused(pool: P
         );
     }
     let comment = env
-        .send(
-            &editor,
-            "POST",
-            &comments,
-            Some(json!({"body": doc("hello")})),
-        )
+        .send(&editor, "POST", &comments, Some(json!({"bodyMd": "hello"})))
         .await;
     assert_eq!(comment.status, StatusCode::CREATED, "{}", comment.body);
     let edited = env
@@ -1180,10 +1184,16 @@ async fn a_comment_tells_the_projects_open_screens_to_look_again(pool: PgPool) {
         other => panic!("not a Ticket notice: {other:?}"),
     };
 
-    let (comment, created) =
-        penfii_core::work::create_comment(&env.pool, editor.id, ticket, doc("one"), &[], None)
-            .await
-            .unwrap();
+    let (comment, created) = penfii_core::work::create_comment(
+        &env.pool,
+        editor.id,
+        ticket,
+        "one".to_string(),
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
     let (kind, first) = kind_and_seq(created.expect("a new comment sends its notice"));
     assert_eq!(kind, "ticket.commented");
     let (_, edited) = penfii_core::work::edit_comment(
@@ -1191,7 +1201,7 @@ async fn a_comment_tells_the_projects_open_screens_to_look_again(pool: PgPool) {
         editor.id,
         ticket,
         comment.id,
-        doc("one, edited"),
+        "one, edited".to_string(),
     )
     .await
     .unwrap();
@@ -1634,7 +1644,7 @@ async fn an_attachment_read_tells_a_storage_outage_from_a_missing_object_after_t
         "POST",
         &format!("/v1/tickets/{ticket}/comments"),
         Some(&editor.cookie),
-        Some(json!({"body": doc("while the store is down")})),
+        Some(json!({"bodyMd": "while the store is down"})),
         None,
     )
     .await;
@@ -1662,4 +1672,1576 @@ async fn an_attachment_read_tells_a_storage_outage_from_a_missing_object_after_t
     );
     assert_eq!(gone.body["code"], "internal");
     assert!(!gone.body.to_string().contains(&key));
+}
+
+/// A description with a table, a code block and a link to an attached file.
+fn description(file: &str) -> String {
+    format!(
+        "**Release** notes\n\n| step | state |\n| --- | --- |\n| build | ok |\n\n```sh\nmake ci\n```\n\nSee [notes.txt](penfii:file/{file}) for more."
+    )
+}
+
+fn description_without_file() -> String {
+    "**Release** notes\n\n| step | state |\n| --- | --- |\n| build | ok |\n\n```sh\nmake ci\n```\n\nSee notes.txt for more.".to_string()
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_copy_carries_its_files_as_files_of_its_own_or_only_their_names(pool: PgPool) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let project = project_with_editor(&env, &editor).await;
+    let file = env.upload(&editor, "notes.txt", b"hello copy").await;
+    let created = env
+        .send(
+            &editor,
+            "POST",
+            &format!("/v1/projects/{project}/tickets"),
+            Some(
+                json!({"title": "with a file", "hierarchyKind": "TASK", "fileIds": [file],
+                        "descriptionMd": description(&file.to_string())}),
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let source = created.body["id"].as_str().unwrap().to_string();
+    // Without the option the copy holds no file and says so.
+    let plain = common::send(
+        &env.app,
+        common::request(
+            "POST",
+            &format!("/v1/tickets/{source}/commands/copy"),
+            Some(&editor.cookie),
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"targetProjectId": project})),
+        ),
+    )
+    .await;
+    assert_eq!(plain.status, StatusCode::CREATED, "{}", plain.body);
+    let none: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_attachments WHERE ticket_id=$1")
+            .bind(
+                plain.body["ticket"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<Uuid>()
+                    .unwrap(),
+            )
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(none, 0);
+    // The description is the source's Markdown, byte for byte, with the uncopied file left as its name (PFI-056/101).
+    assert_eq!(
+        plain.body["ticket"]["descriptionMd"],
+        description_without_file(),
+        "{}",
+        plain.body
+    );
+
+    let with = common::send(
+        &env.app,
+        common::request(
+            "POST",
+            &format!("/v1/tickets/{source}/commands/copy"),
+            Some(&editor.cookie),
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"targetProjectId": project, "include": {"attachments": true}})),
+        ),
+    )
+    .await;
+    assert_eq!(with.status, StatusCode::CREATED, "{}", with.body);
+    let new_id: Uuid = with.body["ticket"]["id"].as_str().unwrap().parse().unwrap();
+    let copied: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT file_id FROM penfii.ticket_attachments WHERE ticket_id=$1 AND comment_id IS NULL",
+    )
+    .bind(new_id)
+    .fetch_all(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(copied.len(), 1);
+    assert_ne!(copied[0], file, "the copy has a file of its own");
+    // The link names the copy's own file; everything else is unchanged.
+    assert_eq!(
+        with.body["ticket"]["descriptionMd"],
+        description(&copied[0].to_string()),
+        "{}",
+        with.body
+    );
+    assert!(env.has_object(copied[0]).await);
+    let state: String = sqlx::query_scalar("SELECT state FROM penfii.files WHERE id=$1")
+        .bind(copied[0])
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "AVAILABLE");
+    // The source keeps its own file untouched.
+    assert!(env.has_object(file).await);
+}
+
+/// CONTRACT 3: a `penfii:file` link in a Ticket description, a Ticket comment or a Doc comment must name a file of that
+/// very object: one bound by the same request when it is written, one already on it when it is edited. Anything else
+/// (an upload not sent along, a file of another comment, of the body, or somebody else's) is `file_unusable` with the
+/// index of the link, and nothing is saved.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn file_links_in_tickets_and_comments_must_name_their_own_files(pool: PgPool) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let project = project_with_editor(&env, &editor).await;
+    let link = |file: Uuid| format!("text\n\n![shot](penfii:file/{file})");
+    let unusable = |reply: &Reply, what: &str| {
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{what}: {}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body["code"], "file_unusable",
+            "{what}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["index"], 0, "{what}: {}", reply.body);
+    };
+
+    // Ticket description, on create.
+    let body_file = env.upload(&editor, "body.png", b"\x89PNG\r\n\x1a\nb").await;
+    let tickets = format!("/v1/projects/{project}/tickets");
+    let refused = env
+        .send(
+            &editor,
+            "POST",
+            &tickets,
+            Some(json!({"title": "files", "hierarchyKind": "TASK", "descriptionMd": link(body_file)})),
+        )
+        .await;
+    unusable(&refused, "create without fileIds");
+    let theirs = env
+        .upload(&env.owner, "theirs.png", b"\x89PNG\r\n\x1a\nt")
+        .await;
+    let refused = env
+        .send(
+            &editor,
+            "POST",
+            &tickets,
+            Some(json!({"title": "files", "hierarchyKind": "TASK", "descriptionMd": link(theirs), "fileIds": [theirs]})),
+        )
+        .await;
+    unusable(&refused, "somebody else's upload");
+    let created = env
+        .send(
+            &editor,
+            "POST",
+            &tickets,
+            Some(json!({"title": "files", "hierarchyKind": "TASK", "descriptionMd": link(body_file), "fileIds": [body_file]})),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let ticket = created.body["id"].as_str().unwrap().to_string();
+    let tickets_made: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM penfii.tickets WHERE project_id = $1::uuid")
+            .bind(&project)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(tickets_made, 1, "refused writes left nothing");
+
+    // Ticket comments: the comment's own files only.
+    let comments = format!("/v1/tickets/{ticket}/comments");
+    let comment_file = env
+        .upload(&editor, "comment.png", b"\x89PNG\r\n\x1a\nc")
+        .await;
+    unusable(
+        &env.send(
+            &editor,
+            "POST",
+            &comments,
+            Some(json!({"bodyMd": link(comment_file)})),
+        )
+        .await,
+        "comment without fileIds",
+    );
+    unusable(
+        &env.send(
+            &editor,
+            "POST",
+            &comments,
+            Some(json!({"bodyMd": link(body_file)})),
+        )
+        .await,
+        "comment naming the description's file",
+    );
+    let with_file = env
+        .send(
+            &editor,
+            "POST",
+            &comments,
+            Some(json!({"bodyMd": link(comment_file), "fileIds": [comment_file]})),
+        )
+        .await;
+    assert_eq!(with_file.status, StatusCode::CREATED, "{}", with_file.body);
+    let plain = env
+        .send(&editor, "POST", &comments, Some(json!({"bodyMd": "plain"})))
+        .await;
+    assert_eq!(plain.status, StatusCode::CREATED, "{}", plain.body);
+    let plain_path = format!("{comments}/{}", plain.body["id"].as_str().unwrap());
+    unusable(
+        &env.send(
+            &editor,
+            "PATCH",
+            &plain_path,
+            Some(json!({"expectedVersion": plain.body["version"], "bodyMd": link(comment_file)})),
+        )
+        .await,
+        "edit naming another comment's file",
+    );
+    let own_path = format!("{comments}/{}", with_file.body["id"].as_str().unwrap());
+    let kept = env
+        .send(
+            &editor,
+            "PATCH",
+            &own_path,
+            Some(json!({"expectedVersion": with_file.body["version"], "bodyMd": format!("{} again", link(comment_file))})),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+
+    // Ticket description, on edit: the body's files, not a comment's.
+    let edit = format!("/v1/tickets/{ticket}");
+    unusable(
+        &common::send(
+            &env.app,
+            common::request(
+                "PATCH",
+                &edit,
+                Some(&editor.cookie),
+                Some("qa-file-link-edit-refused"),
+                Some(json!({"expectedRevision": 1, "descriptionMd": link(comment_file)})),
+            ),
+        )
+        .await,
+        "description naming a comment's file",
+    );
+    let edited = common::send(
+        &env.app,
+        common::request(
+            "PATCH",
+            &edit,
+            Some(&editor.cookie),
+            Some("qa-file-link-edit"),
+            Some(json!({"expectedRevision": 1, "descriptionMd": format!("{} edited", link(body_file))})),
+        ),
+    )
+    .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+
+    // Doc comments: the same rule.
+    let page = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/docs", env.ws),
+            Some(json!({"title": "Files", "visibility": "WORKSPACE", "contentMd": "page"})),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let doc_comments = format!("/v1/docs/{}/comments", page.body["id"].as_str().unwrap());
+    let doc_file = env
+        .upload(&env.owner, "doc.png", b"\x89PNG\r\n\x1a\nd")
+        .await;
+    unusable(
+        &env.send(
+            &env.owner,
+            "POST",
+            &doc_comments,
+            Some(json!({"bodyMd": link(doc_file)})),
+        )
+        .await,
+        "doc comment without fileIds",
+    );
+    let doc_with = env
+        .send(
+            &env.owner,
+            "POST",
+            &doc_comments,
+            Some(json!({"bodyMd": link(doc_file), "fileIds": [doc_file]})),
+        )
+        .await;
+    assert_eq!(doc_with.status, StatusCode::CREATED, "{}", doc_with.body);
+    let doc_plain = env
+        .send(
+            &env.owner,
+            "POST",
+            &doc_comments,
+            Some(json!({"bodyMd": "plain"})),
+        )
+        .await;
+    assert_eq!(doc_plain.status, StatusCode::CREATED, "{}", doc_plain.body);
+    unusable(
+        &env.send(
+            &env.owner,
+            "PATCH",
+            &format!("{doc_comments}/{}", doc_plain.body["id"].as_str().unwrap()),
+            Some(json!({"bodyMd": link(doc_file)})),
+        )
+        .await,
+        "doc comment edit naming another comment's file",
+    );
+    let doc_kept = env
+        .send(
+            &env.owner,
+            "PATCH",
+            &format!("{doc_comments}/{}", doc_with.body["id"].as_str().unwrap()),
+            Some(json!({"bodyMd": format!("{} again", link(doc_file))})),
+        )
+        .await;
+    assert_eq!(doc_kept.status, StatusCode::OK, "{}", doc_kept.body);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_comment_edit_adds_the_editors_own_uploads_and_refuses_any_other_file(pool: PgPool) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let project = project_with_editor(&env, &editor).await;
+    let link = |file: Uuid| format!("![shot](penfii:file/{file})");
+    let created = env
+        .send(
+            &editor,
+            "POST",
+            &format!("/v1/projects/{project}/tickets"),
+            Some(json!({"title": "edit files", "hierarchyKind": "TASK"})),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let ticket = created.body["id"].as_str().unwrap().to_string();
+    let comments = format!("/v1/tickets/{ticket}/comments");
+    let comment = env
+        .send(&editor, "POST", &comments, Some(json!({"bodyMd": "first"})))
+        .await;
+    assert_eq!(comment.status, StatusCode::CREATED, "{}", comment.body);
+    let comment_id: Uuid = comment.body["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("{comments}/{comment_id}");
+    let bound = |file: Uuid| {
+        let pool = env.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT comment_id FROM penfii.ticket_attachments WHERE file_id=$1",
+            )
+            .bind(file)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let body_now = || {
+        let pool = env.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT body_md FROM penfii.ticket_comments WHERE id=$1",
+            )
+            .bind(comment_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    // Refused: the link names an upload that is not sent with the edit.
+    let mine = env.upload(&editor, "mine.png", b"\x89PNG\r\n\x1a\nm").await;
+    let refused = env
+        .send(
+            &editor,
+            "PATCH",
+            &path,
+            Some(json!({"expectedVersion": 1, "bodyMd": format!("first {}", link(mine))})),
+        )
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.body["code"], "file_unusable", "{}", refused.body);
+    // Refused: somebody else's upload, even when it is named in fileIds.
+    let theirs = env
+        .upload(&env.owner, "theirs.png", b"\x89PNG\r\n\x1a\nt")
+        .await;
+    let refused = env
+        .send(&editor, "PATCH", &path, Some(json!({"expectedVersion": 1, "bodyMd": format!("first {}", link(theirs)), "fileIds": [theirs]})))
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.body["code"], "file_unusable", "{}", refused.body);
+    assert_eq!(refused.body["index"], 0, "{}", refused.body);
+    // Refused: a file attached elsewhere (another comment), named only in fileIds.
+    let other = env
+        .upload(&editor, "other.png", b"\x89PNG\r\n\x1a\no")
+        .await;
+    let elsewhere = env
+        .send(
+            &editor,
+            "POST",
+            &comments,
+            Some(json!({"bodyMd": link(other), "fileIds": [other]})),
+        )
+        .await;
+    assert_eq!(elsewhere.status, StatusCode::CREATED, "{}", elsewhere.body);
+    let refused = env
+        .send(
+            &editor,
+            "PATCH",
+            &path,
+            Some(json!({"expectedVersion": 1, "bodyMd": "first", "fileIds": [mine, other]})),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["code"], "file_attached", "{}", refused.body);
+    // Nothing a refused edit named was bound, and the text did not change.
+    assert!(bound(mine).await.is_empty(), "a refused edit binds nothing");
+    assert!(
+        bound(theirs).await.is_empty(),
+        "a refused edit binds nothing"
+    );
+    assert_eq!(body_now().await, "first");
+
+    // Accepted: the editor's own upload, linked and sent with the edit, is bound to this comment.
+    let accepted = env
+        .send(&editor, "PATCH", &path, Some(json!({"expectedVersion": 1, "bodyMd": format!("first {}", link(mine)), "fileIds": [mine]})))
+        .await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+    assert_eq!(bound(mine).await, vec![Some(comment_id)]);
+    assert_eq!(
+        accepted.body["attachments"].as_array().unwrap().len(),
+        1,
+        "{}",
+        accepted.body
+    );
+    // Accepted: a later edit keeps the link to the comment's own file without naming it, or naming it again.
+    for files in [json!([]), json!([mine])] {
+        let version = env
+            .send(&editor, "GET", &comments, None)
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == json!(comment_id.to_string()))
+            .unwrap()["version"]
+            .clone();
+        let again = env
+            .send(&editor, "PATCH", &path, Some(json!({"expectedVersion": version, "bodyMd": format!("second {}", link(mine)), "fileIds": files})))
+            .await;
+        assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    }
+    assert_eq!(bound(mine).await, vec![Some(comment_id)], "bound once");
+    // A file of another comment (even the editor's own) cannot be named without sending it, and stays where it is.
+    let refused = env
+        .send(
+            &editor,
+            "PATCH",
+            &path,
+            Some(json!({"bodyMd": format!("x {}", link(other))})),
+        )
+        .await;
+    assert_eq!(refused.body["code"], "file_unusable", "{}", refused.body);
+    assert_eq!(bound(other).await.len(), 1);
+}
+
+/// A description can name a file the copier cannot read (text written before links were checked, or a file whose
+/// Ticket moved out of the copier's reach). The copy must not carry it: no link, no name, no copied object.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_copy_drops_a_file_the_copier_cannot_read_without_leaking_its_name(pool: PgPool) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let project = project_with_editor(&env, &editor).await;
+    // A project of a team the editor is not in, with a file on one of its Tickets.
+    let team = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/teams", env.ws),
+            Some(
+                json!({"name": "Secret", "members": [{"userId": env.owner.id, "role": "MANAGER"}]}),
+            ),
+        )
+        .await;
+    assert_eq!(team.status, StatusCode::CREATED, "{}", team.body);
+    let secret_project = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/projects", env.ws),
+            Some(json!({"name": "Secret", "teamIds": [team.body["id"]]})),
+        )
+        .await;
+    assert_eq!(
+        secret_project.status,
+        StatusCode::CREATED,
+        "{}",
+        secret_project.body
+    );
+    let hidden = env
+        .upload(&env.owner, "secret-plan.png", b"\x89PNG\r\n\x1a\ns")
+        .await;
+    let secret_ticket = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!(
+                "/v1/projects/{}/tickets",
+                secret_project.body["id"].as_str().unwrap()
+            ),
+            Some(
+                json!({"title": "secret", "hierarchyKind": "TASK", "fileIds": [hidden],
+                        "descriptionMd": format!("![secret-plan.png](penfii:file/{hidden})")}),
+            ),
+        )
+        .await;
+    assert_eq!(
+        secret_ticket.status,
+        StatusCode::CREATED,
+        "{}",
+        secret_ticket.body
+    );
+    let peek = env
+        .send(
+            &editor,
+            "GET",
+            &format!("/v1/tickets/{}", secret_ticket.body["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(
+        peek.status,
+        StatusCode::NOT_FOUND,
+        "the editor cannot open the secret Ticket"
+    );
+
+    // The editor's Ticket names that file and one of its own.
+    let own = env.upload(&editor, "mine.txt", b"mine").await;
+    let created = env
+        .send(
+            &editor,
+            "POST",
+            &format!("/v1/projects/{project}/tickets"),
+            Some(
+                json!({"title": "names a hidden file", "hierarchyKind": "TASK", "fileIds": [own],
+                        "descriptionMd": format!("Mine: [mine.txt](penfii:file/{own})")}),
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let source: Uuid = created.body["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE penfii.tickets SET description_md=$2 WHERE id=$1")
+        .bind(source)
+        .bind(format!("Mine: [mine.txt](penfii:file/{own})\n\nPlan: ![secret-plan.png](penfii:file/{hidden}) end"))
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let files_before: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.files")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+
+    for include in [json!({}), json!({"attachments": true})] {
+        let copy = common::send(
+            &env.app,
+            common::request(
+                "POST",
+                &format!("/v1/tickets/{source}/commands/copy"),
+                Some(&editor.cookie),
+                Some(&Uuid::new_v4().to_string()),
+                Some(json!({"targetProjectId": project, "include": include})),
+            ),
+        )
+        .await;
+        assert_eq!(copy.status, StatusCode::CREATED, "{}", copy.body);
+        let text = copy.body["ticket"]["descriptionMd"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            !text.contains(&hidden.to_string()),
+            "no link to the hidden file: {text}"
+        );
+        assert!(!text.contains("secret-plan"), "not even its name: {text}");
+        assert!(
+            text.starts_with("Mine: ") && text.ends_with("end"),
+            "the rest is kept: {text}"
+        );
+        let copy_id: Uuid = copy.body["ticket"]["id"].as_str().unwrap().parse().unwrap();
+        let held: Vec<String> = sqlx::query_scalar(
+            "SELECT f.filename FROM penfii.ticket_attachments a JOIN penfii.files f ON f.id=a.file_id WHERE a.ticket_id=$1",
+        )
+        .bind(copy_id)
+        .fetch_all(&env.pool)
+        .await
+        .unwrap();
+        assert!(!held.iter().any(|name| name.contains("secret")), "{held:?}");
+    }
+    // Only the editor's own file was copied (once, with attachments); nothing was made from the hidden one.
+    let files_after: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.files")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(files_after, files_before + 1);
+}
+
+/// What a write fixture sends, with its placeholder ids replaced by real ones.
+fn fixture_text(value: &Value, ids: &[(&str, String)]) -> Value {
+    let mut text = value.to_string();
+    for (from, to) in ids {
+        text = text.replace(from, to);
+    }
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The status and code a write fixture expects, and for a success the stored text.
+fn assert_fixture(
+    case: &Value,
+    reply: &Reply,
+    stored: Option<&Value>,
+    expected_text: Option<&Value>,
+) {
+    let expect = &case["expect"];
+    let status = expect["status"].as_u64().unwrap();
+    assert_eq!(
+        u64::from(reply.status.as_u16()),
+        status,
+        "{case}: {}",
+        reply.body
+    );
+    if let Some(code) = expect["code"].as_str() {
+        assert_eq!(reply.body["code"], code, "{case}: {}", reply.body);
+    }
+    if let (Some(stored), Some(expected)) = (stored, expected_text) {
+        assert_eq!(stored, expected, "{case}: {}", reply.body);
+    }
+}
+
+/// The HTTP cases of the shared write fixtures (`contracts/markdown-fixtures/write.json`): each is sent as the web
+/// client sends it and checked against what the case expects, including what a refusal leaves behind.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_shared_write_fixtures_hold_over_http(pool: PgPool) {
+    let env = setup(pool).await;
+    let writer = env.person("writer", "MEMBER").await;
+    let reader = env.person("reader", "MEMBER").await;
+    let project = project_with_editor(&env, &writer).await;
+    // Channels are made by an admin, and the messages are the owner's.
+    let chat = &env.owner;
+    let channel = |name: &'static str, visibility: &'static str| {
+        let env = &env;
+        async move {
+            let made = env
+                .send(
+                    chat,
+                    "POST",
+                    &format!("/v1/workspaces/{}/channels", env.ws),
+                    Some(json!({"name": name, "visibility": visibility})),
+                )
+                .await;
+            assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+            made.body["id"].as_str().unwrap().to_string()
+        }
+    };
+    let open = channel("fixtures", "PUBLIC").await;
+    let private = channel("fixtures-private", "PRIVATE").await;
+    let ticket = env.ticket(&project, "fixtures").await;
+    let messages_in = |conversation: &str| {
+        let pool = env.pool.clone();
+        let conversation: Uuid = conversation.parse().unwrap();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM penfii.messages WHERE conversation_id = $1",
+            )
+            .bind(conversation)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let ids = [
+        // A real person in the Workspace who is not in the private Channel.
+        (
+            "66666666-6666-4666-8666-666666666666",
+            reader.id.to_string(),
+        ),
+    ];
+
+    let mut ran = Vec::new();
+    for case in common::write_fixtures::cases("http") {
+        let id = case["id"].as_str().unwrap();
+        let request = fixture_text(&case["request"], &ids);
+        let expect = fixture_text(&case["expect"], &ids);
+        let stored = expect.get("storedBody");
+        match case["surface"].as_str().unwrap() {
+            "message.send" if id == "idempotent-replay" => {
+                let key = Uuid::new_v4().to_string();
+                let path = format!("/v1/conversations/{open}/messages");
+                let post = |body: &Value| {
+                    common::send(
+                        &env.app,
+                        common::request(
+                            "POST",
+                            &path,
+                            Some(&chat.cookie),
+                            Some(&key),
+                            Some(json!({"bodyMd": body})),
+                        ),
+                    )
+                };
+                let before = messages_in(&open).await;
+                let first = post(&request["body"]).await;
+                assert_fixture(&case, &first, None, None);
+                let again = post(&request["body"]).await;
+                assert_eq!(
+                    u64::from(again.status.as_u16()),
+                    expect["replay"]["status"],
+                    "{case}: {}",
+                    again.body
+                );
+                assert_eq!(
+                    again.body["id"], first.body["id"],
+                    "{case}: the same message"
+                );
+                // The fingerprint is the exact text: other bytes with the same key are a conflict, and stored nowhere.
+                let other = post(&json!(format!("{} ", request["body"].as_str().unwrap()))).await;
+                assert_eq!(other.status, StatusCode::CONFLICT, "{case}: {}", other.body);
+                assert_eq!(other.body["code"], "idempotency_conflict");
+                assert_eq!(messages_in(&open).await, before + 1, "{case}: one message");
+            }
+            "message.send" => {
+                let mut files = Vec::new();
+                for file in request["fileIds"].as_array().into_iter().flatten() {
+                    assert_eq!(file, "<attached-file>", "{case}");
+                    files.push(env.upload(chat, "only.txt", b"only").await);
+                }
+                let mentions_reader = request["body"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&reader.id.to_string());
+                let conversation = if mentions_reader { &private } else { &open };
+                let before = messages_in(conversation).await;
+                let reply = env
+                    .send(
+                        chat,
+                        "POST",
+                        &format!("/v1/conversations/{conversation}/messages"),
+                        Some(json!({"bodyMd": request["body"], "fileIds": files})),
+                    )
+                    .await;
+                assert_fixture(&case, &reply, Some(&reply.body["bodyMd"]), stored);
+                if !reply.status.is_success() {
+                    assert_eq!(
+                        messages_in(conversation).await,
+                        before,
+                        "{case}: a refusal stores nothing"
+                    );
+                }
+                if expect.get("notified") == Some(&json!(false)) {
+                    let mut registry = penfii_core::consumers::registry(None, None);
+                    registry.backoff_base_secs = 0;
+                    registry.max_backoff_secs = 0;
+                    penfii_core::events::run_until_idle(&env.pool, &registry)
+                        .await
+                        .unwrap();
+                    let told: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM penfii.inbox_items WHERE recipient_id = $1 AND notification_kind LIKE 'mention%'",
+                    )
+                    .bind(reader.id)
+                    .fetch_one(&env.pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(told, 0, "{case}: the person cannot read the Channel");
+                }
+            }
+            "http.message.send" => {
+                let before = messages_in(&open).await;
+                let reply = env
+                    .send(
+                        chat,
+                        "POST",
+                        &format!("/v1/conversations/{open}/messages"),
+                        Some(request.clone()),
+                    )
+                    .await;
+                assert_fixture(&case, &reply, None, None);
+                assert_eq!(
+                    reply.body["field"], expect["field"],
+                    "{case}: {}",
+                    reply.body
+                );
+                assert_eq!(reply.body["hint"], expect["hint"], "{case}: {}", reply.body);
+                assert_eq!(
+                    messages_in(&open).await,
+                    before,
+                    "{case}: nothing is stored"
+                );
+            }
+            "message.delete" => {
+                let sent = env
+                    .send(
+                        chat,
+                        "POST",
+                        &format!("/v1/conversations/{open}/messages"),
+                        Some(json!({"bodyMd": "before"})),
+                    )
+                    .await;
+                assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+                let message = sent.body["id"].as_str().unwrap().to_string();
+                let reply = common::send(
+                    &env.app,
+                    common::request(
+                        "DELETE",
+                        &format!("/v1/messages/{message}"),
+                        Some(&chat.cookie),
+                        Some(&Uuid::new_v4().to_string()),
+                        None,
+                    ),
+                )
+                .await;
+                assert_fixture(&case, &reply, None, None);
+                assert_eq!(
+                    reply.body["deleted"], expect["deleted"],
+                    "{case}: {}",
+                    reply.body
+                );
+                assert!(
+                    reply.body["bodyMd"].is_null(),
+                    "{case}: a reader gets no text"
+                );
+                let (body, deleted): (String, bool) = sqlx::query_as(
+                    "SELECT body_md, deleted_at IS NOT NULL FROM penfii.messages WHERE id = $1::uuid",
+                )
+                .bind(&message)
+                .fetch_one(&env.pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    (json!(body), deleted),
+                    (expect["body"].clone(), true),
+                    "{case}"
+                );
+                let history = env
+                    .send(
+                        chat,
+                        "GET",
+                        &format!("/v1/messages/{message}/history"),
+                        None,
+                    )
+                    .await;
+                assert_eq!(history.status, StatusCode::OK, "{}", history.body);
+                assert_eq!(expect["previousVersionKept"], true);
+                assert_eq!(
+                    history.body["versions"][0]["bodyMd"], "before",
+                    "{case}: {}",
+                    history.body
+                );
+            }
+            "ticket.create" => {
+                let reply = env
+                    .send(
+                        &writer,
+                        "POST",
+                        &format!("/v1/projects/{project}/tickets"),
+                        Some(json!({"title": request["title"], "hierarchyKind": "TASK", "descriptionMd": request["description"]})),
+                    )
+                    .await;
+                assert_fixture(&case, &reply, Some(&reply.body["descriptionMd"]), stored);
+            }
+            "ticket.comment" => {
+                let comments = format!("/v1/tickets/{ticket}/comments");
+                let count = || {
+                    let pool = env.pool.clone();
+                    async move {
+                        sqlx::query_scalar::<_, i64>(
+                            "SELECT count(*) FROM penfii.ticket_comments WHERE ticket_id = $1",
+                        )
+                        .bind(ticket)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap()
+                    }
+                };
+                // The fixture's file id, and a real upload of the writer's that is not attached: both are unusable.
+                let mut bodies = vec![request["body"].clone()];
+                if id == "file-not-attached" {
+                    let loose = env
+                        .upload(&writer, "loose.png", b"\x89PNG\r\n\x1a\nl")
+                        .await;
+                    bodies.push(fixture_text(
+                        &request["body"],
+                        &[("44444444-4444-4444-8444-444444444444", loose.to_string())],
+                    ));
+                }
+                for body in bodies {
+                    let before = count().await;
+                    let reply = env
+                        .send(
+                            &writer,
+                            "POST",
+                            &comments,
+                            Some(json!({"bodyMd": body, "fileIds": request.get("fileIds").cloned().unwrap_or(json!([]))})),
+                        )
+                        .await;
+                    assert_fixture(&case, &reply, Some(&reply.body["bodyMd"]), stored);
+                    if !reply.status.is_success() {
+                        assert_eq!(count().await, before, "{case}: a refusal stores nothing");
+                    }
+                }
+            }
+            "doc.create" | "doc.save" => {
+                let content = if case["surface"] == "doc.create" {
+                    &request["content"]
+                } else {
+                    &json!("first")
+                };
+                let created = env
+                    .send(
+                        &writer,
+                        "POST",
+                        &format!("/v1/workspaces/{}/docs", env.ws),
+                        Some(json!({"title": request["title"].as_str().unwrap_or("t"), "visibility": "WORKSPACE", "contentMd": content})),
+                    )
+                    .await;
+                let page = created.body["id"].as_str().map(str::to_string);
+                let reply = if case["surface"] == "doc.create" {
+                    created
+                } else {
+                    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+                    env.send(
+                        &writer,
+                        "PUT",
+                        &format!("/v1/docs/{}/content", page.as_ref().unwrap()),
+                        Some(json!({"expectedRevisionNo": created.body["revisionNo"], "title": "t", "contentMd": request["content"]})),
+                    )
+                    .await
+                };
+                let read = env
+                    .send(&writer, "GET", &format!("/v1/docs/{}", page.unwrap()), None)
+                    .await;
+                assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+                assert_fixture(&case, &reply, Some(&read.body["contentMd"]), stored);
+            }
+            other => panic!("{id}: no HTTP surface {other}"),
+        }
+        ran.push(id.to_owned());
+    }
+    assert_eq!(ran.len(), 15, "{ran:?}");
+
+    // The Inbox check above can see a mention: the same person mentioned where they may read is told.
+    let joined = env
+        .send(&reader, "POST", &format!("/v1/channels/{open}/join"), None)
+        .await;
+    assert!(joined.status.is_success(), "{}", joined.body);
+    let sent = env
+        .send(
+            chat,
+            "POST",
+            &format!("/v1/conversations/{open}/messages"),
+            Some(json!({"bodyMd": format!("[@](penfii:user/{})", reader.id)})),
+        )
+        .await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    let mut registry = penfii_core::consumers::registry(None, None);
+    registry.backoff_base_secs = 0;
+    registry.max_backoff_secs = 0;
+    penfii_core::events::run_until_idle(&env.pool, &registry)
+        .await
+        .unwrap();
+    let told: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.inbox_items WHERE recipient_id = $1 AND notification_kind LIKE 'mention%'",
+    )
+    .bind(reader.id)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(told, 1);
+}
+
+/// Every route that takes a body refuses the field of v0.5.4 by name (CONTRACT 6.1), even next to the new one, and
+/// changes nothing: an old client can never have its JSON read as Markdown or lose the text without being told.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn every_route_that_takes_a_body_refuses_the_old_field_and_changes_nothing(pool: PgPool) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let project = project_with_editor(&env, &editor).await;
+    let owner = &env.owner;
+    let old = json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "old"}]}]});
+    let created = |reply: Reply| {
+        assert!(reply.status.is_success(), "{}", reply.body);
+        reply.body
+    };
+
+    // One of each object, with the text it must keep.
+    let page = created(
+        env.send(
+            owner,
+            "POST",
+            &format!("/v1/workspaces/{}/docs", env.ws),
+            Some(json!({"title": "kept", "visibility": "WORKSPACE", "contentMd": "page text"})),
+        )
+        .await,
+    );
+    let page_id = page["id"].as_str().unwrap().to_string();
+    let doc_comment = created(
+        env.send(
+            owner,
+            "POST",
+            &format!("/v1/docs/{page_id}/comments"),
+            Some(json!({"bodyMd": "doc comment"})),
+        )
+        .await,
+    );
+    let ticket = created(
+        env.send(
+            &editor,
+            "POST",
+            &format!("/v1/projects/{project}/tickets"),
+            Some(json!({"title": "kept", "hierarchyKind": "TASK", "descriptionMd": "description"})),
+        )
+        .await,
+    );
+    let ticket_id = ticket["id"].as_str().unwrap().to_string();
+    let ticket_comment = created(
+        env.send(
+            &editor,
+            "POST",
+            &format!("/v1/tickets/{ticket_id}/comments"),
+            Some(json!({"bodyMd": "comment"})),
+        )
+        .await,
+    );
+    let channel = created(
+        env.send(
+            owner,
+            "POST",
+            &format!("/v1/workspaces/{}/channels", env.ws),
+            Some(json!({"name": "renamed", "visibility": "PUBLIC"})),
+        )
+        .await,
+    );
+    let channel_id = channel["id"].as_str().unwrap().to_string();
+    let message = created(
+        env.send(
+            owner,
+            "POST",
+            &format!("/v1/conversations/{channel_id}/messages"),
+            Some(json!({"bodyMd": "message"})),
+        )
+        .await,
+    );
+    let message_id = message["id"].as_str().unwrap().to_string();
+    let counts = || {
+        let pool = env.pool.clone();
+        async move {
+            sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+                "SELECT (SELECT count(*) FROM penfii.doc_pages), (SELECT count(*) FROM penfii.doc_comments),
+                        (SELECT count(*) FROM penfii.tickets), (SELECT count(*) FROM penfii.ticket_comments),
+                        (SELECT count(*) FROM penfii.messages)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let before = counts().await;
+
+    let routes: Vec<(&Person, &str, String, Value, &str, &str)> = vec![
+        (
+            owner,
+            "POST",
+            format!("/v1/workspaces/{}/docs", env.ws),
+            json!({"title": "new", "visibility": "WORKSPACE", "content": old}),
+            "content",
+            "contentMd",
+        ),
+        (
+            owner,
+            "PUT",
+            format!("/v1/docs/{page_id}/content"),
+            json!({"expectedRevisionNo": page["revisionNo"], "title": "kept", "content": old, "contentMd": "x"}),
+            "content",
+            "contentMd",
+        ),
+        (
+            owner,
+            "POST",
+            format!("/v1/docs/{page_id}/comments"),
+            json!({"body": old}),
+            "body",
+            "bodyMd",
+        ),
+        (
+            owner,
+            "PATCH",
+            format!(
+                "/v1/docs/{page_id}/comments/{}",
+                doc_comment["id"].as_str().unwrap()
+            ),
+            json!({"body": old, "bodyMd": "x"}),
+            "body",
+            "bodyMd",
+        ),
+        (
+            &editor,
+            "POST",
+            format!("/v1/projects/{project}/tickets"),
+            json!({"title": "new", "hierarchyKind": "TASK", "description": old}),
+            "description",
+            "descriptionMd",
+        ),
+        (
+            &editor,
+            "PATCH",
+            format!("/v1/tickets/{ticket_id}"),
+            json!({"expectedRevision": ticket["revisionNo"], "description": old}),
+            "description",
+            "descriptionMd",
+        ),
+        (
+            &editor,
+            "POST",
+            format!("/v1/tickets/{ticket_id}/comments"),
+            json!({"body": old}),
+            "body",
+            "bodyMd",
+        ),
+        (
+            &editor,
+            "PATCH",
+            format!(
+                "/v1/tickets/{ticket_id}/comments/{}",
+                ticket_comment["id"].as_str().unwrap()
+            ),
+            json!({"body": old, "bodyMd": "x"}),
+            "body",
+            "bodyMd",
+        ),
+        (
+            owner,
+            "POST",
+            format!("/v1/conversations/{channel_id}/messages"),
+            json!({"body": old}),
+            "body",
+            "bodyMd",
+        ),
+        (
+            owner,
+            "PATCH",
+            format!("/v1/messages/{message_id}"),
+            json!({"expectedVersion": message["version"], "body": old, "bodyMd": "x"}),
+            "body",
+            "bodyMd",
+        ),
+    ];
+    for (who, method, path, body, field, new) in routes {
+        let reply = common::send(
+            &env.app,
+            common::request(
+                method,
+                &path,
+                Some(&who.cookie),
+                Some(&Uuid::new_v4().to_string()),
+                Some(body),
+            ),
+        )
+        .await;
+        let what = format!("{method} {path}");
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{what}: {}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body["code"], "content_field_renamed",
+            "{what}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["field"], field, "{what}: {}", reply.body);
+        assert_eq!(
+            reply.body["hint"],
+            format!("send `{new}` as a Markdown string; see docs/api.md#markdown"),
+            "{what}"
+        );
+    }
+
+    // Nothing was made and every text is as it was.
+    assert_eq!(counts().await, before);
+    let read = |path: String| {
+        let env = &env;
+        async move {
+            let reply = env.send(owner, "GET", &path, None).await;
+            assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
+            reply.body
+        }
+    };
+    let page = read(format!("/v1/docs/{page_id}")).await;
+    assert_eq!(page["contentMd"], "page text");
+    let doc_comments = read(format!("/v1/docs/{page_id}/comments")).await;
+    assert!(
+        doc_comments
+            .to_string()
+            .contains("\"bodyMd\":\"doc comment\""),
+        "{doc_comments}"
+    );
+    let ticket = read(format!("/v1/tickets/{ticket_id}")).await;
+    assert_eq!(ticket["descriptionMd"], "description");
+    let ticket_comments = read(format!("/v1/tickets/{ticket_id}/comments")).await;
+    assert!(
+        ticket_comments
+            .to_string()
+            .contains("\"bodyMd\":\"comment\""),
+        "{ticket_comments}"
+    );
+    let history = read(format!("/v1/messages/{message_id}/history")).await;
+    assert_eq!(
+        history["versions"],
+        json!([]),
+        "the message was never edited: {history}"
+    );
+    let messages = read(format!("/v1/conversations/{channel_id}/messages")).await;
+    assert!(
+        messages.to_string().contains("\"bodyMd\":\"message\""),
+        "{messages}"
+    );
+}
+
+/// Gives `who` a direct role in a project (test setup only).
+async fn grant_role(env: &Env, project: &str, who: &Person, role: &str) {
+    sqlx::query("INSERT INTO penfii.project_user_grants(project_id,user_id,role) VALUES($1::text::uuid,$2,$3) ON CONFLICT (project_id,user_id) DO UPDATE SET role=EXCLUDED.role")
+        .bind(project)
+        .bind(who.id)
+        .bind(role)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+}
+
+async fn body_attachment(env: &Env, who: &Person, ticket: &str) -> String {
+    let listed = env
+        .send(
+            who,
+            "GET",
+            &format!("/v1/tickets/{ticket}/attachments"),
+            None,
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    listed.body[0]["id"].as_str().unwrap().to_string()
+}
+
+/// PFI-056 #14: a copy holds files of its own, so deleting the source's file (or the copy's) never touches the other.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn deleting_a_file_on_either_side_of_a_copy_leaves_the_other_intact(pool: PgPool) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let project = project_with_editor(&env, &editor).await;
+    let file = env.upload(&editor, "notes.txt", b"hello copy").await;
+    let created = env
+        .send(
+            &editor,
+            "POST",
+            &format!("/v1/projects/{project}/tickets"),
+            Some(
+                json!({"title": "with a file", "hierarchyKind": "TASK", "fileIds": [file],
+                        "descriptionMd": description(&file.to_string())}),
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let source = created.body["id"].as_str().unwrap().to_string();
+    let copy_reply = common::send(
+        &env.app,
+        common::request(
+            "POST",
+            &format!("/v1/tickets/{source}/commands/copy"),
+            Some(&editor.cookie),
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"targetProjectId": project, "include": {"attachments": true}})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        copy_reply.status,
+        StatusCode::CREATED,
+        "{}",
+        copy_reply.body
+    );
+    let copy = copy_reply.body["ticket"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let copy_text = copy_reply.body["ticket"]["descriptionMd"].clone();
+    let copy_file: Uuid = sqlx::query_scalar(
+        "SELECT file_id FROM penfii.ticket_attachments WHERE ticket_id=$1::text::uuid",
+    )
+    .bind(&copy)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+
+    // The source's file goes: object and all. The copy keeps its own, readable, with its link unchanged.
+    let source_att = body_attachment(&env, &editor, &source).await;
+    let removed = env
+        .send(
+            &editor,
+            "DELETE",
+            &format!("/v1/tickets/{source}/attachments/{source_att}"),
+            None,
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    env.settle_storage().await;
+    assert!(
+        !env.has_object(file).await,
+        "the source's object is removed"
+    );
+    assert!(env.has_object(copy_file).await, "the copy's object stays");
+    let copy_att = body_attachment(&env, &editor, &copy).await;
+    let read = env
+        .send(
+            &editor,
+            "GET",
+            &format!("/v1/attachments/{copy_att}/content"),
+            None,
+        )
+        .await;
+    assert_eq!(read.status, StatusCode::OK);
+    let reread = env
+        .send(&editor, "GET", &format!("/v1/tickets/{copy}"), None)
+        .await;
+    assert_eq!(reread.body["descriptionMd"], copy_text);
+
+    // And the other way round: a second copy, then its file goes; the first copy's file stays.
+    let second = common::send(
+        &env.app,
+        common::request(
+            "POST",
+            &format!("/v1/tickets/{copy}/commands/copy"),
+            Some(&editor.cookie),
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"targetProjectId": project, "include": {"attachments": true}})),
+        ),
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+    let second_id = second.body["ticket"]["id"].as_str().unwrap().to_string();
+    let second_att = body_attachment(&env, &editor, &second_id).await;
+    let removed = env
+        .send(
+            &editor,
+            "DELETE",
+            &format!("/v1/tickets/{second_id}/attachments/{second_att}"),
+            None,
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    env.settle_storage().await;
+    assert!(
+        env.has_object(copy_file).await,
+        "the first copy's object stays"
+    );
+}
+
+/// PFI-057 #16: after a Move the files linked in the body and in a comment open for readers of the target Project,
+/// and no longer for someone who only reads the old one. The text is unchanged.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn file_links_of_a_moved_ticket_follow_it_to_the_target(pool: PgPool) {
+    let env = setup(pool).await;
+    let editor = env.person("editor", "MEMBER").await;
+    let source_project = project_with_editor(&env, &editor).await;
+    let target_project = project_with_editor(&env, &editor).await;
+    let file = env.upload(&editor, "notes.txt", b"moving file").await;
+    let shot = env
+        .upload(&editor, "shot.png", b"\x89PNG\r\n\x1a\nshot")
+        .await;
+    let text = description(&file.to_string());
+    let created = env
+        .send(&editor, "POST", &format!("/v1/projects/{source_project}/tickets"),
+            Some(json!({"title": "mover", "hierarchyKind": "TASK", "fileIds": [file], "descriptionMd": text})))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let ticket = created.body["id"].as_str().unwrap().to_string();
+    let comment_text = format!("look ![shot.png](penfii:file/{shot})");
+    let comment = env
+        .send(
+            &editor,
+            "POST",
+            &format!("/v1/tickets/{ticket}/comments"),
+            Some(json!({"bodyMd": comment_text, "fileIds": [shot]})),
+        )
+        .await;
+    assert_eq!(comment.status, StatusCode::CREATED, "{}", comment.body);
+    let comment_att = comment.body["attachments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let body_att = body_attachment(&env, &editor, &ticket).await;
+
+    let target_reader = env.person("target-reader", "MEMBER").await;
+    grant_role(&env, &target_project, &target_reader, "VIEWER").await;
+    let source_reader = env.person("source-reader", "MEMBER").await;
+    grant_role(&env, &source_project, &source_reader, "VIEWER").await;
+    for att in [&body_att, &comment_att] {
+        let path = format!("/v1/attachments/{att}/content");
+        assert_eq!(
+            env.send(&source_reader, "GET", &path, None).await.status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            env.send(&target_reader, "GET", &path, None).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    let moved = common::send(
+        &env.app,
+        common::request(
+            "POST",
+            &format!("/v1/tickets/{ticket}/commands/move-to-project"),
+            Some(&editor.cookie),
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"targetProjectId": target_project, "expectedRevision": created.body["revisionNo"]})),
+        ),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    for att in [&body_att, &comment_att] {
+        let path = format!("/v1/attachments/{att}/content");
+        assert_eq!(
+            env.send(&target_reader, "GET", &path, None).await.status,
+            StatusCode::OK,
+            "{path}"
+        );
+        assert_eq!(
+            env.send(&source_reader, "GET", &path, None).await.status,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let read = env
+        .send(
+            &target_reader,
+            "GET",
+            &format!("/v1/tickets/{ticket}"),
+            None,
+        )
+        .await;
+    assert_eq!(read.body["descriptionMd"], text);
+    let comments = env
+        .send(
+            &target_reader,
+            "GET",
+            &format!("/v1/tickets/{ticket}/comments"),
+            None,
+        )
+        .await;
+    assert_eq!(comments.body[0]["bodyMd"], comment_text);
+    assert!(
+        env.has_object(file).await && env.has_object(shot).await,
+        "the move copies and deletes nothing"
+    );
+}
+
+/// fix2 step 1 (leak): a file is read through the pages it is on. Someone who put their upload on a RESTRICTED Doc and
+/// was then taken off that Doc cannot put the same file on a page others read (an open Doc) and so open it again for
+/// themselves and the whole Workspace. A file they may still read can be put on another page, as before.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_file_of_a_restricted_doc_one_left_cannot_be_put_on_another_page(pool: PgPool) {
+    let env = setup(pool).await;
+    let uploader = env.person("uploader", "MEMBER").await;
+    let reader = env.person("reader", "MEMBER").await;
+    let body = crate::common::md_doc(
+        &json!({"schema":"penfii.doc","version":1,"blocks":[
+        {"id":"b1","type":"paragraph","props":{},"content":[{"type":"text","text":"x","styles":{}}],"children":[]}]}),
+        true,
+    );
+    let secret = env
+        .send(
+            &env.owner,
+            "POST",
+            &format!("/v1/workspaces/{}/docs", env.ws),
+            Some(
+                json!({"title": "Secret", "visibility": "RESTRICTED", "contentMd": body,
+                "participants": [{"userId": uploader.id, "role": "EDITOR"}]}),
+            ),
+        )
+        .await;
+    assert_eq!(secret.status, StatusCode::CREATED, "{}", secret.body);
+    let secret = secret.body["id"].as_str().unwrap().to_string();
+    let open = env
+        .send(
+            &uploader,
+            "POST",
+            &format!("/v1/workspaces/{}/docs", env.ws),
+            Some(json!({"title": "Open", "visibility": "WORKSPACE", "contentMd": body})),
+        )
+        .await;
+    assert_eq!(open.status, StatusCode::CREATED, "{}", open.body);
+    let open = open.body["id"].as_str().unwrap().to_string();
+
+    let file = env.upload(&uploader, "salaries.csv", b"secret,1").await;
+    let put = env
+        .send(
+            &uploader,
+            "POST",
+            &format!("/v1/docs/{secret}/files"),
+            Some(json!({"fileId": file})),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+
+    // Still a participant: the same file may go on another page they edit.
+    let kept = env.upload(&uploader, "kept.txt", b"kept").await;
+    for page in [&secret, &open] {
+        let put = env
+            .send(
+                &uploader,
+                "POST",
+                &format!("/v1/docs/{page}/files"),
+                Some(json!({"fileId": kept})),
+            )
+            .await;
+        assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    }
+
+    // Taken off the RESTRICTED Doc.
+    let set = env
+        .send(
+            &env.owner,
+            "PUT",
+            &format!("/v1/docs/{secret}/participants"),
+            Some(json!({"participants": [{"userId": env.owner.id, "role": "MANAGER"}]})),
+        )
+        .await;
+    assert!(set.status.is_success(), "{}", set.body);
+    assert_eq!(
+        env.send(&uploader, "GET", &format!("/v1/files/{file}/content"), None)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let again = env
+        .send(
+            &uploader,
+            "POST",
+            &format!("/v1/docs/{open}/files"),
+            Some(json!({"fileId": file})),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.body);
+    for who in [&uploader, &reader] {
+        assert_eq!(
+            env.send(who, "GET", &format!("/v1/files/{file}/content"), None)
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+    }
 }

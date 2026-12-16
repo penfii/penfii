@@ -61,4 +61,18 @@ describe('Home lists', () => {
     const tickets = [ticket({ projectId: 'p1', updatedAt: '2026-10-01T00:00:00Z' }), ticket({ projectId: 'p2', updatedAt: '2026-10-09T00:00:00Z' }), ticket({ projectId: 'p3', updatedAt: '2026-10-10T00:00:00Z' })]
     expect(recentProjects(tickets, projects, 'w', 5).map((item) => item.id)).toEqual(['p2', 'p1'])
   })
+
+  it('lists the Projects I opened first, newest first, then the ones with my tickets, without repeating one (PR-29)', () => {
+    const projects = [
+      { id: 'p1', name: 'One' },
+      { id: 'p2', name: 'Two' },
+      { id: 'p3', name: 'Three', participating: false },
+      { id: 'p4', name: 'Four' },
+      { id: 'p5', name: 'Five' },
+    ] as Project[]
+    const tickets = [ticket({ projectId: 'p1', updatedAt: '2026-10-01T00:00:00Z' }), ticket({ projectId: 'p2', updatedAt: '2026-10-09T00:00:00Z' })]
+    // A lead who planned p4 and p5 but holds no ticket there still finds them; a Project left (p3) or gone (p9) is skipped.
+    expect(recentProjects(tickets, projects, 'w', 4, ['p5', 'p9', 'p3', 'p2', 'p4']).map((item) => item.id)).toEqual(['p5', 'p2', 'p4', 'p1'])
+    expect(recentProjects([], projects, 'w', 5, ['p4']).map((item) => item.id)).toEqual(['p4'])
+  })
 })

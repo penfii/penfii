@@ -14,6 +14,7 @@ mod sprints;
 mod views;
 
 pub use dependencies::{add_dependency, remove_dependency, set_waiver, ticket_dependencies};
+pub use derived::DEPENDENCY_EDGES_SQL;
 pub(crate) use derived::{attach_planning, open_blockers, visible};
 use milestones::{MILESTONE_COLUMNS, milestone_from};
 pub use milestones::{
@@ -29,7 +30,7 @@ pub use sprints::{
     CloseChoice, SprintCommand, SprintInput, SprintUpdate, assign_sprint, create_sprint,
     sprint_close_preview, sprint_command, sprint_results, update_sprint,
 };
-pub(crate) use sprints::{SPRINT_COLUMNS, sprint_from};
+pub(crate) use sprints::{SPRINT_COLUMNS, snapshot_assignment_end, sprint_from};
 pub use views::{
     EstimateFilter, ViewDefinition, ViewDisplay, ViewFilter, ViewSort, ViewTarget, create_view,
     delete_view, list_views, update_view,
@@ -55,7 +56,9 @@ fn version_conflict(current: i64) -> CoreError {
     )
 }
 
-fn short_name(name: &str, what: &str) -> Result<String, CoreError> {
+/// A name of 1 to 80 characters after trimming, counted in Unicode scalars (never bytes): Sprints, Milestones and
+/// workflow states.
+pub(crate) fn short_name(name: &str, what: &str) -> Result<String, CoreError> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 80 {
         return Err(CoreError::validation(format!(
@@ -65,14 +68,13 @@ fn short_name(name: &str, what: &str) -> Result<String, CoreError> {
     Ok(name.to_owned())
 }
 
+/// A goal or a description: Markdown, at most 500 characters (the markup counts), through the write contract of `mdbody`.
 fn long_text(text: Option<String>, what: &str) -> Result<Option<String>, CoreError> {
-    let text = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
-    if text.as_ref().is_some_and(|t| t.chars().count() > 500) {
-        return Err(CoreError::validation(format!(
-            "{what} is limited to 500 characters"
-        )));
-    }
-    Ok(text)
+    crate::mdbody::short_field(
+        text.as_deref(),
+        500,
+        &format!("{what} is limited to 500 characters"),
+    )
 }
 
 pub async fn project_planning(

@@ -1,36 +1,56 @@
 //! Project workflow, Ticket, revision, activity and basic Board operations.
 
 mod activity;
+pub mod automation_hooks;
 mod board;
 mod changes;
 mod comments;
+mod copy;
+pub mod mirror;
+mod move_project;
 mod restore;
 mod states;
 mod tickets;
+pub mod transition;
+pub mod transition_options;
+pub mod transition_rules;
+pub mod workflow_definition;
 
 pub use activity::{activity, revision_detail, revisions, ticket_activity};
 pub use board::{
-    FullBoard, FullBoardColumn, board, create_project_label, full_board, project_labels,
-    project_members, project_readable, project_ticket_types, ticket_change_visible,
+    FullBoard, FullBoardColumn, board, create_project_label, create_project_label_keyed,
+    full_board, project_labels, project_members, project_readable, project_ticket_types,
+    ticket_change_visible,
 };
 pub use changes::{ProjectChange, ProjectChanges, project_changes_since};
 pub(crate) use changes::{project_change, record_change, record_status_category};
 pub(crate) use comments::comment_change;
-pub use comments::{comments, create_comment, delete_comment, edit_comment};
+pub use comments::{
+    comments, create_comment, delete_comment, edit_comment, edit_comment_versioned,
+};
+pub(crate) use copy::readable_copy_source;
+pub use copy::{CopyInclude, CopyInput, CopyResult, Excluded, copy_ticket};
+pub use move_project::{MoveInput, MoveResult, move_to_project, resolve_key};
 pub use restore::{RestoreInput, restore_ticket};
-pub use states::{StateInput, StateUpdate, create_state, delete_state, update_state, workflow};
+pub use states::{
+    StateInput, StateUpdate, create_state, create_state_keyed, delete_state, update_state, workflow,
+};
 pub use tickets::{
-    TicketInput, TicketUpdate, change_status, children, create_ticket, get_ticket, move_ticket,
-    update_ticket,
+    AssigneeProblem, TicketInput, TicketUpdate, assignee_problem, change_status,
+    check_system_rules, children, create_ticket, get_ticket, move_ticket, move_ticket_with,
+    transition_ticket, update_ticket,
 };
 pub(crate) use tickets::{load_live_ticket, load_readable_ticket};
+pub use transition::{
+    MissingInput, RuleFailure, TransitionError, TransitionRef, TransitionRequest,
+};
+pub use transition_options::{TransitionOption, TransitionOptions, transition_options};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use penfii_contracts::{
     ChildSummary, DependencySummary, Ticket, TicketEstimate, TicketLabel, TicketRef,
     TicketSchedule, TicketType,
 };
-use serde_json::Value;
 use sqlx::{PgConnection, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -40,7 +60,7 @@ use crate::plan_fields;
 use crate::planning;
 use crate::project_role::{channel_allowed, require_project_role};
 
-pub(crate) const TICKET_COLUMNS: &str = "t.id,t.workspace_id,t.project_id,t.channel_id,t.public_key,t.title,t.description,t.hierarchy_kind,t.parent_id,t.status_id,t.assignee_id,(SELECT u.display_name FROM penfii.users u WHERE u.id=t.assignee_id) AS assignee_name,t.priority,t.due_on,t.revision_no,t.created_at,t.updated_at,t.archived_at,t.ticket_type_id AS type_id,ty.name AS type_name,ty.color AS type_color,pt.public_key AS parent_key,pt.title AS parent_title,pt.hierarchy_kind AS parent_kind,t.estimate_value::text AS estimate_value,t.estimate_unit,tsc.planned_start_at AS schedule_start,tsc.duration_minutes AS schedule_duration,tsc.is_milestone AS schedule_milestone,(tsc.ticket_id IS NOT NULL) AS has_schedule";
+pub(crate) const TICKET_COLUMNS: &str = "t.id,t.workspace_id,t.project_id,t.channel_id,t.public_key,t.title,t.description_md,t.hierarchy_kind,t.parent_id,t.status_id,t.assignee_id,(SELECT u.display_name FROM penfii.users u WHERE u.id=t.assignee_id) AS assignee_name,t.created_by AS creator_id,(SELECT u.display_name FROM penfii.users u WHERE u.id=t.created_by) AS creator_name,t.requester_id,(SELECT u.display_name FROM penfii.users u WHERE u.id=t.requester_id) AS requester_name,t.priority,t.due_on,t.revision_no,t.created_at,t.updated_at,t.archived_at,t.ticket_type_id AS type_id,ty.name AS type_name,ty.color AS type_color,pt.public_key AS parent_key,pt.title AS parent_title,pt.hierarchy_kind AS parent_kind,t.estimate_value::text AS estimate_value,t.estimate_unit,tsc.planned_start_at AS schedule_start,tsc.duration_minutes AS schedule_duration,tsc.is_milestone AS schedule_milestone,(tsc.ticket_id IS NOT NULL) AS has_schedule";
 
 pub(crate) const TICKET_FROM: &str = "penfii.tickets t LEFT JOIN penfii.ticket_types ty ON ty.id=t.ticket_type_id LEFT JOIN penfii.tickets pt ON pt.id=t.parent_id AND pt.trashed_at IS NULL AND pt.purged_at IS NULL LEFT JOIN penfii.ticket_schedules tsc ON tsc.ticket_id=t.id";
 
@@ -58,12 +78,16 @@ pub(crate) struct TicketRow {
     channel_id: Option<Uuid>,
     public_key: String,
     title: String,
-    description: Value,
+    description_md: String,
     hierarchy_kind: String,
     parent_id: Option<Uuid>,
     status_id: Uuid,
     assignee_id: Option<Uuid>,
     assignee_name: Option<String>,
+    creator_id: Uuid,
+    creator_name: Option<String>,
+    requester_id: Uuid,
+    requester_name: Option<String>,
     priority: Option<String>,
     due_on: Option<NaiveDate>,
     revision_no: i64,
@@ -92,12 +116,16 @@ pub(crate) fn ticket(row: TicketRow) -> Ticket {
         channel_id: row.channel_id,
         key: row.public_key,
         title: row.title,
-        description: row.description,
+        description_md: row.description_md,
         hierarchy_kind: row.hierarchy_kind,
         parent_id: row.parent_id,
         status_id: row.status_id,
         assignee_id: row.assignee_id,
         assignee_name: row.assignee_name,
+        creator_id: Some(row.creator_id),
+        creator_name: row.creator_name,
+        requester_id: Some(row.requester_id),
+        requester_name: row.requester_name,
         labels: Vec::new(),
         priority: row.priority,
         due_on: row.due_on,
@@ -140,6 +168,7 @@ pub(crate) fn ticket(row: TicketRow) -> Ticket {
         updated_at: row.updated_at,
         archived_at: row.archived_at,
         origin: None,
+        copied_from: None,
     }
 }
 

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Field } from '../../design/ui'
+import { isApiError } from '@penfii/api-client'
+import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 
@@ -31,11 +32,23 @@ export function PersonPicker({
   const hits = (results.data?.results ?? []).flatMap((hit) => (hit.type === 'person' && hit.person && !taken.has(hit.person.id) ? [hit.person] : []))
   const found = preferUnaffiliated ? [...hits.filter((person) => unaffiliated.has(person.id)), ...hits.filter((person) => !unaffiliated.has(person.id))] : hits
   const people = found.slice(0, SHOWN)
+  const searched = query.trim().length > 0
   return (
     <div className="person-picker">
       <Field label={label}>
         <input value={query} onChange={(event) => setQuery(event.target.value)} />
       </Field>
+      {results.isError ? (
+        // A search the person may not run says so; any other failure keeps the typed name and offers another try (PFI-089).
+        // Announced once the person searches; before that it is shown, not announced.
+        isApiError(results.error) && results.error.status === 403 ? (
+          <p className="form-error" role={searched ? 'alert' : undefined}>{t('picker.forbidden')}</p>
+        ) : (
+          <p className="form-error" role={searched ? 'alert' : undefined}>
+            {t('picker.failed')} <Button type="button" variant="ghost" onClick={() => void results.refetch()}>{t('picker.retry')}</Button>
+          </p>
+        )
+      ) : null}
       {results.isSuccess && people.length === 0 ? <p className="hint">{t('picker.none')}</p> : null}
       {found.length > SHOWN ? <p className="hint">{t('picker.more')}</p> : null}
       <ul className="directory-list">

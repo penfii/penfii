@@ -1,20 +1,23 @@
-import type { RichTextDoc } from '@penfii/contracts'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '../../i18n/I18nProvider'
 import { QueryWrapper } from '../../test/queryWrapper'
 import { Composer } from './Composer'
 
-function paragraph(text: string): RichTextDoc {
-  return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
-}
+// What the screen asks the server and the test does not care about is answered here: a test never reaches the network.
+const api = vi.hoisted(() => ({ me: vi.fn(), serverInfo: vi.fn() }))
+vi.mock('../../api', () => ({ api }))
+beforeEach(() => {
+  api.me.mockResolvedValue({ id: 'u0', displayName: 'Me', email: 'me@example.test' })
+  api.serverInfo.mockResolvedValue({ features: [], limits: {} })
+})
 
 describe('composer enter key', () => {
   it('does not send when Enter is pressed during IME composition', () => {
     const onSend = vi.fn()
     render(
       <QueryWrapper><I18nProvider>
-        <Composer value={paragraph('안녕')} onChange={() => undefined} onSend={onSend} messageBodyMaxBytes={10_000} busy={false} label="message" workspaceId="workspace" />
+        <Composer value={'안녕'} onChange={() => undefined} onSend={onSend} messageBodyMaxBytes={10_000} busy={false} label="message" workspaceId="workspace" />
       </I18nProvider></QueryWrapper>,
     )
     const textbox = screen.getByRole('textbox')
@@ -32,7 +35,7 @@ describe('composer enter key', () => {
     const onSend = vi.fn()
     render(
       <QueryWrapper><I18nProvider>
-        <Composer value={paragraph('hello')} onChange={() => undefined} onSend={onSend} messageBodyMaxBytes={10_000} busy={false} label="message" workspaceId="workspace" />
+        <Composer value={'hello'} onChange={() => undefined} onSend={onSend} messageBodyMaxBytes={10_000} busy={false} label="message" workspaceId="workspace" />
       </I18nProvider></QueryWrapper>,
     )
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', shiftKey: true, isComposing: false, keyCode: 13 })

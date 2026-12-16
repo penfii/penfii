@@ -246,6 +246,11 @@ pub async fn change_member_role(
     let actor = session.user.id;
     let role = crate::membership::validate_role(role)?;
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
     require_owner(&actor_role)?;
     not_self(actor, target)?;
@@ -348,6 +353,11 @@ pub async fn operator_set_member_role(
     let role = crate::membership::validate_role(role)?;
     let (_, email_key) = crate::identity::normalize_email(email)?;
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM penfii.workspaces WHERE id = $1")
         .bind(workspace_id)
         .fetch_optional(&mut *tx)
@@ -458,6 +468,11 @@ pub async fn remove_member(
     target: Uuid,
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
     not_self(actor, target)?;
     let owners = lock_active_owners(&mut tx, workspace_id).await?;
@@ -541,6 +556,11 @@ pub async fn set_account_disabled(
     disabled: bool,
 ) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     let actor_role = require_manager(&mut tx, workspace_id, actor).await?;
     require_owner(&actor_role)?;
     not_self(actor, target)?;
@@ -617,6 +637,21 @@ pub async fn operator_set_account_disabled(
 ) -> Result<OperatorAccountChange, CoreError> {
     let (_, email_key) = crate::identity::normalize_email(email)?;
     let mut tx = pool.begin().await?;
+    // Every Workspace the account belongs to, before the user row is locked (PFI-119: the gate comes before any row lock).
+    let memberships: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT wm.workspace_id FROM penfii.workspace_members wm
+         JOIN penfii.users u ON u.id = wm.user_id WHERE u.email_key = $1",
+    )
+    .bind(&email_key)
+    .fetch_all(&mut *tx)
+    .await?;
+    for workspace in memberships {
+        crate::platform::permission_change_gate(
+            &mut tx,
+            crate::platform::ChangeOf::Workspace(workspace),
+        )
+        .await?;
+    }
     let user_id: Uuid =
         sqlx::query_scalar("SELECT id FROM penfii.users WHERE email_key = $1 FOR UPDATE")
             .bind(&email_key)
@@ -1001,6 +1036,9 @@ async fn lock_team(conn: &mut PgConnection, team_id: Uuid) -> Result<(), CoreErr
 
 /// Puts an active Workspace member in a Team with the given role, or changes the role of someone already
 /// in it. Team membership changes who reaches the Projects that give the Team a participation role.
+/// Answers whether the person was added (not a role change) and, for an addition, the notices to publish after the commit:
+/// the Team may have opened Projects, their Docs and channels to the person, so their open screens read again, as when a
+/// Project role is given. A role change inside the Team changes no Project role and tells nobody.
 pub async fn add_team_member(
     pool: &PgPool,
     actor: Uuid,
@@ -1008,9 +1046,14 @@ pub async fn add_team_member(
     team_id: Uuid,
     user_id: Uuid,
     role: &str,
-) -> Result<bool, CoreError> {
+) -> Result<(bool, Vec<crate::platform::ChangeNotice>), CoreError> {
     let role = team_role(role)?;
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     require_team_manager(&mut tx, workspace_id, team_id, actor).await?;
     locked_active_member(&mut tx, workspace_id, user_id).await?;
     lock_team(&mut tx, team_id).await?;
@@ -1023,7 +1066,7 @@ pub async fn add_team_member(
     .await?;
     if before.as_deref() == Some(role) {
         tx.commit().await?;
-        return Ok(false);
+        return Ok((false, Vec::new()));
     }
     if before.as_deref() == Some("MANAGER") {
         require_other_manager(&mut tx, team_id, user_id).await?;
@@ -1066,7 +1109,16 @@ pub async fn add_team_member(
     )
     .await?;
     tx.commit().await?;
-    Ok(before.is_none())
+    let added = before.is_none();
+    let notices = if added {
+        vec![
+            crate::platform::ChangeNotice::Access { user_id },
+            crate::platform::ChangeNotice::Space { user_id },
+        ]
+    } else {
+        Vec::new()
+    };
+    Ok((added, notices))
 }
 
 pub async fn remove_team_member(
@@ -1076,7 +1128,28 @@ pub async fn remove_team_member(
     team_id: Uuid,
     user_id: Uuid,
 ) -> Result<Vec<crate::platform::ChangeNotice>, CoreError> {
+    Ok(
+        remove_team_member_reporting(pool, actor, workspace_id, team_id, user_id)
+            .await?
+            .1,
+    )
+}
+
+/// [`remove_team_member`] that also says whether the person was a member (removing someone who is not one
+/// changes nothing and is not an error).
+pub async fn remove_team_member_reporting(
+    pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
+    team_id: Uuid,
+    user_id: Uuid,
+) -> Result<(bool, Vec<crate::platform::ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Workspace(workspace_id),
+    )
+    .await?;
     require_team_manager(&mut tx, workspace_id, team_id, actor).await?;
     lock_team(&mut tx, team_id).await?;
     let role: Option<String> = sqlx::query_scalar(
@@ -1141,7 +1214,7 @@ pub async fn remove_team_member(
         notices = lost.notices(&[user_id]);
     }
     tx.commit().await?;
-    Ok(notices)
+    Ok((removed, notices))
 }
 
 /// The audit log of one Workspace, newest first. Owners, admins and the Workspace's security

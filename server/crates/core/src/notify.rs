@@ -177,6 +177,8 @@ impl PgConsumer for InboxConsumer {
                     | "sprint.started"
                     | "sprint.closed"
                     | "reminder.due"
+                    | crate::automation::notify::KIND
+                    | crate::automation::notify::NOTICE_KIND
             )
     }
 
@@ -236,6 +238,12 @@ async fn candidates_for(
     }
     if kind == "reminder.due" {
         return crate::reminders::due_candidates(conn, event).await;
+    }
+    if kind == crate::automation::notify::NOTICE_KIND {
+        return Ok(crate::automation::notify::notice_candidates(event));
+    }
+    if kind == crate::automation::notify::KIND {
+        return Ok(crate::automation::notify::candidates(event));
     }
     ticket_candidates(conn, event).await
 }
@@ -380,6 +388,28 @@ async fn ticket_candidates(
     let base = json!({"ticketId": ticket, "projectId": project});
     let mut out = Vec::new();
     let watchers = watch::followers(conn, "TICKET", ticket).await?;
+
+    // A Move is one change of place, not a status or field change: the assignee, the requester and the
+    // followers get one notice each (delivery keeps only those who can read the Ticket in its new Project).
+    if event.kind == "ticket.project_moved" {
+        let mut people: Vec<Uuid> = watchers.clone();
+        people.extend(uuid_at(after, "assigneeId"));
+        people.extend(uuid_at(after, "requesterId"));
+        people.sort();
+        people.dedup();
+        let mut params = base.clone();
+        params["fields"] = json!(["project"]);
+        for user in people {
+            out.push(Candidate {
+                subject: None,
+                recipient: user,
+                kind: "ticket.field_changed",
+                logical_key: format!("moved:{}:{user}", event.event_id),
+                params: params.clone(),
+            });
+        }
+        return Ok((Some(Subject::Ticket(ticket)), out));
+    }
 
     // Being given the Ticket reaches the assignee whether or not they follow.
     let new_assignee = uuid_at(after, "assigneeId");
@@ -535,6 +565,8 @@ async fn deliver(
         }
     }
     let mut delivered = Vec::new();
+    // Where a new-message item's message is read (its thread, else its conversation), looked up once.
+    let mut read_target: Option<Option<Uuid>> = None;
     for (recipient, candidate) in best {
         if is_watcher_kind(candidate.kind) {
             let (prefs, _) = preferences::load(conn, recipient).await?;
@@ -584,10 +616,34 @@ async fn deliver(
         .bind(&decision)
         .execute(&mut *conn)
         .await?;
+        // R1: a new-message item for a message the person has already read (they are looking at the
+        // conversation) is made read. Under the same lock as their read, so a read that commits in
+        // between is never missed: whichever of the two comes second sees the other.
+        let mut already_read = false;
+        if let ("dm.message" | "thread.reply", Subject::Message(message)) =
+            (candidate.kind, subject)
+        {
+            if read_target.is_none() {
+                read_target = Some(
+                    sqlx::query_scalar(
+                        "SELECT COALESCE(thread_root_id, conversation_id) FROM penfii.messages WHERE id = $1",
+                    )
+                    .bind(message)
+                    .fetch_optional(&mut *conn)
+                    .await?,
+                );
+            }
+            if let Some(Some(target)) = read_target {
+                crate::conversation::lock_reader(conn, recipient, target, true).await?;
+                already_read = crate::conversation::has_read(conn, recipient, message).await?;
+            }
+        }
         let item_id = Uuid::new_v4();
         let inserted = sqlx::query(
-            "INSERT INTO penfii.inbox_items(id, workspace_id, event_id, recipient_id, notification_kind, logical_key)
-             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+            // The item takes the time of what happened, not of this batch: the events of one batch
+            // would otherwise share one time and come out in random order (CA-07).
+            "INSERT INTO penfii.inbox_items(id, workspace_id, event_id, recipient_id, notification_kind, logical_key, created_at, state)
+             VALUES($1,$2,$3,$4,$5,$6,$7, CASE WHEN $8 THEN 'READ' ELSE 'UNREAD' END) ON CONFLICT DO NOTHING",
         )
         .bind(item_id)
         .bind(event.workspace_id)
@@ -595,12 +651,16 @@ async fn deliver(
         .bind(recipient)
         .bind(candidate.kind)
         .bind(&candidate.logical_key)
+        .bind(event.occurred_at)
+        .bind(already_read)
         .execute(&mut *conn)
         .await?;
         if inserted.rows_affected() > 0 {
             // Only a new item can be pushed, so handling the same event again never repeats a push.
             // During quiet hours the item exists but nothing is sent, and nothing is sent later.
+            // Nothing is pushed for what the person has already read.
             let push = if want_push
+                && !already_read
                 && push::is_push_kind(candidate.kind)
                 && !preferences::dnd_now(conn, recipient).await?
             {

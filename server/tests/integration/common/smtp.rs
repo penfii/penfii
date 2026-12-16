@@ -14,7 +14,7 @@ pub enum Mode {
     Accept,
     /// Answers the message itself with a permanent refusal (550).
     Refuse,
-    /// Answers the greeting and then nothing.
+    /// Answers the greeting and then nothing (until [`FakeSmtp::release_hung`], or 30 s, then it closes).
     Hang,
 }
 
@@ -51,6 +51,10 @@ pub struct FakeSmtp {
     modes: Arc<Mutex<Vec<Mode>>>,
     fallback: Arc<Mutex<Mode>>,
     received: Arc<Mutex<Vec<Received>>>,
+    /// Told once per connection that started to hang.
+    hung: Arc<tokio::sync::Notify>,
+    /// Ends the hanging connections (they close without an answer).
+    release: Arc<tokio::sync::Notify>,
 }
 
 impl FakeSmtp {
@@ -62,8 +66,11 @@ impl FakeSmtp {
             modes: Arc::default(),
             fallback: Arc::new(Mutex::new(mode)),
             received: Arc::default(),
+            hung: Arc::default(),
+            release: Arc::default(),
         };
         let modes = server.modes.clone();
+        let (hung, release) = (server.hung.clone(), server.release.clone());
         let fallback = server.fallback.clone();
         let received = server.received.clone();
         tokio::spawn(async move {
@@ -81,8 +88,9 @@ impl FakeSmtp {
                     }
                 };
                 let received = received.clone();
+                let (hung, release) = (hung.clone(), release.clone());
                 tokio::spawn(async move {
-                    let _ = serve(stream, mode, received).await;
+                    let _ = serve(stream, mode, received, hung, release).await;
                 });
             }
         });
@@ -96,6 +104,16 @@ impl FakeSmtp {
 
     pub fn set(&self, mode: Mode) {
         *self.fallback.lock().unwrap() = mode;
+    }
+
+    /// Waits until a connection has started to hang (it has had the greeting).
+    pub async fn hanging(&self) {
+        self.hung.notified().await;
+    }
+
+    /// Closes the connections that hang now, without an answer: their sender sees a failure.
+    pub fn release_hung(&self) {
+        self.release.notify_waiters();
     }
 
     pub fn received(&self) -> Vec<Received> {
@@ -121,12 +139,21 @@ async fn serve(
     stream: TcpStream,
     mode: Mode,
     received: Arc<Mutex<Vec<Received>>>,
+    hung: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
 ) -> std::io::Result<()> {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     write.write_all(b"220 fake ESMTP\r\n").await?;
     if mode == Mode::Hang {
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        let released = release.notified();
+        tokio::pin!(released);
+        released.as_mut().enable();
+        hung.notify_one();
+        tokio::select! {
+            () = released => {}
+            () = tokio::time::sleep(Duration::from_secs(30)) => {}
+        }
         return Ok(());
     }
     let mut to = String::new();

@@ -1,4 +1,6 @@
-import { expect, test as base, type Page } from '@playwright/test'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, test as base, type Page, type Request } from '@playwright/test'
 import { isSignInSessionCheck } from './browserProblems'
 
 type Watch = {
@@ -14,7 +16,20 @@ type Watch = {
  * `test` with a watch on the browser: console errors/warnings, uncaught errors, failed requests and HTTP errors fail
  * the test, so a screen that looks right cannot hide a browser or server problem.
  */
-export const test = base.extend<Watch>({
+export const test = base.extend<Watch, { engineRecord: void }>({
+  // The engine and its version, for the run record (support/runRecord.ts reads <E2E_ARTIFACTS_DIR>/engines/*.json).
+  engineRecord: [
+    async ({ browser }, provide, workerInfo) => {
+      const root = process.env.E2E_ARTIFACTS_DIR
+      if (root) {
+        mkdirSync(join(root, 'engines'), { recursive: true })
+        const engine = { project: workerInfo.project.name, engine: browser.browserType().name(), version: browser.version() }
+        writeFileSync(join(root, 'engines', `${workerInfo.project.name}.json`), `${JSON.stringify(engine)}\n`)
+      }
+      await provide()
+    },
+    { scope: 'worker', auto: true },
+  ],
   // Firefox and WebKit cannot be given one certificate key to trust (see `E2E_TLS_SPKI`, Chromium only). For a stack behind a
   // private CA, `E2E_TLS_IGNORE_ERRORS=1` lets the browsers that a test starts itself skip the certificate check; the page the
   // runner makes already does through the config. Use it only on a stack that you made, and read a pass as "works in this
@@ -33,6 +48,7 @@ export const test = base.extend<Watch>({
         /Viewport argument key "interactive-widget" not recognized/,
         /Service Worker registration blocked by Playwright/,
         /^navigation cancellation:/,
+        /^app gave up a refused Workspace read:/,
         /^navigation WebSocket close:/,
         /scroll-linked positioning effect/,
         // Firefox's tracking protection notes a site that was reached by scripted navigations only, with no click in the page
@@ -60,8 +76,13 @@ export const test = base.extend<Watch>({
         let lastMainNavigationAt = Number.NEGATIVE_INFINITY
         let explicitNavigationCount = 0
         const documentRequests: number[] = []
+        const pendingInboxModules = new Set<Request>()
+        const inboxModulesCutOffByNavigation = new WeakSet<Request>()
+        const inaccessibleWorkspaces = new Set<string>()
         const unexplainedCloses: Array<{ at: number; description: string }> = []
         const duringExplicitNavigation = async <T>(navigate: () => Promise<T>): Promise<T> => {
+          // Only requests already pending when this explicit navigation starts can be cut off by it.
+          for (const request of pendingInboxModules) inboxModulesCutOffByNavigation.add(request)
           explicitNavigationCount += 1
           try {
             return await navigate()
@@ -80,11 +101,16 @@ export const test = base.extend<Watch>({
         // A navigation (goto, reload, a link) ends the old document's requests and sockets before the new one
         // commits, so its start counts as well as its commit.
         target.on('request', (request) => {
+          const requestPath = new URL(request.url()).pathname
+          if (request.method() === 'GET' && /^\/assets\/InboxPage-[\w-]+\.js$/.test(requestPath)) {
+            pendingInboxModules.add(request)
+          }
           if (request.isNavigationRequest() && request.frame() === target.mainFrame()) {
             lastMainNavigationAt = performance.now()
             documentRequests.push(lastMainNavigationAt)
           }
         })
+        target.on('requestfinished', (request) => pendingInboxModules.delete(request))
         target.on('framenavigated', (frame) => {
           if (frame === target.mainFrame()) lastMainNavigationAt = performance.now()
         })
@@ -93,26 +119,31 @@ export const test = base.extend<Watch>({
           if (message.type() !== 'error' && message.type() !== 'warning') return
           if (message.text().includes('JSHandle@object')) {
             // Firefox's text only identifies the handle. Include the Error message without dumping arbitrary logged data.
+            const duringExplicitNavigation = explicitNavigationCount > 0
             consoleDetails.push(Promise.all(message.args().map((arg) =>
               arg.evaluate((value: unknown) => value instanceof Error ? `${value.name}: ${value.message}` : '').catch(() => ''),
             )).then((details) => {
               const suffix = details.filter(Boolean).join(' | ')
-              note(`console.${message.type()}: ${message.text()}${suffix ? ` (${suffix})` : ''}`)
+              // Firefox reports a lazy module import cut off by goto as an Error object. Do not excuse other import failures.
+              const cutOffModule = duringExplicitNavigation && details.some((detail) =>
+                /^TypeError: error loading dynamically imported module: \S+\.js$/.test(detail),
+              )
+              note(`${cutOffModule ? 'navigation cancellation: ' : ''}console.${message.type()}: ${message.text()}${suffix ? ` (${suffix})` : ''}`)
             }))
             return
           }
           const where = message.location().url
           const sessionCheck = message.type() === 'error' && /status of 401/.test(message.text()) && Boolean(where) && isSignInSessionCheck(target.url(), where)
-          // WebKit also logs what a navigation cut off: a lazily loaded screen whose script request was cancelled (bare, and as the router
-          // reports it when that screen was being rendered), and a socket
-          // still connecting; Firefox logs that socket as well, in its own words. The request itself is checked above (a
-          // cancellation only right after a navigation; a real failure or an HTTP error still counts), so only these messages,
-          // only right after a navigation, are that.
+          // WebKit logs a rejected lazy import as a TypeError; classify it only while goto/reload/history navigation is
+          // in progress. Socket shutdown messages can arrive just after navigation starts, so those use the recent window.
           const recentNavigation = performance.now() - lastMainNavigationAt < 2_000
-          const cutOff = recentNavigation && (
-            /^((React Router caught the following error during render )?TypeError: Importing a module script failed\.|WebSocket connection to .* failed: WebSocket is closed before the connection is established\.)$/.test(message.text())
+          const cutOffModule = explicitNavigationCount > 0
+            && /^((React Router caught the following error during render )?TypeError: Importing a module script failed\.)$/.test(message.text())
+          const cutOffSocket = recentNavigation && (
+            /^(WebSocket connection to .* failed: WebSocket is closed before the connection is established\.)$/.test(message.text())
             || /^\[JavaScript Error: "(The connection to wss?:\/\/\S+ was interrupted while the page was loading\.|Firefox can.t establish a connection to the server at wss?:\/\/\S+\.)"/.test(message.text())
           )
+          const cutOff = cutOffModule || cutOffSocket
           note(`${sessionCheck ? 'sign-in page session check: ' : cutOff ? 'navigation cancellation: ' : ''}console.${message.type()}: ${message.text()}`)
         })
         target.on('pageerror', (error) => {
@@ -126,13 +157,35 @@ export const test = base.extend<Watch>({
           const expectedAbort = /Load request cancelled|NS_BINDING_ABORTED|ERR_ABORTED/.test(reason)
           const explicitNavigation = explicitNavigationCount > 0
           const recentNavigation = performance.now() - lastMainNavigationAt < 2_000
-          if (expectedAbort && (explicitNavigation || recentNavigation)) {
+          const requestUrl = new URL(request.url())
+          const cutOffInboxModule = reason === 'NS_ERROR_FAILURE'
+            && request.method() === 'GET'
+            && /^\/assets\/InboxPage-[\w-]+\.js$/.test(requestUrl.pathname)
+            && explicitNavigation
+            && inboxModulesCutOffByNavigation.has(request)
+          // A read of a Workspace whose /space the page has already been refused: the page shows "You cannot open this
+          // workspace" and the screens that asked for the read are gone, so the app gives it up (pfi121-access-loss-reads
+          // holds the Home reads on the wire to prove the order in every engine; security-flows:275 met it by chance).
+          const workspace = /^\/v1\/workspaces\/([^/]+)\//.exec(requestUrl.pathname)
+          const appGaveUpRefusedRead = request.method() === 'GET' && workspace !== null && inaccessibleWorkspaces.has(workspace[1])
+          if (cutOffInboxModule || (expectedAbort && explicitNavigation)) {
+            note(`navigation cancellation: ${request.method()} ${request.url()} (${reason})`)
+          } else if (expectedAbort && appGaveUpRefusedRead) {
+            note(`app gave up a refused Workspace read: ${request.method()} ${request.url()} (${reason})`)
+          } else if (expectedAbort && recentNavigation) {
             note(`navigation cancellation: ${request.method()} ${request.url()} (${reason})`)
           } else {
             note(`request failed: ${request.method()} ${request.url()} (${reason})`)
           }
+          pendingInboxModules.delete(request)
         })
         target.on('response', (response) => {
+          if (response.status() === 403 || response.status() === 404) {
+            const responseUrl = new URL(response.url())
+            const deniedSpace = response.request().method() === 'GET'
+              && /^\/v1\/workspaces\/([^/]+)\/space$/.exec(responseUrl.pathname)
+            if (deniedSpace) inaccessibleWorkspaces.add(deniedSpace[1])
+          }
           if (response.status() < 400) return
           const sessionCheck = response.status() === 401 && isSignInSessionCheck(target.url(), response.url())
           note(`${sessionCheck ? 'sign-in page session check: ' : ''}${response.status()} ${response.request().method()} ${response.url()}`)
@@ -140,8 +193,14 @@ export const test = base.extend<Watch>({
         target.on('websocket', (socket) => socket.on('socketerror', (error) => {
           const at = performance.now()
           const recentNavigation = at - lastMainNavigationAt < 2_000
+          const explicitNavigation = explicitNavigationCount > 0
           const description = `${socket.url()} (${error}) at ${target.url()}`
-          if (recentNavigation && /CLOSE_ABNORMAL|closed before the connection is established/.test(String(error))) {
+          // The server ends a person's socket with a closing handshake (code 1000) when an access change means the page must
+          // read again what it may see; Firefox reports that as a socket event. It is not an error. A dropped connection
+          // (CLOSE_ABNORMAL) and every other close still count, on any socket.
+          if (/CLOSE_NORMAL/.test(String(error)) && /^\/v1\/ws\/(user|docs\/[^/]+)$/.test(new URL(socket.url()).pathname)) {
+            // nothing to report
+          } else if ((explicitNavigation || recentNavigation) && /CLOSE_ABNORMAL|closed before the connection is established/.test(String(error))) {
             note(`navigation WebSocket close: ${description}`)
           } else if (/CLOSE_ABNORMAL/.test(String(error))) {
             // Firefox can emit the close before reporting the request for the same page's new document.

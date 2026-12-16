@@ -8,6 +8,10 @@ license = "GPL-3.0-only"
 [lib]
 name = "penfii_core"
 
+[features]
+# Hooks that only the integration tests use (see `identity::hash_gate`). Never enabled in a release build.
+test-hooks = []
+
 [dependencies]
 aes-gcm = { workspace = true }
 argon2 = { workspace = true }
@@ -24,6 +28,7 @@ p256 = { workspace = true }
 lettre = { workspace = true }
 object_store = { version = "0.13", default-features = false, features = ["aws"] }
 penfii-contracts = { workspace = true }
+pulldown-cmark = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
@@ -37,7 +42,6 @@ unicode-segmentation = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 web-push-native = { workspace = true }
-yrs = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

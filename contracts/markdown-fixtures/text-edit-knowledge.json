@@ -1,0 +1,988 @@
+{
+ "cases": [
+  {
+   "id": "te-replace-once",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "world",
+      "with": "Penfii"
+     }
+    ],
+    "currentText": "Hello world"
+   },
+   "expect": {
+    "text": "Hello Penfii",
+    "changed": [
+     [
+      6,
+      12
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-occurrence",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "b",
+      "occurrence": 2
+     }
+    ],
+    "currentText": "a a a"
+   },
+   "expect": {
+    "text": "a b a",
+    "changed": [
+     [
+      2,
+      3
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-occurrence-out-of-range",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "b",
+      "occurrence": 3
+     }
+    ],
+    "currentText": "a a"
+   },
+   "expect": {
+    "code": "edit_no_match",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-insert-after",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "insert_after",
+      "find": "one",
+      "text": ","
+     }
+    ],
+    "currentText": "one two"
+   },
+   "expect": {
+    "text": "one, two",
+    "changed": [
+     [
+      3,
+      4
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-insert-before",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "insert_before",
+      "find": "two",
+      "text": "and "
+     }
+    ],
+    "currentText": "one two"
+   },
+   "expect": {
+    "text": "one and two",
+    "changed": [
+     [
+      4,
+      8
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-replace-range-bytes",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 0,
+      "end": 6,
+      "with": "KO"
+     }
+    ],
+    "currentText": "한글 text"
+   },
+   "expect": {
+    "text": "KO text",
+    "changed": [
+     [
+      0,
+      2
+     ]
+    ]
+   },
+   "note": "한글 is 6 bytes"
+  },
+  {
+   "id": "te-range-inside-char",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 1,
+      "end": 3,
+      "with": "x"
+     }
+    ],
+    "currentText": "한글"
+   },
+   "expect": {
+    "code": "edit_bad_range",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-range-past-end",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 2,
+      "end": 9,
+      "with": "x"
+     }
+    ],
+    "currentText": "abc"
+   },
+   "expect": {
+    "code": "edit_bad_range",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-range-reversed",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 2,
+      "end": 1,
+      "with": "x"
+     }
+    ],
+    "currentText": "abc"
+   },
+   "expect": {
+    "code": "edit_bad_range",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-range-insert-at-end",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 3,
+      "end": 3,
+      "with": "!"
+     }
+    ],
+    "currentText": "abc"
+   },
+   "expect": {
+    "text": "abc!",
+    "changed": [
+     [
+      3,
+      4
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-deletion-is-empty-range",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "-b",
+      "with": ""
+     }
+    ],
+    "currentText": "a-b-c"
+   },
+   "expect": {
+    "text": "a-c",
+    "changed": [
+     [
+      1,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-later-edit-sees-earlier",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "one",
+      "with": "two"
+     },
+     {
+      "op": "replace",
+      "find": "two",
+      "with": "three"
+     }
+    ],
+    "currentText": "one"
+   },
+   "expect": {
+    "text": "three",
+    "changed": [
+     [
+      0,
+      5
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-ranges-shift",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "b",
+      "with": "BBB"
+     },
+     {
+      "op": "replace",
+      "find": "e",
+      "with": "E"
+     }
+    ],
+    "currentText": "abcdef"
+   },
+   "expect": {
+    "text": "aBBBcdEf",
+    "changed": [
+     [
+      1,
+      4
+     ],
+     [
+      6,
+      7
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-ranges-merge-when-touching",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "b",
+      "with": "X"
+     },
+     {
+      "op": "replace",
+      "find": "c",
+      "with": "Y"
+     }
+    ],
+    "currentText": "abcd"
+   },
+   "expect": {
+    "text": "aXYd",
+    "changed": [
+     [
+      1,
+      3
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-first-failure-saves-nothing",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "x"
+     },
+     {
+      "op": "replace",
+      "find": "zzz",
+      "with": "y"
+     }
+    ],
+    "currentText": "a b"
+   },
+   "expect": {
+    "code": "edit_no_match",
+    "index": 1
+   }
+  },
+  {
+   "id": "te-empty-find",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "",
+      "with": "x"
+     }
+    ],
+    "currentText": "a"
+   },
+   "expect": {
+    "code": "invalid_arguments",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-unknown-member",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "x",
+      "text": "y"
+     }
+    ],
+    "currentText": "a"
+   },
+   "expect": {
+    "code": "invalid_arguments",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-unknown-op",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "delete",
+      "find": "a"
+     }
+    ],
+    "currentText": "a"
+   },
+   "expect": {
+    "code": "invalid_arguments",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-no-edits",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [],
+    "currentText": "a"
+   },
+   "expect": {
+    "code": "invalid_arguments"
+   }
+  },
+  {
+   "id": "te-too-many",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     },
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "a"
+     }
+    ],
+    "currentText": "a"
+   },
+   "expect": {
+    "code": "too_many_edits"
+   }
+  },
+  {
+   "id": "te-crlf-kept",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "b",
+      "with": "c"
+     }
+    ],
+    "currentText": "a\r\nb"
+   },
+   "expect": {
+    "text": "a\r\nc",
+    "changed": [
+     [
+      3,
+      4
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-too-large",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "a",
+      "with": "xxxxxxxx"
+     }
+    ],
+    "currentText": "abc",
+    "maxBytes": 5
+   },
+   "expect": {
+    "code": "body_too_large"
+   }
+  },
+  {
+   "id": "te-touch-placeholder-find",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "restricted",
+      "with": "x",
+      "occurrence": 1
+     }
+    ],
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end"
+   },
+   "expect": {
+    "code": "edit_touches_restricted",
+    "index": 0
+   },
+   "note": "\"restricted\" is there twice (label and path), so the edit names the first"
+  },
+  {
+   "id": "te-touch-placeholder-range",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 6,
+      "end": 8,
+      "with": ""
+     }
+    ],
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end"
+   },
+   "expect": {
+    "code": "edit_touches_restricted",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-replace-whole-placeholder-allowed",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "[restricted](penfii:restricted/a1b2C3d4_e5-f6)",
+      "with": ""
+     }
+    ],
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end"
+   },
+   "expect": {
+    "text": "see  end",
+    "changed": [
+     [
+      4,
+      4
+     ]
+    ]
+   },
+   "note": "deleting a whole placeholder is allowed (CONTRACT 4.4)"
+  },
+  {
+   "id": "te-insert-inside-placeholder-refused",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 6,
+      "end": 6,
+      "with": "x"
+     }
+    ],
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end"
+   },
+   "expect": {
+    "code": "edit_touches_restricted",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-edit-around-placeholder",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "edits": [
+     {
+      "op": "replace",
+      "find": "see",
+      "with": "look at"
+     },
+     {
+      "op": "insert_after",
+      "find": "[restricted](penfii:restricted/a1b2C3d4_e5-f6)",
+      "text": "!"
+     },
+     {
+      "op": "replace",
+      "find": "end",
+      "with": "fin"
+     }
+    ],
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end"
+   },
+   "expect": {
+    "text": "look at [restricted](penfii:restricted/a1b2C3d4_e5-f6)! fin",
+    "changed": [
+     [
+      0,
+      7
+     ],
+     [
+      54,
+      55
+     ],
+     [
+      56,
+      59
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-replace-whole-placeholder-with-text",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end",
+    "edits": [
+     {
+      "op": "replace",
+      "find": "[restricted](penfii:restricted/a1b2C3d4_e5-f6)",
+      "with": "gone"
+     }
+    ]
+   },
+   "expect": {
+    "text": "see gone end",
+    "changed": [
+     [
+      4,
+      8
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-range-over-whole-placeholder-and-more",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end",
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 0,
+      "end": 51,
+      "with": "x "
+     }
+    ]
+   },
+   "expect": {
+    "text": "x end",
+    "changed": [
+     [
+      0,
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "te-range-cuts-placeholder-start",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end",
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 0,
+      "end": 6,
+      "with": ""
+     }
+    ]
+   },
+   "expect": {
+    "code": "edit_touches_restricted",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-range-cuts-placeholder-end",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "currentText": "see [restricted](penfii:restricted/a1b2C3d4_e5-f6) end",
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 47,
+      "end": 52,
+      "with": ""
+     }
+    ]
+   },
+   "expect": {
+    "code": "edit_touches_restricted",
+    "index": 0
+   }
+  },
+  {
+   "id": "te-whole-placeholder-then-neighbour-cut",
+   "surface": "core.text_edit",
+   "request": {
+    "expectedRevision": 3,
+    "currentText": "[restricted](penfii:restricted/a1b2C3d4_e5-f6)[restricted](penfii:restricted/a1b2C3d4_e5-f6)",
+    "edits": [
+     {
+      "op": "replace_range",
+      "start": 0,
+      "end": 49,
+      "with": ""
+     }
+    ]
+   },
+   "expect": {
+    "code": "edit_touches_restricted",
+    "index": 0
+   }
+  }
+ ]
+}

@@ -376,16 +376,20 @@ async fn a_server_that_does_not_answer_fails_the_mail_in_time_and_not_the_invita
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn a_late_result_does_not_overwrite_the_state_of_a_newer_link(pool: PgPool) {
     let smtp = FakeSmtp::start(Mode::Accept).await;
-    let env = common::Env::with_mailer(pool, smtp.mailer(Duration::from_secs(2))).await;
-    // The invitation exists; its "send again" hangs until the mailer gives up (2 s) the first time
-    // and is quick the next.
+    // The mailer's own time limit is only a hang guard here: the test decides when the slow mail fails.
+    let env = common::Env::with_mailer(pool, smtp.mailer(Duration::from_secs(60))).await;
+    // The invitation exists; its first "send again" hangs at the SMTP server, and a second one, made
+    // while the first is still waiting there (its new link is stored), is quick. The slow mail fails
+    // only after the quick one has stored its state, so its result is late.
     let made = env.invite(&env.owner, "guest@penfii.test", "MEMBER").await;
     assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
     smtp.next(Mode::Hang);
     let slow = reissue(&env, &made.body["id"]);
     let quick = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        reissue(&env, &made.body["id"]).await
+        smtp.hanging().await;
+        let quick = reissue(&env, &made.body["id"]).await;
+        smtp.release_hung();
+        quick
     };
     let (slow, quick) = tokio::join!(slow, quick);
     assert_eq!(quick.body["emailStatus"], "SENT", "{}", quick.body);

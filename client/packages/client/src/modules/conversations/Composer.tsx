@@ -1,12 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
-import type { RichTextDoc } from '@penfii/contracts'
-import { focusEditorOnOpen, messageBodyBytes, plainText, RichTextEditor, type MentionCandidate, type RichTextEditorHandle } from '../../richtext'
+import { useEffect, useRef } from 'react'
+import { useOnline } from '../../mobile/useOnline'
+import { focusEditorOnOpen } from '../markdown-editor/focusOnOpen'
+import type { MentionCandidate } from './useMentionSearch'
 import { useI18n } from '../../i18n/I18nProvider'
+import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
+import type { MarkdownEditorHandle } from '../markdown-editor/types'
 import { EmojiPicker } from '../emoji/EmojiPicker'
 import { AttachButton } from '../files/AttachButton'
 import { FileDropZone } from '../files/FileDropZone'
 import { UploadCards } from '../files/AttachmentList'
 import { useFileUploads } from '../files/useFileUploads'
+import { ChatBody, isBlankMarkdown, markdownBytes, useChatMentions } from './chatMarkdown'
+import { editLastMessage } from './editLast'
 
 export function Composer({
   value,
@@ -20,9 +25,14 @@ export function Composer({
   workspaceId,
   focusToken = null,
   searchMentions,
+  names,
+  context = 'chat',
+  sentFiles = null,
+  offline = false,
 }: {
-  value: RichTextDoc
-  onChange: (value: RichTextDoc) => void
+  /** The message as Markdown, exactly as typed. */
+  value: string
+  onChange: (value: string) => void
   onSend: (fileIds: string[]) => Promise<boolean>
   messageBodyMaxBytes: number | null | undefined
   busy: boolean
@@ -34,46 +44,48 @@ export function Composer({
   focusToken?: string | null
   /** `@` lists the people this finds. Absent: no mention picking in this composer. */
   searchMentions?: (query: string) => Promise<MentionCandidate[]>
+  /** Names of the people a Preview shows. */
+  names?: Readonly<Record<string, string>>
+  context?: 'chat' | 'thread'
+  /** Files that went out with a message, also by a retry that did not start here (a failed send's 다시 보내기): they leave the tray. */
+  sentFiles?: { ids: readonly string[] } | null
+  /** The last send was refused because the app is offline: said beside the box, as a Doc or a Ticket comment says it (C-5b). */
+  offline?: boolean
 }) {
   const { t } = useI18n()
-  const editorRef = useRef<RichTextEditorHandle>(null)
-  const emojiRef = useRef<HTMLDivElement>(null)
-  const [emojiOpen, setEmojiOpen] = useState(false)
-  const { uploads, readyIds, failed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
+  const online = useOnline()
+  const editorRef = useRef<MarkdownEditorHandle>(null)
+  const mentions = useChatMentions(searchMentions)
+  const { uploads, readyIds, failed, blocking, addFiles, retry, remove, settle, release } = useFileUploads({ workspaceId, busy })
+  const releaseRef = useRef(release)
+  releaseRef.current = release
+  useEffect(() => {
+    if (sentFiles) releaseRef.current(sentFiles.ids)
+  }, [sentFiles])
   useEffect(() => {
     if (focusToken == null) return
     // A dialog (the viewer, a menu) owns the keyboard until it closes.
     const blocked = () => document.activeElement instanceof HTMLElement && !!document.activeElement.closest('[role="dialog"], [role="menu"]')
     return focusEditorOnOpen(editorRef, () => !blocked())
   }, [focusToken])
-  const bytes = messageBodyBytes(value)
-  const blank = plainText(value).trim().length === 0
+  const bytes = markdownBytes(value)
+  const blank = isBlankMarkdown(value)
   const limitMissing = messageBodyMaxBytes === null
   const limitLoading = messageBodyMaxBytes === undefined
   const tooLong = typeof messageBodyMaxBytes === 'number' && bytes > messageBodyMaxBytes
   const canSend = !busy && !blocking && !limitMissing && !limitLoading && !tooLong && (!blank || readyIds.length > 0)
-
-  useEffect(() => {
-    if (!emojiOpen) return
-    const onPointer = (event: MouseEvent) => {
-      if (!emojiRef.current?.contains(event.target as Node)) setEmojiOpen(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setEmojiOpen(false)
-    }
-    window.addEventListener('mousedown', onPointer)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('mousedown', onPointer)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [emojiOpen])
 
   let notice: string | null = null
   if (limitLoading) notice = t('composer.loadingLimit')
   else if (limitMissing) notice = t('composer.limitMissing')
   else if (tooLong) notice = t('composer.tooLong')
   else if (failed) notice = t('composer.failedBlocks')
+
+  // After a file is picked the writing goes on in the text (CA-13a, CC-24).
+  function attach(files: File[]) {
+    addFiles(files)
+    editorRef.current?.focus({ immediate: true })
+  }
 
   async function send() {
     if (!canSend) return
@@ -83,34 +95,33 @@ export function Composer({
   }
 
   return (
-    <FileDropZone className="composer" onFiles={addFiles} disabled={busy}>
-      <RichTextEditor
+    <FileDropZone className="composer" onFiles={attach} disabled={busy}>
+      <MarkdownEditor
         ref={editorRef}
         value={value}
         onChange={onChange}
-        onSend={() => { void send() }}
-        onFiles={addFiles}
-        mentions={searchMentions ? { search: searchMentions } : undefined}
+        context={context}
+        submit="enter"
+        onSubmit={() => { void send() }}
+        toolbar="compact"
+        attach={<AttachButton onFiles={attach} disabled={busy} />}
+        send={(
+          <button type="button" className="composer-send" disabled={!canSend} onClick={() => void send()}>
+            {sendLabel ?? t('composer.send')}
+          </button>
+        )}
+        onEmptyArrowUp={() => editLastMessage(document.activeElement)}
+        mentions={mentions}
+        renderEmojiPicker={(onPick, close) => <EmojiPicker onPick={(emoji) => { onPick(emoji); close() }} />}
+        renderPreview={(text) => <ChatBody source={text} names={names} />}
         label={label}
         placeholder={placeholder ?? t('composer.placeholder')}
+        maxBytes={typeof messageBodyMaxBytes === 'number' ? messageBodyMaxBytes : null}
       />
       <div className="composer-extra">
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
+        {offline && !online ? <p className="limit-note" role="alert">{t('offline.write')}</p> : null}
         {notice ? <p className="limit-note" role={failed ? 'alert' : undefined}>{notice}</p> : null}
-      </div>
-      <div className="composer-footer">
-        <div className="composer-slots">
-          <div className="popover" ref={emojiRef}>
-            <button type="button" aria-expanded={emojiOpen} aria-label={t('composer.emoji')} onClick={() => setEmojiOpen((open) => !open)}>
-              😊
-            </button>
-            {emojiOpen ? <EmojiPicker onPick={(emoji) => editorRef.current?.insertText(emoji)} /> : null}
-          </div>
-          <AttachButton onFiles={addFiles} disabled={busy} />
-        </div>
-        <button type="button" disabled={!canSend} onClick={() => void send()}>
-          {sendLabel ?? t('composer.send')}
-        </button>
       </div>
     </FileDropZone>
   )

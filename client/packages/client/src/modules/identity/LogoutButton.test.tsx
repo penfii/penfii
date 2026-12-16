@@ -1,12 +1,13 @@
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPenfiiClient } from '@penfii/api-client'
 import { I18nProvider } from '../../i18n/I18nProvider'
 import { api } from '../../api'
 import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
-import { completeUserSessionClear } from '../../app/userBoundary'
+import { adoptUser, completeUserSessionClear } from '../../app/userBoundary'
+import { UnsavedBlocker } from '../../ui/UnsavedBlocker'
 import { LogoutButton } from './LogoutButton'
 
 function mount(queryClient: QueryClient) {
@@ -97,5 +98,77 @@ describe('signing out', () => {
       vi.useRealTimers()
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('signing out with unsent writing kept in this browser (M62)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    completeUserSessionClear(new QueryClient())
+    localStorage.clear()
+  })
+
+  it('names what is kept, in every tab, and signs out only on "Remove and sign out"', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    // One Doc written in two tabs is one Doc; a new ticket; a comment.
+    localStorage.setItem('penfii.doc.editDraft.v2:u1:d1:tabA', '{}')
+    localStorage.setItem('penfii.doc.editDraft.v2:u1:d1:tabB', '{}')
+    localStorage.setItem('penfii.ticketDraft.v1:u1:w:p:project', '{}')
+    localStorage.setItem('penfii.commentDraft.v2:u1:ticket:t1:tabA', '{}')
+    mount(new QueryClient())
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toMatch(/1 document\(s\), 1 new ticket\(s\), 1 comment\(s\)/)
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }))
+    expect(logout).not.toHaveBeenCalled()
+    expect(screen.queryByText('sign-in page')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove and sign out' }))
+    expect(await screen.findByText('sign-in page')).toBeTruthy()
+    expect(logout).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('penfii.doc.editDraft.v2:u1:d1:tabA')).toBeNull()
+    expect(localStorage.getItem('penfii.signedOut')).not.toBeNull()
+  })
+})
+
+// Found by the independent review: signing out from the tab that held the editor left the text on screen behind a second question.
+describe('signing out from a screen with unsaved changes (M62)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    completeUserSessionClear(new QueryClient())
+    adoptUser('u1')
+    localStorage.clear()
+  })
+
+  function mountEditor(kept: boolean) {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
+    adoptUser('u1')
+    vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    const router = createMemoryRouter([
+      { path: '/w/x', element: <><p>text being written</p><LogoutButton /><UnsavedBlocker active kept={kept} /></> },
+      { path: '/login', element: <p>sign-in page</p> },
+    ], { initialEntries: ['/w/x'] })
+    render(<QueryClientProvider client={new QueryClient()}><I18nProvider><RouterProvider router={router} /></I18nProvider></QueryClientProvider>)
+  }
+
+  it('names changes that no draft keeps, and after the answer nothing holds them on the screen', async () => {
+    mountEditor(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByText(/unsaved changes on this screen/)).toBeTruthy()
+    expect(api.logout).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove and sign out' }))
+    expect(await screen.findByText('sign-in page')).toBeTruthy()
+    expect(screen.queryByText('text being written')).toBeNull()
+  })
+
+  it('counts a kept Doc once, as a document, and leaves the editor without a second question', async () => {
+    mountEditor(true)
+    localStorage.setItem('penfii.doc.editDraft.v2:u1:d1:tabA', '{"v":2}')
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    const question = await screen.findByText(/This browser holds writing that was not sent/)
+    expect(question.textContent).toContain('1 document(s)')
+    expect(question.textContent).not.toContain('unsaved changes on this screen')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove and sign out' }))
+    expect(await screen.findByText('sign-in page')).toBeTruthy()
   })
 })

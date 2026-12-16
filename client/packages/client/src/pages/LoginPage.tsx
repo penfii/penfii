@@ -10,7 +10,7 @@ export function LoginPage() {
   // Until the server has said whether a session exists, neither the form nor a redirect: no flash of a sign-in page for someone who is signed in.
   if (gate.phase === 'checking' || gate.phase === 'redirecting') return <p className="center-note" role="status">{t('loading')}</p>
   return (
-    <div className="gate">
+    <main className="gate">
       <section className="gate-story">
         <div className="gate-brand">
           <span className="gate-brand-mark" aria-hidden="true">P</span>
@@ -31,6 +31,6 @@ export function LoginPage() {
         {gate.phase === 'failed' ? <QueryError query={{ error: gate.error, refetch: gate.retry }} /> : <LoginForm onSigningIn={gate.setSigningIn} />}
         {gate.phase === 'failed' ? null : <p className="hint">{t('login.lead')}</p>}
       </section>
-    </div>
+    </main>
   )
 }

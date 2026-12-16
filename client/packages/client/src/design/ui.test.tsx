@@ -37,9 +37,9 @@ describe('useConfirm', () => {
     return seen
   }
 
-  it('resolves true on the action and false on Cancel', async () => {
+  it('resolves true on the action and false on Go back', async () => {
     expect(await ask('Delete')).toEqual([true])
     cleanup()
-    expect(await ask('Cancel')).toEqual([false])
+    expect(await ask('Go back')).toEqual([false])
   })
 })

@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 mod admin;
-mod collab_ws;
 mod diag;
 mod error;
 mod extract;
@@ -12,6 +11,7 @@ mod mcp_routes;
 mod origin;
 mod routes;
 mod ticket_files;
+mod write_id;
 mod ws;
 
 use std::time::Duration;
@@ -23,7 +23,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Router, middleware};
 use http::{HeaderName, HeaderValue, Method, header};
-use penfii_core::docs::collab::CollabHub;
 use penfii_core::files::ObjectStore;
 use penfii_core::knowledge::KnowledgeConfig;
 use penfii_core::{ChangeNotice, Limits};
@@ -46,7 +45,6 @@ pub struct AppState {
     pub objects: Option<ObjectStore>,
     pub search: Option<penfii_core::search::SearchEngine>,
     pub knowledge: KnowledgeConfig,
-    pub collab: Option<std::sync::Arc<CollabHub>>,
     /// Browser origins that may open the co-editing socket besides the server's own (`PENFII_ALLOWED_ORIGINS`).
     pub allowed_origins: Vec<String>,
     /// External sign-in providers this instance offers.
@@ -75,13 +73,57 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// A session of `user_id` ended: the person's open sockets look at their own session now (see `ChangeNotice::Session`).
+    /// Sent after the change is committed.
+    pub(crate) fn session_ended(&self, user_id: uuid::Uuid) {
+        self.publish([ChangeNotice::Session { user_id }]);
+    }
+
     /// Tells open sockets (and the consumers sharing the broadcast) what changed. Nobody listening
     /// is not an error.
     fn publish(&self, changes: impl IntoIterator<Item = ChangeNotice>) {
-        for change in changes {
+        let mark = write_id::current();
+        for mut change in changes {
+            if let ChangeNotice::Project { write_id, .. } | ChangeNotice::Ticket { write_id, .. } =
+                &mut change
+            {
+                write_id.clone_from(&mark);
+            }
             let _ = self.changes.send(change);
         }
     }
+}
+
+fn markdown_etag(
+    mut response: axum::response::Response,
+    content: Option<&str>,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, header};
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    if let Some(content) = content {
+        let hash = penfii_core::markdown_migration::sha256_hex(content);
+        let etag = HeaderValue::from_str(&format!("\"{hash}\""))
+            .expect("a quoted hex digest is a header value");
+        headers.insert(header::ETAG, etag);
+    }
+    response
+}
+
+fn markdown_json(
+    status: axum::http::StatusCode,
+    value: serde_json::Value,
+    field: &str,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let content = value[field].as_str().map(str::to_owned);
+    markdown_etag(
+        (status, axum::Json(value)).into_response(),
+        content.as_deref(),
+    )
 }
 
 /// Fails when `PENFII_TRUSTED_PROXIES` is malformed. core-api calls it before it listens.
@@ -105,7 +147,6 @@ pub struct RouterConfig {
     /// a consumer reaches the connected client. Without it the router makes its own.
     pub changes: Option<broadcast::Sender<ChangeNotice>>,
     pub knowledge: KnowledgeConfig,
-    pub collab: Option<std::sync::Arc<CollabHub>>,
     pub providers: penfii_core::identity::provider::AuthProviders,
     /// Turns the MCP Authorization Server, `/mcp` and the Workspace MCP Policy API on; without it
     /// those routes answer 404.
@@ -145,7 +186,6 @@ impl RouterConfig {
             search: None,
             changes: None,
             knowledge: KnowledgeConfig::default(),
-            collab: None,
             providers: penfii_core::identity::provider::AuthProviders::default(),
             oauth: None,
             push: None,
@@ -195,7 +235,6 @@ pub fn router_from(config: RouterConfig) -> Router {
         search,
         changes,
         knowledge,
-        collab,
         providers,
         oauth,
         push,
@@ -219,7 +258,6 @@ pub fn router_from(config: RouterConfig) -> Router {
             changes.clone(),
             penfii_mcp::Services {
                 knowledge: knowledge.clone(),
-                collab: collab.clone(),
                 objects: objects.clone(),
                 limits: limits.clone(),
                 mailer: mailer.clone(),
@@ -236,7 +274,6 @@ pub fn router_from(config: RouterConfig) -> Router {
         objects,
         search,
         knowledge,
-        collab,
         allowed_origins: allowed_origins.clone(),
         providers: std::sync::Arc::new(providers),
         mcp,
@@ -266,6 +303,7 @@ fn assemble(
     routes
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(middleware::from_fn(csrf))
+        .layer(middleware::from_fn(write_id::scope))
         .layer(cors_layer(allowed_origins))
         // What every response from core-api tells the browser, unless the handler said it already.
         // core-api answers with JSON, files and the odd error page, never with the web app, so the
@@ -330,7 +368,6 @@ fn api_routes() -> Router<AppState> {
         .merge(knowledge::routes())
         .merge(mcp_routes::routes())
         .merge(ws::routes())
-        .merge(collab_ws::routes())
 }
 
 fn cors_layer(origins: &[String]) -> CorsLayer {
@@ -354,6 +391,7 @@ fn cors_layer(origins: &[String]) -> CorsLayer {
             header::COOKIE,
             HeaderName::from_static("x-penfii-client"),
             HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static(write_id::HEADER),
         ])
         .max_age(Duration::from_secs(600))
 }
@@ -412,7 +450,6 @@ mod tests {
             objects: None,
             search: None,
             knowledge: KnowledgeConfig::default(),
-            collab: None,
             allowed_origins: vec!["https://app.example".into()],
             providers: std::sync::Arc::new(Default::default()),
             mcp: None,

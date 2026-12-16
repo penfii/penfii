@@ -1,12 +1,21 @@
-import type { QueryClient } from '@tanstack/react-query'
+import type { Query, QueryClient } from '@tanstack/react-query'
 import type { Ticket } from '@penfii/contracts'
 import { queryKeys } from '../../queryKeys'
+import { invalidateNoted } from './ownWrites'
 
 /** What the feed says kind of change a Ticket had. Comments and files change what a Ticket's tabs show, not the Ticket. */
 const COMMENT_KINDS = new Set(['ticket.commented', 'ticket.comment_edited', 'ticket.comment_deleted'])
 const FILE_KINDS = new Set(['ticket.file_attached', 'ticket.file_detached'])
 
-export type TicketChange = { ticketId: string; kind?: string; revisionNo?: number }
+/** `writeId`: the mark of the write that caused the change, when the frame named one (see ownWrites.ts). */
+export type TicketChange = { ticketId: string; kind?: string; revisionNo?: number; writeId?: string }
+
+/** Queries a frame of this tab's own write leaves alone (see ownWrites.ts); none when absent. */
+type Skip = (query: Query) => boolean
+
+function invalidate(queryClient: QueryClient, queryKey: readonly unknown[], skip?: Skip): Promise<unknown> {
+  return invalidateNoted(queryClient, queryKey, { skip })
+}
 
 /**
  * Revisions of Tickets this tab changed itself, as the server answered them. The feed announces the same change a moment
@@ -52,13 +61,13 @@ export function holdTicketReadsForTrash(queryClient: QueryClient, ticketId: stri
   return () => { held.delete(ticketId) }
 }
 
-function invalidateTicketReads(queryClient: QueryClient, queryKey: readonly unknown[]): Promise<unknown> {
+function invalidateTicketReads(queryClient: QueryClient, queryKey: readonly unknown[], skip?: Skip): Promise<unknown> {
   const held = pendingTrash.get(queryClient)
-  if (!held?.size) return queryClient.invalidateQueries({ queryKey })
+  if (!held?.size) return invalidate(queryClient, queryKey, skip)
   const isHeld = (key: readonly unknown[]) => typeof key[1] === 'string' && held.has(key[1]) && belongsToTicket(key, key[1])
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey, predicate: (query) => isHeld(query.queryKey), refetchType: 'none' }),
-    queryClient.invalidateQueries({ queryKey, predicate: (query) => !isHeld(query.queryKey) }),
+    invalidateNoted(queryClient, queryKey, { skip, only: (query) => isHeld(query.queryKey), refetchType: 'none' }),
+    invalidateNoted(queryClient, queryKey, { skip, only: (query) => !isHeld(query.queryKey) }),
   ])
 }
 
@@ -74,7 +83,7 @@ export function holdBoardRefresh(queryClient: QueryClient, projectId: string): (
     entry.holds -= 1
     if (entry.holds > 0) return
     heldBoards.delete(projectId)
-    if (flush && entry.stale) void entry.queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) })
+    if (flush && entry.stale) void invalidateNoted(entry.queryClient, queryKeys.projectBoard(projectId))
   }
 }
 
@@ -131,6 +140,8 @@ function listQueries(projectId: string): Array<readonly unknown[]> {
   return [
     queryKeys.projectBoard(projectId),
     queryKeys.projectPlanning(projectId),
+    // The Project page's counts by state (status summary) are counted from the same Tickets.
+    queryKeys.projectStatusSummary(projectId),
     // The Timeline draws schedules, assignees and dependencies from its own list.
     queryKeys.projectSchedule(projectId),
     // Team and Workspace scopes show the same Tickets, and a Sprint's list is built from them.
@@ -145,7 +156,12 @@ function listQueries(projectId: string): Array<readonly unknown[]> {
  * Marks stale what shows these changed Tickets, each query once however many Tickets changed (a bulk change of a hundred
  * is one read of the Board, not a hundred). Comment and file changes touch only the Ticket's own tabs.
  */
-export function refreshTicketChanges(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[]): Promise<unknown> {
+export function refreshTicketChanges(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[], skip?: Skip): Promise<unknown> {
+  return Promise.all(ticketChangeKeys(queryClient, projectId, changes).map((queryKey) => invalidateTicketReads(queryClient, queryKey, skip)))
+}
+
+/** What shows these changed Tickets, each key once (the Board left out while a card move holds it back). */
+export function ticketChangeKeys(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[]): Array<readonly unknown[]> {
   const keys = new Map<string, readonly unknown[]>()
   const add = (key: readonly unknown[]) => keys.set(JSON.stringify(key), key)
   for (const change of changes) {
@@ -155,7 +171,7 @@ export function refreshTicketChanges(queryClient: QueryClient, projectId: string
   }
   const board = JSON.stringify(queryKeys.projectBoard(projectId))
   if (keys.has(board) && boardHeld(projectId)) keys.delete(board)
-  return Promise.all([...keys.values()].map((queryKey) => invalidateTicketReads(queryClient, queryKey)))
+  return [...keys.values()]
 }
 
 /**
@@ -174,7 +190,9 @@ export function refreshProjectTickets(queryClient: QueryClient, projectId: strin
 
 /** Marks everything that shows this Ticket as stale after this tab changed it. */
 export function refreshTicket(queryClient: QueryClient, ticketId: string, projectId: string): Promise<unknown> {
-  return refreshTicketChanges(queryClient, projectId, [{ ticketId }])
+  const keys = ticketChangeKeys(queryClient, projectId, [{ ticketId }])
+  // Read after this tab's write was answered: the Project socket's frame of the same write leaves these alone.
+  return Promise.all(keys.map((queryKey) => invalidateTicketReads(queryClient, queryKey)))
 }
 
 /**
@@ -182,37 +200,37 @@ export function refreshTicket(queryClient: QueryClient, ticketId: string, projec
  * was away): every query of the Project and of its Tickets is marked stale, and the ones on screen are read again.
  * This is the answer to `project.resync_required`; a change that names its Ticket uses `refreshTicket`.
  */
-export function refreshProject(queryClient: QueryClient, projectId: string): Promise<unknown> {
+export function refreshProject(queryClient: QueryClient, projectId: string, skip?: Skip): Promise<unknown> {
   return Promise.all([
-    boardHeld(projectId) ? undefined : queryClient.invalidateQueries({ queryKey: queryKeys.projectBoard(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectPlanning(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectSchedule(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectCalendar(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectWorkflow(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectStatusSummary(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectVelocity(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectLabels(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectMembers(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectTypes(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectTrash(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectArchive(projectId) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectViews(projectId) }),
+    boardHeld(projectId) ? undefined : invalidate(queryClient, queryKeys.projectBoard(projectId), skip),
+    invalidate(queryClient, queryKeys.projectPlanning(projectId), skip),
+    invalidate(queryClient, queryKeys.projectSchedule(projectId), skip),
+    invalidate(queryClient, queryKeys.projectCalendar(projectId), skip),
+    invalidate(queryClient, queryKeys.projectWorkflow(projectId), skip),
+    invalidate(queryClient, queryKeys.projectStatusSummary(projectId), skip),
+    invalidate(queryClient, queryKeys.projectVelocity(projectId), skip),
+    invalidate(queryClient, queryKeys.projectLabels(projectId), skip),
+    invalidate(queryClient, queryKeys.projectMembers(projectId), skip),
+    invalidate(queryClient, queryKeys.projectTypes(projectId), skip),
+    invalidate(queryClient, queryKeys.projectTrash(projectId), skip),
+    invalidate(queryClient, queryKeys.projectArchive(projectId), skip),
+    invalidate(queryClient, queryKeys.projectViews(projectId), skip),
     // Tickets are keyed by their own id, not by Project: every loaded one, with what hangs off it.
-    invalidateTicketReads(queryClient, queryKeys.all.ticket),
-    invalidateTicketReads(queryClient, queryKeys.all.ticketChildren),
-    invalidateTicketReads(queryClient, queryKeys.all.ticketDependencies),
-    invalidateTicketReads(queryClient, queryKeys.all.ticketActivity),
-    invalidateTicketReads(queryClient, queryKeys.all.ticketComments),
-    invalidateTicketReads(queryClient, queryKeys.all.ticketAttachments),
-    invalidateTicketReads(queryClient, queryKeys.all.ticketHistory),
-    invalidateTicketReads(queryClient, queryKeys.all.ticketRevision),
+    invalidateTicketReads(queryClient, queryKeys.all.ticket, skip),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketChildren, skip),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketDependencies, skip),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketActivity, skip),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketComments, skip),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketAttachments, skip),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketHistory, skip),
+    invalidateTicketReads(queryClient, queryKeys.all.ticketRevision, skip),
     // Sprint lists and reports, and the Team and Workspace scopes that show the same Tickets.
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintResults }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintReport }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintPreview }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.sprintArchiveSchedule }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.scopeDataset }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.favorites }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.all.later }),
+    invalidate(queryClient, queryKeys.all.sprintResults, skip),
+    invalidate(queryClient, queryKeys.all.sprintReport, skip),
+    invalidate(queryClient, queryKeys.all.sprintPreview, skip),
+    invalidate(queryClient, queryKeys.all.sprintArchiveSchedule, skip),
+    invalidate(queryClient, queryKeys.all.scopeDataset, skip),
+    invalidate(queryClient, queryKeys.all.favorites, skip),
+    invalidate(queryClient, queryKeys.all.later, skip),
   ])
 }

@@ -28,7 +28,7 @@ pub(super) fn upload_key(workspace: Uuid, file: Uuid, attempt: Uuid) -> String {
     format!("workspaces/{workspace}/files/{file}/uploads/{attempt}")
 }
 
-fn legacy_key(workspace: Uuid, file: Uuid, generation: i64) -> String {
+pub(super) fn legacy_key(workspace: Uuid, file: Uuid, generation: i64) -> String {
     format!("workspaces/{workspace}/files/{file}/g{generation}")
 }
 

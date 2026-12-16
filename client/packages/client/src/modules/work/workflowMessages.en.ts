@@ -25,6 +25,7 @@ export const workflowEn: Record<keyof typeof workflowKo, string> = {
   'workflow.down': 'Move {name} down',
   'workflow.makeInitial': 'Make start state',
   'workflow.delete': 'Delete',
+  'workflow.delete.transitions': '{count} transition(s) that start or end in it are deleted too.',
   'workflow.delete.confirm': 'Delete the state “{name}”.',
   'workflow.error.generic': 'Could not save. Please try again.',
   'workflow.error.conflict': 'Someone changed it first. The latest was loaded.',

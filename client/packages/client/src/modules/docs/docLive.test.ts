@@ -116,7 +116,8 @@ describe('startDocLive', () => {
     hoisted.options?.onFrame(frame('doc.changed'))
     await settle()
     expect(client.getQueryData<DocPage>(queryKeys.doc('d1'))?.fullWidth).toBe(true)
-    expect(invalidate).not.toHaveBeenCalled()
+    // Only the comments are read again (a notice may be about one); the tree, the Versions and the references are not.
+    expect(invalidate.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey))).toEqual([JSON.stringify(queryKeys.docComments('d1'))])
     // A Save by someone else.
     hoisted.getDoc.mockResolvedValue(page({ fullWidth: true, revisionNo: 2, title: 'New' }))
     hoisted.options?.onFrame(frame('doc.changed'))
@@ -193,5 +194,24 @@ describe('startDocLive', () => {
     done()
     await settle()
     expect(hoisted.getDoc).not.toHaveBeenCalled()
+  })
+
+  it('reads the comments again on a notice, so other people\'s comments appear without a reload', async () => {
+    const done = await open()
+    client.setQueryData(queryKeys.docComments('d1'), { items: [], nextCursor: null })
+    hoisted.options?.onFrame(frame('doc.changed'))
+    await settle()
+    expect(client.getQueryState(queryKeys.docComments('d1'))?.isInvalidated).toBe(true)
+    done()
+  })
+
+  it('does not read the comments of a page that is gone', async () => {
+    const done = await open()
+    client.setQueryData(queryKeys.docComments('d1'), { items: [], nextCursor: null })
+    hoisted.getDoc.mockRejectedValue(notFound())
+    hoisted.options?.onFrame(frame('doc.gone'))
+    await settle()
+    expect(client.getQueryState(queryKeys.docComments('d1'))?.isInvalidated).toBe(false)
+    done()
   })
 })

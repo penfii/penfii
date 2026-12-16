@@ -66,6 +66,35 @@ describe('Inbox', () => {
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/w/w/projects/p1/work?panel=ticket:t1'))
   })
 
+  it('keeps loading while a page only adds to one DM row, so the list never shows a lone row and a dead Load more', async () => {
+    const dm = (page: number) => Array.from({ length: 30 }, (_, index) => item({
+      id: `d${String(page)}-${String(index)}`, kind: 'dm.message', subject: { kind: 'MESSAGE', id: `m${String(page)}-${String(index)}`, title: 'hi' },
+      link: { type: 'message', messageId: `m${String(page)}-${String(index)}`, conversationId: 'c1', threadRootId: null },
+    }))
+    const pages: Record<string, unknown> = {
+      start: { items: dm(0), nextCursor: 'p1', unreadCount: 90, unreadCapped: false },
+      p1: { items: dm(1), nextCursor: 'p2', unreadCount: 90, unreadCapped: false },
+      p2: { items: dm(2), nextCursor: 'p3', unreadCount: 90, unreadCapped: false },
+      p3: { items: [item({ id: 'last' })], nextCursor: null, unreadCount: 91, unreadCapped: false },
+    }
+    api.getInbox.mockImplementation((_workspace: string, query: { cursor?: string }) => Promise.resolve(pages[query.cursor ?? 'start']))
+    mount('/w/w/inbox', '/w/:workspaceId/inbox', <InboxPage />)
+    expect(await screen.findByText('Mina assigned a Task to you')).toBeTruthy()
+    expect(screen.getByText('90 messages')).toBeTruthy()
+    expect(api.getInbox).toHaveBeenCalledTimes(4)
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('says where a message was written (L23)', async () => {
+    api.getInbox.mockResolvedValue({ items: [
+      item({ id: 'i3', kind: 'mention.user', subject: { kind: 'MESSAGE', id: 'm3', title: 'ask @Mina' }, link: { type: 'message', messageId: 'm3', conversationId: 'c1', threadRootId: 'r1' }, place: { kind: 'CHANNEL', name: 'general', thread: true } }),
+      item({ id: 'i4', kind: 'mention.user', subject: { kind: 'MESSAGE', id: 'm4', title: 'in a DM' }, link: { type: 'message', messageId: 'm4', conversationId: 'c2', threadRootId: null }, place: { kind: 'DM', name: null, thread: false } }),
+    ], nextCursor: null, unreadCount: 2, unreadCapped: false })
+    mount('/w/w/inbox', '/w/:workspaceId/inbox', <InboxPage />)
+    expect(await screen.findByText('#general · Thread')).toBeTruthy()
+    expect(screen.getByText('DM')).toBeTruthy()
+  })
+
   it('does not mark an already read item again', async () => {
     api.getInbox.mockResolvedValue({ items: [item({ state: 'READ' })], nextCursor: null, unreadCount: 0, unreadCapped: false })
     mount('/w/w/inbox', '/w/:workspaceId/inbox', <InboxPage />)
@@ -306,6 +335,28 @@ describe('Project permissions', () => {
     expect(waive.checked).toBe(false)
   })
 
+  // The refusal and the return to the saved role are one update (same rule as the last team manager's role).
+  it('never shows the refused role next to the refusal to change a Project member\'s role', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    api.getSpace.mockResolvedValue({ teams: [], projects: [], channels: [], dms: [] })
+    api.setProjectGrant.mockRejectedValue(new ApiError(409, 'last_project_admin', 'a Project keeps one admin'))
+    const view = mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    const select = (await screen.findByLabelText('Vic: Role')) as HTMLSelectElement
+    const saved = select.value
+    const together: string[] = []
+    const watch = new MutationObserver(() => {
+      if (/keeps at least one admin/.test(view.container.textContent ?? '') && select.value !== saved) together.push(select.value)
+    })
+    watch.observe(view.container, { childList: true, subtree: true, characterData: true, attributes: true })
+    fireEvent.change(select, { target: { value: saved === 'EDITOR' ? 'VIEWER' : 'EDITOR' } })
+    expect(await screen.findByText(/keeps at least one admin/)).toBeTruthy()
+    await waitFor(() => expect(select.value).toBe(saved))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    watch.disconnect()
+    expect(together, 'the refused role was shown while its refusal was').toEqual([])
+  })
+
   it('manages direct roles, Team links and the role a Team gives, one separate action each', async () => {
     api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
     api.getProjectPermissions.mockResolvedValue(permissions)
@@ -316,9 +367,13 @@ describe('Project permissions', () => {
     fireEvent.change(await screen.findByLabelText('Vic: Role'), { target: { value: 'EDITOR' } })
     await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'v', 'EDITOR'))
     fireEvent.click(screen.getByRole('button', { name: 'Remove Vic' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove access' }))
     await waitFor(() => expect(api.removeProjectGrant).toHaveBeenCalledWith('p', 'v'))
-    // A new person is given the chosen role.
-    fireEvent.change(screen.getByLabelText('Role to give'), { target: { value: 'EDITOR' } })
+    // A new person is given the chosen role: the select is labelled Role on the page and starts at the least access (PR-05).
+    const newRole = screen.getByLabelText('Role') as HTMLSelectElement
+    expect(newRole.closest('label')?.textContent).toContain('Role')
+    expect(newRole.value).toBe('VIEWER')
+    fireEvent.change(newRole, { target: { value: 'EDITOR' } })
     fireEvent.click(await screen.findByRole('button', { name: /Nina/ }))
     await waitFor(() => expect(api.setProjectGrant).toHaveBeenCalledWith('p', 'n', 'EDITOR'))
     // Linking a Team gives nothing; a role is a second step, and ending it keeps the link.
@@ -329,9 +384,37 @@ describe('Project permissions', () => {
     fireEvent.change(screen.getByLabelText('Linked: Team role'), { target: { value: 'VIEWER' } })
     await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 'q', 'VIEWER'))
     fireEvent.change(screen.getByLabelText('Builders: Team role'), { target: { value: '' } })
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove access' }))
     await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 't', null))
     fireEvent.click(screen.getByRole('button', { name: 'Unlink Builders' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove access' }))
     await waitFor(() => expect(api.unlinkProjectTeam).toHaveBeenCalledWith('p', 't'))
+    // A Team linked without a role gives nothing, so unlinking it asks nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink Linked' }))
+    await waitFor(() => expect(api.unlinkProjectTeam).toHaveBeenCalledWith('p', 'q'))
+  })
+
+  it('says who loses access before a change takes it away, and changes nothing on Go back (PR-21)', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, states: [] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    for (const call of [api.removeProjectGrant, api.unlinkProjectTeam, api.setProjectTeamRole]) call.mockResolvedValue(undefined)
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    const role = (await screen.findByLabelText('Builders: Team role')) as HTMLSelectElement
+    fireEvent.change(role, { target: { value: '' } })
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('The 3 people of Builders lose the access this Team gives them')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Go back' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(role.value).toBe('EDITOR')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Vic' }))
+    expect((await screen.findByRole('dialog')).textContent).toContain('Vic loses the role given here')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Go back' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.removeProjectGrant).not.toHaveBeenCalled()
+    expect(api.setProjectTeamRole).not.toHaveBeenCalled()
+    // Giving a Team another role keeps its people in: nothing to confirm.
+    fireEvent.change(role, { target: { value: 'VIEWER' } })
+    await waitFor(() => expect(api.setProjectTeamRole).toHaveBeenCalledWith('p', 't', 'VIEWER'))
   })
 
   it('invites a whole team as team access, or picked members as direct roles', async () => {
@@ -381,6 +464,18 @@ describe('Project permissions', () => {
 })
 
 describe('Notification settings', () => {
+  it('keeps Save and its message in one action row that sticks to the bottom of a long form', async () => {
+    api.getNotificationPreferences.mockResolvedValue({ level: 'ALL', dnd: { enabled: false, schedule: null, snoozeUntil: null }, external: {}, version: 4, dndActive: false })
+    api.getMutedChannels.mockResolvedValue({ channelIds: [] })
+    api.saveNotificationPreferences.mockResolvedValue({})
+    mount('/x', '/x', <NotificationSettings />)
+    const save = await screen.findByRole('button', { name: 'Save notification settings' })
+    const row = save.closest('.settings-actions')
+    expect(row).not.toBeNull()
+    fireEvent.click(save)
+    await waitFor(() => expect(row?.querySelector('[role="status"]')).not.toBeNull())
+  })
+
   it('saves the level with the version it was read at', async () => {
     api.getNotificationPreferences.mockResolvedValue({ level: 'ALL', dnd: { enabled: false, schedule: null, snoozeUntil: null }, external: {}, version: 4, dndActive: false })
     api.getMutedChannels.mockResolvedValue({ channelIds: [] })

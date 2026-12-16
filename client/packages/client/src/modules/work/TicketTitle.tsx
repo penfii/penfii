@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 const TITLE_MAX = 300
 /** From here the count is marked, so the limit does not come as a surprise. */
 const TITLE_WARN = 280
-/** Line height of the title (20px text on 28px lines) and how many lines it shows before it scrolls inside. */
+/** Line height of the title at the default text size (20px text on 28px lines), and how many lines it shows before it scrolls inside. The line height in use is read from the field, so it follows the reader's text size. */
 const LINE = 28
 const MAX_LINES = 6
 
@@ -18,8 +18,8 @@ export function singleLineTitle(value: string): string {
  * Lines the editable title shows before it scrolls inside: {@link MAX_LINES}, fewer when the visible height is short (a
  * phone with its keyboard up, a landscape tablet), never under two. A display limit only: the title may hold 300 characters.
  */
-export function titleVisibleLines(visibleHeight: number): number {
-  return Math.max(2, Math.min(MAX_LINES, Math.floor((visibleHeight * 0.3) / LINE)))
+export function titleVisibleLines(visibleHeight: number, line = LINE): number {
+  return Math.max(2, Math.min(MAX_LINES, Math.floor((visibleHeight * 0.3) / line)))
 }
 
 /** Keeps the pointer press on a control of the title from taking focus away from the field before its click runs. */
@@ -73,7 +73,8 @@ export function TicketTitle({
     if (!element) return
     const fit = () => {
       const visible = window.visualViewport?.height ?? window.innerHeight
-      const max = titleVisibleLines(visible) * LINE
+      const line = parseFloat(getComputedStyle(element).lineHeight) || LINE
+      const max = titleVisibleLines(visible, line) * line
       element.style.height = 'auto'
       const natural = element.scrollHeight
       element.style.height = `${String(Math.min(natural, max) + (element.offsetHeight - element.clientHeight))}px`
@@ -204,7 +205,7 @@ export function TicketTitle({
         }}
       />
       {editing || showFailure ? <div className="ticket-title-meta" id="ticket-title-meta">
-        <span className="ticket-title-hint">{saving ? <span role="status">{t('work.title.saving')}</span> : t('work.title.hint')}</span>
+        <span className="ticket-title-hint">{saving ? <span role="status">{t('work.title.saving')}</span> : <span className="keyboard-hint">{t('work.title.hint')}</span>}</span>
         <span className={length >= TITLE_WARN ? 'ticket-title-count is-near' : 'ticket-title-count'} aria-label={`${t('work.title.count')} ${String(length)}/${String(TITLE_MAX)}`}>{length}/{TITLE_MAX}</span>
         <button type="button" className="btn btn-ghost ticket-title-cancel" aria-label={t('work.title.cancelLabel')} disabled={saving} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={cancel}>{t('work.title.cancel')}</button>
         <button type="button" className="btn btn-secondary ticket-title-save" aria-label={t('work.title.saveLabel')} disabled={saving} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => { commit(); field.current?.blur() }}>{t('work.title.save')}</button>

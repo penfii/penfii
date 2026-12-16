@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ShortMarkdownView } from '../markdown-editor/ShortField'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import type { Department, Team } from '@penfii/contracts'
@@ -49,7 +50,7 @@ export function TeamPreview({ workspaceId, team, departments, onClose }: { works
         <Button type="button" variant="ghost" aria-label={t('org.previewClose')} onClick={onClose}>×</Button>
       </header>
       {path.length > 0 ? <p className="hint">{path.join(' / ')}</p> : null}
-      {team.description ? <p className="team-description">{team.description}</p> : null}
+      {team.description ? <div className="team-description"><ShortMarkdownView source={team.description} /></div> : null}
       {roster.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
       {roster.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
       {roster.isSuccess ? (

@@ -28,6 +28,9 @@ async fn admin_of(
     project_id: Uuid,
     actor: Uuid,
 ) -> Result<Uuid, CoreError> {
+    // The gate before the first lock: an Automation step holds the gate and then locks this row (PFI-119).
+    crate::platform::permission_change_gate(conn, crate::platform::ChangeOf::Project(project_id))
+        .await?;
     require_project_admin(conn, project_id, actor).await?;
     let (workspace, _) = project_role(conn, project_id, actor).await?;
     sqlx::query("SELECT 1 FROM penfii.projects WHERE id = $1 FOR UPDATE")
@@ -162,7 +165,7 @@ pub async fn set_grant(
     project_id: Uuid,
     user_id: Uuid,
     role: &str,
-) -> Result<(), CoreError> {
+) -> Result<Vec<ChangeNotice>, CoreError> {
     let role = project_access_role(role)?;
     let mut tx = pool.begin().await?;
     let workspace = admin_of(&mut tx, project_id, actor).await?;
@@ -206,7 +209,12 @@ pub async fn set_grant(
     )
     .await?;
     tx.commit().await?;
-    Ok(())
+    // What the person may read changed (a new Project, or a Mirror card whose source they may now read): their open
+    // screens are told as when a role is taken away. The notices carry only the person's id and go to their own sockets.
+    Ok(vec![
+        ChangeNotice::Access { user_id },
+        ChangeNotice::Space { user_id },
+    ])
 }
 
 /// Takes a direct role away. What the person reaches through a Team stays as it is.
@@ -566,6 +574,11 @@ pub async fn recover_admin(
     user_id: Uuid,
 ) -> Result<AdminRecovery, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::permission_change_gate(
+        &mut tx,
+        crate::platform::ChangeOf::Project(project_id),
+    )
+    .await?;
     let workspace: Uuid =
         sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id = $1 FOR UPDATE")
             .bind(project_id)

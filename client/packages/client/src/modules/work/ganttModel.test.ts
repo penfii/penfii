@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CalendarDefinition, GanttItem, TicketSchedule } from '@penfii/contracts'
-import { buildAxis, edgePath, ganttRows, nonWorkingSpans, planBar, planConflict, resizeDuration, scheduleBody, shiftStart, unplannedReason, workDayMinutes } from './ganttModel'
+import { FIT_MAX_DAY, FIT_MIN_DAY, axisLabelDays, buildAxis, edgePath, fitDayWidth, ganttRows, nonWorkingSpans, planBar, planConflict, resizeDuration, scheduleBody, shiftStart, unplannedReason, workDayMinutes } from './ganttModel'
 
 const DAY = 540
 const item = (id: string, partial: Partial<GanttItem> = {}, schedule: TicketSchedule | null = null): GanttItem => ({
@@ -113,5 +113,43 @@ describe('gantt model', () => {
     expect(spans.filter((span) => !span.holiday).length).toBeGreaterThanOrEqual(2)
     expect(spans.filter((span) => span.holiday).map((span) => span.name)).toEqual(['Day off'])
     expect(nonWorkingSpans(axis, undefined)).toEqual([])
+  })
+})
+
+describe('the fitted view (PFI-091 #7)', () => {
+  it('fits the plan and the axis margin into the chart width', () => {
+    // 2026-11-01 to 2026-11-30: 29 days apart, plus the axis day before and two after, plus the last day itself = 33 days.
+    expect(fitDayWidth(['2026-11-01T00:00:00Z', '2026-11-30T00:00:00Z'], 660)).toBe(20)
+    expect(fitDayWidth(['2026-11-30T00:00:00Z', '2026-11-01T00:00:00Z', '2026-11-10T00:00:00Z'], 330)).toBe(10)
+  })
+
+  it('stops at a readable width: a long plan scrolls, a short one does not grow past the Day scale', () => {
+    expect(fitDayWidth(['2026-01-01T00:00:00Z', '2027-12-31T00:00:00Z'], 800)).toBe(FIT_MIN_DAY)
+    expect(fitDayWidth(['2026-11-02T00:00:00Z', '2026-11-03T00:00:00Z'], 3000)).toBe(FIT_MAX_DAY)
+  })
+
+  it('has nothing to fit without a plan or before the chart is measured', () => {
+    expect(fitDayWidth([], 800)).toBe(FIT_MAX_DAY)
+    expect(fitDayWidth(['nonsense'], 800)).toBe(FIT_MAX_DAY)
+    expect(fitDayWidth(['2026-11-02T00:00:00Z'], 0)).toBe(FIT_MAX_DAY)
+  })
+})
+
+describe('axis labels do not overlap (PR-15)', () => {
+  it('skips a week label too close to a month start, and keeps the month start', () => {
+    const axis = buildAxis(['2026-12-20T12:00:00Z', '2027-01-20T12:00:00Z'], 'UTC', 28)!
+    const shown = [...axisLabelDays(axis, 'week')].map((at) => axis.days[at]!.label)
+    expect(shown).toContain('2027-01-01')
+    for (let i = 1; i < shown.length; i++) {
+      const gap = axis.days.find((d) => d.label === shown[i])!.x - axis.days.find((d) => d.label === shown[i - 1])!.x
+      expect(gap).toBeGreaterThanOrEqual(36)
+    }
+  })
+
+  it('labels every other day at the Day scale when a day is narrower than a label', () => {
+    const axis = buildAxis(['2026-12-01T12:00:00Z', '2026-12-10T12:00:00Z'], 'UTC', 28)!
+    const shown = [...axisLabelDays(axis, 'day')]
+    expect(shown.length).toBeLessThan(axis.days.length)
+    expect(shown.length).toBeGreaterThan(axis.days.length / 3)
   })
 })

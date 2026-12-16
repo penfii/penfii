@@ -157,6 +157,10 @@ pub struct Project {
     /// Whether the person asking manages the Project (is a Project admin): settings, workflow, trash, channels.
     #[serde(default)]
     pub can_manage: bool,
+    /// Whether the person asking may create and edit Tickets in the Project (Project editor or admin). A viewer
+    /// takes part and reads, but is refused when creating, so a picker of Projects for a new Ticket leaves it out.
+    #[serde(default)]
+    pub can_edit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,12 +196,23 @@ pub struct Ticket {
     #[serde(alias = "publicKey")]
     pub key: String,
     pub title: String,
-    pub description: serde_json::Value,
+    /// Markdown (`CONTRACT.md` section 5).
+    pub description_md: String,
     pub hierarchy_kind: String,
     pub parent_id: Option<Uuid>,
     pub status_id: Uuid,
     pub assignee_id: Option<Uuid>,
     pub assignee_name: Option<String>,
+    /// Who created the Ticket (recorded by the server, never edited).
+    #[serde(default)]
+    pub creator_id: Option<Uuid>,
+    #[serde(default)]
+    pub creator_name: Option<String>,
+    /// Who asked for the work: the creator until someone with edit rights changes it. Information only.
+    #[serde(default)]
+    pub requester_id: Option<Uuid>,
+    #[serde(default)]
+    pub requester_name: Option<String>,
     pub labels: Vec<TicketLabel>,
     pub priority: Option<String>,
     pub due_on: Option<chrono::NaiveDate>,
@@ -233,6 +248,10 @@ pub struct Ticket {
     /// can read that message; absent otherwise (no hint that there is one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<TicketOrigin>,
+    /// The Ticket this one was copied from. Only in the single Ticket read, and only for someone who can read
+    /// that Ticket now; absent otherwise (no hint that there is one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<TicketRef>,
 }
 
 /// Where a Ticket made from chat came from: the message (a reply keeps its own id) and its thread.
@@ -349,6 +368,14 @@ pub struct BoardTicket {
     pub status_id: Uuid,
     pub assignee_id: Option<Uuid>,
     pub assignee_name: Option<String>,
+    #[serde(default)]
+    pub creator_id: Option<Uuid>,
+    #[serde(default)]
+    pub creator_name: Option<String>,
+    #[serde(default)]
+    pub requester_id: Option<Uuid>,
+    #[serde(default)]
+    pub requester_name: Option<String>,
     pub labels: Vec<TicketLabel>,
     pub priority: Option<String>,
     pub due_on: Option<chrono::NaiveDate>,
@@ -391,6 +418,10 @@ impl From<Ticket> for BoardTicket {
             status_id: ticket.status_id,
             assignee_id: ticket.assignee_id,
             assignee_name: ticket.assignee_name,
+            creator_id: ticket.creator_id,
+            creator_name: ticket.creator_name,
+            requester_id: ticket.requester_id,
+            requester_name: ticket.requester_name,
             labels: ticket.labels,
             priority: ticket.priority,
             due_on: ticket.due_on,
@@ -427,6 +458,61 @@ pub struct BoardColumn {
     #[serde(default)]
     pub wip_limit: Option<i32>,
     pub tickets: Vec<BoardTicket>,
+    /// Mirror placements in this column that this viewer may see. They are not tickets: `ticket_count`, `wip_limit` and
+    /// every aggregate count real tickets only.
+    #[serde(default)]
+    pub mirror_count: i64,
+    #[serde(default)]
+    pub mirrors: Vec<MirrorCard>,
+}
+
+/// A Project and its name, as a Mirror shows where a Ticket belongs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorProject {
+    pub id: Uuid,
+    pub name: String,
+    pub prefix: String,
+}
+
+/// A workflow state as a Mirror shows it: the placement's column, or the source's real status.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorStatus {
+    pub id: Uuid,
+    pub name: String,
+    pub category: String,
+}
+
+/// One Mirror card on a Board: the source Ticket as this viewer reads it, shown in another Project's column.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorCard {
+    pub mirror_id: Uuid,
+    /// The source Ticket (its own project, status, key), never a copy.
+    pub ticket: BoardTicket,
+    pub source_project: MirrorProject,
+    pub source_status: MirrorStatus,
+    /// The column of this Board the card sits in.
+    pub placement_status_id: Uuid,
+    pub sort_key: String,
+    pub version: i64,
+    pub can_place: bool,
+    pub can_remove: bool,
+}
+
+/// One placement of a Ticket, as its detail lists it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketMirror {
+    pub id: Uuid,
+    pub project: MirrorProject,
+    pub status: MirrorStatus,
+    pub version: i64,
+    pub can_place: bool,
+    pub can_remove: bool,
+    /// The source is archived: the placement is kept and shown again when the Ticket is unarchived.
+    pub source_archived: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -525,11 +611,12 @@ pub struct ActivityPage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketComment {
+    pub version: i64,
     pub id: Uuid,
     pub ticket_id: Uuid,
     pub author_id: Uuid,
     pub author_name: Option<String>,
-    pub body: serde_json::Value,
+    pub body_md: String,
     pub created_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -680,8 +767,8 @@ pub struct Message {
     pub thread_root_id: Option<Uuid>,
     pub reply_to_id: Option<Uuid>,
     pub version: i64,
-    pub body_schema_version: i16,
-    pub body: Option<Value>,
+    /// Markdown, exactly as stored for this reader (`null` once the message is deleted).
+    pub body_md: Option<String>,
     pub deleted: bool,
     pub created_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
@@ -713,12 +800,14 @@ pub struct ReferenceCandidate {
     pub title: String,
     /// A Ticket's key (`PEN-12`).
     pub key: Option<String>,
-    /// The Project's name.
+    /// A Ticket's Project; a Doc's place: its Project when the reader may open it, else its readable parent page.
     pub context: Option<String>,
     /// A Ticket's workflow status name.
     pub status: Option<String>,
     /// A Doc shared only with chosen people.
     pub restricted: bool,
+    /// When a Doc last changed, to tell same-titled Docs apart (none for a Ticket).
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Where a message sits in its conversation, for opening it in place.
@@ -798,8 +887,7 @@ pub struct FileObject {
 #[serde(rename_all = "camelCase")]
 pub struct MessageVersion {
     pub version: i64,
-    pub body_schema_version: i16,
-    pub body: Value,
+    pub body_md: String,
     pub changed_by: Uuid,
     pub recorded_at: DateTime<Utc>,
 }
@@ -969,12 +1057,23 @@ pub struct CreateDmRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessageRequest {
-    pub body_schema_version: i16,
-    pub body: Value,
+    /// Markdown (`CONTRACT.md` section 5).
+    pub body_md: String,
     pub thread_root_id: Option<Uuid>,
     pub reply_to_id: Option<Uuid>,
     #[serde(default)]
     pub file_ids: Vec<Uuid>,
+    /// The input session of the compose box this message was typed in: sending it ends that Draft in the same command.
+    #[serde(default)]
+    pub expected_draft: Option<SentDraft>,
+}
+
+/// `SendMessageRequest.expectedDraft`: the Draft session the message comes from (`PutDraftRequest.generation`). A `version`
+/// may be sent as well; ending a session does not depend on it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentDraft {
+    pub generation: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -988,7 +1087,7 @@ pub struct CreateFileRequest {
 #[serde(rename_all = "camelCase")]
 pub struct EditMessageRequest {
     pub expected_version: i64,
-    pub body: Value,
+    pub body_md: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1369,6 +1468,21 @@ pub struct SavedRef {
     pub thread_root_id: Option<Uuid>,
     #[serde(default)]
     pub message_id: Option<Uuid>,
+    /// For a Message: where it was written (L23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<MessagePlace>,
+}
+
+/// Where a message was written, for a list to say: a channel by name, or a DM, and whether it is a
+/// reply in a thread.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePlace {
+    /// CHANNEL or DM.
+    pub kind: String,
+    /// The channel's name; none for a DM.
+    pub name: Option<String>,
+    pub thread: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1410,6 +1524,14 @@ pub struct ReminderInfo {
     pub fired_at: Option<DateTime<Utc>>,
 }
 
+/// A Doc page as a pin names it: its live title, read with the viewer's rights.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocRef {
+    pub id: Uuid,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PinItem {
@@ -1418,6 +1540,8 @@ pub struct PinItem {
     pub title: String,
     pub url: Option<String>,
     pub ticket: Option<TicketRef>,
+    #[serde(default)]
+    pub doc: Option<DocRef>,
     pub position: i64,
     pub pinned_by: Uuid,
     pub created_at: DateTime<Utc>,
@@ -1917,4 +2041,329 @@ pub struct SprintArchiveSchedule {
     pub archived_count: Option<i32>,
     pub skipped_count: Option<i32>,
     pub finished_at: Option<DateTime<Utc>>,
+}
+
+// ===== Automation (PFI-066 .. 073) =====
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRuleSummary {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    /// `PROJECT` or `WORKSPACE`.
+    pub scope_kind: String,
+    pub project_id: Option<Uuid>,
+    pub name: String,
+    pub description: Option<String>,
+    pub owner_user_id: Uuid,
+    pub owner_name: String,
+    /// `DRAFT`, `ACTIVE`, `DISABLED` or `SUSPENDED`.
+    pub state: String,
+    /// `APPROVAL_LOST`, `REPEATED_FAILURES` or `SCOPE_INVALID` while suspended.
+    pub suspended_reason: Option<String>,
+    /// The published version that runs, if any.
+    pub active_version_no: Option<i32>,
+    /// `EVENT`, `SCHEDULE`, `DUE_DATE` or `MANUAL` (of the active version, else of the draft).
+    pub trigger_kind: Option<String>,
+    pub draft_revision: i32,
+    /// The draft differs from the active version.
+    pub has_unpublished_changes: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationApprovalInfo {
+    pub id: Uuid,
+    pub approver_user_id: Uuid,
+    pub approver_name: String,
+    /// `ACTIVATION` or `REAPPROVAL`.
+    pub kind: String,
+    pub approved_scope: Value,
+    pub scope_hash: String,
+    pub approved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationVersionInfo {
+    pub id: Uuid,
+    pub version_no: i32,
+    pub definition: Value,
+    pub activated_at: Option<DateTime<Utc>>,
+    pub created_by: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRuleDetail {
+    #[serde(flatten)]
+    pub summary: AutomationRuleSummary,
+    /// The editable draft (the JSON definition; see docs/automation.md).
+    pub draft: Value,
+    pub active_version: Option<AutomationVersionInfo>,
+    pub approval: Option<AutomationApprovalInfo>,
+    /// Whether the approver may still approve the approved scope (checked now).
+    pub approval_valid: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationProblem {
+    pub pointer: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationValidation {
+    pub valid: bool,
+    pub problems: Vec<AutomationProblem>,
+    /// What activation will approve; send it back to confirm the scope was seen.
+    pub scope: Value,
+    pub scope_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAutomationRuleRequest {
+    pub workspace_id: Uuid,
+    pub scope_kind: String,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Defaults to the caller.
+    #[serde(default)]
+    pub owner_user_id: Option<Uuid>,
+    /// The draft; a minimal empty draft when absent.
+    #[serde(default)]
+    pub definition: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAutomationRuleRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `null` clears the description.
+    #[serde(default, deserialize_with = "double_option")]
+    pub description: Option<Option<String>>,
+    #[serde(default)]
+    pub owner_user_id: Option<Uuid>,
+    #[serde(default)]
+    pub definition: Option<Value>,
+    /// Required with `definition`: the `draftRevision` the edit started from.
+    #[serde(default)]
+    pub expected_draft_revision: Option<i32>,
+}
+
+fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmAutomationScopeRequest {
+    pub confirm_scope_hash: String,
+}
+
+/// A rule with a manual trigger the caller may run from a ticket or a project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationManualRule {
+    pub rule_id: Uuid,
+    pub name: String,
+    pub button_label: String,
+    /// `TICKET` or `PROJECT`.
+    pub target_kind: String,
+    /// The inputs the person is asked for: `{name, label, valueType, required}`.
+    pub variables: Vec<serde_json::Value>,
+    pub max_targets: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationManualRuns {
+    pub rules: Vec<AutomationManualRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAutomationRuleRequest {
+    /// One id per click; sending the same one again queues nothing new.
+    pub request_id: Uuid,
+    #[serde(default)]
+    pub ticket_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRunsAccepted {
+    pub run_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRunSummary {
+    pub id: Uuid,
+    pub rule_id: Uuid,
+    /// The rule's name now (a run list across rules shows it).
+    pub rule_name: String,
+    pub version_no: Option<i32>,
+    /// `EVENT`, `SCHEDULE`, `DUE_DATE` or `MANUAL`.
+    pub trigger_kind: String,
+    pub state: String,
+    pub state_reason: Option<String>,
+    pub target_ticket_id: Option<Uuid>,
+    pub target_ticket_key: Option<String>,
+    /// The run had a target ticket the viewer may not read: its id and key are left out (shown as a private target).
+    #[serde(default)]
+    pub target_hidden: bool,
+    /// The target ticket is in the trash or purged. Set only for a viewer who may read it where it was.
+    #[serde(default)]
+    pub target_trashed: bool,
+    pub triggered_by_name: Option<String>,
+    pub depth: i32,
+    pub created_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRunStep {
+    pub step_no: i32,
+    pub action_kind: String,
+    pub state: String,
+    pub error_code: Option<String>,
+    pub params_resolved: Option<serde_json::Value>,
+    pub result_refs: serde_json::Value,
+    /// The step names a ticket or channel the viewer may not read: its resolved params and results are left out
+    /// (`paramsResolved` null, `resultRefs` empty).
+    #[serde(default)]
+    pub masked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRunDetail {
+    pub run: AutomationRunSummary,
+    pub steps: Vec<AutomationRunStep>,
+    /// Which branches were judged and whether they matched.
+    pub condition_result: Option<serde_json::Value>,
+    /// Whether a retry from the first step that did not succeed is allowed now.
+    pub can_retry: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRunList {
+    pub runs: Vec<AutomationRunSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationPreviewRequest {
+    /// The ticket to judge the draft against (required for event, due-date and manual-ticket rules).
+    #[serde(default)]
+    pub ticket_id: Option<Uuid>,
+    /// An example change of an event rule: the field and its before/after value. Without it the ticket's current
+    /// values stand for both sides.
+    #[serde(default)]
+    pub example_event: Option<AutomationExampleEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationExampleEvent {
+    /// A field of the condition vocabulary (`status`, `assignee`, `priority`, `dueOn`, ...).
+    pub field: String,
+    #[serde(default)]
+    pub before: Option<serde_json::Value>,
+    #[serde(default)]
+    pub after: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationPreviewAction {
+    pub branch: i32,
+    pub step_no: i32,
+    pub kind: String,
+    /// The action's parameters with the variables filled in; nothing has been done.
+    pub params: Option<serde_json::Value>,
+    /// Why the action cannot be shown or would fail (for example a variable with no value).
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationPreview {
+    pub ticket_key: Option<String>,
+    /// `NO_TARGET` when the caller cannot read the ticket or it is outside the draft's scope, `NO_MATCH`, or `WOULD_RUN`.
+    pub outcome: String,
+    pub branches: Vec<serde_json::Value>,
+    pub actions: Vec<AutomationPreviewAction>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTemplateInput {
+    pub name: String,
+    /// `STATUS`, `USER`, `CHANNEL`, `TEXT` or `PROJECT` (another project of the Workspace).
+    pub kind: String,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTemplate {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub trigger_kind: String,
+    pub inputs: Vec<AutomationTemplateInput>,
+}
+
+/// Someone who may own an Automation rule of the asked kind (PFI-066 #9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationOwnerCandidate {
+    pub id: Uuid,
+    pub display_name: String,
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationTemplates {
+    pub templates: Vec<AutomationTemplate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateFromTemplateRequest {
+    pub workspace_id: Uuid,
+    pub project_id: Uuid,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Instead of the template's own description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Defaults to the caller; must be an active member who may manage the rule.
+    #[serde(default)]
+    pub owner_user_id: Option<Uuid>,
+    #[serde(default)]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
 }

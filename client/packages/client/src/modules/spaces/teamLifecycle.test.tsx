@@ -110,7 +110,7 @@ describe('shortcut help', () => {
     const open = useShortcutHelp()
     return (
       <>
-        <button type="button" onClick={() => open('editor')}>help</button>
+        <button type="button" onClick={() => open?.('editor')}>help</button>
         <input aria-label="field" />
       </>
     )

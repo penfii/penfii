@@ -1,26 +1,32 @@
-import type { DocContent, HierarchyKind } from '@penfii/contracts'
-import { asDocContent, docContentText, textToDocContent } from './ticketDescriptionContent'
+import type { HierarchyKind } from '@penfii/contracts'
+import { clearDraftOf, clearOwnDraft, findDraft, ownDraft, takeDraft, writeOwnDraft } from '../../app/tabDrafts'
+import { decodeDraft, encodeDraft } from '../markdown-editor/draft'
+import { literalMarkdown } from './literalMarkdown'
 
 /**
  * The unsent "create ticket" form, kept in this browser so closing the panel (Esc, back, a reload) does not lose
  * it. It never goes to the server and never holds files: an upload is deleted when its form goes away, so only the
  * fact that there were attachments is kept (`hadAttachments`).
  *
- * The description is kept in the Docs model (`descriptionDoc`) with its plain text beside it (`description`), so a
- * draft written before the description had formatting still opens (as paragraphs) and an older build that reads a
- * newer draft still gets the text.
+ * The same key holds the v2 Markdown draft and the fields of the form. Legacy rich text is converted by the server.
  *
- * One draft per person, Workspace, Project and origin (a chat message, a parent Ticket, or the Project itself).
+ * One draft per person, Workspace, Project and origin (a chat message, a parent Ticket, or the Project itself), and per tab
+ * (M52, PR-M6): two tabs writing the same form keep two drafts, so one tab never replaces the other's text. A tab goes on with
+ * its own draft (it survives a reload of that tab); a new tab starts empty and is offered the newest draft of a closed tab,
+ * which it takes only when asked (`findOtherTicketDraft`). The key given to these functions is the base; the tab is added by
+ * `tabDrafts`.
  * The sign-out boundary clears every `penfii.*` key, so a draft never reaches the next person on this browser.
  */
-const PREFIX = 'penfii.ticketDraft.v1'
+export const TICKET_DRAFT_PREFIX = 'penfii.ticketDraft.v1'
+const PREFIX = TICKET_DRAFT_PREFIX
 
 /** A draft untouched for this long is dropped when the form is opened. */
 export const DRAFT_TTL_MS = 14 * 24 * 60 * 60 * 1000
 
 export type TicketDraft = {
   title: string
-  description: DocContent
+  descriptionMd: string
+  legacy?: { from: 'doc_v1' | 'richtext_v1'; value: unknown }
   kind: HierarchyKind
   parentId: string | null
   channelId: string | null
@@ -35,24 +41,17 @@ export type TicketDraft = {
   updatedAt: number
 }
 
-export type DraftOrigin = { messageId?: string; parentId?: string }
+export type DraftOrigin = { messageId?: string; docSelKey?: string; parentId?: string }
 
 export function draftOrigin(origin: DraftOrigin): string {
   if (origin.messageId) return `chat:${origin.messageId}`
+  if (origin.docSelKey) return `doc:${origin.docSelKey}`
   if (origin.parentId) return `parent:${origin.parentId}`
   return 'project'
 }
 
 export function ticketDraftKey(userId: string, workspaceId: string, projectId: string, origin: DraftOrigin): string {
   return `${PREFIX}:${userId}:${workspaceId}:${projectId}:${draftOrigin(origin)}`
-}
-
-function storage(): Storage | null {
-  try {
-    return window.localStorage
-  } catch {
-    return null
-  }
 }
 
 const KINDS: readonly string[] = ['EPIC', 'TASK', 'SUBTASK']
@@ -62,10 +61,20 @@ const nullable = (value: unknown): string | null => (typeof value === 'string' &
 function parse(raw: string): TicketDraft | null {
   try {
     const data = JSON.parse(raw) as Record<string, unknown>
-    if (data === null || typeof data !== 'object' || Array.isArray(data) || typeof data.updatedAt !== 'number') return null
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
+    const decoded = decodeDraft(raw)
+    const updatedAt = decoded.kind === 'v2' ? Date.parse(decoded.draft.savedAt) : data.updatedAt
+    if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return null
+    const legacy = decoded.kind === 'v1' ? (data.descriptionDoc ? {
+      from: 'doc_v1' as const, value: data.descriptionDoc,
+    } : {
+      from: 'richtext_v1' as const,
+      value: { type: 'doc', content: [{ type: 'paragraph', content: data.description ? [{ type: 'text', text: text(data.description) }] : [] }] },
+    }) : undefined
     return {
       title: text(data.title),
-      description: asDocContent(data.descriptionDoc) ?? textToDocContent(text(data.description)),
+      descriptionMd: decoded.kind === 'v2' ? decoded.draft.markdown : literalMarkdown(text(data.description)),
+      legacy,
       kind: KINDS.includes(text(data.kind)) ? (data.kind as HierarchyKind) : 'TASK',
       parentId: nullable(data.parentId),
       channelId: nullable(data.channelId),
@@ -76,49 +85,68 @@ function parse(raw: string): TicketDraft | null {
       labelIds: Array.isArray(data.labelIds) ? data.labelIds.filter((id): id is string => typeof id === 'string') : [],
       estimate: text(data.estimate),
       hadAttachments: data.hadAttachments === true,
-      updatedAt: data.updatedAt,
+      updatedAt,
     }
   } catch {
     return null
   }
 }
 
-/** The kept draft, or null when there is none, it is unreadable or it is older than 14 days (then it is removed). */
+/** Parses a stored draft and drops it when it is older than 14 days; null for none, damaged or too old. */
+function usable(raw: string | null, now: number): TicketDraft | null {
+  if (!raw) return null
+  const draft = parse(raw)
+  if (!draft || now - draft.updatedAt > DRAFT_TTL_MS || draft.updatedAt > now + DRAFT_TTL_MS) return null
+  return draft
+}
+
+/** This tab's kept draft, or null when there is none, it is unreadable or it is older than 14 days (then it is removed). */
 export function readTicketDraft(key: string, now = Date.now()): TicketDraft | null {
-  const store = storage()
-  if (!store) return null
-  try {
-    const raw = store.getItem(key)
-    if (!raw) return null
-    const draft = parse(raw)
-    if (!draft || now - draft.updatedAt > DRAFT_TTL_MS || draft.updatedAt > now + DRAFT_TTL_MS) {
-      store.removeItem(key)
-      return null
-    }
-    return draft
-  } catch {
-    return null
-  }
+  const raw = ownDraft(key)
+  if (raw === null) return null
+  const draft = usable(raw, now)
+  if (!draft) clearOwnDraft(key)
+  return draft
 }
 
 /** Returns whether storage took the write. */
 export function writeTicketDraft(key: string, draft: TicketDraft): boolean {
-  const store = storage()
-  if (!store) return false
   try {
-    store.setItem(key, JSON.stringify({ ...draft, description: docContentText(draft.description), descriptionDoc: draft.description }))
-    return true
+    const { descriptionMd, legacy, updatedAt, ...fields } = draft
+    if (legacy) return false
+    return writeOwnDraft(key, JSON.stringify({ ...fields, ...JSON.parse(encodeDraft(descriptionMd, new Date(updatedAt))) }))
   } catch {
     return false
   }
 }
 
+/** This tab's draft is done with: the form was created, or the person discarded it. */
 export function clearTicketDraft(key: string): void {
-  try {
-    storage()?.removeItem(key)
-  } catch {
-    // A private window can refuse storage. Leaving the key is the same as having none.
+  clearOwnDraft(key)
+}
+
+/** A draft that a closed tab left, for a tab that has none of its own to offer (never taken without being asked). */
+export type OtherTicketDraft = { draft: TicketDraft; tab: string; others: number }
+
+export async function findOtherTicketDraft(key: string, now = Date.now()): Promise<OtherTicketDraft | null> {
+  const found = await findDraft(key, (raw) => usable(raw, now)?.updatedAt ?? 0)
+  if (found.raw === null || found.tab === null) return null
+  const draft = usable(found.raw, now)
+  if (!draft) {
+    clearDraftOf(key, found.tab)
+    return null
   }
+  return { draft, tab: found.tab, others: found.others }
+}
+
+/** This tab goes on with that draft: from now on it is this tab's own. */
+export function takeTicketDraft(key: string, tab: string): void {
+  takeDraft(key, tab)
+}
+
+/** The person discards the draft that was offered (it may be another, closed tab's). */
+export function discardTicketDraft(key: string, tab: string): void {
+  clearDraftOf(key, tab)
 }
 
 /** What the form may be restored with: ids that still exist where the form is opened. */

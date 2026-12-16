@@ -1,18 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, waitFor } from '@testing-library/react'
-import { blockOfFile, quoted, useRevealTarget } from './revealTarget'
-
-const url = (id: string) => `/v1/files/${id}/content`
+import { quoted, useRevealTarget } from './revealTarget'
 
 describe('where a link into a Doc lands', () => {
-  it('finds the block that shows a file, nested blocks included, and nothing for a file the body lost', () => {
-    const blocks = [
-      { id: 'p', type: 'paragraph', props: {}, children: [] },
-      { id: 'outer', type: 'file', props: { url: url('a') }, children: [{ id: 'inner', type: 'image', props: { url: url('b') }, children: [] }] },
-    ]
-    expect(blockOfFile(blocks, 'a')).toBe('outer')
-    expect(blockOfFile(blocks, 'b')).toBe('inner')
-    expect(blockOfFile(blocks, 'gone')).toBeNull()
+  it('quotes selector values', () => {
     expect(quoted('a"b\\c')).toBe('a\\"b\\\\c')
   })
 

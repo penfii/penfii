@@ -138,6 +138,11 @@ describe('ticket title saves', () => {
     expect(titleVisibleLines(150)).toBe(2)
   })
 
+  it('counts lines by the line height in use, so a larger text size gives fewer lines in the same height', () => {
+    expect(titleVisibleLines(900, 28)).toBe(6)
+    expect(titleVisibleLines(900, 56)).toBe(4)
+  })
+
   it('shows a read-only title as text, not a field', () => {
     render(<I18nProvider><Host onSave={vi.fn(async () => true)} canEdit={false} /></I18nProvider>)
     expect(screen.queryByRole('textbox')).toBeNull()

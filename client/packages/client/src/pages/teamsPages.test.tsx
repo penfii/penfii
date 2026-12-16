@@ -119,6 +119,8 @@ describe('All teams (FEA-120)', () => {
     mount('/w/w/directory/teams')
     await screen.findByRole('link', { name: 'Guild' })
     fireEvent.change(screen.getByLabelText('Search teams by name or department'), { target: { value: 'sales' } })
+    // The address follows the box when typing rests or the box loses the focus (X2-02).
+    fireEvent.blur(screen.getByLabelText('Search teams by name or department'))
     expect(screen.getByTestId('where').textContent).toContain('q=sales')
     expect(screen.getAllByRole('link', { name: 'Design' })).toHaveLength(1)
     expect(screen.queryByRole('link', { name: 'Platform' })).toBeNull()

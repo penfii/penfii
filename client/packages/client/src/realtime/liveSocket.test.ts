@@ -154,6 +154,48 @@ describe('a socket the server keeps refusing', () => {
     expect(sockets).toHaveLength(opened)
   })
 
+  it('stops at once, without a probe or another attempt, when the server ends it with "gone" (4404)', async () => {
+    const onStop = vi.fn()
+    const probe = vi.fn(() => Promise.resolve())
+    start({ probe, onStop })
+    await vi.advanceTimersByTimeAsync(0)
+    const socket = sockets[0] as FakeWebSocket
+    socket.open()
+    socket.end(4404)
+    expect(onStop).toHaveBeenCalledWith(404)
+    await vi.advanceTimersByTimeAsync(300000)
+    expect(sockets).toHaveLength(1)
+    expect(probe).not.toHaveBeenCalled()
+  })
+
+  it('asks the probe at once, not after three refused attempts, when the server ends it because the session ended (4401)', async () => {
+    const onStop = vi.fn()
+    const probe = vi.fn(() => Promise.reject(new ApiError(401, 'unauthenticated', 'x')))
+    start({ probe, onStop })
+    await vi.advanceTimersByTimeAsync(0)
+    const socket = sockets[0] as FakeWebSocket
+    socket.open()
+    socket.receive('ready')
+    socket.end(4401)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(onStop).toHaveBeenCalledWith(401)
+    await vi.advanceTimersByTimeAsync(300000)
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('goes on trying after 4401 when the probe says this browser still has a session', async () => {
+    const probe = vi.fn(() => Promise.resolve())
+    start({ probe })
+    await vi.advanceTimersByTimeAsync(0)
+    const socket = sockets[0] as FakeWebSocket
+    socket.open()
+    socket.end(4401)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(sockets.length).toBeGreaterThan(1)
+  })
+
   it('keeps trying when the probe says the server is merely down', async () => {
     const onStop = vi.fn()
     start({ probe: () => Promise.reject(new ApiError(503, 'db_unavailable', 'x')), onStop })

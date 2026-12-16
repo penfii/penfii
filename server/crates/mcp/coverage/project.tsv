@@ -1,7 +1,7 @@
 DELETE	/v1/pins/{id}	tool	project_pin_remove
 PATCH	/v1/projects/{id}	tool	project_update
 GET	/v1/projects/{id}/activity	other	plan domain (FEA-168, project activity)
-POST	/v1/projects/{id}/admin-recovery	web	RecentActor; Workspace settings > Recovery
+POST	/v1/projects/{id}/admin-recovery	web	KEEP-security: RecentActor; Workspace settings > Recovery
 GET	/v1/projects/{id}/archive	other	admin domain (FEA-171, archive list)
 GET	/v1/projects/{id}/board	other	plan domain (FEA-168, board); ticket_list covers the plain list
 GET	/v1/projects/{id}/calendar	tool	project_calendar_get
@@ -34,8 +34,13 @@ GET	/v1/projects/{id}/velocity	other	plan domain (FEA-168)
 GET	/v1/projects/{id}/views	other	plan domain (FEA-168)
 POST	/v1/projects/{id}/views	other	plan domain (FEA-168)
 GET	/v1/projects/{id}/workflow	tool	project_workflow
+PUT	/v1/projects/{id}/workflow/draft	tool	workflow_draft_save
+DELETE	/v1/projects/{id}/workflow/draft	tool	workflow_draft_discard
+POST	/v1/projects/{id}/workflow/apply	tool	workflow_apply
+POST	/v1/projects/{id}/workflow/validate	tool	workflow_apply
 POST	/v1/projects/{id}/workflow/states	tool	workflow_state_create
 DELETE	/v1/projects/{id}/workflow/states/{state_id}	tool	workflow_state_delete
 PATCH	/v1/projects/{id}/workflow/states/{state_id}	tool	workflow_state_update
 GET	/v1/workspaces/{id}/project-prefix	tool	project_prefix_check
 POST	/v1/workspaces/{id}/projects	tool	project_create
+POST	/v1/projects/{id}/pins/order	tool	project_pin_order

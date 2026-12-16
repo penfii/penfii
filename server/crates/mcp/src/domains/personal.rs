@@ -7,7 +7,9 @@
 //! grants and the avatar upload (see `web_only` and `coverage/personal.tsv`).
 
 use penfii_core::oauth::{Principal, RiskClass};
-use penfii_core::{ChangeNotice, drafts, inbox, personal, preferences, reminders, watch};
+use penfii_core::{
+    ChangeNotice, drafts, files, identity, inbox, personal, preferences, reminders, watch,
+};
 use serde_json::{Map, Value, json};
 
 use super::Handled;
@@ -22,6 +24,8 @@ use crate::tools::{
 
 const R: &[&str] = &["personal:read"];
 const W: &[&str] = &["personal:write"];
+/// Setting a photo reads the finished upload the person names, so it needs the file scope too.
+const W_FILE: &[&str] = &["personal:write", "file:read"];
 
 const fn by(arg: &'static str, sql: &'static str) -> WorkspaceResolver {
     WorkspaceResolver::Query { arg, sql }
@@ -81,7 +85,7 @@ fn schema_inbox_list() -> Value {
             "workspaceId": workspace_id_property(),
             "view": {"type": "string", "enum": ["inbox", "archived"], "description": "Default inbox."},
             "filter": {"type": "string", "description": "Notification group as in the web Inbox; default all."},
-            "state": {"type": "string", "enum": ["unread"], "description": "unread keeps only unread items."},
+            "state": {"type": "string", "enum": ["unread", "all"], "description": "unread keeps only unread items; all (the default) keeps every item."},
             "includeSnoozed": {"type": "boolean"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             "cursor": {"type": "string", "description": "nextCursor of the previous page."}
@@ -172,7 +176,7 @@ fn schema_favorite_add() -> Value {
 }
 
 fn schema_favorite_order() -> Value {
-    object_schema(
+    with_paging(object_schema(
         json!({"workspaceId": workspace_id_property(),
                "items": {"type": "array", "maxItems": 500, "items": object_schema(
                    json!({"kind": {"type": "string"}, "targetId": uuid_property("Target id.")}),
@@ -180,7 +184,7 @@ fn schema_favorite_order() -> Value {
                "scope": {"type": "string", "enum": ["ALL", "LISTED"],
                    "description": "ALL (default): the listed favorites come first, the others keep their order after them. LISTED: only the listed favorites change places, among the places they already hold (one folder, for example)."}}),
         &["workspaceId", "items"],
-    )
+    ))
 }
 
 fn schema_favorite_move() -> Value {
@@ -233,7 +237,7 @@ fn schema_draft_save() -> Value {
             "contextId": uuid_property("Conversation id, or the thread root message id for THREAD_COMPOSE."),
             "generation": uuid_property("Input session id: a time-ordered UUID (v7) you make when typing starts. A newer one starts over; an older or finished one is refused (draft_closed)."),
             "expectedVersion": {"type": "integer", "description": "version of the stored draft of this session; a stale value is refused (draft_conflict)."},
-            "body": {"type": "object", "description": "Penfii rich-text document JSON; must not be empty."}
+            "body": crate::catalog::markdown_input("Draft text. Use format markdown for markup.")
         }),
         &["contextKind", "contextId", "generation", "body"],
     )
@@ -352,7 +356,7 @@ pub static OPS: &[Operation] = &[
         R,
         RiskClass::Read,
         WS,
-        schema_later_list,
+        || with_paging(schema_later_list()),
     ),
     Operation::new(
         Toolset::Personal,
@@ -418,7 +422,7 @@ pub static OPS: &[Operation] = &[
         R,
         RiskClass::Read,
         WS,
-        ws_only,
+        || with_paging(ws_only()),
     ),
     Operation::new(
         Toolset::Personal,
@@ -447,7 +451,7 @@ pub static OPS: &[Operation] = &[
         "favorite.order",
         "favorite_order",
         "Reorder favorites",
-        "Set the order of your favorites: items lists favorites (kind, targetId) in the new order; with every favorite listed it sets the whole order, and scope LISTED reorders only the listed ones among their own places. Returns the list.",
+        "Set the order of your favorites: items lists favorites (kind, targetId) in the new order; with every favorite listed it sets the whole order, and scope LISTED reorders only the listed ones among their own places. Returns the list as favorite_list does, paged: limit and cursor choose the page (the order is set for all items whatever the page).",
         W,
         RiskClass::Write,
         WS,
@@ -473,7 +477,7 @@ pub static OPS: &[Operation] = &[
         R,
         RiskClass::Read,
         WS,
-        ws_only,
+        || with_paging(ws_only()),
     ),
     Operation::new(
         Toolset::Personal,
@@ -528,7 +532,7 @@ pub static OPS: &[Operation] = &[
         R,
         RiskClass::Read,
         WS,
-        ws_only,
+        || with_paging(ws_only()),
     ),
     Operation::new(
         Toolset::Personal,
@@ -557,7 +561,7 @@ pub static OPS: &[Operation] = &[
         "subscription.get",
         "subscription_get",
         "Am I following this?",
-        "Whether you follow a Ticket, a Project or a thread (its root message), and how (AUTO, EXPLICIT, MUTED).",
+        "Whether you follow a Ticket, a Project or a thread (its root message), and how (mode AUTO after taking part, EXPLICIT when chosen, OPT_OUT when refused, NONE when never followed).",
         R,
         RiskClass::Read,
         SUBSCRIPTION_TARGET,
@@ -583,7 +587,7 @@ pub static OPS: &[Operation] = &[
         R,
         RiskClass::Read,
         WS,
-        schema_subscription_list,
+        || with_paging(schema_subscription_list()),
     ),
     Operation::new(
         Toolset::Personal,
@@ -642,6 +646,33 @@ pub static OPS: &[Operation] = &[
     ),
     Operation::new(
         Toolset::Personal,
+        "me.avatar_set",
+        "me_avatar_set",
+        "Set my profile photo",
+        "Use a finished file you can read (your own upload, or a file of a Doc you may read) as your profile photo (shown to the people you share a Workspace with). First upload the image: file_create_small, or file_upload_start and PUT the bytes to the address it gives, then pass the file's id here. The image must be PNG, JPEG, GIF or WebP of at most 512 KB and its contents must match its type, as when the web app uploads it; the previous photo is replaced. The file stays where it is; delete your own upload with file_delete if you do not need it.",
+        W_FILE,
+        RiskClass::Write,
+        NONE,
+        || {
+            object_schema(
+                json!({"fileId": uuid_property("Id of your finished upload (file_create_small or file_upload_start).")}),
+                &["fileId"],
+            )
+        },
+    ),
+    Operation::new(
+        Toolset::Personal,
+        "me.avatar_remove",
+        "me_avatar_remove",
+        "Remove my profile photo",
+        "Remove your profile photo; people then see your initials. Safe to repeat.",
+        W,
+        RiskClass::Write,
+        NONE,
+        no_args,
+    ),
+    Operation::new(
+        Toolset::Personal,
         "me.update_profile",
         "me_update_profile",
         "Change my public profile",
@@ -653,20 +684,41 @@ pub static OPS: &[Operation] = &[
     ),
 ];
 
-/// The most items a list answer carries; the person's own lists are short, and this keeps one
-/// answer bounded whatever is stored.
+/// The most items one page of a personal list carries; the person's own lists are short, and this keeps one answer bounded.
+/// A longer list is read page by page with `cursor` (nothing is cut silently).
 const LIST_CAP: usize = 200;
 
-fn capped(items: Value) -> Value {
-    let mut items = items;
-    let mut truncated = false;
-    if let Some(array) = items.as_array_mut()
-        && array.len() > LIST_CAP
-    {
-        array.truncate(LIST_CAP);
-        truncated = true;
-    }
-    json!({"items": items, "truncated": truncated})
+/// `limit` and `cursor` for a list tool of this file.
+fn with_paging(mut schema: Value) -> Value {
+    schema["properties"]["limit"] = json!({"type": "integer", "minimum": 1, "maximum": LIST_CAP,
+        "description": format!("Items per page; default and most {LIST_CAP}.")});
+    schema["properties"]["cursor"] = json!({"type": "string",
+        "description": "nextCursor of the previous page. It is a position in the list as it is now: a list that changes between two calls can repeat or skip an item."});
+    schema
+}
+
+/// One page of a list the server returns whole: `{items, truncated, nextCursor}`. `truncated` is true when more items follow
+/// (continue with `cursor` = `nextCursor`); the answer never cuts a list without saying so.
+fn paged_list(items: Value, args: &Value) -> Result<Value, Failure> {
+    let all = items.as_array().cloned().unwrap_or_default();
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => LIST_CAP,
+        Some(value) => value
+            .as_i64()
+            .filter(|n| (1..=LIST_CAP as i64).contains(n))
+            .ok_or_else(|| Failure::invalid(format!("limit must be between 1 and {LIST_CAP}")))?
+            as usize,
+    };
+    let offset = match string_arg(args, "cursor") {
+        None | Some("") => 0,
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| Failure::invalid("cursor is not valid"))?,
+    };
+    let total = all.len();
+    let shown: Vec<Value> = all.into_iter().skip(offset).take(limit).collect();
+    let next = (offset + shown.len() < total).then(|| (offset + shown.len()).to_string());
+    Ok(json!({"items": shown, "truncated": next.is_some(), "nextCursor": next}))
 }
 
 /// Operations tied to no Workspace (the profile, notification settings, muted channels) still obey
@@ -782,7 +834,7 @@ pub(super) async fn run(
                     string_arg(args, "state").unwrap_or("ACTIVE"),
                 )
                 .await?;
-                Ok(done(capped(to_value(&items)?)))
+                Ok(done(paged_list(to_value(&items)?, args)?))
             }
             .await
         }
@@ -855,7 +907,7 @@ pub(super) async fn run(
             async {
                 let items =
                     personal::list_favorites(pool, user, uuid_arg(args, "workspaceId")?).await?;
-                Ok(done(capped(to_value(&items)?)))
+                Ok(done(paged_list(to_value(&items)?, args)?))
             }
             .await
         }
@@ -906,7 +958,7 @@ pub(super) async fn run(
                     personal::FavoriteOrderScope::parse(args.get("scope").and_then(Value::as_str))?;
                 personal::order_favorites(pool, user, workspace_id, order, scope).await?;
                 let items = personal::list_favorites(pool, user, workspace_id).await?;
-                Ok(done(capped(to_value(&items)?)))
+                Ok(done(paged_list(to_value(&items)?, args)?))
             }
             .await
         }
@@ -931,7 +983,7 @@ pub(super) async fn run(
             async {
                 let items =
                     personal::list_folders(pool, user, uuid_arg(args, "workspaceId")?).await?;
-                Ok(done(capped(to_value(&items)?)))
+                Ok(done(paged_list(to_value(&items)?, args)?))
             }
             .await
         }
@@ -987,7 +1039,7 @@ pub(super) async fn run(
         "draft.list" => {
             async {
                 let items = drafts::list_drafts(pool, user, uuid_arg(args, "workspaceId")?).await?;
-                Ok(done(capped(to_value(&items)?)))
+                Ok(done(paged_list(to_value(&items)?, args)?))
             }
             .await
         }
@@ -995,11 +1047,12 @@ pub(super) async fn run(
             async {
                 let kind = string_arg(args, "contextKind")
                     .ok_or_else(|| Failure::invalid("contextKind is required"))?;
-                let body = args
-                    .get("body")
-                    .filter(|body| body.is_object())
-                    .cloned()
-                    .ok_or_else(|| Failure::invalid("body must be a rich-text document object"))?;
+                let mut feedback = crate::content_input::Feedback::default();
+                let body = crate::tools::required_body_within(
+                    args,
+                    &mut feedback,
+                    crate::tools::message_limits(ctx),
+                )?;
                 let (draft, created) = drafts::save_draft(
                     pool,
                     user,
@@ -1012,7 +1065,7 @@ pub(super) async fn run(
                 .await?;
                 let mut value = to_value(&draft)?;
                 value["created"] = json!(created);
-                Ok(Done::about(value, "draft", draft.id))
+                Ok(feedback.apply(Done::about(value, "draft", draft.id)))
             }
             .await
         }
@@ -1064,7 +1117,7 @@ pub(super) async fn run(
                     string_arg(args, "kind"),
                 )
                 .await?;
-                Ok(done(capped(to_value(&items)?)))
+                Ok(done(paged_list(to_value(&items)?, args)?))
             }
             .await
         }
@@ -1132,6 +1185,62 @@ pub(super) async fn run(
                 require_policy(ctx, principal, op.risk).await?;
                 let me = penfii_core::identity::load_user(pool, user).await?;
                 Ok(done(to_value(&me)?))
+            }
+            .await
+        }
+        "me.avatar_set" => {
+            async {
+                require_policy(ctx, principal, op.risk).await?;
+                let store = ctx.services.objects.as_ref().ok_or_else(|| {
+                    Failure::new(
+                        "storage_unconfigured",
+                        "object storage is not configured on this server",
+                    )
+                })?;
+                let source = files::locate_owned(pool, user, uuid_arg(args, "fileId")?).await?;
+                // Check the size before reading the object: the photo limit is far below the file limit.
+                if store
+                    .size(&source.storage_key)
+                    .await
+                    .map_err(penfii_core::CoreError::from)?
+                    > identity::AVATAR_MAX_BYTES as u64
+                {
+                    return Err(penfii_core::CoreError::rule(
+                        "avatar_too_large",
+                        format!(
+                            "avatar must be an image of at most {} KB",
+                            identity::AVATAR_MAX_BYTES / 1024
+                        ),
+                    )
+                    .into());
+                }
+                let content = store
+                    .get(&source.storage_key)
+                    .await
+                    .map_err(penfii_core::CoreError::from)?;
+                identity::set_avatar(
+                    pool,
+                    store,
+                    user,
+                    content.into(),
+                    source.mime.as_deref().unwrap_or(""),
+                )
+                .await?;
+                Ok(done(json!({"ok": true, "hasAvatar": true})))
+            }
+            .await
+        }
+        "me.avatar_remove" => {
+            async {
+                require_policy(ctx, principal, op.risk).await?;
+                let store = ctx.services.objects.as_ref().ok_or_else(|| {
+                    Failure::new(
+                        "storage_unconfigured",
+                        "object storage is not configured on this server",
+                    )
+                })?;
+                identity::clear_avatar(pool, store, user).await?;
+                Ok(done(json!({"ok": true, "hasAvatar": false})))
             }
             .await
         }

@@ -23,6 +23,9 @@ pub fn registry_with_push(
     registry
         .pg
         .push(std::sync::Arc::new(crate::notify::WatchConsumer));
+    registry.pg.push(std::sync::Arc::new(
+        crate::automation::consumer::AutomationConsumer,
+    ));
     registry.pg.push(crate::notify::InboxConsumer::with_push(
         changes.clone(),
         push,
@@ -30,7 +33,10 @@ pub fn registry_with_push(
     // Open pages of a Doc read it again when it changes; without a broadcast there is nobody to tell.
     if let Some(sender) = changes.clone() {
         registry.external.push(std::sync::Arc::new(
-            crate::docs::live::DocLiveConsumer::new(sender),
+            crate::docs::live::DocLiveConsumer::new(sender.clone()),
+        ));
+        registry.external.push(std::sync::Arc::new(
+            crate::team_live::TeamLiveConsumer::new(sender),
         ));
     }
     if let Some(engine) = search {

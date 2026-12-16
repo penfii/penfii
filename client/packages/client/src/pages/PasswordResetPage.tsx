@@ -5,7 +5,7 @@ import { ForgotPasswordForm, ResetPasswordForm } from '../modules/identity/Passw
 function Frame({ children }: { children: React.ReactNode }) {
   const { t } = useI18n()
   return (
-    <div className="gate">
+    <main className="gate">
       <section className="gate-story">
         <h1>{t('app.name')}</h1>
         <p>{t('reset.title')}</p>
@@ -14,7 +14,7 @@ function Frame({ children }: { children: React.ReactNode }) {
         <LocaleToggle />
         {children}
       </section>
-    </div>
+    </main>
   )
 }
 

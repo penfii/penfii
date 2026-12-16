@@ -160,6 +160,47 @@ describe('Timeline', () => {
     expect(within(note).getByRole('button', { name: 'Open PFI-2' })).toBeTruthy()
   })
 
+  it('fits the plan to the chart width it has, and follows that width while fitted (PFI-091 #7)', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    mount()
+    const group = await screen.findByRole('group', { name: 'Gantt chart' })
+    // The a11y pass (axe, scrollable-region-focusable): the chart scrolls sideways, so the keyboard can reach and scroll it.
+    const scroller = group.querySelector('.gantt-scroll')!
+    expect(scroller.getAttribute('tabindex')).toBe('0')
+    expect(scroller.getAttribute('role')).toBe('region')
+    expect(scroller.getAttribute('aria-label')).toBeTruthy()
+    const barWidth = () => Number(group.querySelector('[data-gantt-bar="1"] rect:not(.hit)')!.getAttribute('width'))
+    const week = barWidth()
+    fireEvent.click(screen.getByRole('radio', { name: 'Fit plan' }))
+    // Two days of plan in 600 px: the axis' 6 days are 100 px each, held at the widest readable day (48 px), 3× the week's 16.
+    await waitFor(() => expect(barWidth()).toBeCloseTo(week * 3, 5))
+    width.mockReturnValue(120)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    await waitFor(() => expect(barWidth()).toBeCloseTo(week * 20 / 16, 5))
+    width.mockRestore()
+  })
+
+  it('pans the chart with a mouse drag on its background, but not from a bar (which moves the bar)', async () => {
+    mount()
+    const group = await screen.findByRole('group', { name: 'Gantt chart' })
+    const box = group.querySelector('.gantt-scroll') as HTMLElement
+    // The test DOM has no pointer capture, which a bar's drag asks for.
+    Object.assign(Element.prototype, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(), hasPointerCapture: vi.fn(() => false) })
+    box.scrollLeft = 300
+    fireEvent.pointerDown(box, { pointerType: 'mouse', button: 0, pointerId: 7, clientX: 500 })
+    fireEvent.pointerMove(window, { pointerId: 7, clientX: 380 })
+    expect(box.scrollLeft).toBe(420)
+    expect(box.classList.contains('is-panning')).toBe(true)
+    fireEvent.pointerUp(window, { pointerId: 7, clientX: 380 })
+    expect(box.classList.contains('is-panning')).toBe(false)
+    fireEvent.pointerMove(window, { pointerId: 7, clientX: 100 })
+    expect(box.scrollLeft).toBe(420)
+    fireEvent.pointerDown(group.querySelector('[data-gantt-bar="1"]')!, { pointerType: 'mouse', button: 0, pointerId: 8, clientX: 500 })
+    fireEvent.pointerMove(window, { pointerId: 8, clientX: 300 })
+    expect(box.scrollLeft).toBe(420)
+    fireEvent.pointerUp(window, { pointerId: 8, clientX: 300 })
+  })
+
   it('brings today back into view from the Timeline toolbar', async () => {
     mount()
     const group = await screen.findByRole('group', { name: 'Gantt chart' })

@@ -12,6 +12,7 @@ import { PersonRow, useStartDm } from '../../search/DirectoryResults'
 import { favoriteTarget, resultHref, SEARCH_TABS } from './resultHref'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { hasToken, replaceToken, setKey, toggleToken, valueOf } from './searchQuery'
+import { IntegrationMark } from '../people/AuthorCard'
 
 const STATUS = ['NOT_STARTED', 'IN_PROGRESS', 'DONE', 'CANCELED'] as const
 const STATUS_WORD: Record<(typeof STATUS)[number], string> = {
@@ -19,6 +20,22 @@ const STATUS_WORD: Record<(typeof STATUS)[number], string> = {
   IN_PROGRESS: 'in-progress',
   DONE: 'done',
   CANCELED: 'canceled',
+}
+
+/** The real state of a ticket result (a custom state too), from the search answer; nothing for any other kind. */
+function stateOf(result: SearchResult): { name: string; category: string } | null {
+  if (result.kind !== 'ticket') return null
+  const { statusName, statusCategory } = result.fields
+  return typeof statusName === 'string' && statusName !== '' ? { name: statusName, category: typeof statusCategory === 'string' ? statusCategory : '' } : null
+}
+
+/** The board's state chip (its tokens and name, never colour alone) as a metadata line of the row: beside the title when wide, on the next line when narrow. */
+function TicketState({ name, category }: { name: string; category: string }) {
+  return (
+    <span className="search-state">
+      <span className={`state-chip state-${category.toLowerCase()}`}><span className={`state-dot state-${category.toLowerCase()}`} aria-hidden="true" />{name}</span>
+    </span>
+  )
 }
 
 function Snippet({ result }: { result: SearchResult }) {
@@ -219,10 +236,24 @@ export function SearchPage() {
             )
           }
           const href = resultHref(workspaceId, result)
-          const body = (
+          const state = stateOf(result)
+          const main = (
             <>
               <small className="where-chip">{kindLabel(result)}</small> <strong>{result.title}</strong>
+              {result.kind === 'message' && result.fields.authorKind === 'INTEGRATION' ? <> <IntegrationMark /></> : null}
               {result.subtitle ? <small className="hint"> · {result.subtitle}</small> : null}
+            </>
+          )
+          // A ticket's row: the name and place on the left, the state as its own metadata on the right (wide) or on the next line (narrow).
+          const body = state ? (
+            <>
+              <span className="search-main">{main}</span>
+              <TicketState {...state} />
+              <Snippet result={result} />
+            </>
+          ) : (
+            <>
+              {main}
               <Snippet result={result} />
             </>
           )
@@ -230,7 +261,7 @@ export function SearchPage() {
           return (
             <li key={`${result.kind}:${result.id}`} className="result-hit search-hit">
               {/* A real link: a plain click or Enter moves within the app; Ctrl/Cmd, Shift, the middle button and the context menu are the browser's. */}
-              {href ? <Link to={href} className="saved-open">{body}</Link> : body}
+              {href ? <Link to={href} className={state ? 'saved-open search-ticket' : 'saved-open'}>{body}</Link> : body}
               {/* Beside the link: starring a result does not open it. */}
               {star ? <FavoriteButton workspaceId={workspaceId} kind={star.kind} targetId={star.targetId} label={result.title} className="icon-button search-favorite" /> : null}
             </li>

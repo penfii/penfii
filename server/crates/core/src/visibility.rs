@@ -81,6 +81,26 @@ impl<'a> Cache<'a> {
     }
 }
 
+/// [`tickets`] as one SQL condition, for asking it of many people at once (an Automation step's audience): the person
+/// `user` (an SQL expression) may read the ticket row aliased `t`, ignoring its trash state. The same rule, written for
+/// a set: [`project_role`] gives a role exactly when the person is an active member of the Workspace and
+/// `penfii.in_share_scope(project, NULL, person)` holds (every grant has a rank), and the origin channel is
+/// [`channel_allowed`] ([`access::CHANNEL_READABLE`]). The test `the_set_rule_for_reading_a_ticket_is_visibility_tickets`
+/// checks the two agree.
+pub(crate) fn ticket_readable_sql(t: &str, user: &str) -> String {
+    format!(
+        "(EXISTS(SELECT 1 FROM penfii.workspace_members vwm WHERE vwm.workspace_id = {t}.workspace_id
+                  AND vwm.user_id = {user} AND vwm.state = 'ACTIVE')
+          AND penfii.in_share_scope({t}.project_id, NULL, {user})
+          AND ({t}.channel_id IS NULL OR EXISTS(
+               SELECT 1 FROM penfii.channels ch
+               JOIN penfii.conversations c ON c.id = ch.id AND c.kind = 'CHANNEL'
+               LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = {user}
+               WHERE ch.id = {t}.channel_id AND COALESCE({readable}, false))))",
+        readable = access::CHANNEL_READABLE.replace("$2", user),
+    )
+}
+
 /// Tickets the person may open: live or archived (an archived Ticket is read-only but readable, with
 /// its links and subscription), never trashed or purged; whose Project the person can read and
 /// whose origin channel, if private, the person may enter.
@@ -89,14 +109,34 @@ pub async fn tickets(
     actor: Uuid,
     ids: &[Uuid],
 ) -> Result<HashSet<Uuid>, CoreError> {
+    tickets_where(conn, actor, ids, true).await
+}
+
+/// As [`tickets`], whatever the Tickets' trash state: those the person could read where they are, by their Project and
+/// origin channel. For records about a Ticket (an Automation run's history) that stay readable after it is trashed.
+pub async fn tickets_in_any_state(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, CoreError> {
+    tickets_where(conn, actor, ids, false).await
+}
+
+async fn tickets_where(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+    live_only: bool,
+) -> Result<HashSet<Uuid>, CoreError> {
     if ids.is_empty() {
         return Ok(HashSet::new());
     }
     let rows = sqlx::query(
         "SELECT id, project_id, channel_id FROM penfii.tickets
-         WHERE id = ANY($1) AND trashed_at IS NULL AND purged_at IS NULL",
+         WHERE id = ANY($1) AND (NOT $2 OR (trashed_at IS NULL AND purged_at IS NULL))",
     )
     .bind(ids)
+    .bind(live_only)
     .fetch_all(&mut *conn)
     .await?;
     let mut cache = Cache::new(conn, actor);
@@ -237,6 +277,22 @@ pub async fn files(
                 visible.insert(id);
                 break;
             }
+        }
+    }
+    Ok(visible)
+}
+
+/// Conversations (channels and DMs) the person can read now.
+pub async fn conversations(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, CoreError> {
+    let mut cache = Cache::new(conn, actor);
+    let mut visible = HashSet::new();
+    for id in ids {
+        if !visible.contains(id) && cache.conversation(*id).await? {
+            visible.insert(*id);
         }
     }
     Ok(visible)

@@ -133,6 +133,9 @@ async fn change_member_role(
 ) -> Result<Response, ApiError> {
     // OWNER/ADMIN changes ask for a recent sign-in inside Core (`reauth_required`).
     admin::change_member_role(&state.pool, &session, id, target, &body.role).await?;
+    // What an owner or admin may do on a page or in a channel changes with the role: the person's open sockets are told, as
+    // for any change of access, and the pages they have open read their rights again when the socket comes back.
+    access_changed(&state, target);
     Ok(no_content())
 }
 
@@ -160,6 +163,8 @@ async fn set_account_disabled(
 ) -> Result<Response, ApiError> {
     admin::set_account_disabled(&state.pool, user_id, id, target, body.disabled).await?;
     if body.disabled {
+        // The sessions first: a socket that hears the access notice first only closes, with no reason.
+        state.session_ended(target);
         access_changed(&state, target);
     }
     Ok(no_content())
@@ -274,7 +279,9 @@ async fn add_team_member(
     Actor(user_id): Actor,
     Body(body): Body<TeamMemberBody>,
 ) -> Result<Response, ApiError> {
-    admin::add_team_member(&state.pool, user_id, id, team_id, target, &body.role).await?;
+    let (_, notices) =
+        admin::add_team_member(&state.pool, user_id, id, team_id, target, &body.role).await?;
+    state.publish(notices);
     Ok(no_content())
 }
 

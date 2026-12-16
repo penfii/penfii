@@ -7,6 +7,12 @@ import { test } from '../support/test'
 
 // FEA-140 (e-mail change) and FEA-150 (two-step verification) as a person does them in the browser. They use their
 // own accounts (`seed-security.sh`), so a failed run never locks the shared test accounts. Needs Mailpit for the mail.
+//
+// Each run of this file in one engine makes 5 refused sign-ins on purpose (a wrong code, the new address before and the
+// old one after the change, the old password), all from the runner's one address. The server locks an address after 30
+// refused sign-ins in 15 minutes (`ThrottleLimits::address`), and then refuses every sign-in from it, so at most 5 runs of
+// this file fit on one stack in 15 minutes: the three engines of a run fit; `--repeat-each=2` in three engines does not
+// (the 6th run is answered 429, and so is every later test). Repeat it on a new stack (PFI-121).
 const mailpit = process.env.E2E_MAILPIT
 const MFA_EMAIL = process.env.E2E_EMAIL_MFA ?? 'e2e-mfa@example.test'
 
@@ -276,9 +282,11 @@ test.describe('removed member and rejoin', () => {
     test.setTimeout(120_000)
     allowProblem(/40[134] (GET|POST|PUT|PATCH|DELETE) /)
     allowProblem(/failed to load resource.*(401|403|404)/i)
-    const member = process.env.E2E_EMAIL_REJOIN ?? 'e2e-mfa@example.test'
     const owner = await apiAs(request, accountA.email)
     const workspaceId = await owner.workspaceId()
+    // A person of this test (PFI-121): removing and inviting again a shared account (e2e-mfa) made the next engine, a repeat
+    // and the MFA test depend on how this one ended.
+    const member = process.env.E2E_EMAIL_REJOIN ?? (await owner.newPerson(workspaceId, 'rejoin')).email
     const channel = await owner.createChannel(workspaceId, `rejoin-${Date.now().toString(36)}`, 'PRIVATE')
 
     const memberSide = await stranger(browser, watchPage)
@@ -305,6 +313,9 @@ test.describe('removed member and rejoin', () => {
     expect([403, 404], 'removed member can not read the private channel').toContain((await read()).status())
     const space = await memberSide.context.request.get(`/v1/workspaces/${workspaceId}/space`)
     expect([403, 404], 'removed member can not open the Workspace').toContain(space.status())
+    // Let the member page consume its own 404 and render the unavailable state before the next test navigation.
+    await expect(memberSide.page.locator('[data-state="workspace-unavailable"]')).toBeVisible()
+    await expect(memberSide.page.getByRole('heading', { name: 'You cannot open this workspace' })).toBeVisible()
 
     // Invite again. This stack's service address is a loopback one, so the invitation has no link and no mail (the
     // links of a real deployment are covered by the server tests); the person, signed in, opens it by its secret.

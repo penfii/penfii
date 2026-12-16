@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from 'react'
+import { LabelChip } from './LabelChip'
 import type { WorkflowState } from '@penfii/contracts'
 import { Avatar } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -73,7 +74,7 @@ export function ListLayout({
       {sections.map((section) => (
         <section key={section.id} className="list-section" aria-label={section.title || undefined}>
           {section.title ? (
-            <h3 className="list-section-head">
+            <h2 className="list-section-head">
               {select?.onToggleMany ? (
                 <TriCheck
                   label={t('work.table.selectGroup', { title: section.title })}
@@ -85,7 +86,7 @@ export function ListLayout({
               {section.title}
               {section.hint ? <small className="hint"> · {section.hint}</small> : null}
               <span className="list-count">{section.tickets.length}</span>
-            </h3>
+            </h2>
           ) : null}
           <ul className="list-rows">
             {section.rows.map((row) => {
@@ -156,7 +157,7 @@ export function ListLayout({
                     {show('PRIORITY') && isPriority(ticket.priority) ? <span className={`priority-chip priority-${ticket.priority.toLowerCase()}`}>{t(`work.priority.${ticket.priority}`)}</span> : null}
                     {show('SPRINT') && ticket.sprint ? <span className="sprint-chip" title={ticket.sprint.name}>{ticket.sprint.name}</span> : null}
                     {(show('LABELS') ? ticket.labels.slice(0, 2) : []).map((label) => (
-                      <span key={label.id} className="label-chip">{label.name}</span>
+                      <LabelChip key={label.id} label={label} />
                     ))}
                     {show('DUE_ON') && ticket.dueOn ? (
                       <time dateTime={ticket.dueOn} className={overdue ? 'ticket-due overdue' : 'ticket-due'} title={overdue ? t('work.card.overdue') : undefined}>
@@ -182,7 +183,7 @@ export function ListLayout({
                           <button type="button" className="icon-button" aria-label={t('work.list.moveDown', { key: ticket.key })} title="Alt+↓" disabled={busy.has(ticket.id)} onClick={() => reorder.step(ticket, section, 1)}>↓</button>
                         </>
                       ) : null}
-                      <button type="button" className="icon-button" aria-label={t('work.card.moveTop', { key: ticket.key })} title="Alt+Home" disabled={busy.has(ticket.id)} onClick={() => reorder.top(ticket, section)}>⤒</button>
+                      <button type="button" className="icon-button list-row-top" aria-label={t('work.card.moveTop', { key: ticket.key })} title="Alt+Home" disabled={busy.has(ticket.id)} onClick={() => reorder.top(ticket, section)}><span aria-hidden="true">⤒</span><span className="list-row-top-text">{t('work.list.toTop')}</span></button>
                     </span>
                   ) : null}
                 </li>

@@ -1,5 +1,6 @@
 import { ResizeHandle } from '../shell/ResizeHandle'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { api } from '../api'
@@ -7,12 +8,14 @@ import { useI18n } from '../i18n/I18nProvider'
 import { queryKeys } from '../queryKeys'
 import { isArchivedTeam } from '../modules/spaces/teamState'
 import { queries } from '../queries'
-import { EMPTY_RICH_TEXT, isBlankDoc, messageBodyBytes, sameRichText, type DisplayNames } from '../richtext'
+import type { DisplayNames } from '../markdown/env'
+import { isBlankMarkdown, markdownBytes } from '../modules/conversations/chatMarkdown'
 import { usePaneWidth } from '../shell/usePaneWidth'
 import { MAIN_MIN } from '../shell/paneWidth'
 import { Button } from '../design/ui'
 import { shouldOfferJoin } from '../modules/spaces/joinPolicy'
 import { ConversationUnavailable, ThreadUnavailable } from '../modules/conversations/ConversationUnavailable'
+import { useUnsent } from '../app/unsent'
 import {
   Composer,
   ConversationLiveProvider,
@@ -23,6 +26,8 @@ import {
   type TimelineHandle,
 } from '../modules/conversations'
 import { useServerDraft } from '../modules/conversations/useServerDraft'
+import { DraftNoticeBar } from '../modules/conversations/DraftNoticeBar'
+import type { DraftNotice } from '../modules/conversations/draftController'
 import { MentionSearchContext, useMentionSearch, type MentionScope } from '../modules/conversations/useMentionSearch'
 import { TARGET_MESSAGE_PARAM, targetMessageOf, withoutTargetMessage } from '../modules/conversations/messageHref'
 
@@ -112,8 +117,11 @@ export function ConversationPane({
       {joinFailed ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
     </div>
   )
-  const [channelDoc, setChannelDoc] = useState(EMPTY_RICH_TEXT)
-  const [threadDoc, setThreadDoc] = useState(EMPTY_RICH_TEXT)
+  const [channelDoc, setChannelDoc] = useState('')
+  const [threadDoc, setThreadDoc] = useState('')
+  // M53: kept for the "cannot open" view should the person lose the conversation while typing.
+  useUnsent(`conversation:${conversationId}`, 'message', channelDoc)
+  useUnsent(`conversation:${conversationId}`, 'reply', threadDoc)
   const channelOutbound = useOutboundMessage()
   const threadOutbound = useOutboundMessage()
   const timelineRef = useRef<TimelineHandle>(null)
@@ -124,13 +132,13 @@ export function ConversationPane({
   const [threadGone, setThreadGone] = useState(false)
 
   useEffect(() => {
-    setChannelDoc(EMPTY_RICH_TEXT)
+    setChannelDoc('')
     setCommentOnId(null)
     setNotFound(false)
   }, [conversationId])
 
   useEffect(() => {
-    setThreadDoc(EMPTY_RICH_TEXT)
+    setThreadDoc('')
     setCommentOnId(null)
     setThreadGone(false)
   }, [threadRootId])
@@ -138,8 +146,11 @@ export function ConversationPane({
   // No draft is read for a channel nobody can write to (the server has none to give), nor before the Space says which it is.
   // Nor where the composer is a Join action: the server answers a draft request for a conversation the caller cannot write with 404.
   const draftsOpen = space.isSuccess && !readOnly && !mustJoin && !notFound
-  useServerDraft('CHANNEL_COMPOSE', draftsOpen ? conversationId : null, channelDoc, setChannelDoc)
-  useServerDraft('THREAD_COMPOSE', draftsOpen && !threadGone ? (threadRootId ?? null) : null, threadDoc, setThreadDoc)
+  // Another tab changed a box's Draft in a way that was not simply taken (QA1-E2E-004).
+  const [channelNotice, setChannelNotice] = useState<DraftNotice | null>(null)
+  const [threadNotice, setThreadNotice] = useState<DraftNotice | null>(null)
+  const channelDraft = useServerDraft('CHANNEL_COMPOSE', draftsOpen ? conversationId : null, channelDoc, setChannelDoc, setChannelNotice)
+  const threadDraft = useServerDraft('THREAD_COMPOSE', draftsOpen && !threadGone ? (threadRootId ?? null) : null, threadDoc, setThreadDoc, setThreadNotice)
 
   const maxBytes: number | null | undefined = serverInfo.data
     ? serverInfo.data.limits.messageBodyMaxBytes
@@ -147,32 +158,46 @@ export function ConversationPane({
 
   const channelFiles = useRef<string[]>([])
   const threadFiles = useRef<string[]>([])
+  // The files of the last message that went out, for its composer to take out of the tray (whichever control sent it).
+  const [channelSent, setChannelSent] = useState<{ ids: readonly string[] } | null>(null)
+  const [threadSent, setThreadSent] = useState<{ ids: readonly string[] } | null>(null)
 
   async function send(which: 'channel' | 'thread', fileIds?: string[]): Promise<boolean> {
     const outbound = which === 'channel' ? channelOutbound : threadOutbound
-    const doc = which === 'channel' ? channelDoc : threadDoc
-    const setDoc = which === 'channel' ? setChannelDoc : setThreadDoc
+    const text = which === 'channel' ? channelDoc : threadDoc
+    const setText = which === 'channel' ? setChannelDoc : setThreadDoc
     const files = which === 'channel' ? channelFiles : threadFiles
     if (fileIds) files.current = fileIds
     if (outbound.attempt?.phase === 'sending') return false
     if (typeof maxBytes !== 'number') return false
-    const docAtSend =
-      isBlankDoc(doc) && outbound.attempt?.phase === 'failed' ? outbound.attempt.doc : doc
-    if (!sameRichText(docAtSend, doc)) setDoc(docAtSend)
-    if ((isBlankDoc(docAtSend) && files.current.length === 0) || messageBodyBytes(docAtSend) > maxBytes) return false
-    return outbound.submit(docAtSend, async (idempotencyKey) => {
+    const textAtSend =
+      isBlankMarkdown(text) && outbound.attempt?.phase === 'failed' ? outbound.attempt.text : text
+    if (textAtSend !== text) setText(textAtSend)
+    if ((isBlankMarkdown(textAtSend) && files.current.length === 0) || markdownBytes(textAtSend) > maxBytes) return false
+    // The Draft this text was typed in ends with the send itself on the server (FEA-094): the box is emptied only once the
+    // answer is here, and a reload or a closed tab in between must not bring the sent text back.
+    const draftSession = (which === 'channel' ? channelDraft : threadDraft)()
+    return outbound.submit(textAtSend, async (idempotencyKey) => {
       const message = await api.sendMessage(
         conversationId,
         {
-          bodySchemaVersion: 1,
-          body: docAtSend,
+          // A line break left at the end (Shift+Enter, then Enter) is not part of the message.
+          bodyMd: textAtSend.replace(/\s+$/u, ''),
           threadRootId: which === 'thread' ? threadRootId : null,
           replyToId: which === 'thread' ? commentOnId : null,
           fileIds: files.current,
+          ...(draftSession ? { expectedDraft: { generation: draftSession } } : {}),
         },
         idempotencyKey,
       )
-      setDoc((current) => (sameRichText(current, docAtSend) ? EMPTY_RICH_TEXT : current))
+      // Text typed ahead while the send was in flight stays; the sent part goes. At once (flushSync): a key typed before a
+      // deferred render would come in with the whole old text in the box, and as a later update it would win over this one.
+      flushSync(() => {
+        setText((current) => (current === textAtSend ? '' : current.startsWith(textAtSend) ? current.slice(textAtSend.length) : current))
+      })
+      const sentIds = files.current
+      files.current = []
+      if (sentIds.length > 0) (which === 'channel' ? setChannelSent : setThreadSent)({ ids: sentIds })
       void queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
       if (which === 'thread') {
         threadRef.current?.noteOwnSeq(message.streamSeq)
@@ -186,7 +211,7 @@ export function ConversationPane({
     })
   }
 
-  if (notFound) return <ConversationUnavailable workspaceId={workspaceId} projectId={projectId} />
+  if (notFound) return <ConversationUnavailable workspaceId={workspaceId} projectId={projectId} conversationId={conversationId} />
 
   return (
     <MentionSearchContext.Provider value={searchMentions ?? null}>
@@ -197,12 +222,27 @@ export function ConversationPane({
         style={{ ['--thread-width' as string]: `${String(threadPane.width)}px`, ['--chat-main-min' as string]: `${String(MAIN_MIN)}px` }}
       >
         <div className="column">
+          {/* QA1-E2E-005: the first stop in the conversation goes straight to writing (or to Join), past every message's
+              own controls, which stay in the order for whoever wants them. Shown only while it has the focus. */}
+          {readOnly ? null : (
+            <button
+              type="button"
+              className="skip-link"
+              onClick={(event) => {
+                const column = event.currentTarget.parentElement
+                column?.querySelector<HTMLElement>(mustJoin ? '.join-bar button' : '.composer textarea')?.focus()
+              }}
+            >
+              {t(mustJoin ? 'conversation.skipToJoin' : 'conversation.skipToComposer')}
+            </button>
+          )}
           <Timeline
             ref={timelineRef}
             workspaceId={workspaceId}
             conversationId={conversationId}
             currentUserId={currentUserId}
             channelRole={channelRole}
+            readOnly={readOnly}
             names={names}
             showDmWarning={showDmWarning}
             heading={heading}
@@ -215,18 +255,22 @@ export function ConversationPane({
             onLeaveTarget={leaveTarget}
           />
           {serverInfo.isError ? <p className="form-error">{t('error.generic')}</p> : null}
+          {readOnly || mustJoin ? null : <DraftNoticeBar notice={channelNotice} onDismiss={() => setChannelNotice(null)} />}
           {readOnly ? readOnlyBar : mustJoin ? joinBar : (
             <Composer
               value={channelDoc}
               onChange={setChannelDoc}
               workspaceId={workspaceId}
               onSend={(fileIds) => send('channel', fileIds)}
+              sentFiles={channelSent}
               messageBodyMaxBytes={maxBytes}
               busy={channelOutbound.attempt?.phase === 'sending'}
+              offline={channelOutbound.attempt?.offline === true}
               label={t('composer.placeholder')}
               placeholder={heading ? t('composer.placeholderIn', { name: heading }) : undefined}
               focusToken={threadRootId ? null : conversationId}
               searchMentions={searchMentions}
+              names={names}
             />
           )}
         </div>
@@ -244,6 +288,7 @@ export function ConversationPane({
                   rootId={threadRootId}
                   currentUserId={currentUserId}
                   channelRole={channelRole}
+            readOnly={readOnly}
                   names={names}
                   conversationHref={`${threadBase}${keepTarget}`}
                   attempt={threadOutbound.attempt}
@@ -254,19 +299,24 @@ export function ConversationPane({
                   onClearComment={() => setCommentOnId(null)}
                   targetMessageId={targetMessageId}
                 />
+                {readOnly || mustJoin ? null : <DraftNoticeBar notice={threadNotice} onDismiss={() => setThreadNotice(null)} />}
                 {readOnly ? readOnlyBar : mustJoin ? joinBar : (
                   <Composer
                     value={threadDoc}
                     onChange={setThreadDoc}
                     workspaceId={workspaceId}
                     onSend={(fileIds) => send('thread', fileIds)}
+                    sentFiles={threadSent}
                     messageBodyMaxBytes={maxBytes}
                     busy={threadOutbound.attempt?.phase === 'sending'}
+                    offline={threadOutbound.attempt?.offline === true}
                     label={t('thread.compose')}
                     placeholder={t('thread.compose')}
                     sendLabel={t('thread.send')}
                     focusToken={threadRootId}
                     searchMentions={searchMentions}
+                    names={names}
+                    context="thread"
                   />
                 )}
               </>

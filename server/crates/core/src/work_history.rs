@@ -16,6 +16,7 @@ pub const TRACKED_FIELDS: &[&str] = &[
     "type",
     "priority",
     "assignee",
+    "requester",
     "dueOn",
     "labels",
     "parent",
@@ -47,40 +48,17 @@ pub struct FieldView {
     pub display: Value,
 }
 
-pub fn description_text(doc: &Value) -> String {
-    // The web editor saves descriptions in the Docs format; older ones are ProseMirror JSON.
-    if doc.get("schema").and_then(Value::as_str) == Some(crate::docs::content::SCHEMA) {
-        return crate::docs::content::plain_text(doc, usize::MAX)
-            .0
-            .trim()
-            .to_owned();
+pub(crate) fn description_preview(markdown: &str) -> Value {
+    description_text(crate::mdderive::excerpt(markdown, usize::MAX))
+}
+
+/// A description's plain text (already an excerpt) as History shows it: null when empty, cut when long.
+pub(crate) fn description_text(text: String) -> Value {
+    if text.is_empty() {
+        Value::Null
+    } else {
+        Value::String(excerpt(text))
     }
-    fn walk(node: &Value, out: &mut String) {
-        match node {
-            Value::Object(map) => {
-                if let Some(Value::String(text)) = map.get("text") {
-                    out.push_str(text);
-                }
-                if let Some(Value::Array(children)) = map.get("content") {
-                    let block = map
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .is_some_and(|kind| kind != "doc" && kind != "text");
-                    for child in children {
-                        walk(child, out);
-                    }
-                    if block && !out.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-            }
-            Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
-            _ => {}
-        }
-    }
-    let mut out = String::new();
-    walk(doc, &mut out);
-    out.trim().to_owned()
 }
 
 fn excerpt(text: String) -> String {
@@ -162,8 +140,23 @@ pub fn view(snapshot: &Value, status_names: &HashMap<Uuid, String>) -> Vec<Field
             .as_str()
             .map_or(parent_id.clone(), |n| json!(n))
     };
-    let description = get("description").map(description_text).unwrap_or_default();
-    vec![
+    let description = get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // Snapshots from before the requester existed hold none: the field is left out of them, so the first
+    // revision that records it is not read as a change.
+    let requester = get("requesterId").is_some().then(|| {
+        let id = id_of(get("requesterId"));
+        let display = text_or_null(get("requesterName"))
+            .as_str()
+            .map_or(id.clone(), |n| json!(n));
+        FieldView {
+            field: "requester",
+            key: id,
+            display,
+        }
+    });
+    let mut views = vec![
         FieldView {
             field: "title",
             key: text_or_null(get("title")),
@@ -172,11 +165,7 @@ pub fn view(snapshot: &Value, status_names: &HashMap<Uuid, String>) -> Vec<Field
         FieldView {
             field: "description",
             key: json!(description),
-            display: if description.is_empty() {
-                Value::Null
-            } else {
-                json!(excerpt(description))
-            },
+            display: description_preview(description),
         },
         FieldView {
             field: "status",
@@ -215,7 +204,9 @@ pub fn view(snapshot: &Value, status_names: &HashMap<Uuid, String>) -> Vec<Field
         },
         estimate_view(snapshot),
         schedule_view(snapshot),
-    ]
+    ];
+    views.extend(requester);
+    views
 }
 
 /// `[value, unit]` when the snapshot holds an estimate.
@@ -280,35 +271,23 @@ pub fn diff(from: &[FieldView], to: &[FieldView]) -> Vec<FieldChange> {
 mod tests {
     use super::*;
 
-    fn doc(text: &str) -> Value {
-        json!({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":text}]}]})
-    }
-
     #[test]
-    fn description_text_keeps_paragraph_breaks() {
-        let value = json!({"type":"doc","content":[
-            {"type":"paragraph","content":[{"type":"text","text":"first"}]},
-            {"type":"paragraph","content":[{"type":"text","text":"second"}]}]});
-        assert_eq!(description_text(&value), "first\nsecond");
-        assert_eq!(description_text(&json!({})), "");
-    }
-
-    #[test]
-    fn description_text_reads_the_docs_format() {
-        let value = json!({"schema":"penfii.doc","version":1,"blocks":[
-            {"type":"heading","props":{"level":2},"content":[{"type":"text","text":"Plan","styles":{}}],"children":[]},
-            {"type":"paragraph","props":{},"content":[
-                {"type":"text","text":"see ","styles":{}},
-                {"type":"link","href":"https://example.com","content":[{"type":"text","text":"the link","styles":{}}]},
-                {"type":"mention","props":{"userId":"11111111-1111-1111-1111-111111111111"}}],
-             "children":[{"type":"bulletListItem","props":{},"content":[{"type":"text","text":"nested","styles":{}}],"children":[]}]}]});
-        assert_eq!(description_text(&value), "Plan\nsee the link\nnested");
+    fn description_preview_reads_markdown() {
+        assert_eq!(
+            description_preview("## Plan\n\nSee the [link](https://example.com)."),
+            "Plan See the link."
+        );
+        assert_eq!(description_preview(""), Value::Null);
+        let names = HashMap::new();
+        let plain = view(&json!({"description":"note"}), &names);
+        let formatted = view(&json!({"description":"**note**"}), &names);
+        assert_eq!(diff(&plain, &formatted)[0].field, "description");
     }
 
     #[test]
     fn diff_reports_only_changed_fields_with_readable_values() {
-        let a = json!({"title":"A","description":doc("x"),"statusId":"11111111-1111-1111-1111-111111111111","statusName":"Todo","priority":"MEDIUM","labels":[],"assigneeId":null});
-        let b = json!({"title":"A","description":doc("x"),"statusId":"22222222-2222-2222-2222-222222222222","statusName":"In Progress","priority":"HIGH","labels":[{"id":"l1","name":"backend"}],"assigneeId":"u1","assigneeName":"John"});
+        let a = json!({"title":"A","description":"x","statusId":"11111111-1111-1111-1111-111111111111","statusName":"Todo","priority":"MEDIUM","labels":[],"assigneeId":null});
+        let b = json!({"title":"A","description":"x","statusId":"22222222-2222-2222-2222-222222222222","statusName":"In Progress","priority":"HIGH","labels":[{"id":"l1","name":"backend"}],"assigneeId":"u1","assigneeName":"John"});
         let names = HashMap::new();
         let changes = diff(&view(&a, &names), &view(&b, &names));
         let fields: Vec<_> = changes.iter().map(|c| c.field.as_str()).collect();

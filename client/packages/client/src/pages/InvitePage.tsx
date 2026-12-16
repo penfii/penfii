@@ -8,7 +8,7 @@ export function InvitePage() {
   const { t } = useI18n()
   const { token } = useParams()
   return (
-    <div className="gate">
+    <main className="gate">
       <section className="gate-story">
         <h1>{t('app.name')}</h1>
         <p>{t('invite.title')}</p>
@@ -17,6 +17,6 @@ export function InvitePage() {
         <LocaleToggle />
         {token === 'joined' ? <InviteJoined /> : token ? <InviteForm token={token} /> : <NotFoundState />}
       </section>
-    </div>
+    </main>
   )
 }

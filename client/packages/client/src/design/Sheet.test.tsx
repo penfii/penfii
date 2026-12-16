@@ -102,12 +102,12 @@ describe('Dialog presentation', () => {
     expect(full.onClose).not.toHaveBeenCalled()
   })
 
-  it('leaves a click on the dialog alone on a desktop-sized window and locks the page only on a phone', () => {
+  it('leaves a click on the dialog alone on a desktop-sized window and locks the page behind a dialog at every width', () => {
     setViewport(DESKTOP)
     const desktop = show('sheet')
     fireEvent.click(desktop.dialog)
     expect(desktop.onClose).not.toHaveBeenCalled()
-    expect(document.documentElement.classList.contains('m-scroll-locked')).toBe(false)
+    expect(document.documentElement.classList.contains('m-scroll-locked')).toBe(true)
     cleanup()
     setViewport(PHONE)
     show('sheet')

@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { isApiError } from '@penfii/api-client'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { isCancelledError, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import { AvatarCropDialog } from '../design/AvatarCropDialog'
 import { Avatar, Button, Field } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
 import { queries } from '../queries'
+import { retryCancelledRead } from '../queryRead'
 import { queryKeys } from '../queryKeys'
 import { errorText } from '../ui/errorText'
 import { labelProblem } from '../ui/labelRule'
@@ -16,6 +17,8 @@ import {
   changedGroups, groupSlice, mergeLatest, payloadFor, takeLatest, valuesAfterSave, valuesFromMe,
   type Conflict, type Conflicts, type Group, type ProfileValues,
 } from './profileForm'
+import './settingsActions.css'
+import { formatDate } from '../format'
 
 const PRESETS = [
   ['💬', 'profile.statusMeeting'],
@@ -176,8 +179,9 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
       // Just before saving, read the profile again: what changed elsewhere since this tab last heard is found now.
       let latest = known
       try {
-        latest = valuesFromMe(await queryClient.fetchQuery({ ...queries.me(), staleTime: 0 }), fallbackZone)
-      } catch {
+        latest = valuesFromMe(await retryCancelledRead(() => queryClient.fetchQuery({ ...queries.me(), staleTime: 0 })), fallbackZone)
+      } catch (caught) {
+        if (isCancelledError(caught)) throw caught
         // Offline or the read failed: the save below says so.
       }
       const merged = mergeLatest(typed, known, latest, conflictsRef.current, kept.current)
@@ -391,7 +395,7 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
                     : dirty
                       ? t('profile.unsaved', { count: String(changed.length) })
                       : feedback?.kind === 'saved'
-                        ? t('profile.savedAt', { time: new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(feedback.at) })
+                        ? t('profile.savedAt', { time: formatDate(locale, { timeStyle: 'short' }, feedback.at) })
                         : ''}
                 </span>
                 {dirty ? (

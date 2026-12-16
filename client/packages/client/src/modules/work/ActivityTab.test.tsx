@@ -34,4 +34,15 @@ describe('activity tab', () => {
     expect(screen.getAllByText(/Alice/)).toHaveLength(2)
     expect(screen.getAllByText(/^via /)).toHaveLength(1)
   })
+
+  it('shows the reason of a status change as safe Markdown, and nothing for other entries (PFI-106)', async () => {
+    const changed = { ...entry('s'), activityKind: 'ticket.status_changed', data: { reason: 'Blocked by **legal** <script>alert(1)</script>' } }
+    const other = { ...entry('o'), data: { reason: 'not a status change' } }
+    api.getTicketActivity.mockResolvedValue({ items: [changed, other], nextCursor: null })
+    renderWithProviders(<ActivityTab ticketId="t1" />)
+    expect((await screen.findByText('legal')).tagName).toBe('STRONG')
+    expect(document.querySelectorAll('[data-activity-reason]')).toHaveLength(1)
+    expect(document.querySelector('script')).toBeNull()
+    expect(screen.queryByText('not a status change')).toBeNull()
+  })
 })

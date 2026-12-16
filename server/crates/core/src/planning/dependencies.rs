@@ -288,6 +288,7 @@ pub async fn add_dependency(
         }));
     }
     let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
     let successor = load_live_ticket(&mut tx, successor_id, true).await?;
     let (_, successor_role) =
         require_project_role(&mut tx, successor.project_id, actor_id, false).await?;
@@ -409,6 +410,7 @@ pub async fn add_dependency(
             ticket_id: successor_id,
             ticket_revision_no: successor.revision_no,
             change_kind: change_kind.into(),
+            write_id: None,
         }),
     ))
 }
@@ -426,6 +428,7 @@ pub async fn remove_dependency(
     dependency_id: Uuid,
 ) -> Result<Option<ChangeNotice>, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::platform::step_gate(&mut tx).await?;
     let row = sqlx::query(
         "SELECT predecessor_id, successor_id, kind FROM penfii.ticket_dependencies WHERE id=$1 FOR UPDATE",
     )
@@ -523,6 +526,7 @@ pub async fn remove_dependency(
         ticket_id: successor_id,
         ticket_revision_no: successor.revision_no,
         change_kind: change_kind.into(),
+        write_id: None,
     }))
 }
 
@@ -667,6 +671,7 @@ pub async fn set_waiver(
             ticket_id: successor_id,
             ticket_revision_no: successor.revision_no,
             change_kind: change_kind.into(),
+            write_id: None,
         }),
     ))
 }

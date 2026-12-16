@@ -13,7 +13,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::{self, Person, doc};
+use crate::common::{self, Person};
 
 struct Env {
     env: common::Env,
@@ -94,7 +94,7 @@ impl Env {
                 who,
                 "POST",
                 &format!("/v1/conversations/{channel}/messages"),
-                Some(json!({"body": doc("hello"), "bodySchemaVersion": 1, "threadRootId": null, "replyToId": null})),
+                Some(json!({"bodyMd": "hello", "threadRootId": null, "replyToId": null})),
             )
             .await
             .status
@@ -566,7 +566,7 @@ async fn public_channel_without_a_manager(pool: PgPool, legacy_row: bool) {
                     &pat,
                     "POST",
                     &format!("/v1/conversations/{channel}/messages"),
-                    Some(json!({"body": doc("hi"), "bodySchemaVersion": 1, "threadRootId": null, "replyToId": null})),
+                    Some(json!({"bodyMd": "hi", "threadRootId": null, "replyToId": null})),
                 )
                 .await;
             assert!(posted.status.is_success(), "{}", posted.body);

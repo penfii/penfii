@@ -6,6 +6,7 @@ import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
 import { queries } from '../queries'
 import { recentChats, recentDocs, recentProjects, todayList, toDoList, localDay, type RecentItem } from './homeModel'
+import { readRecentProjects } from './projectsModel'
 
 const SHOWN = 6
 
@@ -28,7 +29,7 @@ export function HomePage() {
   const recent = {
     docs: recentDocs(docs.data ?? [], workspaceId, 5),
     chats: recentChats(space.data?.dms ?? [], space.data?.channels ?? [], workspaceId, 5),
-    projects: recentProjects(tickets, space.data?.projects ?? [], workspaceId, 5),
+    projects: recentProjects(tickets, space.data?.projects ?? [], workspaceId, 5, session.data ? readRecentProjects(workspaceId, session.data.id) : []),
   }
 
   return (
@@ -48,15 +49,16 @@ export function HomePage() {
         <HomeSection title={t('home.today')} count={today.length}>
           <TicketRows workspaceId={workspaceId} today={localDay(new Date())} tickets={today.slice(0, SHOWN)} pending={mine.isPending} failed={mine.isError} empty={t('home.todayEmpty')} />
         </HomeSection>
+        <HomeSection title={t('home.recentDocs')}>
+          <RecentColumn items={recent.docs} empty={t('home.recentEmpty')} pending={docs.isPending} locale={locale} fallbackTitle={t('docs.untitled')} />
+        </HomeSection>
+        <HomeSection title={t('home.recentChats')}>
+          <RecentColumn items={recent.chats} empty={t('home.recentEmpty')} pending={space.isPending} locale={locale} fallbackTitle="" />
+        </HomeSection>
+        <HomeSection title={t('home.recentProjects')}>
+          <RecentColumn items={recent.projects} empty={t('home.recentEmpty')} pending={mine.isPending || space.isPending} locale={locale} fallbackTitle="" />
+        </HomeSection>
       </div>
-      <section className="home-section" aria-label={t('home.recent')}>
-        <h2>{t('home.recent')}</h2>
-        <div className="home-columns three">
-          <RecentColumn title={t('nav.docs')} items={recent.docs} empty={t('home.recentEmpty')} pending={docs.isPending} locale={locale} fallbackTitle={t('docs.untitled')} />
-          <RecentColumn title={t('nav.chat')} items={recent.chats} empty={t('home.recentEmpty')} pending={space.isPending} locale={locale} fallbackTitle="" />
-          <RecentColumn title={t('nav.projects')} items={recent.projects} empty={t('home.recentEmpty')} pending={mine.isPending || space.isPending} locale={locale} fallbackTitle="" />
-        </div>
-      </section>
     </div>
   )
 }
@@ -93,10 +95,9 @@ function TicketRows({ workspaceId, today, tickets, pending, failed, empty }: { w
   )
 }
 
-function RecentColumn({ title, items, empty, pending, locale, fallbackTitle }: { title: string; items: RecentItem[]; empty: string; pending: boolean; locale: string; fallbackTitle: string }) {
+function RecentColumn({ items, empty, pending, locale, fallbackTitle }: { items: RecentItem[]; empty: string; pending: boolean; locale: string; fallbackTitle: string }) {
   return (
     <div className="home-recent">
-      <h3>{title}</h3>
       {pending ? null : items.length === 0 ? <p className="hint">{empty}</p> : null}
       <ul className="home-list">
         {items.map((item) => (

@@ -39,7 +39,7 @@ export function placementForStep(ids: string[], ticketId: string, step: -1 | 1):
 
 /** A whole Ticket as the Board lists it: without its description, which only the Ticket itself carries. */
 export function boardTicket(ticket: Ticket): BoardTicket {
-  const { description, ...rest } = ticket
+  const { descriptionMd, ...rest } = ticket
   return rest
 }
 

@@ -54,7 +54,7 @@ async fn a_thread_becomes_a_ticket_a_doc_an_attachment_and_an_answer_then_remova
         &env,
         &owner,
         "message_send",
-        json!({"conversationId": channel_id, "body": "The importer drops rows with empty names.",
+        json!({"conversationId": channel_id, "body": {"format": "plain", "value": "The importer drops rows with empty names."},
                "idempotencyKey": "root-1"}),
     )
     .await;
@@ -120,7 +120,7 @@ async fn a_thread_becomes_a_ticket_a_doc_an_attachment_and_an_answer_then_remova
         &owner,
         "doc_create",
         json!({"workspaceId": ws, "projectId": project_id, "title": "Importer notes",
-               "markdown": "# Findings\n\n- empty names are dropped"}),
+               "content": {"format": "markdown", "value": "# Findings\n\n- empty names are dropped"}}),
     )
     .await;
     let doc_id = doc["id"].as_str().unwrap().to_string();
@@ -131,7 +131,7 @@ async fn a_thread_becomes_a_ticket_a_doc_an_attachment_and_an_answer_then_remova
         &owner,
         "doc_save",
         json!({"docId": doc_id, "expectedRevision": revision,
-               "title": "Importer notes (confirmed)", "content": got["content"]}),
+               "title": "Importer notes (confirmed)", "content": {"format": "markdown", "value": got["content"]}}),
     )
     .await;
     assert_eq!(saved["title"], "Importer notes (confirmed)");
@@ -140,7 +140,7 @@ async fn a_thread_becomes_a_ticket_a_doc_an_attachment_and_an_answer_then_remova
         &owner,
         "doc_save",
         json!({"docId": doc_id, "expectedRevision": revision,
-               "title": "Stale write", "content": got["content"]}),
+               "title": "Stale write", "content": {"format": "markdown", "value": got["content"]}}),
     )
     .await;
     assert_eq!(error_code(&stale), "version_conflict", "{:?}", stale.body);
@@ -176,7 +176,7 @@ async fn a_thread_becomes_a_ticket_a_doc_an_attachment_and_an_answer_then_remova
         &owner,
         "message_send",
         json!({"conversationId": channel_id, "threadRootId": root_id,
-               "body": "Ticket and notes are up.", "idempotencyKey": "reply-1"}),
+               "body": {"format": "plain", "value": "Ticket and notes are up."}, "idempotencyKey": "reply-1"}),
     )
     .await;
     assert_eq!(reply["authorId"], json!(env.owner_id.to_string()));
@@ -216,7 +216,7 @@ async fn a_thread_becomes_a_ticket_a_doc_an_attachment_and_an_answer_then_remova
         ("ticket_get", json!({"ticketId": ticket_id})),
         (
             "message_send",
-            json!({"conversationId": channel_id, "body": "still here?"}),
+            json!({"conversationId": channel_id, "body": {"format": "plain", "value": "still here?"}}),
         ),
     ] {
         let denied = modern_call(&env.app, &mia, tool, args).await;
@@ -304,7 +304,7 @@ async fn review_fixes_department_parent_kept_and_strangers_leave_no_audit_in_the
         &env,
         &owner,
         "doc_create",
-        json!({"workspaceId": ws, "title": "Target", "markdown": "x"}),
+        json!({"workspaceId": ws, "title": "Target", "content": {"format": "markdown", "value": "x"}}),
     )
     .await;
     let stranger = token_for(

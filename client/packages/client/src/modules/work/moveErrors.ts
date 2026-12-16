@@ -13,5 +13,11 @@ export function moveErrorKey(cause: unknown): MessageKey {
   if (code === 'parent_archived') return 'work.move.parentArchived'
   if (code === 'stale_anchor') return 'work.move.staleAnchor'
   if (code === 'forbidden') return 'work.move.notAllowed'
+  if (code === 'transition_not_allowed') return 'work.move.transitionNotAllowed'
+  if (code === 'transition_forbidden') return 'work.move.transitionForbidden'
+  if (code === 'transition_selection_invalid') return 'work.move.transitionInvalid'
+  if (code === 'transition_validation_failed') return 'work.move.transitionValidation'
+  if (code === 'transition_input_required') return 'work.move.transitionInput'
+  if (code === 'transition_selection_required') return 'work.move.transitionChoose'
   return 'work.move.error'
 }

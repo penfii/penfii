@@ -29,6 +29,39 @@ pub(crate) async fn open_blockers(
     Ok((row.try_get("open")?, row.try_get("canceled")?))
 }
 
+/// The BLOCKS edges that touch the Tickets being read (`$1`, an array of Ticket ids), with the channel of both ends and the
+/// category of the predecessor's State. Both ends must be live.
+///
+/// Written so that the work does not depend on the planner's estimates. A database that was just restored from a dump has no
+/// statistics, and PostgreSQL then estimated every table at one row: the single join over both `OR`ed columns became a
+/// nested loop over two full scans of `tickets` (quadratic in the number of Tickets: 30 seconds, the statement timeout, at
+/// 20,000), and even with the edges found first it walked the partial index `tickets_project_state_live_idx` (`id` is not its
+/// leading column) once per edge. So: the edges come first, from the two indexes of `ticket_dependencies`; the Tickets at
+/// their ends are then fetched one by one by primary key (`LATERAL` with `LIMIT 1` cannot become a hash join over the whole
+/// table, and `live` is a column, not a condition, so the partial index above cannot be chosen); the rest joins these small
+/// results. The work is bounded by the edges of the requested Tickets, with or without statistics.
+pub const DEPENDENCY_EDGES_SQL: &str = "WITH d AS MATERIALIZED (
+         SELECT predecessor_id, successor_id, waived_at FROM penfii.ticket_dependencies
+          WHERE kind='BLOCKS' AND predecessor_id=ANY($1)
+         UNION
+         SELECT predecessor_id, successor_id, waived_at FROM penfii.ticket_dependencies
+          WHERE kind='BLOCKS' AND successor_id=ANY($1)
+     ), ends AS MATERIALIZED (
+         SELECT e.id, t.channel_id, t.status_id, t.live
+           FROM (SELECT predecessor_id AS id FROM d UNION SELECT successor_id FROM d) e
+          CROSS JOIN LATERAL (
+                SELECT channel_id, status_id,
+                       (archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL) AS live
+                  FROM penfii.tickets WHERE id = e.id LIMIT 1) t
+     )
+     SELECT d.predecessor_id, d.successor_id, pt.channel_id AS pred_channel,
+            st.channel_id AS succ_channel, ps.category AS pred_category,
+            (d.waived_at IS NOT NULL) AS waived
+     FROM d
+     JOIN ends pt ON pt.id=d.predecessor_id AND pt.live
+     JOIN ends st ON st.id=d.successor_id AND st.live
+     JOIN penfii.workflow_statuses ps ON ps.id=pt.status_id";
+
 /// Fills dependency counts, Sprint and Milestones. Counts include only Tickets the viewer can
 /// see, so a hidden Ticket leaves no trace.
 pub(crate) async fn attach_planning(
@@ -41,21 +74,10 @@ pub(crate) async fn attach_planning(
     }
     let ids: Vec<Uuid> = tickets.iter().map(|t| t.id).collect();
 
-    let edges = sqlx::query(
-        "SELECT d.predecessor_id, d.successor_id, pt.channel_id AS pred_channel,
-                st.channel_id AS succ_channel, ps.category AS pred_category,
-                (d.waived_at IS NOT NULL) AS waived
-         FROM penfii.ticket_dependencies d
-         JOIN penfii.tickets pt ON pt.id=d.predecessor_id
-              AND pt.archived_at IS NULL AND pt.trashed_at IS NULL AND pt.purged_at IS NULL
-         JOIN penfii.tickets st ON st.id=d.successor_id
-              AND st.archived_at IS NULL AND st.trashed_at IS NULL AND st.purged_at IS NULL
-         JOIN penfii.workflow_statuses ps ON ps.id=pt.status_id
-         WHERE d.kind='BLOCKS' AND (d.predecessor_id=ANY($1) OR d.successor_id=ANY($1))",
-    )
-    .bind(&ids)
-    .fetch_all(&mut *conn)
-    .await?;
+    let edges = sqlx::query(DEPENDENCY_EDGES_SQL)
+        .bind(&ids)
+        .fetch_all(&mut *conn)
+        .await?;
     let mut access: HashMap<Uuid, bool> = HashMap::new();
     let mut summaries: HashMap<Uuid, DependencySummary> = HashMap::new();
     for edge in edges {

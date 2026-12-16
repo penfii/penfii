@@ -5,7 +5,7 @@
 
 use super::docs::make_doc;
 use super::{World, call, channel, make_ticket, new_project, workspace};
-use crate::common::{self, doc, role_names, url_as};
+use crate::common::{self, role_names, url_as};
 use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::{Connection, PgPool};
@@ -50,9 +50,7 @@ async fn the_product_flows_work_as_the_runtime_role(pool: PgPool) {
         &format!("/v1/conversations/{channel_id}/messages"),
         Some(&world.owner_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(
-            json!({"bodySchemaVersion":1,"body":doc("hello"),"threadRootId":null,"replyToId":null}),
-        ),
+        Some(json!({"bodyMd": "hello","threadRootId":null,"replyToId":null})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -68,7 +66,7 @@ async fn the_product_flows_work_as_the_runtime_role(pool: PgPool) {
         &format!("/v1/tickets/{ticket_id}/comments"),
         Some(&world.owner_cookie),
         Some(&Uuid::new_v4().to_string()),
-        Some(json!({"body": doc("a comment")})),
+        Some(json!({"bodyMd": "a comment"})),
     )
     .await;
     assert!(status.is_success(), "{status} {comment}");

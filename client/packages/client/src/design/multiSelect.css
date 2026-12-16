@@ -1,0 +1,19 @@
+/* The common searchable multi-select (PFI-089): chips of the choice, then the options in a list that scrolls on its own. */
+.multi-select { display: grid; gap: var(--space-2); margin: 0 0 var(--space-3); min-width: 0; }
+.multi-select > .field { margin: 0; }
+.multi-select-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.multi-select-chips li { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; padding: 0.15rem 0.25rem 0.15rem 0.6rem; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg-muted); overflow-wrap: anywhere; }
+.multi-select-chips button { min-width: 1.75rem; min-height: 1.75rem; border: 0; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }
+.multi-select-chips button:hover { background: var(--bg-elevated); }
+.multi-select-list { list-style: none; margin: 0; padding: var(--space-1); max-height: 16rem; overflow: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-md, 8px); background: var(--bg-elevated); }
+.multi-select-list li { display: flex; align-items: baseline; gap: var(--space-2); min-height: var(--control-h, 2.25rem); padding: 0.35rem var(--space-2); border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+/* PR-04: the active option is a keyboard position, shown as a ring only while the list or its search has focus; the
+   choice is the fill and the ✓. Before, the first option looked chosen as soon as the dialog opened. */
+.multi-select-list li:hover { background: var(--bg-muted); }
+.multi-select-list li.is-chosen { background: var(--accent-soft); }
+.multi-select-list:focus-visible li.is-active, .multi-select:has(input:focus-visible) li.is-active { outline: 2px solid var(--accent); outline-offset: -2px; }
+.multi-select-list li[aria-selected="true"] { font-weight: 600; }
+.multi-select-check { flex: none; width: 1rem; text-align: center; color: var(--accent-strong); }
+.multi-select.is-readonly .multi-select-list li { cursor: default; color: var(--text-secondary); }
+.multi-select.is-invalid .multi-select-list, .multi-select:has(.is-invalid) .multi-select-list { border-color: var(--danger); }
+@media (pointer: coarse) { .multi-select-list li { min-height: var(--control-h-coarse, 2.75rem); } .multi-select-chips button { min-width: 2.75rem; min-height: 2.75rem; } }

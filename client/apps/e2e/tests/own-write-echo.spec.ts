@@ -1,0 +1,260 @@
+import { randomUUID } from 'node:crypto'
+import { request as playwrightRequest, type APIRequestContext, type Page, type Request, type WebSocket } from '@playwright/test'
+import { expect, test } from '../support/test'
+import { accountA, accountB } from '../support/accounts'
+import { apiAs, logIn } from '../support/api'
+import { projectSocketReady, userSocketReady } from '../support/multiUser'
+
+// A screen of a Project reads what it shows again once its own write is answered; the Project socket's frame of the same
+// change used to make it read all of that a second time, cancelling the reads already on the wire (found with PFI-118).
+// Now the write carries a mark (X-Penfii-Write-Id), the frame names it (writeId), and the tab that wrote leaves alone what
+// it read after the answer. Each test saves with no navigation afterwards, then makes one change as somebody else (an
+// unmarked write from the API): its frame must make the screen read once more, which also shows that every frame before
+// it was handled. So the screen's query is read exactly twice, and nothing is cancelled. The marker is made once the page
+// is quiet: a change by somebody else while the screen's own read is on the wire rightly reads it again.
+
+const HEADERS = { 'x-penfii-client': '1' }
+
+async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
+  const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
+  const text = await response.text()
+  if (!response.ok()) throw new Error(`${method} ${path} -> ${response.status()}: ${text}`)
+  return (text ? JSON.parse(text) : undefined) as T
+}
+
+type Frame = { type?: string; writeId?: unknown; ticketRevisionNo?: unknown }
+
+/**
+ * Reads of one path and the requests that failed, counted from the save: from the first marked write (a request with
+ * `X-Penfii-Write-Id`) after `start()`. What the page started before it (opening a screen, a panel that mounts late) is
+ * not what the save caused. The Project socket's frames are kept from the moment it is called.
+ */
+function observe(page: Page, path: string) {
+  const reads: string[] = []
+  const failed: string[] = []
+  const frames: Frame[] = []
+  const open = new Set<Request>()
+  const sinceSave = new WeakSet<Request>()
+  let armed = false
+  let saved = false
+  page.on('request', (request) => {
+    open.add(request)
+    if (armed && request.method() !== 'GET' && request.headers()['x-penfii-write-id']) saved = true
+    if (!saved) return
+    sinceSave.add(request)
+    if (request.method() === 'GET' && new URL(request.url()).pathname === path) reads.push(request.url())
+  })
+  page.on('requestfinished', (request) => { open.delete(request) })
+  page.on('requestfailed', (request) => {
+    open.delete(request)
+    if (sinceSave.has(request)) failed.push(`${request.method()} ${new URL(request.url()).pathname} (${request.failure()?.errorText ?? ''})`)
+  })
+  page.on('websocket', (socket: WebSocket) => {
+    if (!socket.url().includes('/v1/ws/projects/')) return
+    socket.on('framereceived', (frame) => {
+      try { frames.push(JSON.parse(String(frame.payload)) as Frame) } catch { /* not a frame of ours */ }
+    })
+  })
+  return {
+    reads,
+    failed,
+    frames,
+    /** Nothing is on the wire (the page's own reads after opening, or after the last change, are over). */
+    quiet: () => expect.poll(() => open.size, { message: 'no request on the wire' }).toBe(0),
+    /** The frame of this tab's own write came, with its mark. */
+    echoed: (type: string) => expect.poll(() => frames.some((frame) => frame.type === type && typeof frame.writeId === 'string'), { message: `a ${type} frame with a writeId` }).toBe(true),
+    /** From the next marked write on: what the save caused. */
+    start: () => {
+      reads.length = 0
+      failed.length = 0
+      armed = true
+      saved = false
+    },
+  }
+}
+
+async function openQuietly(page: Page, url: string, watch: ReturnType<typeof observe>) {
+  // Both sockets are ready before the save, so the echo of the save reaches this page.
+  const ready = Promise.all([projectSocketReady(page), userSocketReady(page)])
+  await page.goto(url)
+  await ready
+  await watch.quiet()
+  watch.start()
+}
+
+test('a Sprint goal saved on the plan is read once after the answer, and its echo cancels nothing', async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const project = await owner.createProject(workspaceId, `QA echo plan ${randomUUID().slice(0, 6)}`)
+  const sprint = await owner.createSprint(project.id, 'Sprint echo', '2026-12-14', '2026-12-25')
+  await logIn(page, accountA.email)
+  const watch = observe(page, `/v1/projects/${project.id}/planning`)
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/planning`, watch)
+
+  await page.getByRole('button', { name: 'Edit goal', exact: true }).click()
+  await page.locator('.short-markdown-field textarea.md-textarea').fill('Ship the beta')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Ship the beta')).toBeVisible()
+  await watch.echoed('project.resync_required')
+  await watch.quiet()
+
+  const plan = await call<{ sprints: Array<{ id: string; version: number }> }>(request, 'GET', `/v1/projects/${project.id}/planning`)
+  const { version } = plan.sprints.find((one) => one.id === sprint.id)!
+  await call(request, 'PATCH', `/v1/sprints/${sprint.id}`, { expectedVersion: version, name: 'Sprint renamed elsewhere' })
+  await expect(page.getByText('Sprint renamed elsewhere')).toBeVisible()
+  await watch.quiet()
+  expect(watch.reads, "the screen's own read after the answer, and one for the change made elsewhere").toHaveLength(2)
+  expect(watch.failed).toEqual([])
+})
+
+test('a state added in the Workflow panel reads the Board once, and its echo cancels nothing', async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const project = await owner.createProject(workspaceId, `QA echo states ${randomUUID().slice(0, 6)}`)
+  await logIn(page, accountA.email)
+  const watch = observe(page, `/v1/projects/${project.id}/board`)
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work`, watch)
+
+  await page.locator('.view-bar-fixed').getByRole('button', { name: 'Workflow' }).click()
+  const panel = page.getByRole('dialog', { name: 'Workflow' })
+  await watch.quiet()
+  watch.start()
+  await panel.getByRole('textbox', { name: 'State name' }).fill('qa-echo-review')
+  await panel.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(panel.locator('input[value="qa-echo-review"]')).toHaveCount(1)
+  await watch.echoed('project.resync_required')
+  await watch.quiet()
+
+  await owner.createTicket(project.id, 'Made elsewhere')
+  await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
+  await watch.quiet()
+  expect(watch.reads).toHaveLength(2)
+  expect(watch.failed).toEqual([])
+})
+
+test('a Ticket archived from its panel reads the Board once, and its echo cancels nothing', async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const project = await owner.createProject(workspaceId, `QA echo archive ${randomUUID().slice(0, 6)}`)
+  const ticket = await owner.createTicket(project.id, 'Kept for the record')
+  await logIn(page, accountA.email)
+  const watch = observe(page, `/v1/projects/${project.id}/board`)
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, watch)
+
+  await page.getByRole('button', { name: 'Archive', exact: true }).click()
+  const ask = page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Archive ticket' })).last()
+  await ask.getByRole('button', { name: 'Archive' }).click()
+  await expect(page.getByText('This ticket is archived. It is read-only until it is unarchived.')).toBeVisible()
+  await watch.echoed('project.ticket.change')
+  await watch.quiet()
+
+  await owner.createTicket(project.id, 'Made elsewhere')
+  await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
+  await watch.quiet()
+  expect(watch.reads).toHaveLength(2)
+  expect(watch.failed).toEqual([])
+})
+
+test('a Mirror card moved on its Board reads the Board once, and its echo cancels nothing', async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const tag = randomUUID().slice(0, 6)
+  const source = await owner.createProject(workspaceId, `QA echo source ${tag}`)
+  const target = await owner.createProject(workspaceId, `QA echo target ${tag}`)
+  const ticket = await owner.createTicket(source.id, `Shared ${tag}`)
+  const flow = await call<{ states: Array<{ id: string; name: string }> }>(request, 'GET', `/v1/projects/${target.id}/workflow`)
+  await call(request, 'POST', `/v1/tickets/${ticket.id}/mirrors`, { projectId: target.id, statusId: flow.states.find((state) => state.name === 'Todo')!.id })
+  await logIn(page, accountA.email)
+  const watch = observe(page, `/v1/projects/${target.id}/board`)
+  await openQuietly(page, `/w/${workspaceId}/projects/${target.id}/work`, watch)
+
+  const card = page.getByRole('article', { name: `${ticket.key} (Mirror)` })
+  await card.getByLabel('Move to column on this board').selectOption({ label: 'In Progress' })
+  await expect(page.getByRole('region', { name: 'In Progress' }).getByRole('article', { name: `${ticket.key} (Mirror)` })).toBeVisible()
+  await watch.echoed('project.resync_required')
+  await watch.quiet()
+
+  // A Mirror placement takes a number of the Project's change feed but is announced without it, so a Ticket change made
+  // next looks like a gap and the whole Project is read (separate from the echo); the marker here is a Sprint.
+  await owner.createSprint(target.id, 'Sprint made elsewhere', '2026-12-14', '2026-12-25')
+  await expect.poll(() => watch.reads.length, { message: 'the Board is read for the change made elsewhere' }).toBe(2)
+  await watch.quiet()
+  expect(watch.reads).toHaveLength(2)
+  expect(watch.failed).toEqual([])
+})
+
+test("a title saved in a Ticket's panel reads the Ticket and the Board once, and its echo cancels nothing", async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const project = await owner.createProject(workspaceId, `QA echo title ${randomUUID().slice(0, 6)}`)
+  const ticket = await owner.createTicket(project.id, 'Before')
+  await logIn(page, accountA.email)
+  const board = observe(page, `/v1/projects/${project.id}/board`)
+  const detail = observe(page, `/v1/tickets/${ticket.id}`)
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, board)
+  detail.start()
+
+  const title = page.getByRole('textbox', { name: 'Title' })
+  await title.fill('After')
+  await title.press('Enter')
+  await expect(page.getByRole('article').filter({ hasText: 'After' })).toBeAttached()
+  await board.echoed('project.ticket.change')
+  await board.quiet()
+
+  await owner.createTicket(project.id, 'Made elsewhere')
+  await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
+  await board.quiet()
+  expect(board.reads).toHaveLength(2)
+  expect(detail.reads, 'the Ticket: read once after the answer').toHaveLength(1)
+  expect(board.failed).toEqual([])
+})
+
+test("a mark copied by another person does not hide their change from the tab that made it", async ({ page, request }) => {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const project = await owner.createProject(workspaceId, `QA echo copied ${randomUUID().slice(0, 6)}`)
+  const ticket = await owner.createTicket(project.id, 'Before')
+  await logIn(page, accountA.email)
+  const board = observe(page, `/v1/projects/${project.id}/board`)
+  let mark = ''
+  page.on('request', (sent) => {
+    if (sent.method() === 'PATCH' && sent.url().endsWith(`/v1/tickets/${ticket.id}`)) mark = sent.headers()['x-penfii-write-id'] ?? ''
+  })
+  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, board)
+
+  // This tab saves; its own echo carries its mark.
+  const title = page.getByRole('textbox', { name: 'Title' })
+  await title.fill('Mine')
+  await title.press('Enter')
+  await expect(page.getByRole('article').filter({ hasText: 'Mine' })).toBeAttached()
+  await board.echoed('project.ticket.change')
+  await board.quiet()
+  expect(mark).toMatch(/^[0-9a-f-]{36}$/)
+
+  // Another member of the Project (an Editor), in a session of their own, sends a change of the same Ticket with that
+  // mark.
+  const otherRequest = await playwrightRequest.newContext({ baseURL: test.info().project.use.baseURL, ignoreHTTPSErrors: test.info().project.use.ignoreHTTPSErrors })
+  try {
+    const other = await apiAs(otherRequest, accountB.email)
+    const granted = await owner.request.put(`/v1/projects/${project.id}/grants/${(await other.me()).id}`, { headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data: { role: 'EDITOR' } })
+    expect(granted.status(), await granted.text()).toBe(204)
+    const current = await other.request.get(`/v1/tickets/${ticket.id}`, { headers: HEADERS })
+    expect(current.status(), await current.text()).toBe(200)
+    const { revisionNo } = (await current.json()) as { revisionNo: number }
+    expect(revisionNo).toBe(2)
+    const changed = await other.request.patch(`/v1/tickets/${ticket.id}`, {
+      headers: { ...HEADERS, 'idempotency-key': randomUUID(), 'x-penfii-write-id': mark },
+      data: { expectedRevision: revisionNo, title: 'Changed by somebody else' },
+    })
+    expect(changed.status(), await changed.text()).toBe(200)
+  } finally {
+    await otherRequest.dispose()
+  }
+
+  // Their frame reaches this tab without a mark, and this tab reads the change: the card and the open panel show it.
+  await expect(page.getByRole('article').filter({ hasText: 'Changed by somebody else' })).toBeAttached()
+  await expect(title).toHaveValue('Changed by somebody else')
+  const theirs = board.frames.filter((frame) => frame.type === 'project.ticket.change' && frame.ticketRevisionNo === 3)
+  expect(theirs).toHaveLength(1)
+  expect(theirs[0].writeId, 'another session is never shown this tab\'s mark').toBeUndefined()
+})

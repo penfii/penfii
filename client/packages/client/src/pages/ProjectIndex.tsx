@@ -1,3 +1,4 @@
+import { useUrlText } from '../app/useUrlText'
 import { Link, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import type { FavoriteItem, Project } from '@penfii/contracts'
@@ -119,6 +120,8 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
       else next.set('join', nextJoin)
       return next
     }, { replace: true })
+  // The box owns what is typed; the address follows it (X2-02).
+  const search = useUrlText(query, (q) => update({ q }))
   return (
     <div className="page-scroll">
       <header className="page-intro project-index-head">
@@ -132,7 +135,7 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
         </div>
       </header>
       <div className="project-browse-tools">
-        <input type="search" className="view-search" aria-label={t('projects.search')} placeholder={t('projects.search')} value={query} onChange={(event) => update({ q: event.target.value })} />
+        <input type="search" className="view-search" aria-label={t('projects.search')} placeholder={t('projects.search')} {...search} />
         <div className="view-layouts" role="group" aria-label={t('projects.joinFilter')}>
           {FILTERS.map((item) => (
             <button key={item} type="button" className={item === join ? 'view-layout on' : 'view-layout'} aria-pressed={item === join} onClick={() => update({ join: item })}>

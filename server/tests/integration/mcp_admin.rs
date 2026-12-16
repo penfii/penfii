@@ -129,8 +129,15 @@ async fn trash_archive_and_recovery_lists_are_read_only_views_of_the_web_lists(p
     )
     .await;
     let project_id = project.body["id"].as_str().unwrap().to_string();
-    let ticket = rest(&env, "POST", &format!("/v1/projects/{project_id}/tickets"), &env.owner_cookie, Some("t1"),
-        Some(json!({"title": "to trash", "description": null, "hierarchyKind": "TASK", "fileIds": []}))).await;
+    let ticket = rest(
+        &env,
+        "POST",
+        &format!("/v1/projects/{project_id}/tickets"),
+        &env.owner_cookie,
+        Some("t1"),
+        Some(json!({"title": "to trash", "hierarchyKind": "TASK", "fileIds": []})),
+    )
+    .await;
     let ticket_id = ticket.body["id"].as_str().unwrap().to_string();
     assert_eq!(
         rest(
@@ -215,8 +222,15 @@ async fn archive_and_trash_lists_page_past_500_with_the_whole_count(pool: PgPool
     )
     .await;
     let project_id = project.body["id"].as_str().unwrap().to_string();
-    let ticket = rest(&env, "POST", &format!("/v1/projects/{project_id}/tickets"), &env.owner_cookie, Some("t-long"),
-        Some(json!({"title": "template", "description": null, "hierarchyKind": "TASK", "fileIds": []}))).await;
+    let ticket = rest(
+        &env,
+        "POST",
+        &format!("/v1/projects/{project_id}/tickets"),
+        &env.owner_cookie,
+        Some("t-long"),
+        Some(json!({"title": "template", "hierarchyKind": "TASK", "fileIds": []})),
+    )
+    .await;
     let template: uuid::Uuid = ticket.body["id"].as_str().unwrap().parse().unwrap();
     let archived = rest(
         &env,
