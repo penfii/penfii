@@ -97,7 +97,7 @@ pub(crate) fn ticket_readable_sql(t: &str, user: &str) -> String {
                JOIN penfii.conversations c ON c.id = ch.id AND c.kind = 'CHANNEL'
                LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = {user}
                WHERE ch.id = {t}.channel_id AND COALESCE({readable}, false))))",
-        readable = access::CHANNEL_READABLE.replace("$2", user),
+        readable = access::CHANNEL_ACCESS.replace("$2", user),
     )
 }
 
@@ -353,7 +353,13 @@ async fn workspace_listed(
     let rows: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT t.id FROM penfii.{table} t
          JOIN penfii.workspace_members wm ON wm.workspace_id = t.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
-         WHERE t.id = ANY($1)"
+         WHERE t.id = ANY($1){}",
+        // A Project in the trash is listed to nobody here; the people who may restore it find it in the trash list.
+        if table == "projects" {
+            " AND t.trashed_at IS NULL"
+        } else {
+            ""
+        }
     ))
     .bind(ids)
     .bind(actor)
@@ -460,7 +466,9 @@ pub async fn doc_rights(
     }
     let rows = sqlx::query(&format!(
         "SELECT p.id, p.visibility, p.created_by, wm.role AS workspace_role, pp.access_role,
-                {DOC_READABLE} AS can_read
+                {DOC_READABLE} AS can_read,
+                EXISTS (SELECT 1 FROM penfii.projects pr WHERE pr.id IN (p.project_id, p.scope_project_id)
+                        AND (pr.archived_at IS NOT NULL OR pr.trashed_at IS NOT NULL)) AS project_closed
          FROM penfii.doc_pages p
          JOIN penfii.workspace_members wm
            ON wm.workspace_id = p.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
@@ -478,7 +486,7 @@ pub async fn doc_rights(
         let creator: Uuid = row.try_get("created_by")?;
         let workspace_role: String = row.try_get("workspace_role")?;
         let participant: Option<String> = row.try_get("access_role")?;
-        let rights = share_rights(
+        let mut rights = share_rights(
             &visibility,
             creator,
             actor,
@@ -486,6 +494,13 @@ pub async fn doc_rights(
             participant.as_deref(),
             row.try_get("can_read")?,
         );
+        // A page placed in an archived Project is read-only, and in one in the trash too: who may still read it is the
+        // share scope's own rule (a page shared with the Workspace or with invited people stays readable; a page shared
+        // with the Project's people is not, `penfii.in_share_scope`). Nobody edits or manages it until the Project is back.
+        if row.try_get::<bool, _>("project_closed")? {
+            rights.edit = false;
+            rights.manage = false;
+        }
         out.insert(id, rights);
     }
     Ok(out)
@@ -648,4 +663,61 @@ pub async fn check_share_scope(
         }
     }
     Ok((Some(project), team))
+}
+
+/// What an archived Project or channel holds. Search leaves these out unless it is asked to include archived places:
+/// an archived Project's Tickets, Docs, saved views and messages, and an archived channel's messages, stay readable
+/// (that is what archiving means) but are not what a search is looking for. The ids that are in an archived place are
+/// returned; the caller drops them. Nothing here widens what a person may see: ask it only of ids they may read.
+pub async fn in_archived_places(
+    conn: &mut PgConnection,
+    kind: ArchivedKind,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, CoreError> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let sql = match kind {
+        ArchivedKind::Ticket => {
+            "SELECT t.id FROM penfii.tickets t JOIN penfii.projects p ON p.id = t.project_id
+             WHERE t.id = ANY($1) AND p.archived_at IS NOT NULL"
+        }
+        ArchivedKind::Message => {
+            "SELECT m.id FROM penfii.messages m
+             JOIN penfii.channels ch ON ch.id = m.conversation_id
+             LEFT JOIN penfii.projects p ON p.id = ch.project_id
+             WHERE m.id = ANY($1) AND (ch.archived_at IS NOT NULL OR p.archived_at IS NOT NULL)"
+        }
+        ArchivedKind::Doc => {
+            "SELECT d.id FROM penfii.doc_pages d JOIN penfii.projects p ON p.id = d.project_id
+             WHERE d.id = ANY($1) AND p.archived_at IS NOT NULL"
+        }
+        ArchivedKind::View => {
+            "SELECT v.id FROM penfii.project_views v JOIN penfii.projects p ON p.id = v.project_id
+             WHERE v.id = ANY($1) AND p.archived_at IS NOT NULL"
+        }
+        ArchivedKind::Channel => {
+            "SELECT ch.id FROM penfii.channels ch LEFT JOIN penfii.projects p ON p.id = ch.project_id
+             WHERE ch.id = ANY($1) AND (ch.archived_at IS NOT NULL OR p.archived_at IS NOT NULL)"
+        }
+        ArchivedKind::Project => {
+            "SELECT p.id FROM penfii.projects p WHERE p.id = ANY($1) AND p.archived_at IS NOT NULL"
+        }
+    };
+    let found: Vec<Uuid> = sqlx::query_scalar(sql)
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(found.into_iter().collect())
+}
+
+/// The kinds of thing [`in_archived_places`] answers for.
+#[derive(Debug, Clone, Copy)]
+pub enum ArchivedKind {
+    Ticket,
+    Message,
+    Doc,
+    View,
+    Channel,
+    Project,
 }

@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::access;
 use crate::error::CoreError;
-use crate::visibility;
+use crate::visibility::{self, ArchivedKind};
 use client::{OsClient, OsError};
 use index::Indexer;
 use query::{Invalid, Parsed};
@@ -98,6 +98,9 @@ pub struct SearchParams {
     pub limit: Option<i64>,
     pub cursor: Option<String>,
     pub tz: Option<String>,
+    /// Also find what is in archived Projects and channels (and those places themselves). Off by default: archived
+    /// places are kept readable, and a search does not look in them unless asked. Never widens what the person may read.
+    pub include_archived: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,6 +118,10 @@ pub struct SearchResult {
     pub subtitle: Option<String>,
     pub snippet: Vec<Segment>,
     pub created_at: Option<String>,
+    /// The hit is in an archived place (an archived Project or channel, or what is inside one): readable, read-only.
+    /// Only a search that asked for archived places (`includeArchived`) can return one; files carry no mark.
+    #[serde(default)]
+    pub archived: bool,
     pub fields: Value,
 }
 
@@ -239,7 +246,8 @@ async fn resolve_projects(
     for value in values {
         let rows = sqlx::query(
             "SELECT id, name FROM penfii.projects
-             WHERE workspace_id=$1 AND (id=$3 OR lower(ticket_prefix)=lower($2) OR lower(name)=lower($2))",
+             WHERE workspace_id=$1 AND trashed_at IS NULL
+               AND (id=$3 OR lower(ticket_prefix)=lower($2) OR lower(name)=lower($2))",
         )
         .bind(workspace_id)
         .bind(value)
@@ -538,6 +546,7 @@ fn kind_query(
     parsed: &Parsed,
     r: &Resolved,
     state_ids: &[Uuid],
+    include_archived: bool,
 ) -> Option<Value> {
     let mut filter = vec![
         json!({"term": {"workspaceId": workspace_id}}),
@@ -601,7 +610,9 @@ fn kind_query(
             if let Some(t) = &r.team_ids {
                 filter.push(json!({"bool": {"should": [terms("teamId", t), terms("id", t)], "minimum_should_match": 1}}));
             }
-            filter.push(json!({"term": {"archived": false}}));
+            if !include_archived {
+                filter.push(json!({"term": {"archived": false}}));
+            }
         }
         "file" => {
             if let Some(c) = &r.channel_ids {
@@ -943,6 +954,7 @@ pub async fn search(
             &parsed,
             &resolved,
             &params.state_ids,
+            params.include_archived,
         ) {
             should.push(q);
         }
@@ -986,6 +998,7 @@ pub async fn search(
     let mut cursor_sort = after;
     let mut collected: Vec<(Candidate, Option<String>, Option<FileLink>)> = Vec::new();
     let mut examined = 0usize;
+    let mut archived_ids: HashSet<Uuid> = HashSet::new();
     let mut exhausted = false;
     let mut stopped_at: Option<Value> = None;
 
@@ -1018,7 +1031,8 @@ pub async fn search(
         let full = batch.len() >= size;
         let last_sort = batch.last().map(|c| c.sort.clone());
         examined += batch.len();
-        let visible = visible_candidates(pool, actor, &batch).await?;
+        let visible = visible_candidates(pool, actor, &batch, params.include_archived).await?;
+        archived_ids.extend(visible.archived.iter().copied());
         let mut stop = false;
         for candidate in batch {
             if !visible
@@ -1058,7 +1072,10 @@ pub async fn search(
     } else {
         None
     };
-    let results = display(pool, actor, workspace_id, collected).await?;
+    let mut results = display(pool, actor, workspace_id, collected).await?;
+    for result in &mut results {
+        result.archived = archived_ids.contains(&result.id);
+    }
     let stale = {
         let oldest: Option<i64> = sqlx::query_scalar(
             "SELECT extract(epoch FROM now() - min(updated_at))::bigint FROM penfii.consumer_receipts
@@ -1093,6 +1110,8 @@ struct FileLink {
 #[derive(Default)]
 struct Visible {
     ids: HashSet<(String, Uuid)>,
+    /// The ones of `ids` that sit in an archived place (only when archived places were asked for; else none are shown).
+    archived: HashSet<Uuid>,
     file_links: HashMap<Uuid, FileLink>,
 }
 
@@ -1101,6 +1120,7 @@ async fn visible_candidates(
     pool: &PgPool,
     actor: Uuid,
     batch: &[Candidate],
+    include_archived: bool,
 ) -> Result<Visible, SearchError> {
     let mut conn = pool.acquire().await?;
     let ids_of = |kind: &str, space: Option<&str>| -> Vec<Uuid> {
@@ -1111,32 +1131,108 @@ async fn visible_candidates(
             .collect()
     };
     let mut visible = Visible::default();
-    for id in visibility::messages(&mut conn, actor, &ids_of("message", None)).await? {
+    let found = visibility::messages(&mut conn, actor, &ids_of("message", None)).await?;
+    for id in archived_filter(
+        &mut conn,
+        include_archived,
+        ArchivedKind::Message,
+        found,
+        &mut visible.archived,
+    )
+    .await?
+    {
         visible.ids.insert(("message".into(), id));
     }
-    for id in visibility::tickets(&mut conn, actor, &ids_of("ticket", None)).await? {
+    let found = visibility::tickets(&mut conn, actor, &ids_of("ticket", None)).await?;
+    for id in archived_filter(
+        &mut conn,
+        include_archived,
+        ArchivedKind::Ticket,
+        found,
+        &mut visible.archived,
+    )
+    .await?
+    {
         visible.ids.insert(("ticket".into(), id));
     }
-    visible.file_links = readable_files(&mut conn, actor, &ids_of("file", None)).await?;
+    visible.file_links =
+        readable_files(&mut conn, actor, &ids_of("file", None), include_archived).await?;
     for id in visible.file_links.keys() {
         visible.ids.insert(("file".into(), *id));
     }
-    for id in visibility::views(&mut conn, actor, &ids_of("view", None)).await? {
+    let found = visibility::views(&mut conn, actor, &ids_of("view", None)).await?;
+    for id in archived_filter(
+        &mut conn,
+        include_archived,
+        ArchivedKind::View,
+        found,
+        &mut visible.archived,
+    )
+    .await?
+    {
         visible.ids.insert(("view".into(), id));
     }
-    for id in visibility::docs(&mut conn, actor, &ids_of("doc", None)).await? {
+    let found = visibility::docs(&mut conn, actor, &ids_of("doc", None)).await?;
+    for id in archived_filter(
+        &mut conn,
+        include_archived,
+        ArchivedKind::Doc,
+        found,
+        &mut visible.archived,
+    )
+    .await?
+    {
         visible.ids.insert(("doc".into(), id));
     }
-    for id in visibility::channels(&mut conn, actor, &ids_of("space", Some("CHANNEL"))).await? {
+    let found = visibility::channels(&mut conn, actor, &ids_of("space", Some("CHANNEL"))).await?;
+    for id in archived_filter(
+        &mut conn,
+        include_archived,
+        ArchivedKind::Channel,
+        found,
+        &mut visible.archived,
+    )
+    .await?
+    {
         visible.ids.insert(("space".into(), id));
     }
-    for id in visibility::projects(&mut conn, actor, &ids_of("space", Some("PROJECT"))).await? {
+    let found = visibility::projects(&mut conn, actor, &ids_of("space", Some("PROJECT"))).await?;
+    for id in archived_filter(
+        &mut conn,
+        include_archived,
+        ArchivedKind::Project,
+        found,
+        &mut visible.archived,
+    )
+    .await?
+    {
         visible.ids.insert(("space".into(), id));
     }
     for id in visibility::teams(&mut conn, actor, &ids_of("space", Some("TEAM"))).await? {
         visible.ids.insert(("space".into(), id));
     }
     Ok(visible)
+}
+
+/// The candidates of one kind left after archived places are dropped. When archived places are asked for, all of them
+/// are left and the ones that are in an archived place are added to `marked` (their result says so).
+async fn archived_filter(
+    conn: &mut PgConnection,
+    include_archived: bool,
+    kind: ArchivedKind,
+    found: HashSet<Uuid>,
+    marked: &mut HashSet<Uuid>,
+) -> Result<Vec<Uuid>, SearchError> {
+    let found: Vec<Uuid> = found.into_iter().collect();
+    let archived = visibility::in_archived_places(conn, kind, &found).await?;
+    if include_archived {
+        marked.extend(archived);
+        return Ok(found);
+    }
+    Ok(found
+        .into_iter()
+        .filter(|id| !archived.contains(id))
+        .collect())
 }
 
 /// Files the person may find: available, and in at least one place they can open now (the rule the
@@ -1147,6 +1243,7 @@ async fn readable_files(
     conn: &mut PgConnection,
     actor: Uuid,
     ids: &[Uuid],
+    include_archived: bool,
 ) -> Result<HashMap<Uuid, FileLink>, SearchError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
@@ -1167,9 +1264,22 @@ async fn readable_files(
         pages.extend(found.doc_bodies.iter().copied());
         pages.extend(found.doc_comments.iter().map(|(_, page)| *page));
     }
-    let messages = visibility::messages(conn, actor, &messages).await?;
-    let tickets = visibility::tickets(conn, actor, &tickets).await?;
-    let pages = visibility::docs(conn, actor, &pages).await?;
+    let mut messages = visibility::messages(conn, actor, &messages).await?;
+    let mut tickets = visibility::tickets(conn, actor, &tickets).await?;
+    let mut pages = visibility::docs(conn, actor, &pages).await?;
+    if !include_archived {
+        // A file in an archived place is found only when archived places are asked for.
+        for (kind, set) in [
+            (ArchivedKind::Message, &mut messages),
+            (ArchivedKind::Ticket, &mut tickets),
+            (ArchivedKind::Doc, &mut pages),
+        ] {
+            let found: Vec<Uuid> = set.iter().copied().collect();
+            for id in visibility::in_archived_places(conn, kind, &found).await? {
+                set.remove(&id);
+            }
+        }
+    }
     let mut out = HashMap::new();
     for (file, found) in sources {
         let link =
@@ -1369,6 +1479,7 @@ async fn display(
                     subtitle: row.try_get::<Option<String>, _>("channel_name")?,
                     snippet: snippet_of(version, &text, ""),
                     created_at: Some(created.to_rfc3339()),
+                    archived: false,
                     fields: json!({
                         "conversationId": row.try_get::<Uuid, _>("conversation_id")?,
                         "threadRootId": row.try_get::<Option<Uuid>, _>("thread_root_id")?,
@@ -1398,6 +1509,7 @@ async fn display(
                     )),
                     snippet,
                     created_at: Some(created.to_rfc3339()),
+                    archived: false,
                     fields: json!({
                         "key": row.try_get::<String, _>("public_key")?,
                         "projectId": row.try_get::<Uuid, _>("project_id")?,
@@ -1422,6 +1534,7 @@ async fn display(
                     subtitle: Some(kind.to_lowercase()),
                     snippet: excerpt(description.as_deref().unwrap_or(""), 160),
                     created_at: None,
+                    archived: false,
                     fields: json!({
                         "spaceKind": kind,
                         "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,
@@ -1444,6 +1557,7 @@ async fn display(
                     subtitle: Some(row.try_get::<String, _>("display_name")?),
                     snippet: Vec::new(),
                     created_at: Some(created.to_rfc3339()),
+                    archived: false,
                     fields: json!({
                         "byteSize": row.try_get::<i64, _>("byte_size")?,
                         "mime": row.try_get::<Option<String>, _>("detected_mime")?,
@@ -1474,6 +1588,7 @@ async fn display(
                     subtitle: Some(row.try_get::<String, _>("display_name")?),
                     snippet,
                     created_at: Some(created.to_rfc3339()),
+                    archived: false,
                     fields: json!({
                         "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,
                         "parentId": row.try_get::<Option<Uuid>, _>("parent_id")?,
@@ -1494,6 +1609,7 @@ async fn display(
                     subtitle: Some(row.try_get::<String, _>("scope")?),
                     snippet: Vec::new(),
                     created_at: Some(created.to_rfc3339()),
+                    archived: false,
                     fields: json!({
                         "targetKind": row.try_get::<String, _>("target_kind")?,
                         "projectId": row.try_get::<Option<Uuid>, _>("project_id")?,

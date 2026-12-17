@@ -15,8 +15,8 @@ export type SettingsEntry = {
 }
 export type SettingsGroup = { id: 'mine' | 'workspace'; heading: MessageKey; entries: readonly SettingsEntry[] }
 
-export function settingsGroups(isManager: boolean, workspaceId: string): SettingsGroup[] {
-  const entries = settingsCategories({ workspaceId, isManager })
+export function settingsGroups(isManager: boolean, workspaceId: string, managesSpaces = false): SettingsGroup[] {
+  const entries = settingsCategories({ workspaceId, isManager, managesSpaces })
   const group = (id: SettingsGroup['id'], heading: MessageKey): SettingsGroup => ({
     id,
     heading,

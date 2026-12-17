@@ -503,10 +503,26 @@ pub async fn put_calendar(
                 .await?;
         return Err(version_conflict(current.unwrap_or(0)));
     };
+    let version: i64 = row.try_get("version")?;
+    let workspace: Uuid =
+        sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    crate::admin::audit(
+        &mut tx,
+        workspace,
+        Some(actor_id),
+        "calendar.updated",
+        "PROJECT",
+        project_id,
+        json!({"version": version, "timeZone": time_zone}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(ProjectCalendar {
         project_id,
-        version: row.try_get("version")?,
+        version,
         time_zone: time_zone.to_owned(),
         definition,
         updated_at: row.try_get("updated_at")?,

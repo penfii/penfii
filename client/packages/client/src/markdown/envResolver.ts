@@ -38,6 +38,11 @@ export function useEnvOpenTicket(): ((ticketId: string) => boolean) | undefined 
   return useRichTextEnv()?.openTicket
 }
 
+/** Where the reader is now, as a string that changes with the page and its panels; a chip uses it to drop a click kept for later. */
+export function useEnvPlace(): (() => string) | undefined {
+  return useRichTextEnv()?.place
+}
+
 export function useEnvNavigate(): ((to: string) => void) | undefined {
   return useRichTextEnv()?.navigate
 }

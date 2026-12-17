@@ -52,8 +52,28 @@ async function checkCases(page: Page, browserName: string, select: Locator, isWr
   const note = page.getByRole('status').filter({ hasText: 'Press Enter to save' })
   const sent = (count: number) => expect.poll(() => writes.length, { message: `exactly ${count} write(s) so far` }).toBe(count)
   // The chosen value is shown while its save runs, and the select takes no key until it is over (SEL-2): a case that saved is
-  // waited out before the next one sends keys.
+  // waited out before the next one sends keys. The select is held (disabled, or aria-disabled while it has the focus) from the
+  // moment the save starts until its reads are done, but the page draws that a moment after the key. A poll made in between
+  // finds an enabled select, passes at once, and the next case sends its keys to a select that takes none. So a save is armed
+  // before its key: an observer sees every change of the two attributes, and `settled` waits for the select to have been held
+  // and let go again.
+  const arm = () => select.evaluate((element) => {
+    const slot = element as HTMLSelectElement & { savedAndReleased?: Promise<void> }
+    slot.savedAndReleased = new Promise<void>((resolve) => {
+      let held = false
+      const observer = new MutationObserver(() => {
+        if (slot.disabled || slot.getAttribute('aria-disabled') === 'true') held = true
+        else if (held) { observer.disconnect(); resolve() }
+      })
+      observer.observe(slot, { attributes: true, attributeFilter: ['disabled', 'aria-disabled'] })
+    })
+  })
   const settled = async () => {
+    await select.evaluate(async (element) => {
+      const slot = element as HTMLSelectElement & { savedAndReleased?: Promise<void> }
+      await slot.savedAndReleased
+      slot.savedAndReleased = undefined
+    })
     await expect(select).toBeEnabled()
     await expect(select).not.toHaveAttribute('aria-disabled', 'true')
   }
@@ -69,6 +89,7 @@ async function checkCases(page: Page, browserName: string, select: Locator, isWr
   // Shown where it is, not clipped by the row or cell around it (hit-tested: a check of visibility alone would pass).
   // The note may wrap: its first line box is tested (the middle of the whole box can fall between the lines).
   expect(await note.evaluate((element) => { const r = element.getClientRects()[0]; if (!r) return false; const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.width > 0 && (at === element || element.contains(at)) }), 'the note is not covered or clipped').toBe(true)
+  await arm()
   await page.keyboard.press('Enter')
   await sent(1)
   await settled()
@@ -78,11 +99,12 @@ async function checkCases(page: Page, browserName: string, select: Locator, isWr
 
   // (a) Opened with Space: an arrow key and Enter pick; that pick is saved at once, without leaving the select.
   const above = await select.evaluate((element: HTMLSelectElement) => element.options[element.selectedIndex - 1]?.value ?? '')
+  // Headless Firefox never sends the change for a pick from its open list (see the comment above).
+  const picks = browserName !== 'firefox'
+  if (picks) await arm()
   await page.keyboard.press(' ')
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('Enter')
-  // Headless Firefox never sends the change for a pick from its open list (see the comment above).
-  const picks = browserName !== 'firefox'
   if (!picks) test.info().annotations.push({ type: 'engine', description: 'headless Firefox makes no pick from the open list; (a) is checked in useChosenSelect.test.tsx' })
   const picked = picks ? above : browsed
   await expect(select).toHaveValue(picked)
@@ -110,6 +132,7 @@ async function checkCases(page: Page, browserName: string, select: Locator, isWr
 
   // (c) The mouse's pick: saved at once. Its count also shows that (d) sent nothing, even late.
   const other = await select.evaluate((element: HTMLSelectElement, current) => [...element.options].find((option) => option.value !== current && !option.disabled)?.value ?? '', kept)
+  await arm()
   await select.selectOption(other)
   await sent(afterEscape + 1)
   await settled()

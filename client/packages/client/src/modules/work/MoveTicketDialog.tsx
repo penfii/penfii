@@ -14,6 +14,7 @@ import { useTicketPanel } from './panelParam'
 import { checkInput, checkRow } from './transferStyles'
 import { projectLabel } from '../../format'
 import { refreshOwn } from './ownWrites'
+import { liveProjects } from '../spaces/lifecycle'
 
 const NONE = '__none__'
 
@@ -31,7 +32,7 @@ export function MoveTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
   const panel = useTicketPanel()
   const navigate = useNavigate()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
-  const projects = (space.data?.projects ?? []).filter((project) => project.participating !== false && project.id !== ticket.projectId)
+  const projects = liveProjects(space.data?.projects ?? []).filter((project) => project.participating !== false && project.id !== ticket.projectId)
   const [target, setTarget] = useState('')
   const [mode, setMode] = useState<'SUBTREE' | 'DETACH' | ''>('')
   const [needMode, setNeedMode] = useState(false)

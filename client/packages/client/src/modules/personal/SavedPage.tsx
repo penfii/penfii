@@ -17,6 +17,8 @@ import { notify } from '../../design/notices'
 import { useFavorite } from './SavedButtons'
 import { messageHref } from '../conversations/messageHref'
 import { placeLabel } from '../conversations/messagePlace'
+import { CountedInput, focusFirstOver } from '../../ui/countedInput'
+import { FOLDER_NAME_MAX } from '../../ui/fieldLimits'
 
 /** Where a saved shortcut leads. A kind this build does not know leads nowhere (no guessed link). */
 export function savedLink(workspaceId: string, ref: SavedRef): string | null {
@@ -184,8 +186,8 @@ export function Favorites({ workspaceId }: { workspaceId: string }) {
   const top = items.filter((item) => !item.folderId || !folderList.some((folder) => folder.id === item.folderId))
   return (
     <div className="favorites">
-      <form className="folder-create" onSubmit={(event) => { event.preventDefault(); void create() }}>
-        <input value={name} maxLength={60} placeholder={t('saved.folders.name')} aria-label={t('saved.folders.name')} onChange={(event) => setName(event.target.value)} />
+      <form className="folder-create" onSubmit={(event) => { event.preventDefault(); if (!focusFirstOver(event.currentTarget)) void create() }}>
+        <CountedInput value={name} limit={FOLDER_NAME_MAX} placeholder={t('saved.folders.name')} aria-label={t('saved.folders.name')} onChange={(event) => setName(event.target.value)} />
         <Button type="submit" variant="secondary" disabled={name.trim() === ''}>{t('saved.folders.create')}</Button>
       </form>
       {notice ? <p className="hint" role="status">{notice}</p> : null}

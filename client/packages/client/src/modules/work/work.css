@@ -100,10 +100,10 @@
 .ticket-title-input:focus { border-color: var(--accent); background: var(--bg-elevated); outline: none; box-shadow: 0 0 0 1px var(--accent); }
 .ticket-title-input[readonly] { color: var(--text-secondary); }
 .ticket-title-meta { display: none; align-items: center; gap: var(--space-2); font-size: .75rem; color: var(--text-muted); }
-.ticket-title-edit.is-editing .ticket-title-meta, .ticket-title-edit.is-failed .ticket-title-meta { display: flex; }
+.ticket-title-edit.is-editing .ticket-title-meta, .ticket-title-edit.is-failed .ticket-title-meta, .ticket-title-edit.is-over .ticket-title-meta { display: flex; }
+.ticket-title-meta .short-count { margin: 0; flex: 1 1 auto; }
 .ticket-title-hint { flex: 1 1 auto; min-width: 0; }
 .ticket-title-count { flex: none; font-variant-numeric: tabular-nums; }
-.ticket-title-count.is-near { color: var(--danger); font-weight: 700; }
 /* Touch screens get explicit Cancel and Save beside the count (no Enter key to rely on); with a mouse the hint says how. */
 .ticket-title-cancel, .ticket-title-save { display: none; flex: none; min-height: 40px; padding: 0 var(--space-3); }
 @media (pointer: coarse) { .ticket-title-cancel, .ticket-title-save { display: inline-flex; align-items: center; } }
@@ -350,6 +350,8 @@
 .view-select select { width: auto; padding-block: .3rem; }
 .view-dir { padding-inline: .6rem; min-width: 2.2rem; }
 .view-dirty { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--warning-soft); font-size: .85rem; }
+.view-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--accent-soft); font-size: .85rem; }
+.view-note .btn { margin-left: auto; }
 .view-dirty-actions { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-left: auto; }
 .view-error { color: var(--danger); }
 .view-form { display: grid; gap: var(--space-2); min-width: 14rem; }
@@ -365,6 +367,8 @@
 .pop-panel.wide { width: min(24rem, calc(100vw - 2 * var(--space-4))); }
 .filter-panel { display: grid; gap: var(--space-3); }
 .filter-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.filter-labelgroup { border: 0; margin: 0 0 var(--space-2); padding: 0; display: flex; flex-wrap: wrap; gap: .25rem var(--space-3); min-width: 0; width: 100%; }
+.filter-labelgroup legend { padding: 0; margin-bottom: .15rem; font-size: .75rem; font-weight: 650; color: var(--text); float: left; width: 100%; }
 .filter-group { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem var(--space-3); min-width: 0; }
 .filter-group legend { padding: 0; margin-bottom: .2rem; font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); font-weight: 650; float: left; width: 100%; }
 .filter-choice { display: inline-flex; align-items: center; gap: .35rem; font-size: .85rem; white-space: nowrap; }
@@ -569,7 +573,7 @@
 /* L3: beside the icon (its left edge just right of the icon's centre line), not over it, with a ring in the rail's
    colour; the text is the page colour, 7.8:1 on the light theme's fill and 9.1:1 on the dark one (white was 1.8:1). */
 .rail-badge {
-  position: absolute; top: 2px; left: calc(50% + 6px); min-width: 1.15rem; padding: 0 0.3rem;
+  position: absolute; top: 2px; left: calc(50% + 6px - (1rem - 16px) * 0.8); min-width: 1.15rem; padding: 0 0.3rem;
   border-radius: 999px; background: var(--danger); color: var(--bg-elevated); font-size: 0.65rem; font-weight: 700; line-height: 1.15rem; text-align: center;
   box-shadow: 0 0 0 2px var(--bg-muted);
 }
@@ -665,8 +669,11 @@
 .report-notes { display: block; color: var(--text-secondary); }
 .report-added { margin-left: var(--space-2); }
 .report-chart { width: 100%; max-width: 32rem; height: auto; }
+/* PFI-146: the chart keeps its drawn size (min-width, set with the text size); this box scrolls instead of the page. */
+.chart-scroll { max-width: 100%; overflow-x: auto; }
+.chart-scroll:focus-visible { outline: 2px solid var(--accent-strong, var(--accent)); outline-offset: 2px; }
 .report-chart .axis { stroke: var(--border-strong); stroke-width: 1; }
-.report-chart .axis-label { fill: var(--text-secondary); font-size: 10px; }
+.report-chart .axis-label { fill: var(--text-secondary); font-size: 0.625rem; }
 .report-chart .series { stroke: var(--accent); stroke-width: 2; }
 .report-chart .dot { fill: var(--accent); }
 .report-chart .bar { fill: var(--accent); }
@@ -709,7 +716,7 @@
 .gantt-svg .nonworking { fill: var(--bg-sunken); opacity: .45; }
 .gantt-svg .nonworking.holiday { opacity: .8; }
 .gantt-svg .grid { stroke: var(--border); stroke-width: 1; opacity: .6; }
-.gantt-svg .axis-label { fill: var(--text-muted); font-size: 10px; }
+.gantt-svg .axis-label { fill: var(--text-muted); font-size: 0.625rem; }
 .gantt-svg .today { stroke: var(--danger); stroke-width: 1.5; }
 .gantt-svg .sprint-band { fill: var(--accent); opacity: 0.35; }
 .gantt-svg .sprint-band.state-completed { fill: var(--ok, var(--accent)); }
@@ -800,7 +807,7 @@
 .gantt-svg .bar .bar-handle { fill: transparent; cursor: ew-resize; }
 .gantt-svg .bar:hover .bar-handle, .gantt-svg .bar:focus-visible .bar-handle { fill: var(--text); opacity: .35; }
 .gantt-svg .bar:not(.summary) { touch-action: none; }
-.gantt-svg .drag-tip { fill: var(--text); font-size: 11px; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }
+.gantt-svg .drag-tip { fill: var(--text); font-size: 0.6875rem; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }
 
 /* A narrow panel keeps the key, State and close control readable: the saved/watch buttons drop to icons. */
 .ticket-saved { flex: 0 0 auto; }
@@ -937,11 +944,19 @@
 /* Project settings (frame 2.0a): a title and lead, then white cards in two columns. */
 .project-pad { padding: var(--space-4) var(--space-6) var(--space-6); }
 /* Columns follow the room: up to three, each at least 26rem wide (a card's content needs about that), so no viewport breakpoint. */
-.project-settings { columns: 3 26rem; column-gap: var(--space-4); }
-.project-settings > h2, .project-settings > .hint { column-span: all; margin: 0 0 var(--space-3); }
+.project-settings-columns { columns: 3 26rem; column-gap: var(--space-4); }
+.project-settings > h2, .project-settings > .hint, .project-settings > .board-note { margin: 0 0 var(--space-3); }
 .project-settings > h2 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; }
-.project-settings > section { break-inside: avoid; margin: 0 0 var(--space-4); padding: var(--space-5); border: 0; border-radius: 14px; background: var(--bg-elevated); display: grid; gap: var(--space-3); min-width: 0; }
-.project-settings > section > h3, .project-settings > section > h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+:is(.project-settings-columns, .project-settings-columns > .life-frozen, .project-settings-leads) > section { break-inside: avoid; margin: 0 0 var(--space-4); padding: var(--space-5); border: 0; border-radius: 14px; background: var(--bg-elevated); display: grid; gap: var(--space-3); min-width: 0; }
+/* In the columns a card is spaced by a transparent top border, not a bottom margin: after a break WebKit puts the previous card's bottom margin above the first card of the next column when one card is much taller than the rest, so the columns started at different heights. The corner radii are elliptical because the border takes 16px off the inner top corners. */
+.project-settings-columns { margin-top: calc(-1 * var(--space-4)); }
+:is(.project-settings-columns, .project-settings-columns > .life-frozen) > section { margin: 0; border-top: var(--space-4) solid transparent; background-clip: padding-box; border-radius: 14px / calc(14px + var(--space-4)) calc(14px + var(--space-4)) 14px 14px; }
+@media (forced-colors: active) {
+  /* High-contrast modes paint a transparent border, so the margin spaces the cards there. */
+  .project-settings-columns { margin-top: 0; }
+  :is(.project-settings-columns, .project-settings-columns > .life-frozen) > section { margin: 0 0 var(--space-4); border-top: 0; border-radius: 14px; }
+}
+:is(.project-settings-columns, .project-settings-columns > .life-frozen, .project-settings-leads) > section > h3, :is(.project-settings-columns, .project-settings-columns > .life-frozen, .project-settings-leads) > section > h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .permissions-table select { min-width: 7.5rem; }
 
 /* Milestones (frame 2.4b): the list on the left, the create form as a white card on the right. */
@@ -1187,7 +1202,7 @@ span.list-row-check { display: inline-block; }
 .column-wip-panel { width: min(20rem, calc(100vw - 16px)); }
 
 /* Project settings: the Workflow card leads to the Work screen and opens the Workflow there. */
-.project-settings > .workflow-card { column-span: all; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+:is(.project-settings-columns, .project-settings-columns > .life-frozen, .project-settings-leads) > .workflow-card { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .workflow-card-main { display: grid; gap: var(--space-2); min-width: 0; }
 .workflow-card h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: 1.05rem; font-weight: 700; }
 .workflow-card .hint { margin: 0; }
@@ -1195,7 +1210,7 @@ span.list-row-check { display: inline-block; }
 .workflow-card-open { white-space: nowrap; }
 /* The two links keep apart, side by side or wrapped (the lead's automation pass). */
 .workflow-card-links { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-@media (max-width: 640px) { .project-settings > .workflow-card { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { :is(.project-settings-columns, .project-settings-columns > .life-frozen, .project-settings-leads) > .workflow-card { grid-template-columns: minmax(0, 1fr); } }
 
 @media (min-width: 961px) and (max-height: 700px) {
   .board-toolbar { padding-bottom: var(--space-1); }
@@ -1233,3 +1248,44 @@ span.list-row-check { display: inline-block; }
   .ticket-scroll { overflow: visible; }
   .ticket-section > .tabs, .ticket-panel .ticket-panel-head, .mobile-shell .ticket-panel .ticket-panel-head { position: static; }
 }
+
+/* While a Project is archived its workflow, automation, templates, labels, estimate unit and calendar are shown but cannot be changed (the wrapper is inert). */
+.project-settings-columns > .life-frozen { display: contents; }
+.project-settings-columns > .life-frozen[inert] { opacity: .65; }
+.child-add-actions { display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); position: relative; }
+.child-row.added { background: var(--accent-soft); }
+.add-existing { display: grid; gap: 8px; min-width: 0; }
+.add-existing-popover { position: absolute; z-index: 20; top: 100%; left: 0; width: min(420px, 100%); max-height: 360px; overflow: auto; padding: 12px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
+.add-existing-input { width: 100%; }
+.add-existing-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.add-existing-row { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; padding: 8px; background: none; border: 0; border-bottom: 1px solid var(--border); cursor: pointer; }
+.add-existing-row:hover, .add-existing-row:focus-visible { background: var(--bg-muted); }
+.add-existing-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.add-existing-parent { color: var(--text-muted); white-space: nowrap; }
+.add-existing-actions, .add-existing-foot { display: flex; gap: 8px; justify-content: flex-end; }
+
+.label-picker-grouped { display: grid; gap: 8px; }
+.label-section { border: 0; margin: 0; padding: 0; min-width: 0; }
+.label-section legend { padding: 0; font-weight: 600; }
+.label-section-items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.label-manage-link { justify-self: start; font-size: var(--font-sm, 0.875rem); }
+.template-menu { position: relative; display: inline-block; }
+.template-menu-panel { position: absolute; z-index: 20; top: 100%; left: 0; display: flex; gap: 8px; max-width: min(640px, 90vw); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-md); padding: 8px; }
+.template-menu-list { list-style: none; margin: 0; padding: 0; min-width: 220px; display: grid; }
+.template-menu-list > li { padding: 8px; cursor: pointer; display: grid; gap: 2px; }
+.template-menu-list > li:hover, .template-menu-list > li:focus-visible { background: var(--bg-muted); }
+.template-menu-list > li[aria-selected="true"] { font-weight: 600; }
+.template-preview { min-width: 200px; max-width: 320px; font-size: var(--font-sm, 0.875rem); }
+.template-preview-text { white-space: pre-wrap; margin: 0; }
+.template-notes { display: grid; gap: 4px; font-size: var(--font-sm, 0.875rem); }
+.templates-card, .labels-card { display: grid; gap: 8px; margin-block: var(--space-4, 16px); }
+.templates-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.templates-list, .label-list, .conflict-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.templates-row, .label-row, .conflict-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.templates-row-main { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.label-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* The group picker keeps its own width; at the Select's default 100% it left the name no room and the name wrapped one letter per line. */
+.label-row select { width: auto; flex: 0 1 12rem; min-width: 7.5rem; }
+.label-group { display: grid; gap: 4px; }
+.label-group-head, .label-group-new { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.conflict-row { flex-wrap: wrap; }

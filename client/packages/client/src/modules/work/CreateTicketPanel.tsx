@@ -4,9 +4,11 @@ import { useOpenEdit } from '../../app/openEdits'
 import { sessionIsOver } from '../../app/userBoundary'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, newIdempotencyKey } from '@penfii/api-client'
-import type { HierarchyKind, ProjectBoard, Ticket } from '@penfii/contracts'
+import type { HierarchyKind, ProjectBoard, Ticket, TicketTemplate } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button, Dialog } from '../../design/ui'
+import { Button, Dialog, Field } from '../../design/ui'
+import { shortLength } from '../markdown-editor/shortCount'
+import { TICKET_TITLE_MAX } from '../../ui/fieldLimits'
 import { notify } from '../../design/notices'
 import { useSession } from '../identity'
 import { formatStamp } from '../../format'
@@ -26,6 +28,9 @@ import { boardTicket } from './boardMoves'
 import { allTickets, markdownFits, parentCandidates, parentKind } from './ticketModel'
 import { TicketMarkdownEditor, useTicketMarkdownUploads } from './TicketMarkdown'
 import { useProjectContext } from './useProjectContext'
+import { TemplateMenu } from './TemplateMenu'
+import { appendDescription, applyTemplate, clearTemplate, defaultTemplate, touch, type Skipped, type TemplateValues } from './templateApply'
+import type { TemplateField } from './templateFields'
 import { CloseIcon } from '../../design/icons'
 import { AttachButton } from '../files/AttachButton'
 import { UploadCards } from '../files/AttachmentList'
@@ -47,9 +52,17 @@ type Form = {
   labelIds: string[]
   /** Task only, in the Project's unit; empty is unestimated. */
   estimate: string
+  /** The ticket template this form was started from (PFI-150) and where each field's value came from. */
+  templateId: string | null
+  templateName: string | null
+  templateFilled: TemplateField[]
+  templateTouched: TemplateField[]
 }
 
 const NO_DOC_SOURCE = { docId: '', selKey: '' }
+
+/** The form fields a person's edit marks as typed, so a template never replaces them. */
+const TOUCH_OF: Record<string, TemplateField | undefined> = { title: 'title', descriptionMd: 'description', typeId: 'typeId', priority: 'priority', assigneeId: 'assigneeId', labelIds: 'labelIds', estimate: 'estimate' }
 
 function initialForm(context: CreateContext, board: ProjectBoard | undefined): Form {
   const parent = context.parentId && board ? allTickets(board).find((item) => item.id === context.parentId) : undefined
@@ -71,6 +84,11 @@ function initialForm(context: CreateContext, board: ProjectBoard | undefined): F
     typeId: null,
     labelIds: [],
     estimate: '',
+    templateId: null,
+    templateName: null,
+    templateFilled: [],
+    // What a message or a Doc brought counts as typed: a template never replaces it.
+    templateTouched: [...(prefill?.title || carried?.title ? ['title' as const] : []), ...(prefill?.descriptionMd || carried?.descriptionMd || context.docSource ? ['description' as const] : [])],
   }
 }
 
@@ -88,12 +106,25 @@ function formFromDraft(draft: TicketDraft): Form {
     typeId: draft.typeId,
     labelIds: draft.labelIds,
     estimate: draft.estimate,
+    templateId: draft.templateId,
+    templateName: draft.templateName,
+    templateFilled: draft.templateFilled,
+    templateTouched: draft.templateTouched,
   }
 }
 
 /** Equal forms give equal text; used to tell an edit from no edit. */
 function formSignature(form: Form, attachments: number): string {
-  return JSON.stringify([form.title.trim(), form.descriptionMd, form.kind, form.parentId, form.channelId, form.assigneeId, form.requesterId, form.priority, form.dueOn, form.typeId, [...form.labelIds].sort(), form.estimate.trim(), attachments > 0])
+  return JSON.stringify([form.title.trim(), form.descriptionMd, form.kind, form.parentId, form.channelId, form.assigneeId, form.requesterId, form.priority, form.dueOn, form.typeId, [...form.labelIds].sort(), form.estimate.trim(), attachments > 0, form.templateId, [...form.templateFilled].sort(), [...form.templateTouched].sort()])
+}
+
+/** The part of the form a ticket template fills. */
+function templateValues(form: Form): TemplateValues {
+  return { title: form.title, descriptionMd: form.descriptionMd, typeId: form.typeId, priority: form.priority, assigneeId: form.assigneeId, labelIds: form.labelIds, estimate: form.estimate }
+}
+
+function fromTemplateValues(values: TemplateValues): Pick<Form, 'title' | 'descriptionMd' | 'typeId' | 'priority' | 'assigneeId' | 'labelIds' | 'estimate'> {
+  return { ...values }
 }
 
 function withBoardAdded(board: ProjectBoard, created: Ticket): ProjectBoard {
@@ -296,7 +327,12 @@ function CreateForm({
   const [editorSeed, setEditorSeed] = useState(0)
   const reseed = useCallback(() => setEditorSeed((seed) => seed + 1), [])
   const docDerived = useDocDerived({ source: context.docSource ?? NO_DOC_SOURCE, projectId, form, setForm, reseed, enabled: context.docSource !== undefined })
-  const changeDescription = useCallback((descriptionMd: string) => setForm((current) => ({ ...current, descriptionMd })), [])
+  // The editor reports a value it was given too (when it opens); only a change from what the form holds is the person's edit.
+  const changeDescription = useCallback((descriptionMd: string) => setForm((current) => {
+    if (current.descriptionMd === descriptionMd) return current
+    const prov = touch({ filled: current.templateFilled, touched: current.templateTouched }, 'description')
+    return { ...current, descriptionMd, templateFilled: prov.filled, templateTouched: prov.touched }
+  }), [])
   const latest = useRef({ form, attachments })
   latest.current = { form, attachments }
 
@@ -435,8 +471,94 @@ function CreateForm({
   const canSubmit = !titleMissing && !subtaskNeedsParent && !estimateInvalid && !busy && !blocking && !inlineFiles.blocking && !legacy && markdownFits(form.descriptionMd) && initialState !== undefined
   const optionsOpen = Boolean(context.parentId || context.kind || context.channelId)
 
+  // ---- ticket templates (PFI-150) ----------------------------------------------------------------------------------
+  const templates = useQuery(queries.ticketTemplates(projectId))
+  type TemplateNotes = { message: string; skipped: Skipped[]; descriptionKept: boolean; stripped: number; templateId: string | null }
+  const [templateNotes, setTemplateNotes] = useState<TemplateNotes | null>(null)
+  const defaultTried = useRef(false)
+  /** What each template-fillable field is without a template: the values the form first opened with. */
+  const plain = useRef<TemplateValues>(templateValues(baseline.current))
+
+  /** The template's values put into the form (an earlier template's untouched ones go back first); the notes say what was left out. */
+  function applyChosen(template: TicketTemplate, how: 'chosen' | 'default' | 'asked') {
+    const current = latest.current.form
+    const result = applyTemplate({
+      template,
+      form: templateValues(current),
+      provenance: { filled: current.templateFilled, touched: current.templateTouched },
+      defaults: plain.current,
+      estimateAllowed: current.kind === 'TASK' && (ctx.board.estimateUnit ?? 'NONE') !== 'NONE',
+    })
+    const next: Form = { ...current, ...fromTemplateValues(result.values), templateId: template.id, templateName: template.name, templateFilled: result.filled }
+    // A template's estimate has nowhere to go on an Epic or a Subtask; that is not worth a note.
+    const skipped = result.skipped.filter((item) => !(item.field === 'estimate' && current.kind !== 'TASK'))
+    if (how !== 'chosen') {
+      // The default (or the template asked for) is the form's start, not an edit: closing it unchanged keeps no draft.
+      baseline.current = next
+      savedSignature.current = formSignature(next, 0)
+    }
+    setForm(next)
+    reseed()
+    setTemplateNotes({
+      message: t(how === 'default' ? 'templates.appliedDefault' : 'templates.applied', { name: template.name }),
+      skipped,
+      descriptionKept: result.descriptionKept,
+      stripped: result.stripped,
+      templateId: template.id,
+    })
+  }
+
+  async function chooseTemplate(template: TicketTemplate) {
+    try {
+      // Read again: it may have been changed or deleted since the menu was loaded.
+      applyChosen(await api.getTicketTemplate(template.id), 'chosen')
+    } catch (cause) {
+      if (isApiError(cause) && cause.code === 'not_found') {
+        setTemplateNotes({ message: t('templates.gone', { name: template.name }), skipped: [], descriptionKept: false, stripped: 0, templateId: null })
+        void templates.refetch()
+      } else applyChosen(template, 'chosen')
+    }
+  }
+
+  function withoutTemplate() {
+    const current = latest.current.form
+    const values = clearTemplate(templateValues(current), { filled: current.templateFilled, touched: current.templateTouched }, plain.current)
+    setForm({ ...current, ...fromTemplateValues(values), templateId: null, templateName: null, templateFilled: [] })
+    reseed()
+    setTemplateNotes({ message: t('templates.removed'), skipped: [], descriptionKept: false, stripped: 0, templateId: null })
+  }
+
+  function addTemplateFormat() {
+    const template = templates.data?.find((item) => item.id === latest.current.form.templateId)
+    if (!template) return
+    const appended = appendDescription(latest.current.form.descriptionMd, template)
+    setForm((current) => ({ ...current, descriptionMd: appended.text }))
+    reseed()
+    setTemplateNotes((current) => (current ? { ...current, descriptionKept: false, stripped: appended.stripped } : current))
+  }
+
+  // The default template starts a fresh form once. A kept draft is not a fresh form: it comes back as it was left.
+  useEffect(() => {
+    if (defaultTried.current || !templates.isSuccess) return
+    defaultTried.current = true
+    if (restored) return
+    // A template asked for by name (Quick jump) starts the form in the default's place; one that is gone falls back to the default.
+    const asked = context.templateId ? templates.data.find((item) => item.id === context.templateId) : undefined
+    const found = asked ?? defaultTemplate(templates.data)
+    if (found) applyChosen(found, asked ? 'asked' : 'default')
+    // Once, when the list first arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [templates.isSuccess])
+
   function patch(next: Partial<Form>) {
-    setForm((current) => ({ ...current, ...next }))
+    setForm((current) => {
+      let prov = { filled: current.templateFilled, touched: current.templateTouched }
+      for (const key of Object.keys(next)) {
+        const field = TOUCH_OF[key]
+        if (field) prov = touch(prov, field)
+      }
+      return { ...current, ...next, templateFilled: prov.filled, templateTouched: prov.touched }
+    })
   }
 
   function changeKind(kind: HierarchyKind) {
@@ -451,6 +573,11 @@ function CreateForm({
 
   async function submit() {
     setTitleTouched(true)
+    // A title over the server's limit stays as typed; the person is taken to it (PFI-139).
+    if (shortLength(form.title) > TICKET_TITLE_MAX) {
+      titleRef.current?.focus()
+      return
+    }
     if (!canSubmit || !initialState || submitting.current) return
     submitting.current = true
     const fileIds = [...readyIds, ...inlineFiles.readyIds()]
@@ -545,6 +672,41 @@ function CreateForm({
       }}
     >
       <div className="create-fields">
+      {templates.isError ? (
+        <p className="board-note" role="note">
+          {t('templates.loadFailed')} <button type="button" className="link-button" onClick={() => void templates.refetch()}>{t('templates.retry')}</button>
+        </p>
+      ) : null}
+      {templates.isSuccess && templates.data.length > 0 ? (
+        <TemplateMenu templates={templates.data} currentId={form.templateId} disabled={busy} onChoose={(template) => void chooseTemplate(template)} onNone={withoutTemplate} />
+      ) : null}
+      {templateNotes ? (
+        <div className="template-notes" role="status">
+          <p>{templateNotes.message}</p>
+          {templateNotes.stripped > 0 ? <p>{t('mdEditor.template.stripped', { count: String(templateNotes.stripped) })}</p> : null}
+          {templateNotes.descriptionKept ? (
+            <p>
+              {t('templates.descriptionKept')} · <button type="button" className="link-button" disabled={busy} onClick={addTemplateFormat}>{t('templates.appendFormat')}</button>
+            </p>
+          ) : null}
+          {templateNotes.skipped.length > 0 ? (
+            <div role="group" aria-label={t('templates.skipped', { count: String(templateNotes.skipped.length) })}>
+              <p><strong>{t('templates.skipped', { count: String(templateNotes.skipped.length) })}</strong></p>
+              <ul>
+                {templateNotes.skipped.map((item, index) => (
+                  <li key={`${item.field}-${String(index)}`}>
+                    {item.reason === 'group'
+                      ? t('templates.skip.group', { group: item.groupName ?? '', count: String(item.count ?? 0) })
+                      : item.reason === 'labels'
+                        ? t('templates.skip.labels', { count: String(item.count ?? 0) })
+                        : t(`templates.skip.${item.reason}`)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="kind-switch" role="radiogroup" aria-label={t('work.create.kind')}>
         {(['EPIC', 'TASK', 'SUBTASK'] as const).map((kind) => (
           <label key={kind} className={form.kind === kind ? 'is-selected' : undefined}>
@@ -610,13 +772,11 @@ function CreateForm({
         />
       ) : null}
       {parent ? <p className="create-for" role="note">{t('work.create.forParent', { key: parent.key, title: parent.title })}</p> : null}
-      <label className="field">
-        <span>{t('work.field.title')} *</span>
+      <Field label={`${t('work.field.title')} *`} error={titleTouched && titleMissing ? t('work.create.titleRequired') : null} limit={{ value: form.title, max: TICKET_TITLE_MAX }}>
         <input
           ref={titleRef}
           autoFocus
           required
-          maxLength={300}
           aria-invalid={titleTouched && titleMissing}
           placeholder={t('work.quick.placeholder')}
           value={form.title}
@@ -628,8 +788,7 @@ function CreateForm({
             if (titleTyped.current) setTitleTouched(true)
           }}
         />
-        {titleTouched && titleMissing ? <small className="field-error" role="alert">{t('work.create.titleRequired')}</small> : null}
-      </label>
+      </Field>
       <FileDropZone onFiles={addFiles} disabled={busy} className="create-drop">
         <div className="field">
           <span>{t('work.field.description')}</span>

@@ -16,15 +16,16 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use penfii_contracts::{
-    AutomationApprovalInfo, AutomationProblem, AutomationRuleDetail, AutomationRuleSummary,
-    AutomationValidation, AutomationVersionInfo, CreateAutomationRuleRequest,
-    UpdateAutomationRuleRequest,
+    AutomationApprovalInfo, AutomationProblem, AutomationRecentProblems, AutomationRuleDetail,
+    AutomationRuleSummary, AutomationValidation, AutomationVersionInfo,
+    CreateAutomationRuleRequest, UpdateAutomationRuleRequest,
 };
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use super::definition::{self, Definition, Problem, Scope};
+use super::history;
 use crate::access;
 use crate::error::CoreError;
 use crate::project_role;
@@ -478,6 +479,7 @@ async fn summary(
     conn: &mut PgConnection,
     rule: &RuleRow,
     draft: &Value,
+    recent_problems: AutomationRecentProblems,
 ) -> Result<AutomationRuleSummary, CoreError> {
     let owner_name: String =
         sqlx::query_scalar("SELECT display_name FROM penfii.users WHERE id=$1")
@@ -522,6 +524,7 @@ async fn summary(
         trigger_kind,
         draft_revision: rule.draft_revision,
         has_unpublished_changes,
+        recent_problems,
         updated_at: rule.updated_at,
     })
 }
@@ -553,7 +556,11 @@ async fn detail(
     rule: &RuleRow,
 ) -> Result<AutomationRuleDetail, CoreError> {
     let (_, draft, _) = draft_of(conn, rule.id).await?;
-    let summary = summary(conn, rule, &draft).await?;
+    let recent = history::recent_problems(&mut *conn, &[rule.id])
+        .await?
+        .remove(&rule.id)
+        .unwrap_or_else(history::no_problems);
+    let summary = summary(conn, rule, &draft, recent).await?;
     let active_version = match rule.active_version_id {
         Some(id) => {
             let row = sqlx::query("SELECT id, version_no, definition, activated_at, created_by FROM penfii.automation_rule_versions WHERE id=$1")
@@ -950,6 +957,12 @@ pub async fn list_rules(
     .fetch_all(&mut *tx)
     .await?;
     let mut out = Vec::new();
+    // The recent problems of every listed rule in one query, not one per rule (PFI-128).
+    let ids: Vec<Uuid> = rows
+        .iter()
+        .map(|row| row.try_get("id"))
+        .collect::<Result<_, _>>()?;
+    let mut recent = history::recent_problems(&mut tx, &ids).await?;
     for row in &rows {
         let rule = RuleRow::from_row(row)?;
         if !manager {
@@ -962,7 +975,8 @@ pub async fn list_rules(
             }
         }
         let (_, draft, _) = draft_of(&mut tx, rule.id).await?;
-        out.push(summary(&mut tx, &rule, &draft).await?);
+        let problems = recent.remove(&rule.id).unwrap_or_else(history::no_problems);
+        out.push(summary(&mut tx, &rule, &draft, problems).await?);
     }
     tx.commit().await?;
     Ok(out)

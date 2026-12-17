@@ -1,3 +1,5 @@
+import { OPEN_PALETTE_EVENT } from '../modules/attention/paletteTrigger'
+import { IconSearch } from './icons'
 import { useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { Avatar, Button } from '../design/ui'
@@ -104,6 +106,10 @@ export function WorkspaceShell({
               ) : null}
             </NavLink>
           ))}
+          <button type="button" className="rail-link rail-quick" aria-label={t('palette.buttonLabel')} title={t('palette.buttonLabel')} onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}>
+            <IconSearch />
+            {t('palette.button')}
+          </button>
           <div className="rail-spacer" />
           <UserMenu
             workspaceId={workspaceId}

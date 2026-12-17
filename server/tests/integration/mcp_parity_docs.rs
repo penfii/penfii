@@ -1024,12 +1024,13 @@ async fn the_doc_feeds_and_the_personal_history_are_the_same_over_mcp_and_http(p
         json!({"workspaceId": ws, "docId": pages[1]}),
     )
     .await;
-    let theirs: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM penfii.doc_views WHERE user_id = $1")
-            .bind(member_id)
-            .fetch_one(&env.pool)
-            .await
-            .unwrap();
+    let theirs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.recent_visits WHERE kind = 'DOC' AND user_id = $1",
+    )
+    .bind(member_id)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
     assert_eq!(theirs, 1);
 
     // Forgetting everything: HTTP clears with 204, MCP says how many it removed; the result is the same.
@@ -1064,12 +1065,13 @@ async fn the_doc_feeds_and_the_personal_history_are_the_same_over_mcp_and_http(p
         .0,
         204
     );
-    let theirs: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM penfii.doc_views WHERE user_id = $1")
-            .bind(member_id)
-            .fetch_one(&env.pool)
-            .await
-            .unwrap();
+    let theirs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.recent_visits WHERE kind = 'DOC' AND user_id = $1",
+    )
+    .bind(member_id)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
     assert_eq!(theirs, 1, "the member's history is theirs");
 
     // Changing the history is a write; a read-only grant is refused.
@@ -1277,11 +1279,13 @@ async fn views_forget_refuses_a_page_of_another_workspace(pool: PgPool) {
     let views = |id: &str| {
         let (pool, id) = (env.pool.clone(), id.parse::<Uuid>().unwrap());
         async move {
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM penfii.doc_views WHERE page_id = $1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM penfii.recent_visits WHERE kind = 'DOC' AND target_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
         }
     };
     // The home Workspace now forbids MCP writes; this one allows them.

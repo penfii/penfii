@@ -375,6 +375,7 @@ pub async fn sprint_command(
                 // Many Tickets left the board at once: one notice for the Project, not one per Ticket.
                 notices.push(crate::ChangeNotice::Project {
                     project_id,
+                    change_seq: None,
                     write_id: None,
                 });
             }

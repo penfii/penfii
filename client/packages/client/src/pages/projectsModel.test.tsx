@@ -68,3 +68,22 @@ describe('Project switcher', () => {
     expect(switchTarget('w', { ...target, canManage: true }, 'settings')).toBe('/w/w/projects/t/settings')
   })
 })
+
+describe('Archived Projects (PFI-156)', () => {
+  const at = '2026-12-01T09:00:00Z'
+  const list = [project('a', 'Alpha'), project('z', 'Zed', { archivedAt: at }), project('o', 'Other', { participating: false, archivedAt: at })]
+
+  it('are not in My projects or the switcher, even when starred', () => {
+    const mine = myProjects(list, [star('z', 1), star('a', 2)])
+    expect(mine.favorites.map((item) => item.id)).toEqual(['a'])
+    expect(mine.others).toEqual([])
+    const switcher = switcherSections(list, [star('z', 1)], ['z'], '')
+    expect([...switcher.favorites, ...switcher.recent, ...switcher.others].map((item) => item.id)).toEqual(['a'])
+  })
+
+  it('are in All projects only when asked for', () => {
+    expect(browseProjects(list, 'all', '').map((item) => item.id)).toEqual(['a'])
+    expect(browseProjects(list, 'all', '', true).map((item) => item.id)).toEqual(['a', 'o', 'z'])
+    expect(browseProjects(list, 'out', '', true).map((item) => item.id)).toEqual(['o'])
+  })
+})

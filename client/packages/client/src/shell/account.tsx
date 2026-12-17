@@ -8,6 +8,8 @@ import { useI18n } from '../i18n/I18nProvider'
 import { queryKeys } from '../queryKeys'
 import { queries } from '../queries'
 import { errorText } from '../ui/errorText'
+import { focusFirstOver } from '../ui/countedInput'
+import { STATUS_EMOJI_MAX, STATUS_TEXT_MAX } from '../ui/fieldLimits'
 
 /** Where the last workspace is remembered for the session, so the entry pages can return to it. */
 export const LAST_WORKSPACE_KEY = 'penfii.lastWorkspace'
@@ -102,6 +104,7 @@ export function StatusDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault()
+          if (focusFirstOver(event.currentTarget)) return
           setError(null)
           void api.updateProfile({
             displayName,
@@ -116,11 +119,11 @@ export function StatusDialog({
           }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable'))))
         }}
       >
-        <Field label={t('profile.status')}>
-          <input value={emoji} onChange={(event) => setEmoji(event.target.value)} maxLength={16} />
+        <Field label={t('profile.status')} limit={{ value: emoji, max: STATUS_EMOJI_MAX }}>
+          <input value={emoji} onChange={(event) => setEmoji(event.target.value)} />
         </Field>
-        <Field label={t('profile.statusText')}>
-          <input value={text} onChange={(event) => setText(event.target.value)} maxLength={80} />
+        <Field label={t('profile.statusText')} limit={{ value: text, max: STATUS_TEXT_MAX }}>
+          <input value={text} onChange={(event) => setText(event.target.value)} />
         </Field>
         <Field label={t('profile.statusClear')}>
           <input type="datetime-local" value={clearAt} onChange={(event) => setClearAt(event.target.value)} />

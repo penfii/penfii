@@ -58,7 +58,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("first run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii' AND tablename <> '_sqlx_migrations'",
@@ -76,7 +76,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("third run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.foundation_state WHERE key = 'kept'")
@@ -94,6 +94,30 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     }
 }
 
+/// `penfii.in_share_scope` filters every list by access, once per row. A SQL function that calls another SQL function plans
+/// that call again on every row (0009's version took 119 ms instead of 9 ms over 881 Projects), so its body is one query that
+/// calls no other function of the schema (0010).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn in_share_scope_calls_no_other_function(pool: PgPool) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    apply_migrations(&pool).await.expect("migrations");
+    let body: String = sqlx::query_scalar(
+        "SELECT prosrc FROM pg_proc WHERE oid = 'penfii.in_share_scope(uuid, uuid, uuid)'::regprocedure",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let calls: Vec<String> = sqlx::query_scalar(
+        "SELECT m[1] FROM regexp_matches($1, 'penfii\\.([a-z_]+)\\s*\\(', 'g') AS m",
+    )
+    .bind(&body)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(calls.is_empty(), "in_share_scope calls {calls:?}");
+    assert!(body.contains("trashed_at IS NOT NULL"), "{body}");
+}
+
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     let _turn = crate::common::MIGRATING.acquire().await.unwrap();
@@ -108,7 +132,7 @@ async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     }
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -402,7 +426,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("0002 over v0.1.0");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     penfii_core::require_current_schema(&pool)
         .await
@@ -451,7 +475,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("second run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -556,7 +580,7 @@ async fn the_split_0003_history_becomes_the_consolidated_0003(pool: PgPool) {
     let after = history(&pool).await;
     // The consolidated 0003 stands in for the five split files, and the build's own later
     // migrations (0004 onward) are applied after it.
-    assert_eq!(after.len(), 8);
+    assert_eq!(after.len(), 10);
     assert_eq!(after[3].0, 4);
     assert_eq!(after[3].1, "after v0 4 1");
     assert_eq!(after[4].0, 5);
@@ -605,7 +629,7 @@ async fn instances_that_start_together_consolidate_the_split_history_once(pool: 
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -747,7 +771,7 @@ async fn the_split_0004_history_becomes_the_consolidated_0004_and_keeps_the_data
     assert!(!run.consolidated_split_0003);
     let after = history(&pool).await;
     // The consolidated 0004 stands in for the two split files; the later ones are applied after it.
-    assert_eq!(after.len(), 8);
+    assert_eq!(after.len(), 10);
     assert_eq!(after[4].0, 5);
     assert_eq!(after[..3], before[..3], "0001 to 0003 are untouched");
     assert_eq!(after[3].0, 4);
@@ -801,7 +825,7 @@ async fn instances_that_start_together_consolidate_the_split_0004_once(pool: PgP
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -861,7 +885,7 @@ async fn a_v0_4_1_database_upgrades_through_the_consolidated_0004(pool: PgPool) 
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     penfii_core::require_current_schema(&pool).await.unwrap();
     // Existing pages and sessions behave as they did: off and ordinary.
@@ -943,7 +967,7 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     let after: Vec<(String, i64, Option<Uuid>)> =
         sqlx::query_as("SELECT kind, position, folder_id FROM penfii.favorites ORDER BY position")
@@ -995,7 +1019,7 @@ async fn a_v0_5_1_database_takes_ticket_origins_without_guessing_any(pool: PgPoo
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     assert!(exists(&pool, "penfii.ticket_origins").await);
     let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_origins")

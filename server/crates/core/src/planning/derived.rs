@@ -20,6 +20,7 @@ pub(crate) async fn open_blockers(
          FROM penfii.ticket_dependencies d
          JOIN penfii.tickets p ON p.id=d.predecessor_id
               AND p.archived_at IS NULL AND p.trashed_at IS NULL AND p.purged_at IS NULL
+         JOIN penfii.projects pp ON pp.id=p.project_id AND pp.trashed_at IS NULL
          JOIN penfii.workflow_statuses ps ON ps.id=p.status_id
          WHERE d.successor_id=$1 AND d.kind='BLOCKS' AND d.waived_at IS NULL AND ps.category<>'DONE'",
     )

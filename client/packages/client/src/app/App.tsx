@@ -15,6 +15,7 @@ import { NoticeHost } from '../design/notices'
 import { RequireAuth } from './RequireAuth'
 import { clearSessionExpired } from './sessionExpiry'
 import { adoptUser } from './userBoundary'
+import { useRefusalNotice } from './useRefusalNotice'
 import { useSessionEnd } from './useSessionEnd'
 import { confirmProviderLogin } from '../modules/identity/confirmLogin'
 import { queries } from '../queries'
@@ -37,6 +38,7 @@ const ResetPasswordPage = page(() => import('../pages/PasswordResetPage'), 'Rese
 const ConfirmEmailPage = page(() => import('../pages/PasswordResetPage'), 'ConfirmEmailPage')
 const AccountPage = page(() => import('../pages/AccountPage'), 'AccountPage')
 const AutomationScreen = page(() => import('../modules/automation/AutomationScreen'), 'AutomationScreen')
+const RecentPage = page(() => import('../modules/recent/RecentPage'), 'RecentPage')
 const SettingsPage = page(() => import('../pages/AccountPage'), 'SettingsPage')
 const AdminPage = page(() => import('../pages/AdminPage'), 'AdminPage')
 const ConsentPage = page(() => import('../pages/ConsentPage'), 'ConsentPage')
@@ -86,6 +88,7 @@ function AuthBridge() {
     void confirmProviderLogin()
   }, [userId])
   useSessionEnd()
+  useRefusalNotice()
   // Every write of this page is marked, so the Project socket's echo of it does not read the same again.
   useEffect(() => watchOwnWrites(), [])
   return null
@@ -141,6 +144,7 @@ function AppRoutes() {
           <Route path="/w/:workspaceId/tickets/:key" element={<Shell section="projects"><TicketKeyRoute /></Shell>} />
           <Route path="/w/:workspaceId/my-work" element={<Shell section="projects"><MyWorkPage /></Shell>} />
           <Route path="/w/:workspaceId/teams/:teamId" element={<Shell section="projects"><TeamWorkPage /></Shell>} />
+          <Route path="/w/:workspaceId/recent" element={<Shell section="home"><RecentPage /></Shell>} />
           <Route path="/w/:workspaceId/saved" element={<Shell section="inbox"><SavedPageRoute /></Shell>} />
           <Route path="/w/:workspaceId/drafts" element={<Shell section="inbox"><DraftsPage /></Shell>} />
           <Route path="/w/:workspaceId/docs" element={<Shell section="docs"><DocsScreen /></Shell>} />
@@ -155,7 +159,9 @@ function AppRoutes() {
           <Route path="/w/:workspaceId/settings/account" element={<Shell section="settings"><SettingsPage /></Shell>} />
           <Route path="/w/:workspaceId/settings/notifications" element={<Shell section="settings"><SettingsPage /></Shell>} />
           <Route path="/w/:workspaceId/settings/appearance" element={<Shell section="settings"><SettingsPage /></Shell>} />
+          <Route path="/w/:workspaceId/settings/recent" element={<Shell section="settings"><SettingsPage /></Shell>} />
           <Route path="/w/:workspaceId/settings/apps" element={<Shell section="settings"><SettingsPage /></Shell>} />
+          <Route path="/w/:workspaceId/settings/space-trash" element={<Shell section="settings"><SettingsPage /></Shell>} />
           <Route path="/w/:workspaceId/settings/admin" element={<Shell section="settings"><AdminPage /></Shell>} />
           <Route path="/w/:workspaceId/settings/admin/:section" element={<Shell section="settings"><AdminPage /></Shell>} />
           <Route path="/w/:workspaceId/directory/organizations/:organizationId" element={<Shell section="search"><OrganizationPage /></Shell>} />

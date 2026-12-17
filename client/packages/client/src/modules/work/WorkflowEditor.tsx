@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation } from 'react-router'
 import type { WorkflowDefinition, WorkflowDraftBody, WorkflowDraftTransition, WorkflowRule, WorkflowValidation } from '@penfii/api-client'
 import type { WorkflowState } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button, Dialog } from '../../design/ui'
+import { Button, Dialog, Field } from '../../design/ui'
+import { isArchived } from '../spaces/lifecycle'
+import { useChartScale } from '../../ui/chartScale'
+import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 import { notify } from '../../design/notices'
-import { useI18n } from '../../i18n/I18nProvider'
+import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
@@ -14,6 +17,8 @@ import { QueryError } from '../../ui/QueryError'
 import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
 import { ResizablePanel } from '../../shell/ResizablePanel'
 import { errorCode, errorDetails } from './ticketModel'
+import { StatePanel, StatesList, dirtyStates, sortStates, ticketCounts, useStateCommands, type StateEdits, type StateEdit } from './workflowStates'
+import { MOBILE_MAX_WIDTH, STACKED_MAX_WIDTH } from '../../design/layout'
 import { markOwnRefresh, refreshOwn } from './ownWrites'
 import {
   FIELD_RULE_FIELDS, HIERARCHY_KINDS, fieldRule, isValueless, opsFor, INPUT_FIELDS, PRIORITY_VALUES, RESTRICT_KINDS,
@@ -28,10 +33,30 @@ import {
  * or to load it. States stay instant commands in the Work screen's Workflow panel.
  */
 
-type Tab = 'list' | 'graph' | 'settings'
+type Tab = 'states' | 'transitions' | 'settings'
+type View = 'list' | 'graph'
+type EditorEntry = { returnTo?: string; stateId?: string; columnFocus?: string }
+
+function useWidth(max: number): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof window.matchMedia !== 'function') return () => undefined
+      const list = window.matchMedia(`(max-width: ${String(max)}px)`)
+      list.addEventListener('change', onChange)
+      return () => list.removeEventListener('change', onChange)
+    },
+    () => (typeof window.matchMedia === 'function' ? window.matchMedia(`(max-width: ${String(max)}px)`).matches : false),
+    () => false,
+  )
+}
 const LEAVE_COPY: UnsavedCopy = { title: 'wfe.leave.title', body: 'wfe.leave.body', keep: 'wfe.leave.keep', leave: 'wfe.leave.confirm', saveAndLeave: 'wfe.leave.save' }
 
-export function WorkflowEditor({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
+export function WorkflowEditor(props: Parameters<typeof WorkflowEditorBody>[0]) {
+  // The screen's texts are a catalog part (`workflowEditor`): nothing is drawn until they are in.
+  return <CatalogPart name="workflowEditor"><WorkflowEditorBody {...props} /></CatalogPart>
+}
+
+function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const location = useLocation()
@@ -40,15 +65,29 @@ export function WorkflowEditor({ workspaceId, projectId }: { workspaceId: string
   const [body, setBody] = useState<WorkflowDraftBody | null>(null)
   const [saved, setSaved] = useState<WorkflowDraftBody | null>(null)
   const [baseVersion, setBaseVersion] = useState(0)
-  const [tab, setTab] = useState<Tab>('list')
+  const entry = (location.state as EditorEntry | null) ?? {}
+  const board = useQuery(queries.projectBoard(projectId))
+  // An archived Project takes no change of its workflow, whatever the person's role is: the editor is read-only and says why (PFI-156).
+  const space = useQuery(queries.space(workspaceId))
+  const archived = isArchived(space.data?.projects.find((project) => project.id === projectId))
+  const [tab, setTab] = useState<Tab>('states')
+  const [view, setView] = useState<View>('list')
   const [selected, setSelected] = useState<number | null>(null)
+  const [stateId, setStateId] = useState<string | null>(entry.stateId ?? null)
+  const [focusName, setFocusName] = useState(entry.stateId !== undefined)
+  const [edits, setEdits] = useState<StateEdits>({})
+  // The right to edit went while the page was open: nothing more is sent (PFI-126).
+  const [locked, setLocked] = useState(false)
+  const stacked = useWidth(STACKED_MAX_WIDTH)
+  const phone = useWidth(MOBILE_MAX_WIDTH)
   const [restored, setRestored] = useState(false)
   const [draftNote, setDraftNote] = useState<'saved' | 'failed' | null>(null)
   const [savingDraft, setSavingDraft] = useState(false)
   const [review, setReview] = useState<Review | null>(null)
   const [conflict, setConflict] = useState<WorkflowDefinition | null>(null)
-  const from = (location.state as { returnTo?: string } | null)?.returnTo
+  const from = entry.returnTo
   const back = typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') ? from : `/w/${workspaceId}/projects/${projectId}/work`
+  const backState = entry.columnFocus ? { columnFocus: entry.columnFocus } : undefined
 
   // Once: start from the admin's saved draft, else from what is applied.
   const started = useRef(false)
@@ -70,9 +109,12 @@ export function WorkflowEditor({ workspaceId, projectId }: { workspaceId: string
 
   const stored = useMemo(() => (def ? bodyOf(def) : null), [def])
   const changed = body !== null && stored !== null && !sameBody(body, stored)
-  const unsaved = body !== null && saved !== null && !sameBody(body, saved)
-  const manage = def?.canManage === true
-  const states = def?.states ?? []
+  const draftUnsaved = body !== null && saved !== null && !sameBody(body, saved)
+  const manage = def?.canManage === true && !locked
+  const states = useMemo(() => sortStates(def?.states ?? []), [def?.states])
+  const stateDirty = dirtyStates(states, edits)
+  const unsaved = draftUnsaved || stateDirty.length > 0
+  const counts = useMemo(() => ticketCounts(board.data), [board.data])
 
   useEffect(() => {
     if (!unsaved) return
@@ -96,8 +138,9 @@ export function WorkflowEditor({ workspaceId, projectId }: { workspaceId: string
       setSaved(body)
       setDraftNote('saved')
       return true
-    } catch {
-      setDraftNote('failed')
+    } catch (cause) {
+      if (editingEnded(errorCode(cause))) setLocked(true)
+      else setDraftNote('failed')
       return false
     } finally {
       setSavingDraft(false)
@@ -166,6 +209,11 @@ export function WorkflowEditor({ workspaceId, projectId }: { workspaceId: string
       notify({ kind: 'success', message: t('wfe.applied') })
     } catch (cause) {
       const code = errorCode(cause)
+      if (editingEnded(code)) {
+        setReview(null)
+        setLocked(true)
+        return
+      }
       if (code === 'workflow_version_conflict') {
         const latest = errorDetails(cause).current as WorkflowDefinition | undefined
         setReview(null)
@@ -181,63 +229,145 @@ export function WorkflowEditor({ workspaceId, projectId }: { workspaceId: string
     }
   }
 
+  const carried = useCallback((previous: number) => {
+    // A State command moves the workflow version. The draft follows it when it was based on the version before, so its
+    // content stays and a later Apply still checks against what is stored (PFI-126).
+    const latest = queryClient.getQueryData<WorkflowDefinition>(queryKeys.projectWorkflow(projectId))
+    if (latest) setBaseVersion((current) => (current === previous ? latest.version : current))
+  }, [queryClient, projectId])
+  const commands = useStateCommands({ projectId, onDone: carried, onForbidden: () => setLocked(true) })
+  const setStateEdit = useCallback((id: string, next: StateEdit | undefined) => {
+    setEdits((current) => {
+      const { [id]: _gone, ...rest } = current
+      return next === undefined ? rest : { ...rest, [id]: next }
+    })
+  }, [])
+  /** Leaving with "save first": the State edits are saved (each is a command), then the draft. */
+  const saveEverything = useCallback(async (): Promise<boolean> => {
+    if (locked) return false
+    for (const id of stateDirty) {
+      const target = states.find((item) => item.id === id)
+      const edit = edits[id]
+      if (!target || !edit || !edit.name.trim()) return false
+      const change = { ...(edit.name.trim() !== target.name ? { name: edit.name.trim() } : {}), ...(edit.category !== target.category ? { category: edit.category } : {}) }
+      if (!(await commands.save(id, change))) return false
+      setStateEdit(id, undefined)
+    }
+    return draftUnsaved ? saveDraft() : true
+  }, [locked, stateDirty, states, edits, commands, setStateEdit, draftUnsaved, saveDraft])
+
   if (definition.isError) return <div className="page-scroll"><QueryError query={definition} /></div>
   if (!def || !body || !saved) return <div className="page-scroll"><p className="hint">{t('loading')}</p></div>
 
   const name = (id: string | null) => (id === null ? t('wfe.from.any') : (states.find((s) => s.id === id)?.name ?? '?'))
   const current = selected !== null ? body.transitions[selected] : undefined
+  const chosenState = stateId !== null ? states.find((item) => item.id === stateId) : undefined
+  const knownStates = new Set(states.map((item) => item.id))
+  const dangling = body.transitions.filter((item) => (item.fromStatusId !== null && !knownStates.has(item.fromStatusId)) || !knownStates.has(item.toStatusId)).length
+  // One step at a time on a narrow screen: the list, or what was chosen in it.
+  const showMain = !(stacked && ((tab === 'states' && chosenState) || (tab === 'transitions' && view === 'list' && current)))
+  const draftTab = tab !== 'states'
+  const title = manage ? t('wfe.title') : t('wfe.title.readOnly')
   return (
     <div className="wfe">
-      <UnsavedBlocker active={unsaved} onSave={saveDraft} copy={LEAVE_COPY} />
+      <UnsavedBlocker active={unsaved} onSave={saveEverything} copy={LEAVE_COPY} />
       <header className="wfe-head">
-        <Link className="btn btn-ghost" to={back}>← {t('wfe.back')}</Link>
-        <h2>{manage ? t('wfe.title') : t('wfe.title.readOnly')}</h2>
-        <span className="wfe-status" role="status">
-          {draftNote === 'saved' ? t('wfe.draft.saved') : draftNote === 'failed' ? t('wfe.draft.failed') : unsaved ? t('wfe.dirty') : changed ? '' : t('wfe.clean')}
-        </span>
-        {manage ? (
+        <Link className="btn btn-ghost" to={back} state={backState}>← {t('wfe.back')}</Link>
+        <h2>{title}</h2>
+        {draftTab ? (
+          <span className="wfe-status" role="status">
+            {draftNote === 'saved' ? t('wfe.draft.saved') : draftNote === 'failed' ? t('wfe.draft.failed') : draftUnsaved ? t('wfe.dirty') : changed ? '' : t('wfe.clean')}
+          </span>
+        ) : null}
+        {manage && draftTab ? (
           <div className="wfe-actions">
-            <Button variant="ghost" onClick={() => void discard()} disabled={!changed && !unsaved}>{t('wfe.draft.discard')}</Button>
-            <Button variant="secondary" onClick={() => void saveDraft()} disabled={!unsaved || savingDraft}>{savingDraft ? t('wfe.draft.saving') : t('wfe.draft.save')}</Button>
+            <Button variant="ghost" onClick={() => void discard()} disabled={!changed && !draftUnsaved}>{t('wfe.draft.discard')}</Button>
+            <Button variant="secondary" onClick={() => void saveDraft()} disabled={!draftUnsaved || savingDraft}>{savingDraft ? t('wfe.draft.saving') : t('wfe.draft.save')}</Button>
             <Button onClick={() => void open()} disabled={!changed}>{t('wfe.review')}</Button>
           </div>
         ) : null}
       </header>
-      {!manage ? <p className="hint wfe-note">{t('wfe.readOnly')}</p> : null}
-      {restored ? <p className="hint wfe-note" role="status">{t('wfe.draft.restored')}</p> : null}
+      {locked ? <p className="form-error wfe-note" role="alert">{t('wfe.locked')}</p> : null}
+      {!manage && !locked ? <p className="hint wfe-note">{archived ? t('wfe.readOnly.archived') : t('wfe.readOnly')}</p> : null}
+      {restored && draftTab ? <p className="hint wfe-note" role="status">{t('wfe.draft.restored')}</p> : null}
+      {dangling > 0 ? (
+        <p className="wfe-note wfe-dangling" role="alert">
+          {t('wfe.draft.dangling', { count: String(dangling) })}{' '}
+          {manage ? <Button variant="secondary" onClick={() => update((c) => ({ ...c, transitions: c.transitions.filter((item) => (item.fromStatusId === null || knownStates.has(item.fromStatusId)) && knownStates.has(item.toStatusId)) }))}>{t('wfe.draft.dangling.remove', { count: String(dangling) })}</Button> : null}
+        </p>
+      ) : null}
       <div role="tablist" className="wfe-tabs" aria-label={t('wfe.tabs')}>
-        {(['list', 'graph', 'settings'] as const).map((id) => (
+        {(['states', 'transitions', 'settings'] as const).map((id) => (
           <button key={id} type="button" role="tab" id={`wfe-tab-${id}`} aria-selected={tab === id} aria-controls={`wfe-panel-${id}`} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{t(`wfe.tab.${id}`)}</button>
         ))}
       </div>
       <div className="wfe-body cq" role="tabpanel" id={`wfe-panel-${tab}`} aria-labelledby={`wfe-tab-${tab}`}>
-        <div className="wfe-main">
-          {tab === 'list' ? (
-            <TransitionList
-              body={body}
-              states={states}
-              manage={manage}
-              selected={selected}
-              nameOf={name}
-              onSelect={setSelected}
-              onAdd={() => {
-                update((current) => ({ ...current, transitions: [...current.transitions, newTransition(states, current.transitions.map((x) => x.name), t('wfe.add'))] }))
-                setSelected(body.transitions.length)
-              }}
-            />
-          ) : null}
-          {tab === 'graph' ? <div className="wfe-graph-wrap"><Graph body={body} states={states} selected={selected} onSelect={(i) => { setSelected(i); setTab('list') }} /></div> : null}
-          {tab === 'settings' ? (
-            <Settings
-              mode={body.mode}
-              manage={manage}
-              onMode={(mode) => update((c) => ({ ...c, mode }))}
-              workspaceId={workspaceId}
-              projectId={projectId}
-            />
-          ) : null}
-        </div>
-        {tab === 'list' && current && selected !== null ? (
+        {showMain ? (
+          <div className="wfe-main">
+            {tab === 'states' ? (
+              <StatesList states={states} counts={counts} selectedId={stateId} edits={edits} manage={manage} commands={commands} onSelect={(id) => { setStateId(id); setFocusName(false) }} />
+            ) : null}
+            {tab === 'transitions' ? (
+              <>
+                <div className="wfe-view" role="group" aria-label={t('wfe.view.label')}>
+                  <button type="button" aria-pressed={view === 'list' || phone} onClick={() => setView('list')}>{t('wfe.view.list')}</button>
+                  {phone ? null : <button type="button" aria-pressed={view === 'graph'} onClick={() => setView('graph')}>{t('wfe.view.graph')}</button>}
+                </div>
+                {phone ? <p className="hint" role="note">{t('wfe.view.phone')}</p> : null}
+                {view === 'list' || phone ? (
+                  <TransitionList
+                    body={body}
+                    states={states}
+                    manage={manage}
+                    selected={selected}
+                    nameOf={name}
+                    mode={body.mode}
+                    onSelect={setSelected}
+                    onAdd={() => {
+                      update((current) => ({ ...current, transitions: [...current.transitions, newTransition(states, current.transitions.map((x) => x.name), t('wfe.add'))] }))
+                      setSelected(body.transitions.length)
+                    }}
+                  />
+                ) : (
+                  <div className="wfe-graph-wrap"><Graph body={body} states={states} selected={selected} onSelect={(i) => { setSelected(i); setView('list') }} /></div>
+                )}
+              </>
+            ) : null}
+            {tab === 'settings' ? (
+              <Settings
+                mode={body.mode}
+                stored={def.mode}
+                manage={manage}
+                onMode={(mode) => update((c) => ({ ...c, mode }))}
+              />
+            ) : null}
+          </div>
+        ) : null}
+        {tab === 'states' && chosenState ? (
+          <StatePanel
+            key={chosenState.id}
+            projectId={projectId}
+            workspaceId={workspaceId}
+            state={chosenState}
+            states={states}
+            count={counts.get(chosenState.id) ?? 0}
+            edit={edits[chosenState.id]}
+            manage={manage}
+            commands={commands}
+            def={def}
+            draft={body}
+            focusName={focusName}
+            onEdit={setStateEdit}
+            onClose={() => { setStateId(null); setFocusName(false) }}
+            onRemoved={(id) => { setStateEdit(id, undefined); setStateId(null) }}
+            onMove={(step) => {
+              const at = states.findIndex((item) => item.id === chosenState.id)
+              const other = states[at + step]
+              if (other) void commands.swap(chosenState, other, step)
+            }}
+          />
+        ) : null}
+        {tab === 'transitions' && view === 'list' && current && selected !== null ? (
           <TransitionEditor
             key={selected}
             transition={current}
@@ -279,14 +409,14 @@ export function WorkflowEditor({ workspaceId, projectId }: { workspaceId: string
 
 // ---- Transition list and editor ----------------------------------------------------------------
 
-function TransitionList({ body, states, manage, selected, nameOf, onSelect, onAdd }: { body: WorkflowDraftBody; states: WorkflowState[]; manage: boolean; selected: number | null; nameOf: (id: string | null) => string; onSelect: (index: number | null) => void; onAdd: () => void }) {
+function TransitionList({ body, states, manage, selected, nameOf, mode, onSelect, onAdd }: { body: WorkflowDraftBody; states: WorkflowState[]; manage: boolean; selected: number | null; nameOf: (id: string | null) => string; mode: 'FLEXIBLE' | 'CONTROLLED'; onSelect: (index: number | null) => void; onAdd: () => void }) {
   const { t } = useI18n()
   return (
     <section className="wfe-list">
       {manage ? <Button variant="secondary" onClick={onAdd} disabled={states.length < 2}>{t('wfe.add')}</Button> : null}
       {states.length < 2 ? <p className="hint">{t('wfe.noStates')}</p> : null}
       {body.transitions.length === 0 ? (
-        <p className="hint">{t('wfe.empty')}</p>
+        <p className="hint">{mode === 'FLEXIBLE' ? t('wfe.empty.flexible') : t('wfe.empty')}</p>
       ) : (
         <ul className="wfe-rows">
           {body.transitions.map((transition, index) => {
@@ -346,7 +476,7 @@ function TransitionEditor({ transition, index, states, manage, projectId, issues
           {mine.map((issue, i) => <li key={i}>{issueText(issue.code, t)}</li>)}
         </ul>
       ) : null}
-      <label className="field"><span>{t('wfe.name')}</span><input value={transition.name} disabled={off} maxLength={80} onChange={(event) => onChange({ name: event.target.value })} /></label>
+      <Field label={t('wfe.name')} limit={{ value: transition.name, max: SHORT_NAME_MAX }}><input value={transition.name} disabled={off} onChange={(event) => onChange({ name: event.target.value })} /></Field>
       <div className="wfe-pair">
         <label className="field"><span>{t('wfe.from')}</span>
           <select value={transition.fromStatusId ?? ''} disabled={off} onChange={(event) => onChange({ fromStatusId: event.target.value || null })}>
@@ -490,6 +620,9 @@ function FieldRuleRow({ rule, projectId, members, onChange, onRemove }: { rule: 
   )
 }
 
+/** The server refuses a change of the workflow because the person lost the right to it, or the Project was archived meanwhile. */
+const editingEnded = (code: string | undefined): boolean => code === 'forbidden' || code === 'project_archived'
+
 function issueText(code: string, t: ReturnType<typeof useI18n>['t']): string {
   const key = `wfe.error.${code}` as MessageKey
   const known = ['same_state', 'duplicate_name', 'invalid_name', 'unknown_state', 'unknown_transition', 'unknown_user', 'unknown_type', 'empty_input']
@@ -500,10 +633,12 @@ function issueText(code: string, t: ReturnType<typeof useI18n>['t']): string {
 
 function Graph({ body, states, selected, onSelect }: { body: WorkflowDraftBody; states: WorkflowState[]; selected: number | null; onSelect: (index: number) => void }) {
   const { t } = useI18n()
-  const { nodes, width, height } = layoutStates(states, 4, { w: 240, h: 112 })
+  // The text is rem, so the boxes, the spaces between them and the label places grow with the text size (PFI-146).
+  const S = useChartScale()
+  const { nodes, width, height } = layoutStates(states, 4, { w: 240 * S, h: 112 * S })
   const at = new Map(nodes.map((node) => [node.id, node]))
-  const W = 150
-  const H = 44
+  const W = 150 * S
+  const H = 44 * S
   const center = (id: string) => {
     const node = at.get(id)
     return node ? { x: node.x + W / 2, y: node.y + H / 2 } : null
@@ -518,14 +653,14 @@ function Graph({ body, states, selected, onSelect }: { body: WorkflowDraftBody; 
   const geometry = (transition: WorkflowDraftTransition) => {
     const target = center(transition.toStatusId)
     if (!target) return null
-    const source = transition.fromStatusId ? center(transition.fromStatusId) : { x: target.x - W / 2 - 36, y: target.y - H / 2 - 28 }
+    const source = transition.fromStatusId ? center(transition.fromStatusId) : { x: target.x - W / 2 - 36 * S, y: target.y - H / 2 - 28 * S }
     if (!source) return null
-    return { end: edge(source, target, 3), start: transition.fromStatusId ? edge(target, source, 0) : source }
+    return { end: edge(source, target, 3 * S), start: transition.fromStatusId ? edge(target, source, 0) : source }
   }
   // Edges between the same two boxes get their labels on separate lines.
   const seen = new Map<string, number>()
   return (
-    <svg className="wfe-graph" role="img" aria-label={t('wfe.graph.label')} viewBox={`0 0 ${String(width)} ${String(height)}`} width="100%">
+    <svg className="wfe-graph" role="img" aria-label={t('wfe.graph.label')} viewBox={`0 0 ${String(width)} ${String(height)}`} width="100%" style={{ minWidth: `max(40rem, ${String(width)}px)` }}>
       <defs>
         <marker id="wfe-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker>
       </defs>
@@ -538,7 +673,7 @@ function Graph({ body, states, selected, onSelect }: { body: WorkflowDraftBody; 
           <g key={transition.id ?? `n-${String(index)}`} className={selected === index ? 'wfe-edge active' : 'wfe-edge'} onClick={() => onSelect(index)}>
             <title>{label}</title>
             <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} strokeDasharray={transition.fromStatusId ? undefined : '4 3'} markerEnd="url(#wfe-arrow)" stroke="currentColor" strokeWidth={selected === index ? 2.5 : 1.5} />
-            <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="transparent" strokeWidth={12} />
+            <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="transparent" strokeWidth={12 * S} />
           </g>
         )
       })}
@@ -546,8 +681,8 @@ function Graph({ body, states, selected, onSelect }: { body: WorkflowDraftBody; 
         const state = states.find((s) => s.id === node.id)
         return (
           <g key={node.id} transform={`translate(${String(node.x)} ${String(node.y)})`}>
-            <rect width={W} height={H} rx={8} className={`wfe-node category-${(state?.category ?? 'IN_PROGRESS').toLowerCase()}`} />
-            <text x={W / 2} y={H / 2 + 5} textAnchor="middle">{state?.name}</text>
+            <rect width={W} height={H} rx={8 * S} className={`wfe-node category-${(state?.category ?? 'IN_PROGRESS').toLowerCase()}`} />
+            <text x={W / 2} y={H / 2 + 5 * S} textAnchor="middle">{state?.name}</text>
           </g>
         )
       })}
@@ -557,13 +692,13 @@ function Graph({ body, states, selected, onSelect }: { body: WorkflowDraftBody; 
         const key = `${transition.fromStatusId ?? '*'}>${transition.toStatusId}`
         const nth = seen.get(key) ?? 0
         seen.set(key, nth + 1)
-        return <text key={`l-${transition.id ?? String(index)}`} className="wfe-edge-label" x={(line.start.x + line.end.x) / 2} y={(line.start.y + line.end.y) / 2 - 6 - nth * 13} textAnchor="middle">{transition.name}</text>
+        return <text key={`l-${transition.id ?? String(index)}`} className="wfe-edge-label" x={(line.start.x + line.end.x) / 2} y={(line.start.y + line.end.y) / 2 - (6 + nth * 13) * S} textAnchor="middle">{transition.name}</text>
       })}
     </svg>
   )
 }
 
-function Settings({ mode, manage, onMode, workspaceId, projectId }: { mode: 'FLEXIBLE' | 'CONTROLLED'; manage: boolean; onMode: (mode: 'FLEXIBLE' | 'CONTROLLED') => void; workspaceId: string; projectId: string }) {
+function Settings({ mode, stored, manage, onMode }: { mode: 'FLEXIBLE' | 'CONTROLLED'; stored: 'FLEXIBLE' | 'CONTROLLED'; manage: boolean; onMode: (mode: 'FLEXIBLE' | 'CONTROLLED') => void }) {
   const { t } = useI18n()
   return (
     <section className="wfe-settings">
@@ -576,6 +711,11 @@ function Settings({ mode, manage, onMode, workspaceId, projectId }: { mode: 'FLE
           </label>
         ))}
       </fieldset>
+      {mode !== stored ? (
+        <p className="hint wfe-mode-change" role="status">
+          {t(mode === 'CONTROLLED' ? 'wfe.mode.change.CONTROLLED' : 'wfe.mode.change.FLEXIBLE')}
+        </p>
+      ) : null}
       <section aria-labelledby="wfe-system">
         <h3 id="wfe-system">{t('wfe.system.title')}</h3>
         <ul>
@@ -584,7 +724,6 @@ function Settings({ mode, manage, onMode, workspaceId, projectId }: { mode: 'FLE
           <li>{t('wfe.system.blockers')}</li>
         </ul>
       </section>
-      <p className="hint">{t('wfe.states.hint')} <Link to={`/w/${workspaceId}/projects/${projectId}/work`} state={{ openWorkflow: projectId }}>{t('wfe.states.open')}</Link></p>
     </section>
   )
 }

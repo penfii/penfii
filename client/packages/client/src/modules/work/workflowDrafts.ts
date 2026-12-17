@@ -24,17 +24,11 @@ export function writeDraft(key: string, value: unknown) {
   else drafts.set(key, value)
 }
 
-export function hasProjectDrafts(projectId: string): boolean {
-  return [...drafts.keys()].some((key) => key.startsWith(`${projectId}:`))
-}
-
 export function clearProjectDrafts(projectId: string) {
   for (const key of [...drafts.keys()]) if (key.startsWith(`${projectId}:`)) drafts.delete(key)
 }
 
 export const draftKey = {
-  state: (projectId: string, stateId: string) => `${projectId}:state:${stateId}`,
-  newState: (projectId: string) => `${projectId}:new`,
   wip: (projectId: string, stateId: string) => `${projectId}:wip:${stateId}`,
 }
 

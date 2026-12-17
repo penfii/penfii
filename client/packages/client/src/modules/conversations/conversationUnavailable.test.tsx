@@ -5,6 +5,7 @@ const api = vi.hoisted(() => ({ getSpace: vi.fn(), getKeptDraftText: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 
 import { ConversationUnavailable } from './ConversationUnavailable'
+import { MessageUnavailable } from './MessageUnavailable'
 import { forgetUnsent, noteUnsent } from '../../app/unsent'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
@@ -54,5 +55,23 @@ describe('a conversation that ended while typing (SI-05, M53)', () => {
     renderWithProviders(<ConversationUnavailable workspaceId="w" conversationId="c1" />, { route: '/w/w/chat/c1' })
     await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '내가 쓴 메시지' }).value).toBe('아직 메모리에'))
     expect(api.getKeptDraftText).not.toHaveBeenCalled()
+  })
+})
+
+describe('a link to a message that cannot be opened (PFI-158)', () => {
+  it('says so once, with no reason, and leads back to Chat only', () => {
+    noteUnsent('conversation:c1', 'message', '쓰던 말')
+    renderWithProviders(<ConversationUnavailable workspaceId="w" projectId="p" conversationId="c1" forMessage />, { route: '/w/w/c/c1?message=m1' })
+    expect(screen.getByRole('heading', { name: '메시지를 열 수 없습니다.' })).toBeTruthy()
+    expect(screen.getByText('링크가 유효하지 않거나 접근 권한이 없습니다.')).toBeTruthy()
+    const links = screen.getAllByRole('link')
+    expect(links).toHaveLength(1)
+    expect(links[0]?.getAttribute('href')).toBe('/w/w/chat')
+    expect(links[0]?.textContent).toBe('채팅으로 돌아가기')
+  })
+
+  it('is the same screen where the workspace itself is closed', () => {
+    renderWithProviders(<MessageUnavailable chatHref="/" />, { route: '/w/x?message=m1' })
+    expect(screen.getByRole('heading', { name: '메시지를 열 수 없습니다.' })).toBeTruthy()
   })
 })

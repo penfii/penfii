@@ -31,6 +31,11 @@
 @media (pointer: coarse) { .md-option, .md-more-list .md-menu-action { min-height: 44px; align-items: center; } .md-toolbar button, .md-toolbar-toggle { min-width: 44px; min-height: 44px; } }
 .md-option { display: flex; gap: var(--space-2); justify-content: space-between; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
 .md-option[aria-selected='true'] { background: var(--bg); outline: 1px solid var(--border-strong); }
+.md-option { flex-wrap: wrap; align-items: baseline; }
+.md-option-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.md-option-hint { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; color: var(--text-muted); font-size: 0.85rem; }
+.md-option-hint code, .md-option-hint kbd { font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: inherit; background: none; padding: 0; white-space: pre; }
+.md-option-hint kbd { font-family: inherit; }
 .md-option-detail, .md-menu-note { color: var(--text-muted, inherit); opacity: 0.8; font-size: 0.85rem; }
 .md-menu-note { padding: 6px 10px; }
 .md-multiline { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin: 0; padding: 4px 10px; border-radius: 8px; background: var(--bg); border: 1px dashed var(--border-strong); font-size: 0.85rem; }
@@ -81,6 +86,14 @@
 .kept-edit-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 /* The count under a short field (PFI-118): quiet while far from the limit; near it and over it the words say so and the
    existing warning and danger tokens mark it (both themes). The text wraps at 320px rather than widening the box. */
-.short-count { margin: var(--space-1) 0 0; font-size: 0.8rem; line-height: 1.35; color: var(--text-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.short-count[data-state='near'] { color: var(--warning-text); }
-.short-count[data-state='over'] { color: var(--danger); font-weight: 650; }
+/* The chat composer (PFI-161): the text on top and its tools on a line of their own under it, so a long message, a narrow
+   thread or a phone never pushes them away. Attach, 서식 and emoji on the left, send at the right end. */
+.md-editor[data-stacked] .md-row { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
+.md-editor[data-stacked] .md-editor-body { flex: 0 1 auto; }
+.md-editor[data-stacked] .md-row-tools { width: 100%; justify-content: flex-start; }
+.md-editor[data-stacked] .md-row-tools > :last-child { margin-inline-start: auto; }
+.md-send-hint { color: var(--text-muted); font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.md-editor[data-compact] .md-head { flex-wrap: nowrap; }
+/* The emoji picker is wider than a thread or a phone leaves beside its button: it opens above the whole box, from its left edge. */
+.md-editor[data-stacked] .md-row-emoji { position: static; }
+.md-editor[data-stacked] .md-row-emoji .md-emoji { inset-inline-start: 0; inset-inline-end: auto; bottom: calc(100% + 6px); }

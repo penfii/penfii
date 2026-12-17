@@ -44,3 +44,19 @@ PATCH	/v1/projects/{id}/workflow/states/{state_id}	tool	workflow_state_update
 GET	/v1/workspaces/{id}/project-prefix	tool	project_prefix_check
 POST	/v1/workspaces/{id}/projects	tool	project_create
 POST	/v1/projects/{id}/pins/order	tool	project_pin_order
+POST	/v1/projects/{id}/commands/{command}	tool	project_lifecycle
+POST	/v1/channels/{id}/commands/{command}	tool	channel_lifecycle
+GET	/v1/workspaces/{id}/space-trash	tool	space_trash_list
+GET	/v1/projects/{id}/lifecycle	web	KEEP-ui: the state a link to a Project shows (the trash notice for the people who restore it); project_get reads archivedAt and space_trash_list finds a trashed one
+GET	/v1/channels/{id}/lifecycle	web	KEEP-ui: the state a link to a channel shows; channel reads carry archivedAt and space_trash_list finds a trashed one
+GET	/v1/projects/{id}/join-guide	web	KEEP-ui: the screen of a Project the person cannot enter names the Workspace owners and admins to ask; it is a web page's help, and the person finds the Project's people with project_members_list where they may
+GET	/v1/projects/{id}/ticket-templates	tool	ticket_template_list
+POST	/v1/projects/{id}/ticket-templates	tool	ticket_template_create
+GET	/v1/ticket-templates/{id}	tool	ticket_template_get
+PATCH	/v1/ticket-templates/{id}	tool	ticket_template_update
+DELETE	/v1/ticket-templates/{id}	tool	ticket_template_delete
+GET	/v1/projects/{id}/label-groups	tool	label_group_list
+POST	/v1/projects/{id}/label-groups	tool	label_group_create
+PATCH	/v1/label-groups/{id}	tool	label_group_update
+DELETE	/v1/label-groups/{id}	tool	label_group_delete
+POST	/v1/labels/{id}/commands/move	tool	label_move

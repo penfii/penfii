@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import type { Channel, ProjectMember, ProjectPlanning, ProjectView, ScopeProject, TableColumn, TicketLabel, TicketType, ViewDefinition, ViewLayout, ViewTargetKind } from '@penfii/contracts'
+import type { Channel, LabelGroup, ProjectMember, ProjectPlanning, ProjectView, ScopeProject, TableColumn, TicketLabel, TicketType, ViewDefinition, ViewLayout, ViewTargetKind } from '@penfii/contracts'
 import { useQuery } from '@tanstack/react-query'
 import type { FavoriteItem } from '@penfii/contracts'
-import { Button } from '../../design/ui'
+import { Button, Field } from '../../design/ui'
 import { queries } from '../../queries'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -11,6 +11,8 @@ import { Popover } from './Popover'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useUrlText } from '../../app/useUrlText'
 import { SORT_FIELDS, TABLE_COLUMNS, filterCount, groupsFor, layoutsFor, moveColumn, tableColumns } from './viewModel'
+import { focusFirstOver } from '../../ui/countedInput'
+import { VIEW_NAME_MAX } from '../../ui/fieldLimits'
 
 export type ViewSaveError = 'nameTaken' | 'conflict' | 'forbidden' | 'generic' | null
 
@@ -35,6 +37,9 @@ export function ViewBar({
   definition,
   dirty,
   labels,
+  labelGroups = [],
+  groupGone = false,
+  onDismissGroupGone,
   members,
   types,
   planning,
@@ -64,6 +69,11 @@ export function ViewBar({
   definition: ViewDefinition
   dirty: boolean
   labels: TicketLabel[]
+  /** The Project's Label groups: the filter is split by them and a Table or Board can group by one (PFI-169). */
+  labelGroups?: LabelGroup[]
+  /** The open View was grouped by a Label group that has been deleted: it shows the default grouping and says so once. */
+  groupGone?: boolean
+  onDismissGroupGone?: () => void
   members: ProjectMember[]
   types: TicketType[]
   planning: ProjectPlanning | undefined
@@ -182,20 +192,20 @@ export function ViewBar({
           {...search}
         />
         <Popover label={t('view.filter')} badge={count > 0 ? <span className="pop-count">{count}</span> : null}>
-          {() => <FilterPanel filter={definition.filter} labels={labels} members={members} types={types} planning={planning} channels={channels} projects={projects} onChange={(filter) => onChange({ ...definition, filter })} />}
+          {() => <FilterPanel filter={definition.filter} labels={labels} labelGroups={labelGroups} members={members} types={types} planning={planning} channels={channels} projects={projects} onChange={(filter) => onChange({ ...definition, filter })} />}
         </Popover>
         {mobile ? (
           <Popover label={t('view.sortGroup')} className="btn btn-secondary pop-trigger">
             {() => (
               <div className="filter-panel">
                 <div className="filter-panel-head"><strong>{t('view.sortGroup')}</strong></div>
-                <SortGroupControls definition={definition} groups={groups} onChange={onChange} />
+                <SortGroupControls definition={definition} groups={groups} labelGroups={target === 'PROJECT' ? labelGroups.filter((group) => layout !== 'BOARD' || group.selection === 'SINGLE') : []} onChange={onChange} />
               </div>
             )}
           </Popover>
         ) : (
           <div className="view-inline-order">
-            <SortGroupControls definition={definition} groups={groups} onChange={onChange} />
+            <SortGroupControls definition={definition} groups={groups} labelGroups={target === 'PROJECT' ? labelGroups.filter((group) => layout !== 'BOARD' || group.selection === 'SINGLE') : []} onChange={onChange} />
           </div>
         )}
         <Popover label={t('view.display')} align="end">
@@ -209,6 +219,13 @@ export function ViewBar({
       {/* What must stay on the first screen (the Workflow) sits outside the scrolling row. */}
       {actions ? <div className="view-bar-fixed">{actions}</div> : null}
       </div>
+
+      {groupGone ? (
+        <div className="view-note" role="status">
+          <span>{t('labelGroups.view.gone')}</span>
+          <Button type="button" variant="ghost" onClick={onDismissGroupGone}>{t('labelGroups.view.goneOk')}</Button>
+        </div>
+      ) : null}
 
       {dirty || error ? (
         <div className="view-dirty" role="status">
@@ -230,16 +247,25 @@ export function ViewBar({
 }
 
 /** Group, sort field and direction. The wide toolbar shows them inline and a phone inside one sheet; the controls are the same. */
-function SortGroupControls({ definition, groups, onChange }: { definition: ViewDefinition; groups: readonly ViewDefinition['group'][]; onChange: (definition: ViewDefinition) => void }) {
+function SortGroupControls({ definition, groups, labelGroups, onChange }: { definition: ViewDefinition; groups: readonly ViewDefinition['group'][]; labelGroups: readonly LabelGroup[]; onChange: (definition: ViewDefinition) => void }) {
   const { t } = useI18n()
   const { sort } = definition
+  // A Label group is one more way to group; its option carries the group's id.
+  const current = definition.group === 'LABEL_GROUP' ? `LABEL_GROUP:${definition.labelGroupId ?? ''}` : definition.group
+  function pick(value: string) {
+    if (value.startsWith('LABEL_GROUP:')) onChange({ ...definition, group: 'LABEL_GROUP', labelGroupId: value.slice('LABEL_GROUP:'.length) })
+    else onChange({ ...definition, group: value as ViewDefinition['group'], labelGroupId: null })
+  }
   return (
     <>
       <label className="view-select">
         <span>{t('view.group')}</span>
-        <select value={definition.group} onChange={(event) => onChange({ ...definition, group: event.target.value as ViewDefinition['group'] })}>
+        <select value={current} onChange={(event) => pick(event.target.value)}>
           {groups.map((group) => (
             <option key={group} value={group}>{t(`view.group.${group}`)}</option>
+          ))}
+          {labelGroups.map((group) => (
+            <option key={group.id} value={`LABEL_GROUP:${group.id}`}>{t('labelGroups.view.groupBy', { name: group.name })}</option>
           ))}
         </select>
       </label>
@@ -352,6 +378,7 @@ function SaveAs({ canShare, onSave }: { canShare: boolean; onSave: (name: string
   const [busy, setBusy] = useState(false)
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (focusFirstOver(event.currentTarget)) return
     if (!name.trim() || busy) return
     setBusy(true)
     try {
@@ -362,10 +389,9 @@ function SaveAs({ canShare, onSave }: { canShare: boolean; onSave: (name: string
   }
   return (
     <form className="view-form" onSubmit={(event) => void submit(event)}>
-      <label className="field">
-        <span>{t('view.name')}</span>
-        <input autoFocus value={name} maxLength={60} onChange={(event) => setName(event.target.value)} />
-      </label>
+      <Field label={t('view.name')} limit={{ value: name, max: VIEW_NAME_MAX }}>
+        <input autoFocus value={name} onChange={(event) => setName(event.target.value)} />
+      </Field>
       {canShare ? (
         <label className="field">
           <span>{t('view.scope')}</span>
@@ -391,13 +417,13 @@ function ManageView({ name, onRename, onDelete }: { name: string; onRename: (nam
         className="view-form"
         onSubmit={(event) => {
           event.preventDefault()
+          if (focusFirstOver(event.currentTarget)) return
           if (draft.trim() && draft.trim() !== name) void onRename(draft.trim())
         }}
       >
-        <label className="field">
-          <span>{t('view.rename')}</span>
-          <input value={draft} maxLength={60} onChange={(event) => setDraft(event.target.value)} />
-        </label>
+        <Field label={t('view.rename')} limit={{ value: draft, max: VIEW_NAME_MAX }}>
+          <input value={draft} onChange={(event) => setDraft(event.target.value)} />
+        </Field>
         <Button type="submit" variant="secondary" disabled={!draft.trim() || draft.trim() === name}>{t('view.rename')}</Button>
       </form>
       {confirming ? (

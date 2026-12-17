@@ -11,6 +11,7 @@ import { queryKeys } from '../../queryKeys'
 import { api } from '../../api'
 import { projectLabel } from '../../format'
 import { refreshOwn } from './ownWrites'
+import { liveProjects } from '../spaces/lifecycle'
 
 function errorKey(cause: unknown): MessageKey {
   const code = isApiError(cause) ? cause.code : ''
@@ -24,7 +25,7 @@ export function MirrorTicketDialog({ ticket, workspaceId, sourceStatusName, onCl
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
-  const projects = (space.data?.projects ?? []).filter((project) => project.participating !== false && project.id !== ticket.projectId)
+  const projects = liveProjects(space.data?.projects ?? []).filter((project) => project.participating !== false && project.id !== ticket.projectId)
   const sourceName = (space.data?.projects ?? []).find((project) => project.id === ticket.projectId)?.name ?? ''
   const [target, setTarget] = useState('')
   const [column, setColumn] = useState('')

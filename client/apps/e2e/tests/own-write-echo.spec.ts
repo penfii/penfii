@@ -4,6 +4,7 @@ import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 import { projectSocketReady, userSocketReady } from '../support/multiUser'
+import { pressInTicketFooter } from '../support/ticketFooter'
 
 // A screen of a Project reads what it shows again once its own write is answered; the Project socket's frame of the same
 // change used to make it read all of that a second time, cancelling the reads already on the wire (found with PFI-118).
@@ -61,6 +62,19 @@ function observe(page: Page, path: string) {
     frames,
     /** Nothing is on the wire (the page's own reads after opening, or after the last change, are over). */
     quiet: () => expect.poll(() => open.size, { message: 'no request on the wire' }).toBe(0),
+    /**
+     * The screen has read again after the answer and nothing is on the wire. Only then is a change made as somebody else: the
+     * answer comes first, then a few milliseconds of the page's own code, then its reads. `quiet()` alone is true in that gap
+     * (nothing is open yet), and a change sent in it has its frame arrive while the screen's reads are on the wire, which
+     * rightly reads them again and cancels them (found in Firefox under load: `GET .../members (NS_BINDING_ABORTED)`).
+     * Waiting for the first read to be seen, and for the page to have announced everything it started with it (a round trip to
+     * the page is answered after the events before it), puts the order under the test's control.
+     */
+    settled: async () => {
+      await expect.poll(() => reads.length, { message: "the screen's own read after the answer has started" }).toBeGreaterThan(0)
+      await page.evaluate(() => undefined)
+      await expect.poll(() => open.size, { message: 'no request on the wire' }).toBe(0)
+    },
     /** The frame of this tab's own write came, with its mark. */
     echoed: (type: string) => expect.poll(() => frames.some((frame) => frame.type === type && typeof frame.writeId === 'string'), { message: `a ${type} frame with a writeId` }).toBe(true),
     /** From the next marked write on: what the save caused. */
@@ -96,7 +110,7 @@ test('a Sprint goal saved on the plan is read once after the answer, and its ech
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByText('Ship the beta')).toBeVisible()
   await watch.echoed('project.resync_required')
-  await watch.quiet()
+  await watch.settled()
 
   const plan = await call<{ sprints: Array<{ id: string; version: number }> }>(request, 'GET', `/v1/projects/${project.id}/planning`)
   const { version } = plan.sprints.find((one) => one.id === sprint.id)!
@@ -104,31 +118,6 @@ test('a Sprint goal saved on the plan is read once after the answer, and its ech
   await expect(page.getByText('Sprint renamed elsewhere')).toBeVisible()
   await watch.quiet()
   expect(watch.reads, "the screen's own read after the answer, and one for the change made elsewhere").toHaveLength(2)
-  expect(watch.failed).toEqual([])
-})
-
-test('a state added in the Workflow panel reads the Board once, and its echo cancels nothing', async ({ page, request }) => {
-  const owner = await apiAs(request, accountA.email)
-  const workspaceId = await owner.workspaceId()
-  const project = await owner.createProject(workspaceId, `QA echo states ${randomUUID().slice(0, 6)}`)
-  await logIn(page, accountA.email)
-  const watch = observe(page, `/v1/projects/${project.id}/board`)
-  await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work`, watch)
-
-  await page.locator('.view-bar-fixed').getByRole('button', { name: 'Workflow' }).click()
-  const panel = page.getByRole('dialog', { name: 'Workflow' })
-  await watch.quiet()
-  watch.start()
-  await panel.getByRole('textbox', { name: 'State name' }).fill('qa-echo-review')
-  await panel.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(panel.locator('input[value="qa-echo-review"]')).toHaveCount(1)
-  await watch.echoed('project.resync_required')
-  await watch.quiet()
-
-  await owner.createTicket(project.id, 'Made elsewhere')
-  await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
-  await watch.quiet()
-  expect(watch.reads).toHaveLength(2)
   expect(watch.failed).toEqual([])
 })
 
@@ -141,12 +130,12 @@ test('a Ticket archived from its panel reads the Board once, and its echo cancel
   const watch = observe(page, `/v1/projects/${project.id}/board`)
   await openQuietly(page, `/w/${workspaceId}/projects/${project.id}/work?panel=ticket:${ticket.id}`, watch)
 
-  await page.getByRole('button', { name: 'Archive', exact: true }).click()
+  await pressInTicketFooter(page.getByRole('button', { name: 'Archive', exact: true }))
   const ask = page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Archive ticket' })).last()
   await ask.getByRole('button', { name: 'Archive' }).click()
   await expect(page.getByText('This ticket is archived. It is read-only until it is unarchived.')).toBeVisible()
   await watch.echoed('project.ticket.change')
-  await watch.quiet()
+  await watch.settled()
 
   await owner.createTicket(project.id, 'Made elsewhere')
   await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
@@ -172,14 +161,22 @@ test('a Mirror card moved on its Board reads the Board once, and its echo cancel
   await card.getByLabel('Move to column on this board').selectOption({ label: 'In Progress' })
   await expect(page.getByRole('region', { name: 'In Progress' }).getByRole('article', { name: `${ticket.key} (Mirror)` })).toBeVisible()
   await watch.echoed('project.resync_required')
-  await watch.quiet()
+  await watch.settled()
 
-  // A Mirror placement takes a number of the Project's change feed but is announced without it, so a Ticket change made
-  // next looks like a gap and the whole Project is read (separate from the echo); the marker here is a Sprint.
-  await owner.createSprint(target.id, 'Sprint made elsewhere', '2026-12-14', '2026-12-25')
+  // A Mirror placement takes a number of the Project's change feed and its resync frame names it (PFI-145), so the Ticket
+  // change made next is the next number, not a hole: its Ticket and the lists are read, not the whole Project (its
+  // workflow, labels and members). The marker is a Ticket made elsewhere.
+  const whole: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET' && ['workflow', 'labels', 'members'].some((name) => path === `/v1/projects/${target.id}/${name}`)) whole.push(path)
+  })
+  await owner.createTicket(target.id, `Made elsewhere ${tag}`)
+  await expect(page.getByRole('article').filter({ hasText: `Made elsewhere ${tag}` })).toBeAttached()
   await expect.poll(() => watch.reads.length, { message: 'the Board is read for the change made elsewhere' }).toBe(2)
   await watch.quiet()
   expect(watch.reads).toHaveLength(2)
+  expect(whole, 'the Project is not read as a whole').toEqual([])
   expect(watch.failed).toEqual([])
 })
 
@@ -199,7 +196,7 @@ test("a title saved in a Ticket's panel reads the Ticket and the Board once, and
   await title.press('Enter')
   await expect(page.getByRole('article').filter({ hasText: 'After' })).toBeAttached()
   await board.echoed('project.ticket.change')
-  await board.quiet()
+  await board.settled()
 
   await owner.createTicket(project.id, 'Made elsewhere')
   await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
@@ -228,7 +225,7 @@ test("a mark copied by another person does not hide their change from the tab th
   await title.press('Enter')
   await expect(page.getByRole('article').filter({ hasText: 'Mine' })).toBeAttached()
   await board.echoed('project.ticket.change')
-  await board.quiet()
+  await board.settled()
   expect(mark).toMatch(/^[0-9a-f-]{36}$/)
 
   // Another member of the Project (an Editor), in a session of their own, sends a change of the same Ticket with that

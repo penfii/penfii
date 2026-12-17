@@ -67,7 +67,7 @@ pub async fn scope_dataset(
             sqlx::query(
                 "SELECT p.id,p.name FROM penfii.projects p
                  JOIN penfii.project_teams pt ON pt.project_id=p.id AND pt.team_id=$2
-                 WHERE p.workspace_id=$1 AND p.archived_at IS NULL ORDER BY p.name,p.id",
+                 WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND p.trashed_at IS NULL ORDER BY p.name,p.id",
             )
             .bind(workspace_id)
             .bind(team_id)
@@ -76,7 +76,7 @@ pub async fn scope_dataset(
         }
         ScopeTarget::Workspace(_) => {
             sqlx::query(
-                "SELECT id,name FROM penfii.projects WHERE workspace_id=$1 AND archived_at IS NULL ORDER BY name,id",
+                "SELECT id,name FROM penfii.projects WHERE workspace_id=$1 AND archived_at IS NULL AND trashed_at IS NULL ORDER BY name,id",
             )
             .bind(workspace_id)
             .fetch_all(&mut *tx)
@@ -92,7 +92,8 @@ pub async fn scope_dataset(
             projects.push(ScopeProject {
                 id,
                 name: row.try_get("name")?,
-                can_edit: crate::project_role::can_collaborate(&role),
+                can_edit: crate::project_role::can_collaborate(&role)
+                    && crate::project_role::project_takes_writes(&mut tx, id).await?,
             });
         }
     }
@@ -395,11 +396,15 @@ async fn change_one(
         BulkChange::AddLabels(ids) | BulkChange::RemoveLabels(ids) => {
             let mut labels: Vec<Uuid> = current.labels.iter().map(|l| l.id).collect();
             if matches!(change, BulkChange::AddLabels(_)) {
-                for id in ids {
-                    if !labels.contains(id) {
-                        labels.push(*id);
-                    }
-                }
+                // A label of a single-choice group takes the place of the Ticket's own label of that group (PFI-169).
+                let mut conn = pool.acquire().await?;
+                labels = work::label_groups::apply_additions(
+                    &mut conn,
+                    current.project_id,
+                    &labels,
+                    ids,
+                )
+                .await?;
             } else {
                 labels.retain(|id| !ids.contains(id));
             }
@@ -534,6 +539,16 @@ pub async fn bulk_change(
     {
         let mut conn = pool.acquire().await?;
         crate::access::require_member(&mut conn, workspace_id, actor_id).await?;
+        // Two labels of one single-choice group in one request cannot both be added: refuse it whole, before any Ticket
+        // changes (PFI-169).
+        if let BulkChange::AddLabels(ids) = &change
+            && let Some(violation) = work::label_groups::single_violations_any(&mut conn, ids)
+                .await?
+                .into_iter()
+                .next()
+        {
+            return Err(work::label_groups::single_error(&violation));
+        }
     }
     let change_json = change.to_json();
     let mut items = Vec::new();

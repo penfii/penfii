@@ -434,6 +434,7 @@ dependencies = [
  "penfii-contracts",
  "penfii-core",
  "penfii-http-api",
+ "penfii-mcp",
  "rand 0.8.8",
  "rsa",
  "serde_json",

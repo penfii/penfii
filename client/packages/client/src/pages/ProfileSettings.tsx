@@ -11,7 +11,9 @@ import { queries } from '../queries'
 import { retryCancelledRead } from '../queryRead'
 import { queryKeys } from '../queryKeys'
 import { errorText } from '../ui/errorText'
-import { labelProblem } from '../ui/labelRule'
+import { LABEL_MAX, labelProblem } from '../ui/labelRule'
+import { JOB_TITLE_MAX, STATUS_TEXT_MAX } from '../ui/fieldLimits'
+import { shortLength } from '../modules/markdown-editor/shortCount'
 import { UnsavedBlocker, type UnsavedCopy } from '../ui/UnsavedBlocker'
 import {
   changedGroups, groupSlice, mergeLatest, payloadFor, takeLatest, valuesAfterSave, valuesFromMe,
@@ -162,6 +164,14 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
         return false
       }
     }
+    // A job title or status text over its limit stays as typed; the person is taken to it (PFI-139).
+    const changed = changedGroups(typed, known)
+    const longText = changed.includes('jobTitle') && shortLength(typed.jobTitle) > JOB_TITLE_MAX ? jobTitleRef : changed.includes('status') && shortLength(typed.statusText) > STATUS_TEXT_MAX ? statusTextRef : null
+    if (longText) {
+      longText.current?.focus()
+      longText.current?.scrollIntoView?.({ block: 'center' })
+      return false
+    }
     const textProblems = {
       ...(CONTROL.test(typed.jobTitle.trim()) ? { jobTitle: t('profile.textControl') } : {}),
       ...(CONTROL.test(typed.statusText.trim()) ? { statusText: t('profile.textControl') } : {}),
@@ -305,11 +315,10 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
               </div>
             </div>
           </div>
-          <Field label={t('profile.displayName')} hint={t('profile.displayNameHint')} badge={mark('displayName')}>
+          <Field label={t('profile.displayName')} hint={t('profile.displayNameHint')} badge={mark('displayName')} limit={{ value: form.displayName, max: LABEL_MAX }}>
             <input
               ref={nameRef}
               value={form.displayName}
-              maxLength={200}
               aria-invalid={nameError ? true : undefined}
               aria-describedby={nameError ? nameErrorId : undefined}
               onChange={(event) => edit({ displayName: event.target.value })}
@@ -320,11 +329,10 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
           <Field label={t('profile.mention')} hint={t('profile.mentionHint')}>
             <input readOnly value={form.displayName.trim() ? `@${form.displayName.trim()}` : ''} />
           </Field>
-          <Field label={t('profile.jobTitle')} badge={mark('jobTitle')}>
+          <Field label={t('profile.jobTitle')} badge={mark('jobTitle')} limit={{ value: form.jobTitle, max: JOB_TITLE_MAX }}>
             <input
               ref={jobTitleRef}
               value={form.jobTitle}
-              maxLength={80}
               aria-invalid={textErrors.jobTitle ? true : undefined}
               aria-describedby={textErrors.jobTitle ? jobTitleErrorId : undefined}
               onChange={(event) => edit({ jobTitle: event.target.value })}
@@ -355,11 +363,10 @@ export function ProfileSettings({ workspaceId }: { workspaceId: string }) {
                 {t('profile.statusNone')}
               </Button>
             </div>
-            <Field label={t('profile.statusText')}>
+            <Field label={t('profile.statusText')} limit={{ value: form.statusText, max: STATUS_TEXT_MAX }}>
               <input
                 ref={statusTextRef}
                 value={form.statusText}
-                maxLength={80}
                 aria-invalid={textErrors.statusText ? true : undefined}
                 aria-describedby={textErrors.statusText ? statusTextErrorId : undefined}
                 onChange={(event) => edit({ statusText: event.target.value })}

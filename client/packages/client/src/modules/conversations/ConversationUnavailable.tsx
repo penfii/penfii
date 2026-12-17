@@ -7,13 +7,20 @@ import { api } from '../../api'
 import { queryKeys } from '../../queryKeys'
 import { unsentTexts } from '../../app/unsent'
 import { AccessEnded } from '../../ui/AccessEnded'
+import { MessageUnavailable } from './MessageUnavailable'
 
 /**
  * A conversation that cannot be opened: it was deleted, the person lost it, or it never was. The server says the same for
  * all three (and for a private channel the person is not in), so the page says no more than that and shows the way back:
  * to the Project's chat when the conversation was opened from a Project the person can still open, else to Chat.
  */
-export function ConversationUnavailable({ workspaceId, projectId, conversationId }: { workspaceId: string; projectId?: string; conversationId?: string }) {
+export function ConversationUnavailable({ workspaceId, projectId, conversationId, forMessage = false }: { workspaceId: string; projectId?: string; conversationId?: string; forMessage?: boolean }) {
+  // Opened by a link to one message, it says nothing of why (PFI-158): the same screen for every reason.
+  if (forMessage) return <MessageUnavailable chatHref={`/w/${workspaceId}/chat`} />
+  return <ConversationClosed workspaceId={workspaceId} projectId={projectId} conversationId={conversationId} />
+}
+
+function ConversationClosed({ workspaceId, projectId, conversationId }: { workspaceId: string; projectId?: string; conversationId?: string }) {
   const { t } = useI18n()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   // The Project's chat only while the Space says the person can open the Project: a return target that is itself closed would

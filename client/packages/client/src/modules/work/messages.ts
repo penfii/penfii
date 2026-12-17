@@ -1,6 +1,4 @@
 import { planValuesKo } from './planValuesMessages'
-import { reportKo } from './reportMessages'
-import { timelineKo } from './timelineMessages'
 import { planningKo } from './planningMessages'
 import { archiveKo } from './archiveMessages'
 import { layoutKo } from './layoutMessages'
@@ -8,18 +6,18 @@ import { workflowKo } from './workflowMessages'
 import { transitionKo } from './transitionMessages'
 import { workflowEditorKo } from './workflowEditorMessages'
 import { transferKo } from './transferMessages'
+import { templateKo } from './templateMessages'
 
 export const workKo = {
   ...planningKo,
   ...planValuesKo,
-  ...reportKo,
-  ...timelineKo,
   ...layoutKo,
   ...archiveKo,
   ...workflowKo,
   ...transitionKo,
   ...workflowEditorKo,
   ...transferKo,
+  ...templateKo,
   'work.fullScreen': '전체 화면',
   'work.addTicket': '티켓 추가',
   'work.createTicket': '티켓 만들기',
@@ -68,6 +66,7 @@ export const workKo = {
   'work.create.fromDoc.refused': '문서에서 가져온 내용을 이 프로젝트에 넣을 수 없어 뺐습니다. 직접 입력한 내용은 그대로 둡니다. 다시 만들면 그 내용 없이 티켓이 만들어집니다.',
   'work.create.fromDoc.menu': '티켓 만들기',
   'work.create.fromDoc.selection': '선택한 내용으로 티켓 만들기',
+  'work.create.fromDoc.copy': '복사',
   'work.create.pickProject': '티켓을 만들 프로젝트를 고르세요',
   'work.create.pickProjectNone': '티켓을 만들 수 있는 프로젝트가 없습니다.',
   'work.create.pickProjectNext': '계속',
@@ -217,6 +216,31 @@ export const workKo = {
   'work.children.progress': '{done}/{total} 완료',
   'work.children.canceled': '취소 {count}',
   'work.children.hiddenNote': '볼 수 있는 항목만 집계합니다.',
+  'work.children.addExisting.EPIC': '기존 작업 추가',
+  'work.children.addExisting.TASK': '기존 하위 작업 추가',
+  'work.children.existing.search': '키 또는 제목으로 찾기',
+  'work.children.existing.candidates': '추가할 수 있는 티켓',
+  'work.children.existing.none.EPIC': '이 에픽에 추가할 수 있는 작업이 없습니다.',
+  'work.children.existing.none.TASK': '이 작업에 추가할 수 있는 하위 작업이 없습니다. 같은 채널의 하위 작업만 추가할 수 있습니다.',
+  'work.children.existing.noMatch': '일치하는 티켓이 없습니다.',
+  'work.children.existing.more': '더 있습니다. 키나 제목으로 좁혀 보세요.',
+  'work.children.existing.current': '현재 상위: {key}',
+  'work.children.existing.searchError': '티켓을 찾지 못했습니다.',
+  'work.children.existing.retry': '다시 시도',
+  'work.children.existing.back': '다시 고르기',
+  'work.children.existing.confirm': '추가',
+  'work.children.existing.move': '{key}을(를) {from}에서 {to}(으)로 옮깁니다.',
+  'work.children.existing.addTo.EPIC': '{key}을(를) 이 에픽의 작업으로 추가합니다.',
+  'work.children.existing.addTo.TASK': '{key}을(를) 이 작업의 하위 작업으로 추가합니다.',
+  'work.children.existing.sprint': '스프린트: {from} → {to}',
+  'work.children.existing.noSprint': '없음',
+  'work.children.existing.parentDone': '완료된 작업에 미완료 하위 작업이 추가됩니다.',
+  'work.children.existing.added.EPIC': '{key}을(를) 이 에픽의 작업으로 추가했습니다.',
+  'work.children.existing.added.TASK': '{key}을(를) 이 작업의 하위 작업으로 추가했습니다.',
+  'work.children.existing.parentChanged': '그 사이 상위 티켓이 바뀌었습니다. 목록을 새로 불러왔으니 다시 확인해 주세요.',
+  'work.children.existing.unavailable': '이 티켓을 더 이상 하위로 추가할 수 없습니다.',
+  'work.children.existing.invalid': '이 티켓은 하위로 추가할 수 없습니다. 같은 프로젝트의 올바른 종류인지 확인해 주세요.',
+  'work.children.existing.error': '추가하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
   'work.children.error': '하위 항목을 불러오지 못했습니다.',
   'work.children.toggleDone': '{title} 완료 표시',
   'work.children.createError': '만들지 못했습니다. 입력한 제목은 그대로 남아 있습니다.',

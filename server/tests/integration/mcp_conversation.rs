@@ -130,6 +130,8 @@ async fn a_channel_conversation_runs_through_mcp_like_the_web_routes(pool: PgPoo
     assert_eq!(list["messages"].as_array().unwrap().len(), 1);
     assert_eq!(text_of(&list["messages"][0]), "hello there");
     assert_eq!(list["messages"][0]["replyCount"], 1);
+    // The time of the newest reply is given with the count (PFI-162); a message with no reply has none.
+    assert!(list["messages"][0]["lastReplyAt"].is_string());
     assert_eq!(
         list["messages"][0]["reactions"][0]["userIds"]
             .as_array()

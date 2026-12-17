@@ -67,6 +67,9 @@ test('the editor applies a transition and refuses a stale version with the lates
   allowProblem(/409/)
   await page.goto(`/w/${wf.workspace}/projects/${wf.projectId}/workflow`)
   await expect(page.getByRole('heading', { name: 'Edit workflow' })).toBeVisible()
+  // PFI-126: the editor opens on States; transitions are the second tab.
+  await expect(page.getByRole('tab', { name: 'States', selected: true })).toBeVisible()
+  await page.getByRole('tab', { name: 'Transitions' }).click()
   await page.getByRole('button', { name: 'Add transition' }).click()
   await page.getByLabel('Name', { exact: true }).fill('Begin work')
   await page.getByRole('button', { name: 'Validate and apply' }).click()

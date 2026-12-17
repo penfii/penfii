@@ -9,6 +9,8 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { CloseIcon } from '../../design/icons'
+import { CountedInput, focusFirstOver } from '../../ui/countedInput'
+import { PIN_TITLE_MAX } from '../../ui/fieldLimits'
 
 /** Shared Pins of a Project: what everyone in it should find first. Only a Project admin changes them. */
 export function PinsPanel({ projectId, startWith = null }: { projectId: string; /** A form to show open from the start, where adding is the point (the key docs manager). */ startWith?: 'doc' | null }) {
@@ -31,6 +33,7 @@ export function PinsPanel({ projectId, startWith = null }: { projectId: string; 
   }
   async function add(event: FormEvent) {
     event.preventDefault()
+    if (focusFirstOver(event.currentTarget)) return
     setFailed(false)
     try {
       await api.addProjectPin(projectId, { url: url.trim(), title: title.trim() || null })
@@ -99,7 +102,7 @@ export function PinsPanel({ projectId, startWith = null }: { projectId: string; 
       {canManage && adding === 'link' ? (
         <form className="planning-form" onSubmit={(event) => void add(event)}>
           <input autoFocus aria-label={t('pins.url')} placeholder="https://" value={url} onChange={(event) => setUrl(event.target.value)} />
-          <input aria-label={t('pins.linkTitle')} placeholder={t('pins.linkTitle')} value={title} maxLength={120} onChange={(event) => setTitle(event.target.value)} />
+          <CountedInput aria-label={t('pins.linkTitle')} placeholder={t('pins.linkTitle')} value={title} limit={PIN_TITLE_MAX} onChange={(event) => setTitle(event.target.value)} />
           <Button type="submit" variant="secondary" disabled={!url.trim()}>{t('pins.add')}</Button>
           <Button type="button" variant="ghost" onClick={() => setAdding(null)}>{t('cancel')}</Button>
           {failed ? <p className="board-error" role="alert">{t('pins.error')}</p> : null}

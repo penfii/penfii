@@ -46,10 +46,11 @@
 .wfe-issues { margin: 0; padding-inline-start: 1.25rem; color: var(--danger); }
 .wfe-graph-wrap { overflow-x: auto; }
 .wfe-graph { min-width: 40rem; max-width: 64rem; color: var(--text-muted); }
+/* PFI-146: the drawing is never shrunk to fit (its text would go under the size set in the browser): the box scrolls instead. */
 .wfe-edge { cursor: pointer; }
 .wfe-edge.active { color: var(--accent); }
 .wfe-node { fill: var(--bg-elevated); stroke: var(--border); }
-.wfe-graph text { fill: var(--text); font-size: 13px; }
+.wfe-graph text { fill: var(--text); font-size: 0.8125rem; }
 .wfe-review { display: flex; flex-direction: column; gap: var(--space-3); }
 .wfe-warning, .wfe-finals { border: 1px solid var(--border); border-radius: 0.5rem; padding: var(--space-2) var(--space-3); }
 .wfe-warning p, .wfe-finals p { margin: 0 0 var(--space-1); }
@@ -57,4 +58,17 @@
 /* A required field of the transition dialog: a marker after the label, drawn by CSS so the accessible name stays the label. */
 .field-required > span::after, fieldset.field-required > legend::after { content: ' *'; color: var(--danger); }
 .wfe-checks { --cell-min: 11rem; gap: 0 var(--space-3); }
-.wfe-edge-label { font-size: 11px; fill: var(--text-muted); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }
+.wfe-edge-label { font-size: 0.6875rem; fill: var(--text-muted); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }
+
+/* PFI-126: the States tab, the list/graph choice inside Transitions, and the draft notes. */
+.wfe-view { display: inline-flex; gap: 0; border: 1px solid var(--border); border-radius: 0.5rem; overflow: hidden; align-self: flex-start; }
+.wfe-view button { background: none; border: 0; padding: var(--space-1) var(--space-3); cursor: pointer; color: inherit; }
+.wfe-view button[aria-pressed="true"] { background: var(--bg-elevated); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.wfe-immediate { margin: 0; }
+.wfe-state-rows .wfe-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) auto; }
+.wfe-state-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.wfe-state-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.wfe-state-delete { display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
+.wfe-dangling { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--danger); }
+.wfe-mode-change { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.workflow-summary-facts { margin: 0; }

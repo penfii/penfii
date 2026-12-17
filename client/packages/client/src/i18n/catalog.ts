@@ -16,7 +16,7 @@ const loaders: Record<Locale, () => Promise<Partial<Catalog>>> = {
  * only the one in use. The first screen's texts stay in the main catalog, so a part holds nothing the first screen or a
  * shared component draws.
  */
-export type PartName = 'automation' | 'webhookGuide'
+export type PartName = 'automation' | 'webhookGuide' | 'lifecycle' | 'workflowEditor' | 'templates' | 'timeline' | 'report' | 'consent'
 type Part = Partial<Catalog>
 const partLoaders: Record<PartName, Record<Locale, () => Promise<Part>>> = {
   automation: {
@@ -26,6 +26,30 @@ const partLoaders: Record<PartName, Record<Locale, () => Promise<Part>>> = {
   webhookGuide: {
     'ko-KR': () => import('../modules/conversations/webhookGuideScreenMessages').then((module) => module.webhookGuideScreenKo),
     'en-US': () => import('../modules/conversations/webhookGuideScreenMessages.en').then((module) => module.webhookGuideScreenEn),
+  },
+  lifecycle: {
+    'ko-KR': () => import('../modules/spaces/lifecycleScreenMessages').then((module) => module.lifecycleScreenKo),
+    'en-US': () => import('../modules/spaces/lifecycleScreenMessages.en').then((module) => module.lifecycleScreenEn),
+  },
+  workflowEditor: {
+    'ko-KR': () => import('../modules/work/workflowEditorScreenMessages').then((module) => module.workflowEditorScreenKo),
+    'en-US': () => import('../modules/work/workflowEditorScreenMessages.en').then((module) => module.workflowEditorScreenEn),
+  },
+  templates: {
+    'ko-KR': () => import('../modules/work/templateScreenMessages').then((module) => module.templateScreenKo),
+    'en-US': () => import('../modules/work/templateScreenMessages.en').then((module) => module.templateScreenEn),
+  },
+  timeline: {
+    'ko-KR': () => import('../modules/work/timelineMessages').then((module) => module.timelineKo),
+    'en-US': () => import('../modules/work/timelineMessages.en').then((module) => module.timelineEn),
+  },
+  report: {
+    'ko-KR': () => import('../modules/work/reportMessages').then((module) => module.reportKo),
+    'en-US': () => import('../modules/work/reportMessages.en').then((module) => module.reportEn),
+  },
+  consent: {
+    'ko-KR': () => import('../pages/consentScreenMessages').then((module) => module.consentScreenKo),
+    'en-US': () => import('../pages/consentScreenMessages.en').then((module) => module.consentScreenEn),
   },
 }
 

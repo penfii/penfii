@@ -4,11 +4,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import type { ProjectView, TableColumn, ViewDefinition, ViewLayout, ViewTargetKind } from '@penfii/contracts'
 import { api } from '../../api'
+import { queries } from '../../queries'
 import { useSession } from '../identity'
 import { queryKeys } from '../../queryKeys'
 import { errorCode } from './ticketModel'
 import type { ViewSaveError } from './ViewBar'
-import { defaultDefinition, definitionFromParams, fitLayout, layoutFromParams, layoutOf, layoutsFor, paramsWithDraft, sameDefinition, startsCompact } from './viewModel'
+import { defaultDefinition, definitionFromParams, fitLayout, layoutFromParams, layoutOf, layoutsFor, paramsWithDraft, resolveLabelGroups, sameDefinition, startsCompact } from './viewModel'
 import { hasPrefs, prefsKey, readPrefs, writePrefs, type DisplayPrefs } from './displayPrefs'
 
 /** The place a person is looking from. It decides the Views offered and the layouts available. */
@@ -37,6 +38,24 @@ function writeLastView(key: string, id: string | null) {
     else localStorage.removeItem(LAST_VIEW_KEY + key)
   } catch {
     // The choice still applies for this visit.
+  }
+}
+
+const GROUP_GONE_KEY = 'penfii.work.view.groupGone.'
+
+function seenGroupGone(key: string): boolean {
+  try {
+    return localStorage.getItem(GROUP_GONE_KEY + key) !== null
+  } catch {
+    return false
+  }
+}
+
+function markGroupGone(key: string) {
+  try {
+    localStorage.setItem(GROUP_GONE_KEY + key, '1')
+  } catch {
+    // The note may show again on the next visit.
   }
 }
 
@@ -101,7 +120,16 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
   const viewList: ProjectView[] = views.data ?? []
   const activeParam = params.get('v')
   const active = viewList.find((view) => view.id === activeParam)
-  const base: ViewDefinition = active?.definition ?? defaultDefinition(kind)
+  // The Project's Label groups: a View grouped by one that has been deleted shows the default grouping instead (PFI-169).
+  const labelGroupQuery = useQuery({ ...queries.labelGroups(target.kind === 'PROJECT' ? target.projectId : ''), enabled: target.kind === 'PROJECT', staleTime: 60_000 })
+  const labelGroups = labelGroupQuery.data
+  const fallbackGroup = defaultDefinition(kind).group
+  const savedBase: ViewDefinition = active?.definition ?? defaultDefinition(kind)
+  const base: ViewDefinition = resolveLabelGroups(savedBase, labelGroups, fallbackGroup)
+  const settle = useCallback(
+    (definition: ViewDefinition, forLayout: ViewLayout) => fitLayout(resolveLabelGroups(definition, labelGroups, fallbackGroup), kind, forLayout, labelGroups),
+    [labelGroups, fallbackGroup, kind],
+  )
   // The person's own display of this View (layout, density, columns) is kept on this device and is never part of the View.
   const session = useSession()
   const userId = session.data?.id ?? 'anonymous'
@@ -126,11 +154,21 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
   const comesFromList = askedLayout === 'LIST' || (askedLayout === undefined && startsCompact(active ? active.layout : null, kind))
   const density: 'basic' | 'compact' = prefs.density ?? (comesFromList || base.display.compact ? 'compact' : 'basic')
   const columns: TableColumn[] = prefs.columns ?? base.display.columns
-  const fitted = fitLayout(draft ?? base, kind, layout)
+  const fitted = settle(draft ?? base, layout)
   const definition: ViewDefinition = { ...fitted, display: { subtasks: fitted.display.subtasks, compact: density === 'compact', columns } }
   // Only what the View shows can be an unsaved change. Layout, density and columns are the person's own.
   const dirty = draft !== null && !sameDefinition(draft, base)
   const missing = activeParam !== null && views.isSuccess && !active
+  // The View was grouped by a Label group that is gone: it is told once, on the View's own header.
+  // The server says so itself when it fell back (it reads such a View with the default grouping); a group deleted since the list was read is seen here.
+  const goneGroupId = active?.missingLabelGroupId ?? (labelGroups && savedBase.group === 'LABEL_GROUP' && base.group !== 'LABEL_GROUP' ? (savedBase.labelGroupId ?? '') : null)
+  const groupGoneKey = active && goneGroupId !== null ? `${userId}.${active.id}.${goneGroupId}` : null
+  const [, setNoteTick] = useState(0)
+  const labelGroupGone = groupGoneKey !== null && !seenGroupGone(groupGoneKey)
+  const dismissLabelGroupGone = useCallback(() => {
+    if (groupGoneKey) markGroupGone(groupGoneKey)
+    setNoteTick((tick) => tick + 1)
+  }, [groupGoneKey])
 
   // A change of the URL from elsewhere (back, a link) wins over the local copy.
   useEffect(() => {
@@ -214,7 +252,7 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
     (next: ViewLayout) => {
       if (!layoutsFor(kind).includes(next)) return
       // Switching to a layout that cannot show the grouping moves to one it can.
-      const adjusted = fitLayout(draft ?? base, kind, next)
+      const adjusted = settle(draft ?? base, next)
       setLocalDraft(sameDefinition(adjusted, base) ? null : adjusted)
       savePrefs({ ...prefs, layout: next })
       setParams((current) => {
@@ -223,7 +261,7 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
         return params
       }, { replace: true })
     },
-    [base, draft, kind, prefs, savePrefs, setParams],
+    [base, draft, kind, prefs, savePrefs, setParams, settle],
   )
 
   /** Drops the unsaved filter, grouping and sorting, and the person's own display for this View. */
@@ -263,7 +301,7 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
       // What is saved is what the View shows. The person's own layout, density and columns are not written into it:
       // the View keeps the display it already has (including a List layout it was saved with).
       const keep = active.definition.display
-      const shared: ViewDefinition = { ...fitLayout(draft ?? base, kind, layoutOf(active.layout, kind)), display: { subtasks: definition.display.subtasks, compact: keep.compact, columns: keep.columns } }
+      const shared: ViewDefinition = { ...settle(draft ?? base, layoutOf(active.layout, kind)), display: { subtasks: definition.display.subtasks, compact: keep.compact, columns: keep.columns } }
       const saved = await api.updateProjectView(active.id, { expectedVersion: active.version, layout: active.layout ?? baseLayout, definition: shared })
       await reload()
       setLocalDraft(null)
@@ -332,5 +370,5 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
     }
   }
 
-  return { views: viewList, loaded: views.isSuccess, active, layout, density, definition, dirty, hasOwnDisplay: hasPrefs(prefs), resetDisplay, setDefinition, setLayout, reset, select, saveChanges, saveAs, rename, remove }
+  return { views: viewList, loaded: views.isSuccess, active, layout, density, definition, dirty, labelGroups: labelGroups ?? [], labelGroupGone, dismissLabelGroupGone, hasOwnDisplay: hasPrefs(prefs), resetDisplay, setDefinition, setLayout, reset, select, saveChanges, saveAs, rename, remove }
 }

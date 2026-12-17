@@ -161,8 +161,17 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
     Ok(response)
 }
 
-async fn me(CurrentUser(user): CurrentUser) -> Json<penfii_contracts::User> {
-    Json(user)
+async fn me(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+) -> Result<Json<penfii_contracts::Me>, ApiError> {
+    // Read after the person, so a change between the two is in the version and not in the person (the client then reads
+    // again when `user.ready` says the version moved).
+    let access_version = penfii_core::platform::access_version(&state.pool, user.id).await?;
+    Ok(Json(penfii_contracts::Me {
+        user,
+        access_version,
+    }))
 }
 
 #[derive(serde::Deserialize)]

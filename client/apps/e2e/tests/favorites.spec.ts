@@ -147,7 +147,7 @@ test.describe('Favorites of every kind (FEA-199)', () => {
     await expect(shortcuts.getByRole('link', { name: new RegExp(b.name) })).toHaveAttribute('href', `/w/${ws}/c/${dm.id}`)
     // The Project channel, from its row in the Project's navigation; it opens in Chat from Favorites.
     await page.goto(`/w/${ws}/projects/${project.id}/chat`)
-    const projectRow = page.locator('.nav-branch li', { hasText: `qa-fav-p-${tag}` })
+    const projectRow = page.locator('.workspace-nav li', { hasText: `qa-fav-p-${tag}` })
     await projectRow.hover()
     await star(projectRow, `# qa-fav-p-${tag}`).click()
     await expect(starred(projectRow, `# qa-fav-p-${tag}`)).toHaveAttribute('aria-pressed', 'true')

@@ -187,6 +187,28 @@ async fn execute(
     if state != "ACTIVE" || active != Some(run.version_id) {
         return finish(pool, &run, "CANCELED", Some("rule_inactive")).await;
     }
+    // A run of an archived Project, or of one in the trash, does not run, and is not kept for later: after the Project
+    // is back it is not started (a schedule's missed occurrences are skipped the same way).
+    let closed: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT p.archived_at IS NOT NULL, p.trashed_at IS NOT NULL
+         FROM penfii.automation_runs r
+         JOIN penfii.projects p
+           ON p.id = COALESCE(r.target_project_id, (SELECT t.project_id FROM penfii.tickets t WHERE t.id = r.target_ticket_id))
+         WHERE r.id = $1",
+    )
+    .bind(run.id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((archived, trashed)) = closed
+        && (archived || trashed)
+    {
+        let reason = if trashed {
+            "project_trashed"
+        } else {
+            "project_archived"
+        };
+        return finish(pool, &run, "CANCELED", Some(reason)).await;
+    }
     let mut conn = pool.acquire().await?;
     if !super::rules::approval_problems(&mut conn, run.rule_id)
         .await?

@@ -11,7 +11,9 @@ export function useShown(
     if (!element || !root || typeof IntersectionObserver !== 'function') return
     const observer = new IntersectionObserver(
       (entries) => {
-        const entry = entries[0]
+        // Records pile up while the page is busy and arrive in one batch, oldest first: the last one is where the
+        // element is now. The first one can be the "not in view" of the moment it was first observed.
+        const entry = entries[entries.length - 1]
         const shown = Boolean(entry && entry.isIntersecting && entry.intersectionRatio >= 0.5)
         onVisible(seq, shown)
       },

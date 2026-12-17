@@ -631,6 +631,7 @@ async fn the_user_socket_carries_only_the_persons_own_notices(pool: PgPool) {
         live.changes
             .send(ChangeNotice::Project {
                 project_id: Uuid::new_v4(),
+                change_seq: None,
                 write_id: None,
             })
             .unwrap();
@@ -1230,6 +1231,88 @@ async fn a_source_change_reaches_the_board_that_shows_it_as_a_mirror(pool: PgPoo
     .await;
     assert!(status.is_success(), "{status} {value}");
     until_resync(&mut shown).await;
+    live.stop();
+}
+
+/// PFI-145: a Mirror placement takes a number in the Project's feed. The `project.resync_required` it causes names that
+/// number (`changeSeq`), so the next Ticket change of the Project, which has the next number, is no gap for the client.
+/// A change with no record in the feed (a workflow change) names none.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_mirror_placement_names_its_feed_number_in_the_resync_frame(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let owner = world.owner_cookie.clone();
+    let (a, _) = new_project(world, world.workspace_id, "mfs").await;
+    let (b, b_flow) = new_project(world, world.workspace_id, "mft").await;
+    let id = ticket(world, &a, "mf-1", json!({"title": "Shared"})).await;
+    let initial = b_flow["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["isInitial"] == true)
+        .unwrap()["id"]
+        .clone();
+    let live = Live::start(world, 64).await;
+    let mut board = open_board(&live, &owner, &b).await;
+    let project: Uuid = b.parse().unwrap();
+    let head = |world: &World| {
+        let pool = world.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT coalesce(max(change_seq), 0) FROM penfii.project_ticket_changes WHERE project_id = $1",
+            )
+            .bind(project)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let before = head(world).await;
+
+    let (status, value) = act(
+        &live,
+        &owner,
+        &format!("/v1/tickets/{id}/mirrors"),
+        "mf-add",
+        json!({"projectId": b, "statusId": initial}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    let placed = until_resync(&mut board).await;
+    let number = head(world).await;
+    assert_eq!(number, before + 1, "the placement took the next number");
+    assert_eq!(placed["changeSeq"], number, "{placed}");
+
+    // The next Ticket change of the Project is the very next number: nothing in between.
+    let (status, value) = act(
+        &live,
+        &owner,
+        &format!("/v1/projects/{b}/tickets"),
+        "mf-next",
+        json!({"title": "Next", "hierarchyKind": "TASK", "fileIds": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    let next = loop {
+        let frame = next_frame(&mut board).await.expect("a frame");
+        if frame["type"] == "project.ticket.change" {
+            break frame;
+        }
+    };
+    assert_eq!(next["changeSeq"], number + 1, "{next}");
+
+    // A change the feed has no record of is announced without a number, as before.
+    let (status, value) = act(
+        &live,
+        &owner,
+        &format!("/v1/projects/{b}/workflow/states"),
+        "mf-state",
+        json!({"expectedWorkflowVersion": b_flow["version"], "name": "Review",
+               "category": "IN_PROGRESS", "position": 15}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    let state = until_resync(&mut board).await;
+    assert!(state.get("changeSeq").is_none(), "{state}");
     live.stop();
 }
 

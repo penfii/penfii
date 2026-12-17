@@ -52,6 +52,7 @@ struct ProjectRow {
     ticket_prefix: String,
     estimate_unit: String,
     archived_at: Option<DateTime<Utc>>,
+    archived_by: Option<Uuid>,
     created_at: DateTime<Utc>,
 }
 
@@ -67,6 +68,7 @@ struct ChannelRow {
     project_id: Option<Uuid>,
     allow_member_invites: bool,
     archived_at: Option<DateTime<Utc>>,
+    archived_by: Option<Uuid>,
     role: Option<String>,
 }
 
@@ -129,6 +131,17 @@ pub async fn update_workspace(
     .bind(time_zone.as_deref())
     .execute(&mut *tx)
     .await?;
+    // Which fields were sent, and the time zone (a name from PostgreSQL's list); the Workspace's name is free text.
+    admin::audit(
+        &mut tx,
+        workspace_id,
+        Some(actor_id),
+        "workspace.updated",
+        "WORKSPACE",
+        workspace_id,
+        json!({"nameChanged": name.is_some(), "timeZone": time_zone}),
+    )
+    .await?;
     let row = sqlx::query_as::<_, WorkspaceRow>(
         "SELECT w.id, w.name, w.time_zone, m.role, w.created_at
          FROM penfii.workspaces w
@@ -175,7 +188,9 @@ pub async fn update_team(
         return Err(CoreError::validation("name or description is required"));
     }
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    // The gate is taken, but not counted as an access change: a Team's name and description decide nobody's access (the
+    // row trigger counts the archive, which is not written here).
+    crate::platform::permission_change_lock(
         &mut tx,
         crate::platform::ChangeOf::Workspace(workspace_id),
     )
@@ -325,7 +340,7 @@ pub async fn team_projects(
         "SELECT p.id, p.name, p.ticket_prefix, p.archived_at, pt.access_role
          FROM penfii.project_teams pt
          JOIN penfii.projects p ON p.id = pt.project_id
-         WHERE pt.team_id = $1 AND p.workspace_id = $2
+         WHERE pt.team_id = $1 AND p.workspace_id = $2 AND p.trashed_at IS NULL
          ORDER BY p.name, p.id",
     )
     .bind(team_id)
@@ -1423,6 +1438,16 @@ pub async fn create_team_keyed(
         serde_json::json!({}),
     )
     .await?;
+    admin::audit(
+        &mut tx,
+        workspace_id,
+        Some(actor_id),
+        "team.created",
+        "TEAM",
+        id,
+        json!({"members": members.len()}),
+    )
+    .await?;
     let team = Team {
         id,
         workspace_id,
@@ -1622,6 +1647,16 @@ pub async fn create_project_keyed(
         serde_json::json!({}),
     )
     .await?;
+    admin::audit(
+        &mut tx,
+        workspace_id,
+        Some(actor_id),
+        "project.created",
+        "PROJECT",
+        id,
+        json!({"ticketPrefix": prefix, "teams": distinct.len()}),
+    )
+    .await?;
     let project = Project {
         id,
         workspace_id,
@@ -1629,6 +1664,7 @@ pub async fn create_project_keyed(
         ticket_prefix: prefix,
         estimate_unit: "NONE".to_string(),
         archived_at: None,
+        archived_by: None,
         created_at,
         team_ids: distinct,
         participating: true,
@@ -1659,11 +1695,19 @@ pub async fn update_project_estimate_unit(
     }
     let mut tx = pool.begin().await?;
     crate::project_role::require_project_admin(&mut tx, project_id, actor_id).await?;
-    let current: String =
-        sqlx::query_scalar("SELECT estimate_unit FROM penfii.projects WHERE id=$1 FOR UPDATE")
-            .bind(project_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (current, archived): (String, bool) = sqlx::query_as(
+        "SELECT estimate_unit, archived_at IS NOT NULL FROM penfii.projects WHERE id=$1 FOR UPDATE",
+    )
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if archived {
+        // An archived Project takes no change, its settings included; unarchive it first.
+        return Err(CoreError::conflict(
+            "project_archived",
+            "the Project is archived and takes no changes",
+        ));
+    }
     if current != unit {
         if current != "NONE" {
             let active: bool = sqlx::query_scalar(
@@ -1692,9 +1736,24 @@ pub async fn update_project_estimate_unit(
         .bind(unit)
         .execute(&mut *tx)
         .await?;
+        let workspace: Uuid =
+            sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id=$1")
+                .bind(project_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        admin::audit(
+            &mut tx,
+            workspace,
+            Some(actor_id),
+            "project.estimate_unit_changed",
+            "PROJECT",
+            project_id,
+            json!({"before": current, "after": unit}),
+        )
+        .await?;
     }
     let row = sqlx::query_as::<_, ProjectRow>(
-        "SELECT id, workspace_id, name, ticket_prefix, estimate_unit, archived_at, created_at
+        "SELECT id, workspace_id, name, ticket_prefix, estimate_unit, archived_at, archived_by, created_at
          FROM penfii.projects WHERE id=$1",
     )
     .bind(project_id)
@@ -1762,9 +1821,9 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     .fetch_all(&mut *tx)
     .await?;
     let projects = sqlx::query_as::<_, ProjectRow>(
-        "SELECT id, workspace_id, name, ticket_prefix, estimate_unit, archived_at, created_at
+        "SELECT id, workspace_id, name, ticket_prefix, estimate_unit, archived_at, archived_by, created_at
          FROM penfii.projects
-         WHERE workspace_id = $1
+         WHERE workspace_id = $1 AND trashed_at IS NULL
          ORDER BY name, id",
     )
     .bind(workspace_id)
@@ -1796,7 +1855,7 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
         "SELECT pt.project_id, pt.team_id
          FROM penfii.project_teams pt
          JOIN penfii.projects p ON p.id = pt.project_id
-         WHERE p.workspace_id = $1
+         WHERE p.workspace_id = $1 AND p.trashed_at IS NULL
          ORDER BY pt.team_id",
     )
     .bind(workspace_id)
@@ -1804,7 +1863,7 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     .await?;
     let channels = sqlx::query_as::<_, ChannelRow>(&format!(
         "SELECT ch.id, c.workspace_id, ch.name, ch.description, ch.topic, ch.visibility,
-                ch.team_id, ch.project_id, ch.allow_member_invites, ch.archived_at,
+                ch.team_id, ch.project_id, ch.allow_member_invites, ch.archived_at, ch.archived_by,
                 {} AS role
          FROM penfii.channels ch
          JOIN penfii.conversations c ON c.id = ch.id
@@ -1868,6 +1927,13 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
         }
     }
 
+    // An archived place takes no new messages, so it has no unread to total: its channels show none, and the sidebar's
+    // totals do not count it (its messages stay readable and are marked read as always).
+    let archived_projects: std::collections::HashSet<Uuid> = projects
+        .iter()
+        .filter(|row| row.archived_at.is_some())
+        .map(|row| row.id)
+        .collect();
     Ok(Space {
         teams: teams.into_iter().map(team_from).collect(),
         projects: projects
@@ -1880,7 +1946,7 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
                     .unwrap_or_default();
                 let taking_part = participating.contains(&row.id);
                 let can_manage = managing.contains(&row.id);
-                let can_edit = editing.contains(&row.id);
+                let can_edit = editing.contains(&row.id) && row.archived_at.is_none();
                 project_from(row, team_ids, taking_part, can_manage, can_edit)
             })
             .collect(),
@@ -1888,7 +1954,15 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
             .into_iter()
             .map(|row| {
                 let mut channel = channel_from(row);
-                channel.unread_count = sidebar.unread.get(&channel.id).copied().unwrap_or(0);
+                let closed = channel.archived_at.is_some()
+                    || channel
+                        .project_id
+                        .is_some_and(|project| archived_projects.contains(&project));
+                channel.unread_count = if closed {
+                    0
+                } else {
+                    sidebar.unread.get(&channel.id).copied().unwrap_or(0)
+                };
                 channel
             })
             .collect(),
@@ -2086,6 +2160,7 @@ fn project_from(
         ticket_prefix: row.ticket_prefix,
         estimate_unit: row.estimate_unit,
         archived_at: row.archived_at,
+        archived_by: row.archived_by,
         created_at: row.created_at,
         team_ids,
         participating,
@@ -2106,6 +2181,7 @@ fn channel_from(row: ChannelRow) -> Channel {
         project_id: row.project_id,
         allow_member_invites: row.allow_member_invites,
         archived_at: row.archived_at,
+        archived_by: row.archived_by,
         role: row.role,
         unread_count: 0,
     }

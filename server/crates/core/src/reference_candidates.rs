@@ -113,7 +113,7 @@ async fn tickets(
                 ELSE 3 END,
            t.updated_at DESC, t.id
          LIMIT $6",
-        channel_readable = access::CHANNEL_READABLE,
+        channel_readable = access::CHANNEL_ACCESS,
     ))
     .bind(workspace_id)
     .bind(actor)

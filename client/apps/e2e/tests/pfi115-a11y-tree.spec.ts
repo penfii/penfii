@@ -1,6 +1,6 @@
 import axe from 'axe-core'
 import { randomUUID } from 'node:crypto'
-import type { APIRequestContext, Page, TestInfo } from '@playwright/test'
+import { request as newRequest, type APIRequestContext, type Page, type TestInfo } from '@playwright/test'
 import { accountA } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 import { expect, test } from '../support/test'
@@ -44,7 +44,18 @@ async function fixture(request: APIRequestContext) {
   const tabled = await request.post(`/v1/workspaces/${workspaceId}/docs`, { headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data: { title: `e2e-pfi115-a11y-table-${tag}`, visibility: 'WORKSPACE', contentMd: TABLE } })
   expect(tabled.ok(), await tabled.text()).toBe(true)
   const tableDoc = (await tabled.json()) as { id: string }
-  return { workspaceId, project, ticket, channel, root, docId: doc.id, tableDocId: tableDoc.id, tag }
+  // The states are looked at by somebody made for this run, an admin of its Project: a sweep over the owner's own screens would
+  // measure whatever other specs left in them (Alpha's chat list, Inbox and drafts), and its result would depend on the order.
+  const person = await api.newPerson(workspaceId, 'a11y')
+  const own = await newRequest.newContext({ baseURL: process.env.E2E_BASE_URL })
+  try {
+    const personId = (await (await apiAs(own, person.email)).me()).id
+    const grant = await request.put(`/v1/projects/${project.id}/grants/${personId}`, { headers: HEADERS, data: { role: 'ADMIN' } })
+    expect(grant.ok(), await grant.text()).toBe(true)
+  } finally {
+    await own.dispose()
+  }
+  return { workspaceId, project, ticket, channel, root, docId: doc.id, tableDocId: tableDoc.id, tag, person }
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>
 
@@ -184,7 +195,7 @@ STATES.push(
  */
 async function sweep(page: Page, request: APIRequestContext, info: TestInfo, setting: Setting, phone: boolean) {
   const f = await fixture(request)
-  await logIn(page, accountA.email)
+  await logIn(page, f.person.email)
   await page.context().addInitScript({ content: AXE })
   await page.addInitScript((stored) => localStorage.setItem('penfii.theme', stored), setting.stored)
   await page.emulateMedia({ colorScheme: setting.system })
@@ -238,7 +249,7 @@ const NAMES = (name: string) => STATES.find((state) => state.name === name)!
 const TREES: Array<{ state: string; phone?: boolean; tree: string }> = [
   { state: 'PFI-109 empty-row offer', tree: '- paragraph:\n  - strong: The row you just added at the end of the table is empty.\n  - text: You can save it as it is, or delete just this row from the text.\n- button "Keep"\n- button "Delete empty row"' },
   { state: 'PFI-109 deleted-row note', tree: '- paragraph: Deleted 1 empty row.\n- button "Undo"' },
-  { state: 'PFI-105 selection toolbar', tree: '- button "Copy"\n- button "Create ticket from selection": Create ticket' },
+  { state: 'PFI-105 selection toolbar', tree: '- toolbar "Create ticket from selection":\n  - button "Copy"\n  - button "Create ticket from selection": Create ticket' },
   { state: 'PFI-107 detail beside a channel', tree: '- separator "Resize the ticket detail panel"\n- heading /A11y ticket/ [level=2]\n- button /^[A-Z0-9]+-\\d+$/\n- \'button "Change state: Todo"\': Todo\n- link "Open in project"' },
   { state: 'PFI-107 detail as an overlay', tree: '- heading /A11y ticket/ [level=2]\n- button "← Back"\n- button /^[A-Z0-9]+-\\d+$/\n- \'button "Change state: Todo"\': Todo\n- link "Open in project"' },
 ]
@@ -247,7 +258,7 @@ test.describe('ARIA snapshots of the new states', () => {
   for (const { state, tree } of TREES) {
     test(`${state}: roles, names and order`, async ({ page, request }) => {
       const f = await fixture(request)
-      await logIn(page, accountA.email)
+      await logIn(page, f.person.email)
       await page.setViewportSize(NAMES(state).viewport ?? { width: 1280, height: 720 })
       await NAMES(state).open(page, f)
       await expect(page.locator(NAMES(state).scope).first()).toMatchAriaSnapshot(tree)
@@ -265,7 +276,7 @@ test.describe('forced colours: the new states', () => {
   for (const name of ['PFI-109 empty-row offer', 'PFI-105 selection toolbar', 'PFI-107 detail beside a channel', 'PFI-107 detail as an overlay']) {
     test(`${name}: a border of its own, an outline on every keyboard stop`, async ({ page, request, browserName }, info) => {
       const f = await fixture(request)
-      await logIn(page, accountA.email)
+      await logIn(page, f.person.email)
       await page.goto('/')
       test.skip(!(await page.evaluate(() => matchMedia('(forced-colors: active)').matches)), 'this engine cannot emulate forced colours')
       const state = NAMES(name)

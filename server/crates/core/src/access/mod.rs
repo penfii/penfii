@@ -27,6 +27,37 @@ pub struct ConvAccess {
     /// The channel belongs to a Team that is archived. Derived from the Team on every read, so the
     /// channel row itself is never touched and restoring the Team makes it writable again.
     pub team_archived: bool,
+    /// The channel belongs to a Project that is archived (PFI-156). Derived like `team_archived`: the channel row is not
+    /// touched, so the Project's unarchive makes it writable again, and a channel archived by itself stays archived.
+    pub project_archived: bool,
+    /// The channel itself is archived (PFI-156).
+    pub channel_archived: bool,
+}
+
+/// Why a channel takes no writes, the one that has to be lifted first: its Project, then its Team, then the channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyBy {
+    Project,
+    Team,
+    Channel,
+}
+
+impl ReadOnlyBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Team => "team",
+            Self::Channel => "channel",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Project => "the Project is archived, so its channels are read-only",
+            Self::Team => "the Team is archived, so its channels are read-only",
+            Self::Channel => "the channel is archived and read-only",
+        }
+    }
 }
 
 /// The channel row of the reader counts only while it is allowed to: in a Project's channel, the
@@ -38,6 +69,20 @@ macro_rules! channel_member_sql {
     () => {
         "(cm.user_id IS NOT NULL
     AND (ch.project_id IS NULL OR penfii.in_share_scope(ch.project_id, ch.team_id, $2)))"
+    };
+}
+
+/// The people a channel is open to, whether or not it is in the trash.
+macro_rules! channel_access_sql {
+    () => {
+        concat!(
+            "(",
+            channel_member_sql!(),
+            "
+    OR (ch.visibility = 'PUBLIC'
+        AND ((ch.project_id IS NULL AND ch.team_id IS NULL)
+             OR penfii.in_share_scope(ch.project_id, ch.team_id, $2))))"
+        )
     };
 }
 
@@ -59,13 +104,17 @@ pub(crate) const CHANNEL_ROLE: &str =
 /// listing and `project_role::channel_allowed` (the gate of a Ticket's origin channel) all read this
 /// one string.
 pub(crate) const CHANNEL_READABLE: &str = concat!(
-    "(",
-    channel_member_sql!(),
-    "
-    OR (ch.visibility = 'PUBLIC'
-        AND ((ch.project_id IS NULL AND ch.team_id IS NULL)
-             OR penfii.in_share_scope(ch.project_id, ch.team_id, $2))))"
+    "(ch.trashed_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM penfii.projects tp WHERE tp.id = ch.project_id AND tp.trashed_at IS NOT NULL)
+      AND ",
+    channel_access_sql!(),
+    ")"
 );
+
+/// The membership-and-visibility rule of [`CHANNEL_READABLE`] without the trash. A Ticket made in a channel that is later
+/// trashed stays where it is, and the gate its origin channel puts on it is still who may enter that channel: the
+/// channel's members and, for a public one, the Project's people ([`crate::project_role::channel_allowed`]).
+pub(crate) const CHANNEL_ACCESS: &str = channel_access_sql!();
 
 impl ConvAccess {
     pub fn can_read(&self) -> bool {
@@ -80,19 +129,31 @@ impl ConvAccess {
         self.channel_readable
     }
 
-    /// A channel of an archived Team is read-only: nothing is posted, edited, deleted or reacted to.
-    pub fn require_writable(&self) -> Result<(), CoreError> {
-        if self.team_archived {
-            return Err(CoreError::conflict(
-                "channel_read_only",
-                "the Team is archived, so its channels are read-only",
-            ));
+    /// What makes the channel read-only, the first of Project, Team and channel; `None` for a channel that takes writes.
+    /// Only the one to lift first is named, so the notice never lists a reason that lifting would not change.
+    pub fn read_only_by(&self) -> Option<ReadOnlyBy> {
+        if self.project_archived {
+            Some(ReadOnlyBy::Project)
+        } else if self.team_archived {
+            Some(ReadOnlyBy::Team)
+        } else if self.channel_archived {
+            Some(ReadOnlyBy::Channel)
+        } else {
+            None
         }
-        Ok(())
+    }
+
+    /// A channel of an archived Project or Team, or one archived itself, is read-only: nothing is posted, edited, deleted
+    /// or reacted to. The answer says which of the three to lift first (`reason`).
+    pub fn require_writable(&self) -> Result<(), CoreError> {
+        match self.read_only_by() {
+            Some(by) => Err(read_only_error(by)),
+            None => Ok(()),
+        }
     }
 
     pub fn can_write(&self) -> bool {
-        if self.workspace_role.is_none() || self.team_archived {
+        if self.workspace_role.is_none() || self.read_only_by().is_some() {
             return false;
         }
         if self.kind == "DM" {
@@ -105,6 +166,54 @@ impl ConvAccess {
             && (self.project_id.is_some() || self.team_id.is_some())
             && self.project_member
     }
+}
+
+/// The refusal of a write to a read-only channel: `409 channel_read_only`, with the `reason` to lift first.
+pub fn read_only_error(by: ReadOnlyBy) -> CoreError {
+    let mut extra = serde_json::Map::new();
+    extra.insert("reason".into(), serde_json::json!(by.as_str()));
+    CoreError::conflict_extra("channel_read_only", by.message(), extra)
+}
+
+/// What a channel's own state, its Project's and its Team's say about writing to it, for the paths that do not load a
+/// [`ConvAccess`] (an incoming webhook, an Automation step that posts). `trashed` counts the channel and its Project: a
+/// channel in the trash is found by nobody, so such a path answers as if it did not exist.
+pub struct ChannelWriteState {
+    pub trashed: bool,
+    pub read_only_by: Option<ReadOnlyBy>,
+}
+
+pub async fn channel_write_state(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+) -> Result<Option<ChannelWriteState>, CoreError> {
+    let row: Option<(bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT ch.trashed_at IS NOT NULL OR COALESCE(p.trashed_at IS NOT NULL, false),
+                COALESCE(p.archived_at IS NOT NULL, false),
+                COALESCE(t.archived_at IS NOT NULL, false),
+                ch.archived_at IS NOT NULL
+         FROM penfii.channels ch
+         LEFT JOIN penfii.projects p ON p.id = ch.project_id
+         LEFT JOIN penfii.teams t ON t.id = ch.team_id
+         WHERE ch.id = $1",
+    )
+    .bind(channel_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(
+        row.map(|(trashed, project, team, channel)| ChannelWriteState {
+            trashed,
+            read_only_by: if project {
+                Some(ReadOnlyBy::Project)
+            } else if team {
+                Some(ReadOnlyBy::Team)
+            } else if channel {
+                Some(ReadOnlyBy::Channel)
+            } else {
+                None
+            },
+        }),
+    )
 }
 
 struct ConvRow {
@@ -124,6 +233,8 @@ struct ConvRow {
     project_member: bool,
     channel_readable: bool,
     team_archived: bool,
+    project_archived: bool,
+    channel_archived: bool,
 }
 
 pub async fn load_conversation(
@@ -140,7 +251,10 @@ pub async fn load_conversation(
                 ) AS project_member,
                 COALESCE({CHANNEL_READABLE}, false) AS channel_readable,
                 EXISTS (SELECT 1 FROM penfii.teams tt
-                        WHERE tt.id = ch.team_id AND tt.archived_at IS NOT NULL) AS team_archived
+                        WHERE tt.id = ch.team_id AND tt.archived_at IS NOT NULL) AS team_archived,
+                EXISTS (SELECT 1 FROM penfii.projects pp
+                        WHERE pp.id = ch.project_id AND pp.archived_at IS NOT NULL) AS project_archived,
+                COALESCE(ch.archived_at IS NOT NULL, false) AS channel_archived
          FROM penfii.conversations c
          LEFT JOIN penfii.channels ch ON ch.id = c.id
          LEFT JOIN penfii.channel_members cm
@@ -172,6 +286,8 @@ pub async fn load_conversation(
         project_member: row.project_member,
         channel_readable: row.channel_readable,
         team_archived: row.team_archived,
+        project_archived: row.project_archived,
+        channel_archived: row.channel_archived,
     }))
 }
 
@@ -264,6 +380,8 @@ impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for ConvRow {
             project_member: row.try_get("project_member")?,
             channel_readable: row.try_get("channel_readable")?,
             team_archived: row.try_get("team_archived")?,
+            project_archived: row.try_get("project_archived")?,
+            channel_archived: row.try_get("channel_archived")?,
         })
     }
 }

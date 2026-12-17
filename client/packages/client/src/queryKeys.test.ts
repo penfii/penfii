@@ -23,6 +23,7 @@ describe('query keys', () => {
       [all.inbox, queryKeys.inbox('w', 'all', 'all')],
       [all.inboxUnread, queryKeys.inboxUnread('w')],
       [all.docTree('w'), queryKeys.docTree('w', 'p')],
+      [all.recentVisits('w'), queryKeys.recentVisits('w', 'TICKET', 5)],
       [all.adminAudit('w'), queryKeys.adminAudit('w', '')],
       [queryKeys.me, queryKeys.sessions],
     ]

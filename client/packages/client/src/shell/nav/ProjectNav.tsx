@@ -1,8 +1,8 @@
 import { LazyDocTree as DocTree } from '../../modules/docs/LazyDocTree'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Channel, Project } from '@penfii/contracts'
-import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router'
+import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
 visibleSlice
 } from '../chatGroups'
@@ -11,6 +11,10 @@ import { canManageChannelSettings, isWorkspaceManager } from '../../modules/spac
 import { useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
 import { useCreate } from '../create'
 import { ChannelLink } from './ChatNav'
+import { SidebarSection } from './SidebarSection'
+import { navFoldKey } from '../layoutPrefs'
+import { ArchivedChannelsGroup } from './ArchivedChannelsGroup'
+import { isArchived } from '../../modules/spaces/lifecycle'
 import { FavoriteButton } from '../../modules/personal/SavedButtons'
 import { queries } from '../../queries'
 import { myProjects } from '../../pages/projectsModel'
@@ -94,13 +98,19 @@ export function ProjectNav({
   canCreate,
   projectCanManage,
   participating,
+  listed = true,
+  projectRecord,
 }: {
   workspaceId: string
   projectId: string
+  /** The Project itself, for its archived state. */
+  projectRecord?: Project
   channels: Channel[]
   canCreate: boolean
   projectCanManage: boolean
   participating: boolean
+  /** Whether the Space lists the Project. Its documents and channels are shown (and read) only then. */
+  listed?: boolean
 }) {
   const { t } = useI18n()
   const open = useCreate()
@@ -108,93 +118,85 @@ export function ProjectNav({
   const workspaceRole = useWorkspaceRole(workspaceId)
   const location = useLocation()
   const [params] = useSearchParams()
+  const { conversationId } = useParams()
   const docsHere = location.pathname.includes(`/projects/${projectId}/docs`)
-  const chatHere = location.pathname.includes(`/projects/${projectId}/chat`)
-  const [docsOpen, setDocsOpen] = useState(docsHere)
-  const [chatOpen, setChatOpen] = useState(chatHere)
   const [channelsExpanded, setChannelsExpanded] = useState(false)
-  useEffect(() => { if (docsHere) setDocsOpen(true) }, [docsHere])
-  useEffect(() => { if (chatHere) setChatOpen(true) }, [chatHere])
-  const projectChannels = channels.filter((channel) => channel.projectId === projectId)
+  // While the Project is archived every channel of it is read-only and none is "active": all of them are in the archived group.
+  const projectArchived = isArchived(projectRecord)
+  const allProjectChannels = channels.filter((channel) => channel.projectId === projectId)
+  const archivedProjectChannels = allProjectChannels.filter((channel) => projectArchived || isArchived(channel))
+  const projectChannels = allProjectChannels.filter((channel) => !archivedProjectChannels.includes(channel))
   const unread = projectChannels.reduce((sum, channel) => sum + channel.unreadCount, 0)
   // A Project the person does not take part in has no inside to navigate: only the way back to the list.
   if (!participating) return <NavLink className="tree-link" to={`/w/${workspaceId}/projects`}>{t('nav.projects')}</NavLink>
   const docId = params.get('doc')
+  const openChannel = projectChannels.find((channel) => channel.conversationId === conversationId)
+  const channelRow = (channel: Channel) => (
+    <ChannelLink workspaceId={workspaceId} channel={channel} to={`/w/${workspaceId}/projects/${projectId}/chat/${channel.conversationId}`} canManageSettings={canManageChannelSettings(channel, workspaceRole, { canManage: projectCanManage })} />
+  )
   return (
     <div className="nav-collapse-body" id="nav-collapse-body">
       <NavLink className="tree-link nav-back" to={`/w/${workspaceId}/projects`}>{t('nav.projects')}</NavLink>
       <ul>
-        {projectViews.map(([id, label]) => {
-          const text = t(label)
-          const to = id === 'overview' ? `/w/${workspaceId}/projects/${projectId}` : `/w/${workspaceId}/projects/${projectId}/${id}`
-          if (id === 'docs' || id === 'chat') {
-            const expanded = id === 'docs' ? docsOpen : chatOpen
-            return (
-              <li key={id} className="nav-branch">
-                <div className="nav-branch-row">
-                  <button
-                    type="button"
-                    className="nav-twist"
-                    aria-expanded={expanded}
-                    aria-label={t(expanded ? 'shell.project.collapse' : 'shell.project.expand', { name: text })}
-                    onClick={() => (id === 'docs' ? setDocsOpen((value) => !value) : setChatOpen((value) => !value))}
-                  >
-                    {expanded ? '▾' : '▸'}
-                  </button>
-                  <NavLink className="tree-link" to={to}>{text}</NavLink>
-                  {id === 'chat' && !expanded && unread > 0 ? <span className="unread-count">{unread}</span> : null}
-                  {id === 'chat' && canCreate ? <button type="button" className="icon-add" aria-label={t('shell.channel.create')} onClick={() => open('channel', projectId)}>+</button> : null}
-                </div>
-                {id === 'docs' && expanded ? (
-                  <div className="nav-doc-tree">
-                    <DocTree
-                      workspaceId={workspaceId}
-                      projectId={projectId}
-                      selectedId={docsHere && docId !== 'new' ? docId : null}
-                      onSelect={(pageId, options) => {
-                        const next = new URLSearchParams()
-                        if (pageId) next.set('doc', pageId)
-                        if (pageId && options?.edit) next.set('edit', '1')
-                        const query = next.toString()
-                        void navigate(`/w/${workspaceId}/projects/${projectId}/docs${query ? `?${query}` : ''}`)
-                      }}
-                      onDraft={(parentId) => {
-                        const next = new URLSearchParams({ draft: '1' })
-                        if (parentId) next.set('parent', parentId)
-                        void navigate(`/w/${workspaceId}/projects/${projectId}/docs?${next.toString()}`)
-                      }}
-                    />
-                  </div>
-                ) : null}
-                {id === 'chat' && expanded ? (
-                  <>
-                    {projectChannels.length === 0 ? <p className="tree-empty">{t('shell.project.noChannels')}</p> : null}
-                    <ul>
-                      {visibleSlice(projectChannels, channelsExpanded, (channel) => channel.unreadCount > 0).shown.map((channel) => (
-                        <li key={channel.id}>
-                          <ChannelLink workspaceId={workspaceId} channel={channel} to={`/w/${workspaceId}/projects/${projectId}/chat/${channel.conversationId}`} canManageSettings={canManageChannelSettings(channel, workspaceRole, { canManage: projectCanManage })} />
-                          <FavoriteButton workspaceId={workspaceId} kind="CHANNEL" targetId={channel.id} label={`# ${channel.name}`} className="icon-add tree-favorite" />
-                        </li>
-                      ))}
-                    </ul>
-                    {projectChannels.length > 10 ? (
-                      <button type="button" className="tree-more" onClick={() => setChannelsExpanded((value) => !value)}>
-                        {channelsExpanded ? t('shell.chat.less') : t('shell.chat.more')}
-                      </button>
-                    ) : null}
-                  </>
-                ) : null}
-              </li>
-            )
-          }
-          return (
-            <li key={id}>
-              <NavLink className="tree-link" end={id === 'overview'} to={to}>{text}</NavLink>
-            </li>
-          )
-        })}
+        {projectViews.filter(([id]) => id !== 'docs' && id !== 'chat').map(([id, label]) => (
+          <li key={id}>
+            <NavLink className="tree-link" end={id === 'overview'} to={id === 'overview' ? `/w/${workspaceId}/projects/${projectId}` : `/w/${workspaceId}/projects/${projectId}/${id}`}>
+              <span className="nav-name">{t(label)}</span>
+            </NavLink>
+          </li>
+        ))}
       </ul>
+      {listed ? (
+        <>
+          <DocTree
+            workspaceId={workspaceId}
+            projectId={projectId}
+            sidebar={{ fold: 'project-docs', title: t('shell.project.docs'), homeCurrent: docsHere && !docId && params.get('draft') !== '1' }}
+            selectedId={docsHere && docId !== 'new' ? docId : null}
+            onSelect={(pageId, options) => {
+              const next = new URLSearchParams()
+              if (pageId) next.set('doc', pageId)
+              if (pageId && options?.edit) next.set('edit', '1')
+              const query = next.toString()
+              void navigate(`/w/${workspaceId}/projects/${projectId}/docs${query ? `?${query}` : ''}`)
+            }}
+            onDraft={(parentId) => {
+              const next = new URLSearchParams({ draft: '1' })
+              if (parentId) next.set('parent', parentId)
+              void navigate(`/w/${workspaceId}/projects/${projectId}/docs?${next.toString()}`)
+            }}
+          />
+          <SidebarSection
+            foldKey={navFoldKey(workspaceId, 'project-chat')}
+            title={t('shell.project.chat')}
+            badge={unread}
+            add={canCreate ? { label: t('shell.channel.create'), items: [{ id: 'channel', label: t('shell.channel.create'), run: () => open('channel', projectId) }] } : undefined}
+            current={openChannel ? channelRow(openChannel) : undefined}
+            state={projectChannels.length === 0 ? { kind: 'empty', message: t('shell.project.noChannels') } : undefined}
+          >
+            <ul>
+              {visibleSlice(projectChannels, channelsExpanded, (channel) => channel.unreadCount > 0).shown.map((channel) => (
+                <li key={channel.id}>
+                  {channelRow(channel)}
+                  <FavoriteButton workspaceId={workspaceId} kind="CHANNEL" targetId={channel.id} label={`# ${channel.name}`} className="icon-add tree-favorite" />
+                </li>
+              ))}
+            </ul>
+            {projectChannels.length > 10 ? (
+              <button type="button" className="tree-more" onClick={() => setChannelsExpanded((value) => !value)}>
+                {channelsExpanded ? t('shell.chat.less') : t('shell.chat.more')}
+              </button>
+            ) : null}
+          </SidebarSection>
+          <ArchivedChannelsGroup
+            workspaceId={workspaceId}
+            place={projectId}
+            channels={archivedProjectChannels}
+            linkOf={(channel) => `/w/${workspaceId}/projects/${projectId}/chat/${channel.conversationId}`}
+            canManageSettings={(channel) => canManageChannelSettings(channel, workspaceRole, { canManage: projectCanManage })}
+          />
+        </>
+      ) : null}
     </div>
   )
 }
-

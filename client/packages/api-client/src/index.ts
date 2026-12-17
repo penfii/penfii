@@ -1,5 +1,8 @@
 import type {
   AutomationManualRuns,
+  ChildCandidates,
+  LabelGroup,
+  TicketTemplate,
   AutomationTemplates,
   AutomationOwnerCandidate,
   CreateFromTemplateRequest,
@@ -86,6 +89,12 @@ import type {
   ReminderInfo,
   SearchResponse,
   SearchTab,
+  SpaceLifecycle,
+  SpaceLifecycleCommand,
+  SpaceLifecycleExpected,
+  SpaceLifecycleState,
+  ProjectJoinGuide,
+  TrashedSpace,
   Subscription,
   WatchTargetKind,
   StoredDraft,
@@ -96,6 +105,10 @@ import type {
   DocProjectConflict,
   DocActivityKind,
   DocFeedPage,
+  RecentVisitKind,
+  RecentVisitPage,
+  RecentVisitRetention,
+  RecentVisitSettings,
   DocHome,
   DocMovePlan,
   DocMovePreview,
@@ -266,6 +279,20 @@ export type WorkflowValidation = {
   }
 }
 
+/** What a ticket template saves (PFI-150): the values a new Ticket starts with. */
+export type TicketTemplateBody = {
+  name: string
+  summary?: string
+  title?: string
+  descriptionMd?: string
+  typeId?: string | null
+  priority?: string | null
+  assigneeId?: string | null
+  labelIds?: string[]
+  estimate?: string | null
+  isDefault?: boolean
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -369,6 +396,21 @@ const MFA_CODE_INVALID = 'mfa_code_invalid'
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler
+}
+
+type RefusalHandler = (error: ApiError) => void
+let refusalHandler: RefusalHandler | null = null
+
+/** Codes a write gets back from a Project or channel that is archived or in the trash (PFI-156). */
+const LIFECYCLE_REFUSALS = new Set(['project_archived', 'project_trashed', 'channel_read_only', 'channel_trashed'])
+const LIFECYCLE_COMMAND = /\/v1\/(projects|channels)\/[^/]+\/commands\/(archive|unarchive|trash|restore-from-trash)$/
+
+/**
+ * Hears every write that an archived or trashed place refused, whichever screen sent it, so that none of them can fail
+ * without a reason in the person's language. The commands that archive and restore answer for themselves and are left out.
+ */
+export function setRefusalHandler(handler: RefusalHandler | null): void {
+  refusalHandler = handler
 }
 
 type WriteBlocker = () => boolean
@@ -538,7 +580,9 @@ async function send(path: string, options: RequestOptions, method: string, heade
 
   if (!response.ok) {
     const parsed = errorBody(text, response.status)
-    throw new ApiError(response.status, parsed.code, parsed.message, parsed.details)
+    const refused = new ApiError(response.status, parsed.code, parsed.message, parsed.details)
+    if (method !== 'GET' && response.status === 409 && LIFECYCLE_REFUSALS.has(parsed.code) && !LIFECYCLE_COMMAND.test(path)) refusalHandler?.(refused)
+    throw refused
   }
   // An answer to a question asked under an earlier session is not for whoever is signed in now.
   if (epoch !== authEpoch) throw new ApiError(0, 'session_changed', 'The session changed')
@@ -587,6 +631,7 @@ function normalizeMe(payload: unknown): Me {
     statusClearAt: typeof payload.statusClearAt === 'string' ? payload.statusClearAt : null,
     hasAvatar: payload.hasAvatar === true,
     emailVerifiedAt: typeof payload.emailVerifiedAt === 'string' ? payload.emailVerifiedAt : null,
+    ...(typeof payload.accessVersion === 'string' ? { accessVersion: payload.accessVersion } : {}),
   }
 }
 
@@ -662,6 +707,8 @@ function normalizeChannel(payload: unknown): Channel {
     unreadCount: typeof payload.unreadCount === 'number' ? payload.unreadCount : 0,
     description: typeof payload.description === 'string' ? payload.description : null,
     role: typeof payload.role === 'string' ? payload.role : null,
+    archivedAt: typeof payload.archivedAt === 'string' ? payload.archivedAt : null,
+    archivedBy: typeof payload.archivedBy === 'string' ? payload.archivedBy : null,
   }
   if (typeof payload.joined === 'boolean') channel.joined = payload.joined
   else if ('role' in payload) channel.joined = typeof payload.role === 'string'
@@ -710,6 +757,8 @@ function normalizeProject(payload: unknown): Project {
     participating: typeof payload.participating === 'boolean' ? payload.participating : undefined,
     canManage: typeof payload.canManage === 'boolean' ? payload.canManage : undefined,
     canEdit: typeof payload.canEdit === 'boolean' ? payload.canEdit : undefined,
+    archivedAt: typeof payload.archivedAt === 'string' ? payload.archivedAt : null,
+    archivedBy: typeof payload.archivedBy === 'string' ? payload.archivedBy : null,
   }
 }
 
@@ -785,6 +834,7 @@ function normalizeMessage(payload: unknown): Message {
     createdAt: typeof payload.createdAt === 'string' ? payload.createdAt : '',
     editedAt: typeof payload.editedAt === 'string' ? payload.editedAt : null,
     replyCount: typeof payload.replyCount === 'number' ? payload.replyCount : 0,
+    lastReplyAt: typeof payload.lastReplyAt === 'string' ? payload.lastReplyAt : null,
     replyToId: typeof payload.replyToId === 'string' ? payload.replyToId : null,
     threadRootId: typeof payload.threadRootId === 'string' ? payload.threadRootId : null,
     reactions,
@@ -1447,6 +1497,28 @@ export function createPenfiiClient() {
     checkProjectPrefix(workspaceId: string, query: { name?: string; prefix?: string }): Promise<PrefixCheck> {
       return request(`/v1/workspaces/${workspaceId}/project-prefix`, { query }) as Promise<PrefixCheck>
     },
+    /** Archive, unarchive, trash or restore a Project; `expectedState` refuses (409 `state_changed`) when it moved meanwhile. */
+    projectLifecycle(projectId: string, command: SpaceLifecycleCommand, options: { expectedState?: SpaceLifecycleExpected; idempotencyKey?: string } = {}): Promise<SpaceLifecycle> {
+      return request(`/v1/projects/${projectId}/commands/${command}`, { method: 'POST', body: options.expectedState ? { expectedState: options.expectedState } : {}, idempotencyKey: options.idempotencyKey }) as Promise<SpaceLifecycle>
+    },
+    channelLifecycle(channelId: string, command: SpaceLifecycleCommand, options: { expectedState?: SpaceLifecycleExpected; idempotencyKey?: string } = {}): Promise<SpaceLifecycle> {
+      return request(`/v1/channels/${channelId}/commands/${command}`, { method: 'POST', body: options.expectedState ? { expectedState: options.expectedState } : {}, idempotencyKey: options.idempotencyKey }) as Promise<SpaceLifecycle>
+    },
+    /** What a link to a Project shows (archived, in the trash); 404 for anyone who may not see it or restore it from the trash. */
+    getProjectLifecycle(projectId: string): Promise<SpaceLifecycleState> {
+      return request(`/v1/projects/${projectId}/lifecycle`) as Promise<SpaceLifecycleState>
+    },
+    getChannelLifecycle(channelId: string): Promise<SpaceLifecycleState> {
+      return request(`/v1/channels/${channelId}/lifecycle`) as Promise<SpaceLifecycleState>
+    },
+    /** The Projects and channels the person may restore from the trash. */
+    listSpaceTrash(workspaceId: string): Promise<TrashedSpace[]> {
+      return request(`/v1/workspaces/${workspaceId}/space-trash`).then((payload) => itemsOf<TrashedSpace>(payload))
+    },
+    /** Who to ask about a Project the person cannot enter (the Workspace's owners and admins). */
+    getProjectJoinGuide(projectId: string): Promise<ProjectJoinGuide> {
+      return request(`/v1/projects/${projectId}/join-guide`) as Promise<ProjectJoinGuide>
+    },
     getSpace(workspaceId: string): Promise<Space> {
       return request(`/v1/workspaces/${workspaceId}/space`).then(normalizeSpace)
     },
@@ -1464,6 +1536,39 @@ export function createPenfiiClient() {
     },
     getTicketActivity(ticketId: string, page: { limit?: number; before?: string | null } = {}): Promise<ActivityPage> {
       return request(`/v1/tickets/${ticketId}/activity`, { query: pageQuery(page.limit, page.before) }) as Promise<ActivityPage>
+    },
+    listTicketTemplates(projectId: string): Promise<TicketTemplate[]> {
+      return request(`/v1/projects/${projectId}/ticket-templates`) as Promise<TicketTemplate[]>
+    },
+    getTicketTemplate(templateId: string): Promise<TicketTemplate> {
+      return request(`/v1/ticket-templates/${templateId}`) as Promise<TicketTemplate>
+    },
+    createTicketTemplate(projectId: string, body: TicketTemplateBody, idempotencyKey: string): Promise<TicketTemplate> {
+      return request(`/v1/projects/${projectId}/ticket-templates`, { method: 'POST', body, idempotencyKey }) as Promise<TicketTemplate>
+    },
+    updateTicketTemplate(templateId: string, body: Partial<TicketTemplateBody> & { expectedVersion: number }): Promise<TicketTemplate> {
+      return request(`/v1/ticket-templates/${templateId}`, { method: 'PATCH', body }) as Promise<TicketTemplate>
+    },
+    deleteTicketTemplate(templateId: string, expectedVersion: number): Promise<void> {
+      return request(`/v1/ticket-templates/${templateId}`, { method: 'DELETE', query: { expectedVersion } }).then(() => undefined)
+    },
+    listLabelGroups(projectId: string): Promise<LabelGroup[]> {
+      return request(`/v1/projects/${projectId}/label-groups`) as Promise<LabelGroup[]>
+    },
+    createLabelGroup(projectId: string, body: { name: string; selection?: LabelGroup['selection'] }, idempotencyKey: string): Promise<LabelGroup> {
+      return request(`/v1/projects/${projectId}/label-groups`, { method: 'POST', body, idempotencyKey }) as Promise<LabelGroup>
+    },
+    updateLabelGroup(groupId: string, body: { expectedVersion: number; name?: string; selection?: LabelGroup['selection']; position?: number }): Promise<LabelGroup> {
+      return request(`/v1/label-groups/${groupId}`, { method: 'PATCH', body }) as Promise<LabelGroup>
+    },
+    deleteLabelGroup(groupId: string, expectedVersion: number): Promise<void> {
+      return request(`/v1/label-groups/${groupId}`, { method: 'DELETE', query: { expectedVersion } }).then(() => undefined)
+    },
+    moveLabel(labelId: string, groupId: string | null): Promise<TicketLabel> {
+      return request(`/v1/labels/${labelId}/commands/move`, { method: 'POST', body: { groupId } }) as Promise<TicketLabel>
+    },
+    getChildCandidates(ticketId: string, params: { q?: string; limit?: number } = {}): Promise<ChildCandidates> {
+      return request(`/v1/tickets/${ticketId}/child-candidates`, { query: { q: params.q || undefined, limit: params.limit } }) as Promise<ChildCandidates>
     },
     getTicketChildren(ticketId: string): Promise<Ticket[]> {
       return request(`/v1/tickets/${ticketId}/children`) as Promise<Ticket[]>
@@ -1867,6 +1972,29 @@ export function createPenfiiClient() {
     clearDocViews(workspaceId: string): Promise<void> {
       return request(`/v1/workspaces/${workspaceId}/doc-views`, { method: 'DELETE' }).then(() => undefined)
     },
+    /** Notes that I opened a Ticket, Doc, conversation or Project (my own history; the target is not touched). */
+    recordRecentVisit(kind: RecentVisitKind, targetId: string): Promise<void> {
+      return request('/v1/recent-visits', { method: 'POST', body: { kind, targetId } }).then(() => undefined)
+    },
+    getRecentVisits(workspaceId: string, query: { kind?: RecentVisitKind; cursor?: string; limit?: number } = {}): Promise<RecentVisitPage> {
+      return request(`/v1/workspaces/${workspaceId}/recent-visits`, { query }) as Promise<RecentVisitPage>
+    },
+    removeRecentVisit(workspaceId: string, kind: RecentVisitKind, targetId: string): Promise<void> {
+      return request(`/v1/workspaces/${workspaceId}/recent-visits/${kind}/${targetId}`, { method: 'DELETE' }).then(() => undefined)
+    },
+    clearRecentVisits(workspaceId: string): Promise<{ removed: number }> {
+      return request(`/v1/workspaces/${workspaceId}/recent-visits`, { method: 'DELETE' }) as Promise<{ removed: number }>
+    },
+    getRecentVisitSettings(workspaceId: string): Promise<RecentVisitSettings> {
+      return request(`/v1/workspaces/${workspaceId}/recent-visits/settings`) as Promise<RecentVisitSettings>
+    },
+    setRecentVisitSettings(workspaceId: string, body: { enabled?: boolean; retentionDays?: RecentVisitRetention }): Promise<RecentVisitSettings & { removed: number }> {
+      return request(`/v1/workspaces/${workspaceId}/recent-visits/settings`, { method: 'PUT', body }) as Promise<RecentVisitSettings & { removed: number }>
+    },
+    /** How many visits a shorter retention would remove now; nothing is changed. */
+    previewRecentVisitRetention(workspaceId: string, days: RecentVisitRetention): Promise<{ count: number }> {
+      return request(`/v1/workspaces/${workspaceId}/recent-visits/retention-preview`, { query: { days } }) as Promise<{ count: number }>
+    },
     moveProjectPin(projectId: string, pinId: string, beforePinId: string | null): Promise<ProjectPins> {
       return request(`/v1/projects/${projectId}/pins/order`, { method: 'POST', body: { pinId, beforePinId } }) as Promise<ProjectPins>
     },
@@ -2008,7 +2136,7 @@ export function createPenfiiClient() {
     },
     search(
       workspaceId: string,
-      query: { q: string; kind: SearchTab; stateIds?: string; cursor?: string; limit?: number; tz?: string },
+      query: { q: string; kind: SearchTab; stateIds?: string; cursor?: string; limit?: number; tz?: string; includeArchived?: boolean },
     ): Promise<SearchResponse> {
       return request(`/v1/workspaces/${workspaceId}/search`, { query }) as Promise<SearchResponse>
     },

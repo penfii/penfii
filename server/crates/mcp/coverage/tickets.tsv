@@ -7,6 +7,7 @@ GET	/v1/tickets/{id}/attachments	other	file domain (FEA-166)
 POST	/v1/tickets/{id}/attachments	other	file domain (FEA-166)
 DELETE	/v1/tickets/{id}/attachments/{attachmentId}	other	file domain (FEA-166)
 GET	/v1/tickets/{id}/children	tool	ticket_children_list
+GET	/v1/tickets/{id}/child-candidates	tool	ticket_child_candidates
 GET	/v1/tickets/{id}/transitions	tool	ticket_transition_options
 POST	/v1/tickets/{id}/commands/archive	tool	ticket_archive
 POST	/v1/tickets/{id}/commands/assign-sprint	other	plan domain (FEA-167)

@@ -53,6 +53,8 @@ export class Actor {
   ]
   private allowed: RegExp[] = [...Actor.always]
   private lastNavigation = 0
+  /** Navigations this actor's own steps are making right now (goto, reload, back, forward). */
+  private explicitNavigations = 0
 
   constructor(
     readonly person: Person,
@@ -89,7 +91,29 @@ export class Actor {
     if (!reviewed) this.problems.push(`${this.tag} ${kind}: ${text}`)
   }
 
+  /**
+   * Whether the page is being navigated away from: by one of this actor's own steps that has not returned, or by a navigation
+   * that began in the last 2 s. A navigation ends the reads and sockets of the old document before the browser reports the
+   * new document's request (Firefox and WebKit report the cut-off first), so the window of the reported requests alone misses
+   * the cut-offs of a step that navigates a page which was still reading (after an access change, say).
+   */
+  private navigating(): boolean {
+    return this.explicitNavigations > 0 || Date.now() - this.lastNavigation < 2_000
+  }
+
   private watch(page: Page) {
+    const during = <T>(navigate: () => Promise<T>): Promise<T> => {
+      this.explicitNavigations += 1
+      return navigate().finally(() => { this.explicitNavigations -= 1 })
+    }
+    const goto = page.goto.bind(page)
+    page.goto = (...args) => during(() => goto(...args))
+    const reload = page.reload.bind(page)
+    page.reload = (...args) => during(() => reload(...args))
+    const goBack = page.goBack.bind(page)
+    page.goBack = (...args) => during(() => goBack(...args))
+    const goForward = page.goForward.bind(page)
+    page.goForward = (...args) => during(() => goForward(...args))
     page.on('request', (request) => {
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) this.lastNavigation = Date.now()
     })
@@ -107,7 +131,7 @@ export class Actor {
     page.on('pageerror', (error) => {
       // WebKit reports a fetch that a navigation cut off as "... due to access control checks"; the app's query
       // handles the rejection. Only right after a navigation does it count as that.
-      if (Date.now() - this.lastNavigation < 2_000 && /due to access control checks/.test(error.message)) {
+      if (this.navigating() && /due to access control checks/.test(error.message)) {
         this.journal.write(this.tag, 'navigation cancellation', `page error: ${error.message}`)
       } else {
         this.note('page error', error.message)
@@ -115,8 +139,7 @@ export class Actor {
     })
     page.on('requestfailed', (request) => {
       const reason = request.failure()?.errorText ?? 'unknown'
-      const navigating = Date.now() - this.lastNavigation < 2_000
-      if (navigating && /cancel|ABORTED/i.test(reason)) {
+      if (this.navigating() && /cancel|ABORTED/i.test(reason)) {
         this.journal.write(this.tag, 'navigation cancellation', `${request.method()} ${request.url()} (${reason})`)
       } else {
         this.note('request failed', `${request.method()} ${request.url()} (${reason})`)
@@ -131,8 +154,7 @@ export class Actor {
     page.on('websocket', (socket) => {
       this.journal.write(this.tag, 'socket open', socket.url())
       socket.on('socketerror', (error) => {
-        const navigating = Date.now() - this.lastNavigation < 2_000
-        if (navigating) this.journal.write(this.tag, 'navigation socket close', `${socket.url()} ${error}`)
+        if (this.navigating()) this.journal.write(this.tag, 'navigation socket close', `${socket.url()} ${error}`)
         else this.note('socket error', `${socket.url()} ${error}`)
       })
     })

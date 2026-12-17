@@ -11,8 +11,8 @@ import { expect, test } from '../support/test'
 // the global navigation, searches for a message, opens it from the result, joins the channel if they are not in it, types
 // and sends a reply, and finds it in the channel; at no step may the page scroll sideways or hide the control it needs.
 // The layout of every route at these sizes is measured by pfi088-layout-inventory.spec.ts; this spec runs the flows.
-const member = process.env.E2E_EMAIL_MEMBER ?? 'mu-member@example.test'
-const outsider = process.env.E2E_MU_OUTSIDER ?? 'mu-outsider@example.test'
+// The three people are made for this spec (`beforeAll`), so that marking an Inbox read and writing a DM change nobody else's
+// state: the shared accounts of other specs keep what they have, and this spec does not start from what they left.
 
 const SIZES = [
   { name: 'mobile 390×844', width: 390, height: 844 },
@@ -21,10 +21,12 @@ const SIZES = [
   { name: 'wide 1920×950', width: 1920, height: 950 },
 ] as const
 const PEOPLE = [
-  { who: 'owner (Project admin)', email: accountA.email, role: null },
-  { who: 'member (Project editor)', email: member, role: 'EDITOR' },
-  { who: 'member (Project viewer)', email: outsider, role: 'VIEWER' },
+  { who: 'owner (Project admin)', workspaceRole: 'OWNER', role: null },
+  { who: 'member (Project editor)', workspaceRole: 'MEMBER', role: 'EDITOR' },
+  { who: 'member (Project viewer)', workspaceRole: 'MEMBER', role: 'VIEWER' },
 ] as const
+/** Each person's address, in the order of PEOPLE, filled in by `beforeAll`. */
+const emails: string[] = []
 
 /** One channel per run (size and person), each with its own message to find: a public channel cannot be left, so every
  * run of a person who is not the owner meets a channel they are not in yet. */
@@ -39,32 +41,41 @@ test.beforeAll(async ({ request }) => {
   workspaceId = await api.workspaceId()
   const tag = randomUUID().slice(0, 8)
   const project = await api.createProject(workspaceId, `e2e-pfi090-${tag}`)
-  for (const person of PEOPLE) {
-    const id = (await (await apiAs(request, person.email)).me()).id
-    ids[person.email] = id
+  for (const [p, person] of PEOPLE.entries()) {
+    const made = await api.newPerson(workspaceId, `pfi090-${tag}-${String(p)}`, person.workspaceRole)
+    emails[p] = made.email
+    // Signing in as them (to read their id) replaces this context's session, so the owner signs in again.
+    const id = (await (await apiAs(request, made.email)).me()).id
+    ids[made.email] = id
     await api.login(accountA.email)
     if (!person.role) continue
     const grant = await request.put(`/v1/projects/${project.id}/grants/${id}`, { headers: { 'x-penfii-client': '1' }, data: { role: person.role } })
     expect(grant.ok()).toBe(true)
   }
-  for (const [s, size] of SIZES.entries()) {
-    for (const [p, person] of PEOPLE.entries()) {
-      const channel = await api.createChannel(workspaceId, `e2e-pfi090-${tag}-${String(s)}${String(p)}`)
-      const token = `pfi090find${tag}s${String(s)}p${String(p)}`
-      const posted = await request.post(`/v1/conversations/${channel.conversationId}/messages`, {
-        headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
-        data: { bodyMd: `e2e-pfi090 the message to find: ${token}`, threadRootId: null, replyToId: null },
-      })
-      expect(posted.status()).toBe(201)
-      runs.set(runKey(size.name, person.email), { channelId: channel.id, conversationId: channel.conversationId, token })
+  // The owner's channels are made by the owner (a member of their own channel, who finds no Join button there); the others'
+  // by Alpha, so the two members meet a public channel they are not in. The request context signs in as the maker for each.
+  for (const maker of [accountA.email, emails[0]]) {
+    await apiAs(request, maker)
+    for (const [s, size] of SIZES.entries()) {
+      for (const p of PEOPLE.keys()) {
+        if ((maker === emails[0]) !== (p === 0)) continue
+        const channel = await api.createChannel(workspaceId, `e2e-pfi090-${tag}-${String(s)}${String(p)}`)
+        const token = `pfi090find${tag}s${String(s)}p${String(p)}`
+        const posted = await request.post(`/v1/conversations/${channel.conversationId}/messages`, {
+          headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
+          data: { bodyMd: `e2e-pfi090 the message to find: ${token}`, threadRootId: null, replyToId: null },
+        })
+        expect(posted.status()).toBe(201)
+        runs.set(runKey(size.name, emails[p]), { channelId: channel.id, conversationId: channel.conversationId, token })
+      }
     }
   }
   // Indexing is asynchronous: each run's search needs its message to be found already, by the person who searches.
-  for (const person of PEOPLE) {
+  for (const [p, person] of PEOPLE.entries()) {
     // Signs the shared request context in as that person, so the search below is theirs.
-    await apiAs(request, person.email)
+    await apiAs(request, emails[p])
     for (const size of SIZES) {
-      const { token } = runs.get(runKey(size.name, person.email)) as Run
+      const { token } = runs.get(runKey(size.name, emails[p])) as Run
       await expect.poll(async () => {
         const found = await request.get(`/v1/workspaces/${workspaceId}/search?q=${token}&kind=message`, { headers: { 'x-penfii-client': '1' } })
         // The token is the message's own, so any result is that message (the answer also repeats the query, so its text
@@ -88,7 +99,8 @@ async function setUnreadInbox(request: APIRequestContext, email: string, unread:
     expect(await unreadCount(request), `${email} has no unread Inbox item`).toBe(0)
     return
   }
-  const sender = email === accountA.email ? member : accountA.email
+  // Somebody else of the three writes to them: the owner to the others, a member to the owner.
+  const sender = email === emails[0] ? emails[1] : emails[0]
   await apiAs(request, sender)
   const dm = await request.post(`/v1/workspaces/${workspaceId}/dms`, { headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data: { userIds: [ids[sender], ids[email]] } })
   expect(dm.ok(), await dm.text()).toBe(true)
@@ -123,11 +135,12 @@ for (const [s, size] of SIZES.entries()) {
     const unread = (s + p) % 2 === 0
     test(`${person.who} at ${size.name}${unread ? ' with an unread Inbox item' : ''}: Home, global navigation, search, typing and sending`, async ({ page, request }) => {
       const phone = size.width <= 640
-      const { token, conversationId } = runs.get(runKey(size.name, person.email)) as Run
-      const owner = person.email === accountA.email
-      await setUnreadInbox(request, person.email, unread)
+      const email = emails[p]
+      const { token, conversationId } = runs.get(runKey(size.name, email)) as Run
+      const owner = p === 0
+      await setUnreadInbox(request, email, unread)
       await page.setViewportSize({ width: size.width, height: size.height })
-      await logIn(page, person.email)
+      await logIn(page, email)
 
       // Home.
       await page.goto(`/w/${workspaceId}`)
@@ -199,8 +212,8 @@ for (const [s, size] of SIZES.entries()) {
  * reading measure (--measure-chat, 56rem). Both fail on the rules before 592265e (two fixed columns, lines the column's width).
  */
 test('Home sections and the chat line width at each size (owner)', async ({ page }, info) => {
-  const { conversationId } = runs.get(runKey(SIZES[0].name, accountA.email)) as Run
-  await logIn(page, accountA.email)
+  const { conversationId } = runs.get(runKey(SIZES[0].name, emails[0])) as Run
+  await logIn(page, emails[0])
   const rows = []
   for (const size of [...SIZES, { name: 'qhd 2560×1440', width: 2560, height: 1440 }]) {
     await page.setViewportSize({ width: size.width, height: size.height })

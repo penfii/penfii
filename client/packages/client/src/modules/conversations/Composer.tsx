@@ -12,6 +12,7 @@ import { UploadCards } from '../files/AttachmentList'
 import { useFileUploads } from '../files/useFileUploads'
 import { ChatBody, isBlankMarkdown, markdownBytes, useChatMentions } from './chatMarkdown'
 import { editLastMessage } from './editLast'
+import { useSendKey } from './chatPreferences'
 
 export function Composer({
   value,
@@ -56,6 +57,10 @@ export function Composer({
   const online = useOnline()
   const editorRef = useRef<MarkdownEditorHandle>(null)
   const mentions = useChatMentions(searchMentions)
+  // Which key sends is the person's choice for a physical keyboard; a phone and a touch keyboard keep Enter (PFI-161).
+  const [sendKey] = useSendKey()
+  const touch = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+  const submit = touch ? 'enter' : sendKey
   const { uploads, readyIds, failed, blocking, addFiles, retry, remove, settle, release } = useFileUploads({ workspaceId, busy })
   const releaseRef = useRef(release)
   releaseRef.current = release
@@ -101,7 +106,9 @@ export function Composer({
         value={value}
         onChange={onChange}
         context={context}
-        submit="enter"
+        submit={submit}
+        stacked
+        sendHint={t(submit === 'enter' ? 'composer.sendHint.enter' : 'composer.sendHint.modEnter')}
         onSubmit={() => { void send() }}
         toolbar="compact"
         attach={<AttachButton onFiles={attach} disabled={busy} />}

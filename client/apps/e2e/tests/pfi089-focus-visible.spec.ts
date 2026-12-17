@@ -59,8 +59,9 @@ for (const theme of ['light', 'dark'] as const) {
     expect(await focusRing(page)).toBe('ring')
 
     await page.goto(`/w/${workspaceId}/docs`)
-    await page.getByRole('button', { name: '+ New document' }).focus()
-    await tabTo(page, 'input.doc-tree-search', 3)
+    // The sidebar's order is the search box, the Doc home row, then each section's header and its "+" (PFI-155).
+    await page.locator('input.doc-tree-search').focus()
+    await tabTo(page, '.workspace-nav .side-section-add', 12)
     expect(await focusRing(page)).toBe('ring')
   })
 }

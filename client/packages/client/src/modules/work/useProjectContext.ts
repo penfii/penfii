@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { queries } from '../../queries'
 import type { ProjectContext } from './projectContext'
+import { useProjectBoard } from './useProjectBoard'
 
 /** The Board and option lists (labels, members, types) of a Project, shared by every panel. */
 export function useProjectContext(projectId: string) {
   const enabled = projectId.length > 0
-  const board = useQuery({ ...queries.projectBoard(projectId), enabled })
+  const board = useProjectBoard(projectId, { enabled })
   const labels = useQuery({ ...queries.projectLabels(projectId), enabled })
   const members = useQuery({ ...queries.projectMembers(projectId), enabled })
   const types = useQuery({ ...queries.projectTypes(projectId), enabled })

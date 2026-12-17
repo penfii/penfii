@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { pressInTicketFooter } from '../support/ticketFooter'
 import { request as playwrightRequest, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, passwordFor } from '../support/accounts'
@@ -233,7 +234,7 @@ test.describe('a Ticket kept, binned and brought back', () => {
     await openPanel()
     await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue(/Kept and binned/)
 
-    await page.getByRole('button', { name: 'Archive', exact: true }).click()
+    await pressInTicketFooter(page.getByRole('button', { name: 'Archive', exact: true }))
     const archiveAsk = page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Archive ticket' })).last()
     await expect(archiveAsk).toContainText(`Archive ${ticket.key}?`)
     await archiveAsk.getByRole('button', { name: 'Archive' }).click()
@@ -252,7 +253,7 @@ test.describe('a Ticket kept, binned and brought back', () => {
     const refreshedChildren = page.waitForResponse((response) =>
       response.request().method() === 'GET' && new URL(response.url()).pathname === `/v1/tickets/${ticket.id}/children`,
     )
-    await page.getByRole('button', { name: 'Unarchive' }).click()
+    await pressInTicketFooter(page.getByRole('button', { name: 'Unarchive' }))
     expect((await refreshedChildren).ok()).toBe(true)
     await expect(page.getByText('This ticket is archived.')).toHaveCount(0)
     await expect(page.getByRole('textbox', { name: 'Title' })).toBeEditable()
@@ -260,7 +261,7 @@ test.describe('a Ticket kept, binned and brought back', () => {
 
     // No 404 is allowed here: the panel closes before the live refresh of the trash can read the Ticket (TrashTicketButton),
     // and the Ticket is live (or restored) everywhere else in this test, so a refused read of it is a real defect.
-    await page.getByRole('button', { name: 'Move to trash' }).click()
+    await pressInTicketFooter(page.getByRole('button', { name: 'Move to trash' }))
     const trashAsk = page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Move to trash' })).last()
     await expect(trashAsk).toContainText(`Move ${ticket.key} to the trash?`)
     await trashAsk.getByRole('button', { name: 'Move to trash' }).click()
@@ -278,7 +279,7 @@ test.describe('a Ticket kept, binned and brought back', () => {
 
     // Into the trash again, then gone for good.
     await openPanel()
-    await page.getByRole('button', { name: 'Move to trash' }).click()
+    await pressInTicketFooter(page.getByRole('button', { name: 'Move to trash' }))
     await page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Move to trash' })).last().getByRole('button', { name: 'Move to trash' }).click()
     await expect(page).toHaveURL(new RegExp(`${work}$`))
     await page.goto(`/w/${workspaceId}/projects/${project.id}/settings`)
@@ -438,10 +439,16 @@ test.describe('the phone layout', () => {
 
 test.describe('a floating menu whose trigger leaves the viewport', () => {
   test('stays inside the viewport when the window shrinks below its trigger', async ({ page, request }) => {
-    const api = await apiAs(request, accountA.email)
-    const workspaceId = await api.workspaceId()
+    // Somebody made for this test, so the first row of the chat list is the one this test made and not one that another spec
+    // left in Alpha's list.
+    const owner = await apiAs(request, accountA.email)
+    const workspaceId = await owner.workspaceId()
+    // An admin: making a channel is for the Workspace's owner and admins.
+    const person = await owner.newPerson(workspaceId, 'edge', 'ADMIN')
+    // This request context is now the new person's: it signs in as them, which replaces the owner's session.
+    const api = await apiAs(request, person.email)
     await api.createChannel(workspaceId, `edge-${stamp()}`)
-    await logIn(page, accountA.email)
+    await logIn(page, person.email)
     await page.addInitScript((id) => {
       localStorage.setItem(`penfii.chat.sections.${id}`, JSON.stringify({ sections: Array.from({ length: 18 }, (_, index) => ({ id: `section-${index}`, name: `Section ${index}`, conversationIds: [] })) }))
     }, workspaceId)

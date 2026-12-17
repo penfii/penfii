@@ -54,12 +54,14 @@ pub mod project_access;
 mod project_role;
 pub mod project_schedule;
 pub mod push;
+pub mod recent;
 pub mod reference_candidates;
 pub mod references;
 pub mod reminders;
 pub mod reports;
 pub mod scope;
 pub mod search;
+pub mod space_lifecycle;
 pub mod team_live;
 pub mod text_edit;
 pub mod ticket_fields;
@@ -79,7 +81,7 @@ pub use error::CoreError;
 pub use limits::{Bucket, Limits, LongSession, MCP_SMALL_FILE_DEFAULT_BYTES, ThrottleLimits};
 pub use migrate::{
     MigrationRun, apply_migrations, apply_migrations_through, connect, migration_url_from_env,
-    protect_history, require_current_schema, run_migrator,
+    pool_options, protect_history, require_current_schema, run_migrator,
 };
 pub use platform::ChangeNotice;
 

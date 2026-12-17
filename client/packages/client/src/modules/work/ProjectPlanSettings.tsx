@@ -1,5 +1,5 @@
 import { ChosenSelect } from '../../design/ChosenSelect'
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { CalendarDefinition, CalendarHoliday, CalendarInterval, CalendarWeekday, EstimateUnit, ProjectCalendarView } from '@penfii/contracts'
 import { api } from '../../api'
@@ -11,6 +11,9 @@ import { errorCode } from './ticketModel'
 import { timeZones } from './zonedTime'
 import { CloseIcon } from '../../design/icons'
 import { refreshOwn } from './ownWrites'
+import { CountedInput } from '../../ui/countedInput'
+import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
+import { shortLength } from '../markdown-editor/shortCount'
 
 const UNITS: EstimateUnit[] = ['NONE', 'POINTS', 'HOURS']
 const DAYS: CalendarWeekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -121,8 +124,13 @@ function CalendarForm({ projectId, view }: { projectId: string; view: ProjectCal
     put.mutate()
   }
 
+  const holidayInput = useRef<HTMLInputElement>(null)
   function addHoliday() {
     if (!holidayDate || !holidayName.trim()) return
+    if (shortLength(holidayName) > SHORT_NAME_MAX) {
+      holidayInput.current?.focus()
+      return
+    }
     setDraft((current) => ({ ...current, holidays: [...current.holidays.filter((item) => item.date !== holidayDate), { date: holidayDate, name: holidayName.trim() }].sort((a, b) => a.date.localeCompare(b.date)) }))
     setHolidayDate('')
     setHolidayName('')
@@ -183,7 +191,7 @@ function CalendarForm({ projectId, view }: { projectId: string; view: ProjectCal
           {manage ? (
             <div className="prop-inline">
               <input type="date" aria-label={t('projectSettings.calendar.holidayDate')} value={holidayDate} disabled={busy} onChange={(event) => setHolidayDate(event.target.value)} />
-              <input aria-label={t('projectSettings.calendar.holidayName')} placeholder={t('projectSettings.calendar.holidayName')} maxLength={80} value={holidayName} disabled={busy} onChange={(event) => setHolidayName(event.target.value)} />
+              <CountedInput ref={holidayInput} aria-label={t('projectSettings.calendar.holidayName')} placeholder={t('projectSettings.calendar.holidayName')} limit={SHORT_NAME_MAX} value={holidayName} disabled={busy} onChange={(event) => setHolidayName(event.target.value)} />
               <Button type="button" variant="secondary" disabled={busy || !holidayDate || !holidayName.trim()} aria-describedby="holiday-needs" onClick={addHoliday}>{t('projectSettings.calendar.addHoliday')}</Button>
             </div>
           ) : null}

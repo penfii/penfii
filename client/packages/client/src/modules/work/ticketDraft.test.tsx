@@ -30,7 +30,7 @@ function mount(route = CREATE) {
 
 const draft = (patch: Partial<TicketDraft> = {}): TicketDraft => ({
   title: 'Kept title', descriptionMd: 'Kept body', kind: 'TASK', parentId: null, channelId: null, assigneeId: null, priority: 'HIGH', dueOn: null, typeId: null,
-  labelIds: [], estimate: '', hadAttachments: false, updatedAt: Date.now() - 60_000, ...patch,
+  labelIds: [], estimate: '', templateId: null, templateName: null, templateFilled: [], templateTouched: [], hadAttachments: false, updatedAt: Date.now() - 60_000, ...patch,
 })
 
 beforeEach(() => {

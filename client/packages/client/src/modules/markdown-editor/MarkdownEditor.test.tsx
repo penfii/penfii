@@ -265,6 +265,20 @@ describe('slash menu', () => {
     expect(noteMenu()).toBeNull()
   })
 
+  it('shows each entry\'s Markdown and chord beside its name, but keeps them out of the name (PFI-125)', () => {
+    renderWithProviders(<Host initial="" />)
+    setText('/')
+    const option = (name: string) => screen.getAllByRole('option').find((row) => row.querySelector('.md-option-name')?.textContent === name)!
+    const bold = option('Bold')
+    expect(bold.querySelector('code')?.textContent).toBe('**text**')
+    expect(bold.querySelector('kbd')?.textContent).toMatch(/^(Ctrl|Cmd)\+B$/)
+    expect(screen.getByRole('option', { name: 'Bold' })).toBe(bold)
+    expect(document.getElementById(bold.getAttribute('aria-describedby')!)?.textContent).toContain('**text**')
+    expect(option('Checklist').querySelector('code')?.textContent).toBe('- [ ]')
+    expect(option('Checklist').querySelector('kbd')).toBeNull()
+    expect(option('Heading 1').querySelector('kbd')).toBeNull()
+  })
+
   it('/table 4x2 and /code ts and /mermaid use their argument', () => {
     renderWithProviders(<Host submit="mod-enter" />)
     setText('/table 4x2')
@@ -352,6 +366,97 @@ describe('slash menu', () => {
     press({ key: 'Enter' })
     expect(hostAttach).toHaveBeenCalledTimes(1)
     expect(box().value).toBe('')
+  })
+})
+
+describe('the space after a chosen mention (PFI-127)', () => {
+  const sora: Candidate[] = [{ id: ALICE, kind: 'USER', label: '한소라' }]
+  const mention = `[@한소라](penfii:user/${ALICE})`
+  async function picked() {
+    vi.useFakeTimers()
+    renderWithProviders(<Host mentions={{ search: async () => sora }} />)
+    setText('@한소')
+    await act(async () => { await vi.advanceTimersByTimeAsync(160) })
+    press({ key: 'Enter' })
+    expect(box().value).toBe(`${mention} `)
+  }
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(5) })
+
+  it.each(['님', '께'])('takes the space away when the next typed text starts with %s, in the text that is stored', async (honorific) => {
+    await picked()
+    type(honorific)
+    await settle()
+    expect(box().value).toBe(`${mention}${honorific}`)
+    expect(screen.getByTestId('stored').textContent).toBe(`[@](penfii:user/${ALICE})${honorific}`)
+    expect(box().selectionStart).toBe(`${mention}${honorific}`.length)
+  })
+
+  it('waits for the input method to commit before it looks (a composing ㄴ or 니 is not 님)', async () => {
+    await picked()
+    fireEvent.compositionStart(box())
+    type('ㄴ')
+    await settle()
+    expect(box().value).toBe(`${mention} ㄴ`)
+    setText(`${mention} 님`)
+    await settle()
+    expect(box().value).toBe(`${mention} 님`)
+    fireEvent.compositionEnd(box(), { data: '님' })
+    await settle()
+    expect(box().value).toBe(`${mention}님`)
+  })
+
+  it('keeps the space for an ordinary word, English and punctuation, and for a commit that is not an honorific', async () => {
+    for (const next of ['확인 부탁드려요', 'ok', ',', '니']) {
+      await picked()
+      fireEvent.compositionStart(box())
+      type(next)
+      fireEvent.compositionEnd(box(), { data: next })
+      await settle()
+      expect(box().value).toBe(`${mention} ${next}`)
+      type('님')
+      await settle()
+      expect(box().value).toBe(`${mention} ${next}님`)
+      cleanup()
+    }
+  })
+
+  it('Backspace is left to remove just the space, then ordinary typing follows (에게)', async () => {
+    await picked()
+    expect(press({ key: 'Backspace' })).toBe(true)
+    setText(mention)
+    type('에게')
+    await settle()
+    expect(box().value).toBe(`${mention}에게`)
+    // The next Backspace is the usual one.
+    expect(press({ key: 'Backspace' })).toBe(true)
+  })
+
+  it('ends when the caret moves, a key is pressed or the text is clicked, and then 님 keeps its space', async () => {
+    for (const end of [() => { press({ key: 'ArrowLeft' }); box().setSelectionRange(mention.length + 1, mention.length + 1) }, () => fireEvent.click(box()), () => { fireEvent.blur(box()); box().focus() }]) {
+      await picked()
+      end()
+      type('님')
+      await settle()
+      expect(box().value).toBe(`${mention} 님`)
+      cleanup()
+    }
+  })
+
+  it('does not take the space for pasted text or when text before it was edited', async () => {
+    await picked()
+    fireEvent.paste(box(), { clipboardData: { getData: () => '님', files: [], types: ['text/plain'] } })
+    type('님')
+    await settle()
+    expect(box().value.endsWith(' 님')).toBe(true)
+    cleanup()
+    await picked()
+    box().setSelectionRange(0, 0)
+    fireEvent.input(box(), { target: { value: `x${mention} ` } })
+    box().setSelectionRange(1, 1)
+    await settle()
+    type('님')
+    await settle()
+    expect(box().value).toBe(`x${mention} 님`)
   })
 })
 

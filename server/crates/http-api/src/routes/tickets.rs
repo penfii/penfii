@@ -50,6 +50,10 @@ pub(super) fn routes() -> Router<AppState> {
             get(ticket_revision_detail),
         )
         .route("/v1/tickets/{id}/children", get(ticket_children))
+        .route(
+            "/v1/tickets/{id}/child-candidates",
+            get(ticket_child_candidates),
+        )
         .route("/v1/tickets/{id}/activity", get(ticket_activity))
         .route("/v1/tickets/{id}/commands/restore", post(restore_ticket))
         .route("/v1/tickets/{id}/commands/copy", post(copy_ticket))
@@ -531,6 +535,32 @@ async fn ticket_transitions(
         Json(work::transition_options(&state.pool, user_id, ticket_id, query.to_status_id).await?)
             .into_response(),
     )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChildCandidatesQuery {
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn ticket_child_candidates(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<Uuid>,
+    extract::Q(query): extract::Q<ChildCandidatesQuery>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    Ok(Json(
+        work::child_candidates::child_candidates(
+            &state.pool,
+            user_id,
+            ticket_id,
+            query.q.as_deref(),
+            query.limit,
+        )
+        .await?,
+    )
+    .into_response())
 }
 
 async fn ticket_children(

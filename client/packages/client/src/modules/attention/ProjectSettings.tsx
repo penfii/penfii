@@ -14,17 +14,32 @@ import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { ProjectPrivateChannels } from './ProjectPrivateChannels'
 import { TrashSection } from '../admin/TrashSection'
+import { ProjectLifecycleCard } from '../spaces/ProjectLifecycleCard'
+import { isArchived } from '../spaces/lifecycle'
 import { PersonPicker } from '../spaces/PersonPicker'
 import { AddFromTeam } from './AddFromTeam'
 import { CalendarSection, EstimateUnitSection } from '../work/ProjectPlanSettings'
 import { ProjectAutomationCard } from '../automation/ProjectAutomationCard'
-import { WorkflowIcon, type OpenWorkflowIntent } from '../work/workflowUi'
+import { WorkflowIcon } from '../work/workflowUi'
+import { LabelsCard } from '../work/LabelsCard'
+import { TicketTemplatesCard } from '../work/TicketTemplatesCard'
+
+/**
+ * Whether the person is a Project admin. The Board's `canManageWorkflow` is false for everyone while the Project is archived
+ * (nothing can be changed), but its admins still reach the settings to unarchive it and to name people, so the admin
+ * flag of the Space decides; the Board's flag stays as the answer while the Space is not loaded.
+ */
+function managesProject(projects: Array<{ id: string; canManage?: boolean }> | undefined, projectId: string, boardFlag: boolean | undefined): boolean {
+  const project = projects?.find((item) => item.id === projectId)
+  return project ? project.canManage === true : boardFlag === true
+}
 
 /** A link to the Project's settings, shown only to someone who administers the Project. */
 export function SettingsLink({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
   const { t } = useI18n()
   const board = useQuery(queries.projectBoard(projectId))
-  if (!board.data?.canManageWorkflow) return null
+  // Everyone who takes part in the Project can open it: the cards shown depend on what the person may do (PFI-169).
+  if (!board.data) return null
   return (
     <Link className="btn icon-outline" to={`/w/${workspaceId}/projects/${projectId}/settings`} title={t('projectSettings.open')}>
       <GearIcon />
@@ -37,30 +52,67 @@ export function SettingsLink({ workspaceId, projectId }: { workspaceId: string; 
 export function ProjectSettings({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
   const { t } = useI18n()
   const board = useQuery(queries.projectBoard(projectId))
+  const space = useQuery(queries.space(workspaceId))
+  const archived = isArchived(space.data?.projects.find((project) => project.id === projectId))
   if (board.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (!board.data?.canManageWorkflow) return <EmptyState title={t('projectSettings.title')} body={t('projectSettings.adminOnly')} />
+  if (board.isError || !board.data) return <EmptyState title={t('projectSettings.title')} body={t('projectSettings.adminOnly')} />
+  // Cards are shown by permission: a Project admin sees all, an editor the labels to edit, anyone else the labels to read.
+  // `canEdit` is false for everyone while the Project is archived, so its labels are read-only there too.
+  if (!managesProject(space.data?.projects, projectId, board.data.canManageWorkflow)) {
+    return (
+      <div className="project-settings">
+        <h2>{t('projectSettings.title')}</h2>
+        {archived ? <ArchivedSettingsNote /> : null}
+        <div className="project-settings-columns">
+          <LabelsCard workspaceId={workspaceId} projectId={projectId} canEdit={board.data.canEdit && !archived} />
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="project-settings">
       <h2>{t('projectSettings.title')}</h2>
-      <WorkflowCard workspaceId={workspaceId} projectId={projectId} states={board.data.states} />
-      <ProjectAutomationCard workspaceId={workspaceId} projectId={projectId} />
-      <EstimateUnitSection projectId={projectId} unit={board.data.estimateUnit ?? 'NONE'} />
-      <CalendarSection projectId={projectId} />
-      <Permissions workspaceId={workspaceId} projectId={projectId} />
-      <ProjectPrivateChannels workspaceId={workspaceId} projectId={projectId} />
-      <TrashSection projectId={projectId} canPurge={board.data.canManageWorkflow} />
+      {archived ? <ArchivedSettingsNote /> : null}
+      {/* While archived the Project takes no change of workflow, automation, templates, labels, estimate unit or calendar: shown as they are, not editable. */}
+      {/* The two wide cards sit above the columns, not inside them: a column-spanning card made WebKit report empty boxes for the cards below it. */}
+      <div className="project-settings-leads" inert={archived}>
+        <WorkflowCard workspaceId={workspaceId} projectId={projectId} states={board.data.states} />
+        <ProjectAutomationCard workspaceId={workspaceId} projectId={projectId} />
+      </div>
+      <div className="project-settings-columns">
+        <div className="life-frozen" inert={archived}>
+          <TicketTemplatesCard projectId={projectId} />
+          <LabelsCard workspaceId={workspaceId} projectId={projectId} canEdit={!archived} />
+          <EstimateUnitSection projectId={projectId} unit={board.data.estimateUnit ?? 'NONE'} />
+          <CalendarSection projectId={projectId} />
+        </div>
+        <Permissions workspaceId={workspaceId} projectId={projectId} />
+        <ProjectPrivateChannels workspaceId={workspaceId} projectId={projectId} />
+        <TrashSection projectId={projectId} canPurge={board.data.canManageWorkflow} />
+        <ProjectLifecycleCard workspaceId={workspaceId} projectId={projectId} />
+      </div>
     </div>
   )
 }
 
-/**
- * The Workflow lives on the Work screen; this card leads there and opens it once (router state, not a URL parameter, so a
- * reload, Back or another Project never opens it again). Leaving this page with unsaved changes asks first, as any link does.
- */
+/** What an admin can and cannot still do while the Project is archived (the access settings stay, so an admin can be named). */
+function ArchivedSettingsNote() {
+  const { t } = useI18n()
+  return (
+    <section className="board-note life-settings-note" role="note" aria-label={t('life.badge.archived')}>
+      <strong>{t('life.settings.archivedNote')}</strong>
+      <ul>
+        <li><strong>{t('life.settings.can')}</strong> {t('life.settings.canList')}</li>
+        <li><strong>{t('life.settings.cannot')}</strong> {t('life.settings.cannotList')}</li>
+      </ul>
+    </section>
+  )
+}
+
+/** The Workflow is edited in one editor page (PFI-126); this card shows the States and leads there, and back here. */
 function WorkflowCard({ workspaceId, projectId, states }: { workspaceId: string; projectId: string; states: WorkflowState[] }) {
   const { t } = useI18n()
   const ordered = [...states].sort((a, b) => a.position - b.position)
-  const intent: OpenWorkflowIntent = { openWorkflow: projectId }
   return (
     <section className="workflow-card" aria-labelledby="workflow-card-title">
       <div className="workflow-card-main">
@@ -71,11 +123,8 @@ function WorkflowCard({ workspaceId, projectId, states }: { workspaceId: string;
         </ul>
       </div>
       <div className="workflow-card-links">
-        <Link className="btn btn-secondary workflow-card-open" to={`/w/${workspaceId}/projects/${projectId}/work`} state={intent}>
-          {t('workflow.settings.open')} <span aria-hidden="true">→</span>
-        </Link>
-        <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects/${projectId}/workflow`} state={{ returnTo: `/w/${workspaceId}/projects/${projectId}/settings` }}>
-          {t('wfe.open')} <span aria-hidden="true">→</span>
+        <Link className="btn btn-secondary workflow-card-open" to={`/w/${workspaceId}/projects/${projectId}/workflow`} state={{ returnTo: `/w/${workspaceId}/projects/${projectId}/settings` }}>
+          {t('wfe.summary.edit')} <span aria-hidden="true">→</span>
         </Link>
       </div>
     </section>

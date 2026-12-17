@@ -10,7 +10,10 @@
 # Put backups outside the install and any source checkout. The parent must exist.
 # SOURCE_PROJECT (penfii) and SOURCE_ENV (<install>/.env) select the source.
 # REHEARSAL_PROJECT (penfii-rehearsal), REHEARSAL_PORT (18080) and
-# REHEARSAL_SUBNET (172.29.250.0/24) select the isolated project on restore.
+# REHEARSAL_SUBNET (172.29.250.0/24) select the isolated project on restore. REHEARSAL_DATA_SUBNET and
+# REHEARSAL_EDGE_SUBNET (default: none, Docker picks a whole /16 of its pools for each) pin the rehearsal's `data` and
+# `rehearsal-edge` networks to small ranges, for a host whose Docker address pools are nearly used up. No range may
+# overlap another or any Docker network.
 set -euo pipefail
 umask 077
 
@@ -20,6 +23,8 @@ SOURCE_ENV="${SOURCE_ENV:-$INSTALL/.env}"
 REHEARSAL_PROJECT="${REHEARSAL_PROJECT:-penfii-rehearsal}"
 REHEARSAL_PORT="${REHEARSAL_PORT:-18080}"
 REHEARSAL_SUBNET="${REHEARSAL_SUBNET:-172.29.250.0/24}"
+REHEARSAL_DATA_SUBNET="${REHEARSAL_DATA_SUBNET:-}"
+REHEARSAL_EDGE_SUBNET="${REHEARSAL_EDGE_SUBNET:-}"
 MARKER_LABEL=org.penfii.restore-rehearsal
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -423,22 +428,38 @@ ipv4_range() {
   printf '%s %s\n' "$first" "$((first + size - 1))"
 }
 
+# The rehearsal's own ranges (REHEARSAL_SUBNET, and REHEARSAL_DATA_SUBNET and REHEARSAL_EDGE_SUBNET when set) must not
+# overlap each other or the range of any Docker network that exists.
 check_rehearsal_subnet() {
-  local range first last networks subnets name subnet other_first other_last
-  range="$(ipv4_range "$REHEARSAL_SUBNET")" || die "REHEARSAL_SUBNET must be an IPv4 range such as 172.29.250.0/24"
-  read -r first last <<< "$range"
+  local var range first last networks subnets name subnet other_first other_last i j
+  local -a ids names=(REHEARSAL_SUBNET) firsts=() lasts=()
+  [ -z "$REHEARSAL_DATA_SUBNET" ] || names+=(REHEARSAL_DATA_SUBNET)
+  [ -z "$REHEARSAL_EDGE_SUBNET" ] || names+=(REHEARSAL_EDGE_SUBNET)
+  for var in "${names[@]}"; do
+    range="$(ipv4_range "${!var}")" || die "$var must be an IPv4 range such as 172.29.250.0/24"
+    read -r first last <<< "$range"
+    firsts+=("$first"); lasts+=("$last")
+  done
+  for i in "${!names[@]}"; do
+    for ((j = i + 1; j < ${#names[@]}; j++)); do
+      if (( firsts[i] <= lasts[j] && firsts[j] <= lasts[i] )); then
+        die "${names[i]} ${!names[i]} overlaps ${names[j]} ${!names[j]}"
+      fi
+    done
+  done
   networks="$(docker network ls -q)"
   [ -n "$networks" ] || return 0
-  local -a ids
   mapfile -t ids <<< "$networks"
   subnets="$(docker network inspect --format '{{ $name := .Name }}{{ range .IPAM.Config }}{{ if .Subnet }}{{ println $name .Subnet }}{{ end }}{{ end }}' "${ids[@]}")"
   while read -r name subnet; do
     [[ -n "$subnet" && "$subnet" != *:* ]] || continue
     range="$(ipv4_range "$subnet")" || die "could not read the IPv4 range of Docker network $name"
     read -r other_first other_last <<< "$range"
-    if (( first <= other_last && other_first <= last )); then
-      die "REHEARSAL_SUBNET $REHEARSAL_SUBNET overlaps Docker network $name ($subnet)"
-    fi
+    for i in "${!names[@]}"; do
+      if (( firsts[i] <= other_last && other_first <= lasts[i] )); then
+        die "${names[i]} ${!names[i]} overlaps Docker network $name ($subnet)"
+      fi
+    done
   done <<< "$subnets"
 }
 
@@ -496,8 +517,15 @@ networks:
   frontend:
     internal: true
   # Only the web proxy needs a published port. The copied API and data services stay internal.
-  rehearsal-edge: {}
 YAML
+    if [ -n "$REHEARSAL_EDGE_SUBNET" ]; then
+      printf '  rehearsal-edge:\n    ipam:\n      config:\n        - subnet: %s\n' "$REHEARSAL_EDGE_SUBNET"
+    else
+      printf '  rehearsal-edge: {}\n'
+    fi
+    if [ -n "$REHEARSAL_DATA_SUBNET" ]; then
+      printf '  data:\n    ipam:\n      config:\n        - subnet: %s\n' "$REHEARSAL_DATA_SUBNET"
+    fi
   } > "$state/isolation.yaml"
   cat > "$state/rehearsal.env" <<ENV
 PENFII_HTTP_BIND=127.0.0.1

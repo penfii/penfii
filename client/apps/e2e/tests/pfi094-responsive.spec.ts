@@ -389,15 +389,8 @@ test('Ticket field policy supports Cancel, server-error recovery and a single do
   const { api, workspaceId, base } = await openWorkspace(page)
   const settingsUrl = `${base}/settings/admin/ticketFields`
   const fieldSettingsPath = `/v1/workspaces/${workspaceId}/ticket-field-settings`
-  const original = await (await api.request.get(fieldSettingsPath)).json() as { version: number; groups: Array<{ key: string; fields: Array<{ key: string; visible: boolean }> }> }
-  const restore = async () => {
-    const latest = await (await api.request.get(fieldSettingsPath)).json() as { version: number }
-    const response = await api.request.put(fieldSettingsPath, {
-      headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
-      data: { expectedVersion: latest.version, groups: original.groups.map((group) => ({ key: group.key, fields: group.fields.map(({ key, visible }) => ({ key, visible })) })) },
-    })
-    expect(response.ok(), await response.text()).toBe(true)
-  }
+  // The field policy is the Workspace's, so the test sets what it starts from and puts the policy back as it found it.
+  const restore = await api.setTicketFieldVisible(workspaceId, 'requester', true)
   try {
   await page.goto(settingsUrl)
   const requester = page.getByRole('checkbox', { name: 'Show Requester' })

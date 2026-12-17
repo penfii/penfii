@@ -36,6 +36,11 @@ pub enum ChangeNotice {
     /// of that Project looks again. It carries nobody's data, so it is checked like a Project change.
     Project {
         project_id: Uuid,
+        /// The number of this change in the Project's change feed (`project_ticket_changes`) when it took one, like a Mirror
+        /// placement does. The Project socket passes it on, so a client that reads the Project again can also move its own
+        /// position in the feed past it; without it the next Ticket change would look like a gap. `None` for a change that
+        /// has no record in the feed (a Sprint, a workflow or a calendar change): its number is never invented.
+        change_seq: Option<i64>,
         /// The browser's mark of the write that caused this (`X-Penfii-Write-Id`), when a request carried one: the
         /// Project socket passes it on, so the tab that wrote, and read again after the answer, can tell its own echo.
         write_id: Option<WriteId>,
@@ -538,35 +543,94 @@ pub async fn permission_change_gate(
     conn: &mut sqlx::PgConnection,
     of: ChangeOf,
 ) -> Result<(), crate::CoreError> {
-    if in_automation_step() {
+    let workspace = change_workspace(conn, of).await?;
+    let Some(workspace) = workspace else {
         return Ok(());
-    }
-    let (sql, id) = match of {
-        ChangeOf::Workspace(id) => (
-            "SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key($1))",
-            id,
-        ),
-        ChangeOf::Project(id) => (
-            "SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key(workspace_id)) FROM penfii.projects WHERE id=$1",
-            id,
-        ),
-        ChangeOf::Conversation(id) => (
-            "SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key(workspace_id)) FROM penfii.conversations WHERE id=$1",
-            id,
-        ),
-        ChangeOf::Team(id) => (
-            "SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key(workspace_id)) FROM penfii.teams WHERE id=$1",
-            id,
-        ),
-        ChangeOf::Ticket(id) => (
-            "SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key(workspace_id)) FROM penfii.tickets WHERE id=$1",
-            id,
-        ),
-        ChangeOf::Group(id) => (
-            "SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key(workspace_id)) FROM penfii.groups WHERE id=$1",
-            id,
-        ),
     };
-    sqlx::query(sql).bind(id).fetch_optional(&mut *conn).await?;
+    // Inside a step the step holds the gate; the access version is still counted (a step's change commits like any other).
+    take_gate_shared(conn, workspace).await?;
+    access_changed(conn, workspace).await
+}
+
+/// The lock of [`permission_change_gate`], in the same place and order, **without** counting an access change. For a command
+/// that may turn out to change nothing that decides access (an edit of a channel's description): it takes the gate first,
+/// as every change does, and the row triggers of migration 0009 count the change when a column that decides access is
+/// written, and only then.
+pub async fn permission_change_lock(
+    conn: &mut sqlx::PgConnection,
+    of: ChangeOf,
+) -> Result<(), crate::CoreError> {
+    if let Some(workspace) = change_workspace(conn, of).await? {
+        take_gate_shared(conn, workspace).await?;
+    }
     Ok(())
+}
+
+async fn take_gate_shared(
+    conn: &mut sqlx::PgConnection,
+    workspace: uuid::Uuid,
+) -> Result<(), crate::CoreError> {
+    if !in_automation_step() {
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(penfii.permission_gate_key($1))")
+            .bind(workspace)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The Workspace a change of `of` happens in; `None` for a parent that does not exist.
+async fn change_workspace(
+    conn: &mut sqlx::PgConnection,
+    of: ChangeOf,
+) -> Result<Option<uuid::Uuid>, crate::CoreError> {
+    let (sql, id) = match of {
+        ChangeOf::Workspace(id) => return Ok(Some(id)),
+        ChangeOf::Project(id) => ("SELECT workspace_id FROM penfii.projects WHERE id=$1", id),
+        ChangeOf::Conversation(id) => (
+            "SELECT workspace_id FROM penfii.conversations WHERE id=$1",
+            id,
+        ),
+        ChangeOf::Team(id) => ("SELECT workspace_id FROM penfii.teams WHERE id=$1", id),
+        ChangeOf::Ticket(id) => ("SELECT workspace_id FROM penfii.tickets WHERE id=$1", id),
+        ChangeOf::Group(id) => ("SELECT workspace_id FROM penfii.groups WHERE id=$1", id),
+    };
+    Ok(sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?)
+}
+
+/// PFI-137: records, in the caller's transaction, that who may read or write in `workspace` changes with it. When the
+/// transaction commits, the Workspace's access counter goes up once and the version of every member differs
+/// ([`access_version`]), so a client that comes back finds that what it read about access may be out of date.
+///
+/// A service does not need to call this for a row the permission triggers of migrations 0008 and 0009 watch (the members,
+/// roles and grants of Workspaces, Teams, groups, channels, DMs and Projects, a channel's, Team's and Project's archive,
+/// a Ticket's Project, channel and trash state, a Doc's participants and visibility, an account's disabled state): they
+/// call it. **Any other change that decides who may see something (a new column such as a Project's or channel's trash
+/// state) must call [`permission_change_gate`], which calls this, or this directly.** A change that was rolled back marks
+/// nothing, and marking twice in a transaction counts once.
+pub async fn access_changed(
+    conn: &mut sqlx::PgConnection,
+    workspace: uuid::Uuid,
+) -> Result<(), crate::CoreError> {
+    sqlx::query("SELECT penfii.mark_access_changed($1)")
+        .bind(workspace)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// PFI-137: what a person's client compares to learn that access changed while it was not looking: a digest of the access
+/// counters of every Workspace the person is a member of. Opaque and only ever compared for equality; a version that has
+/// been left is never reached again.
+pub async fn access_version(
+    pool: &sqlx::PgPool,
+    user_id: uuid::Uuid,
+) -> Result<String, crate::CoreError> {
+    Ok(sqlx::query_scalar("SELECT penfii.user_access_version($1)")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await?)
 }

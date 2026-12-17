@@ -4,13 +4,17 @@ import { useQuery } from '@tanstack/react-query'
 import type { Space } from '@penfii/contracts'
 import { useI18n } from '../i18n/I18nProvider'
 import { queries } from '../queries'
+import { claimTitle } from '../app/titleOwner'
 
 /**
- * The browser tab says where the person is and how much is unread in Chat (CA-04), so several Penfii tabs can be told
- * apart and new messages are seen from another tab: "(3) #general – Acme – Penfii".
+ * The browser tab says in which Workspace the person is, where, and how much is unread in Chat (CA-04, PFI-154):
+ * "(3) Acme – #general – Penfii". The Workspace comes first because a narrow tab shows only the start of its title, and
+ * tabs of several instances or Workspaces are told apart by it. The app name is not said twice when the Workspace has
+ * the same name ("Penfii – Home", not "Penfii – Home – Penfii").
  */
 export function documentTitle({ unread, place, workspace, app }: { unread: number; place: string | null; workspace: string | null; app: string }): string {
-  const parts = [place, workspace, app].filter((part): part is string => Boolean(part))
+  const sameAsApp = workspace !== null && workspace.trim().toLocaleLowerCase() === app.trim().toLocaleLowerCase()
+  const parts = [workspace, place, sameAsApp ? null : app].filter((part): part is string => Boolean(part))
   return `${unread > 0 ? `(${String(unread)}) ` : ''}${parts.join(' – ')}`
 }
 
@@ -43,5 +47,11 @@ export function useDocumentTitle(workspaceId: string, workspace: string | null, 
   useEffect(() => {
     document.title = title
   }, [title])
-  useEffect(() => () => { document.title = app }, [app])
+  useEffect(() => {
+    const release = claimTitle()
+    return () => {
+      release()
+      document.title = app
+    }
+  }, [app])
 }

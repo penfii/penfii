@@ -2,7 +2,12 @@ import type { ComponentType } from 'react'
 import type { MessageKey } from '../../i18n/messages'
 
 /** What a category may depend on: the person's role in this Workspace. */
-export type SettingsContext = { workspaceId: string; isManager: boolean }
+export type SettingsContext = {
+  workspaceId: string
+  isManager: boolean
+  /** The person runs at least one Project or channel (so the trash of Projects and channels is theirs to open). */
+  managesSpaces?: boolean
+}
 
 /** What a category's component is given. `categoryId` lets one component serve several categories (the administration pages). */
 export type SettingsPageProps = { workspaceId: string; categoryId: string }

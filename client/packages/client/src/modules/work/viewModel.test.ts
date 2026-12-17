@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Sprint, ViewDefinition } from '@penfii/contracts'
+import type { LabelGroup, Sprint, ViewDefinition } from '@penfii/contracts'
 import { fixtureBoard, fixtureTicket as ticket } from './testFixtures'
 import {
   buildColumns,
@@ -16,6 +16,7 @@ import {
   layoutsFor,
   matches,
   paramsWithDraft,
+  resolveLabelGroups,
   layoutOf,
   startsCompact,
   sameDefinition,
@@ -26,7 +27,7 @@ import {
   type WorkTicket,
 } from './viewModel'
 
-const labels: GroupLabels = { unassigned: 'None', noPriority: 'No priority', backlog: 'Backlog', priority: (value) => value }
+const labels: GroupLabels = { unassigned: 'None', noPriority: 'No priority', backlog: 'Backlog', priority: (value) => value, noLabel: 'None' }
 const members = [
   { userId: 'u-b', displayName: 'Bea' },
   { userId: 'u-a', displayName: 'Al' },
@@ -343,7 +344,7 @@ describe('layouts follow the place', () => {
 })
 
 describe('sections of a List or Table', () => {
-  const labels = { unassigned: 'none', noPriority: 'no priority', backlog: 'backlog', priority: (value: string) => value, category: (value: string) => value, noMilestone: 'no milestone' }
+  const labels = { unassigned: 'none', noPriority: 'no priority', backlog: 'backlog', priority: (value: string) => value, category: (value: string) => value, noMilestone: 'no milestone', noLabel: 'none' }
   const work = (partial: Partial<WorkTicket>): WorkTicket => ({
     ...ticket({ id: 'x' }), projectName: 'Alpha', channelName: null, stateName: 'Todo', stateCategory: 'NOT_STARTED', ...partial,
   })
@@ -434,5 +435,118 @@ describe('estimate in a View', () => {
   it('is a column a Table can show and sort', () => {
     expect(tableColumns({ ...defaultDefinition(), display: { subtasks: true, compact: false, columns: ['KEY', 'TITLE', 'ESTIMATE'] } }, false)).toEqual(['KEY', 'TITLE', 'ESTIMATE'])
     expect(definitionFromParams(new URLSearchParams('d=1&cols=KEY,ESTIMATE&sort=ESTIMATE:DESC'))?.sort.field).toBe('ESTIMATE')
+  })
+})
+
+describe('label groups in a View', () => {
+  const group = (partial: Partial<LabelGroup>): LabelGroup => ({ id: 'g-customer', projectId: 'p', name: 'Customer', selection: 'SINGLE', position: 0, version: 1, ...partial })
+  const acme = { id: 'l-acme', name: 'Acme', color: null, groupId: 'g-customer' }
+  const beta = { id: 'l-beta', name: 'Beta', color: null, groupId: 'g-customer' }
+  const north = { id: 'l-north', name: 'North', color: null, groupId: 'g-area' }
+  const south = { id: 'l-south', name: 'South', color: null, groupId: 'g-area' }
+  const plain = { id: 'l-plain', name: 'plain', color: null, groupId: null }
+  const a = ticket({ id: 'a', labels: [acme, north] })
+  const b = ticket({ id: 'b', labels: [beta, south] })
+  const c = ticket({ id: 'c', labels: [plain] })
+  const d = ticket({ id: 'd', labels: [] })
+  const ids = (filter: Partial<ViewDefinition['filter']>) => [a, b, c, d].filter((item) => matches(item, { ...emptyFilter(), ...filter })).map((item) => item.id)
+
+  it('keeps the flat list as "any of these labels"', () => {
+    expect(ids({ labelIds: ['l-acme', 'l-south'] })).toEqual(['a', 'b'])
+    expect(ids({ labelIds: ['l-plain'] })).toEqual(['c'])
+    // A View saved before label sets existed has no such field at all.
+    const { labelSets, ...older } = emptyFilter()
+    expect(labelSets).toEqual([])
+    expect(ids(older)).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('takes any label inside one set and every set together', () => {
+    expect(ids({ labelSets: [{ labelIds: ['l-acme', 'l-beta'] }] })).toEqual(['a', 'b'])
+    expect(ids({ labelSets: [{ labelIds: ['l-acme', 'l-beta'] }, { labelIds: ['l-south'] }] })).toEqual(['b'])
+    expect(ids({ labelSets: [{ labelIds: ['l-acme'] }, { labelIds: ['l-south'] }] })).toEqual([])
+    // The flat list is one more condition next to the sets.
+    expect(ids({ labelIds: ['l-plain', 'l-north'], labelSets: [{ labelIds: ['l-acme'] }] })).toEqual(['a'])
+  })
+
+  it('matches "no value" as a Ticket with none of the group\'s labels, alone or next to labels', () => {
+    expect(ids({ labelSets: [{ labelIds: [], includeNone: 'g-customer' }] })).toEqual(['c', 'd'])
+    expect(ids({ labelSets: [{ labelIds: ['l-acme'], includeNone: 'g-customer' }] })).toEqual(['a', 'c', 'd'])
+    expect(ids({ labelSets: [{ labelIds: [], includeNone: 'g-customer' }, { labelIds: [], includeNone: 'g-area' }] })).toEqual(['c', 'd'])
+  })
+
+  it('does not change what a saved set means when a label moves to another group', () => {
+    const saved = { labelSets: [{ labelIds: ['l-acme'] }] }
+    const moved = ticket({ id: 'm', labels: [{ ...acme, groupId: 'g-area' }] })
+    expect(matches(moved, { ...emptyFilter(), ...saved })).toBe(true)
+  })
+
+  it('writes the sets into the address and reads them back, with the grouping', () => {
+    const draft: ViewDefinition = { ...withFilter({ labelSets: [{ labelIds: ['l-acme', 'l-beta'], includeNone: 'g-customer' }, { labelIds: ['l-north'] }] }), group: 'LABEL_GROUP', labelGroupId: 'g-customer' }
+    const params = paramsWithDraft(new URLSearchParams(), draft, defaultDefinition())
+    expect(params.get('lset')).toBe('l-acme,l-beta,!g-customer.l-north')
+    expect(params.get('lgroup')).toBe('g-customer')
+    const read = definitionFromParams(params)
+    expect(read?.group).toBe('LABEL_GROUP')
+    expect(read?.labelGroupId).toBe('g-customer')
+    expect(sameDefinition(read as ViewDefinition, draft)).toBe(true)
+    // A grouping by a Label group without its id is not a grouping.
+    expect(definitionFromParams(new URLSearchParams('d=1&group=LABEL_GROUP'))?.group).toBe('STATUS')
+    // The older address with a flat list reads as it did.
+    expect(definitionFromParams(new URLSearchParams('label=l-acme'))?.filter).toMatchObject({ labelIds: ['l-acme'], labelSets: [] })
+  })
+
+  it('counts each label condition of a group as one filter', () => {
+    expect(filterCount(emptyFilter())).toBe(0)
+    expect(filterCount({ ...emptyFilter(), labelIds: ['l-plain'], labelSets: [{ labelIds: ['l-acme'] }, { labelIds: [], includeNone: 'g-area' }] })).toBe(3)
+  })
+
+  it('groups a Table by the labels of a group, a Ticket under each, with the ones that have none last', () => {
+    const area = group({ id: 'g-area', name: 'Area', selection: 'MULTIPLE', position: 1 })
+    const tickets = [a, b, c, d, ticket({ id: 'e', labels: [north, south] })].map((item) => ({ ...item, projectName: 'P', channelName: null, stateName: 'Todo', stateCategory: 'NOT_STARTED' as const }))
+    const sectionLabels = { ...labels, category: (value: string) => value, noMilestone: 'no milestone' }
+    const sections = buildSections(tickets, { ...defaultDefinition(), group: 'LABEL_GROUP', labelGroupId: 'g-area' }, { labels: sectionLabels, labelGroup: { group: area, labels: [south, north] } })
+    expect(sections.map((section) => [section.title, section.tickets.map((item) => item.id)])).toEqual([
+      ['North', ['a', 'e']],
+      ['South', ['b', 'e']],
+      ['None', ['c', 'd']],
+    ])
+  })
+
+  it('makes a Board column of each label of a single group, empty ones too, and one for none', () => {
+    const board = fixtureBoard([a, b, c, d].map((item) => ({ ...item, statusId: 's-todo' })))
+    const customer = group({})
+    const columns = buildColumns(board, { ...defaultDefinition(), group: 'LABEL_GROUP', labelGroupId: 'g-customer' }, [], members, labels, { group: customer, labels: [beta, acme, { id: 'l-gamma', name: 'Gamma', color: null, groupId: 'g-customer' }] })
+    expect(columns.map((column) => [column.name, column.tickets.map((item) => item.id)])).toEqual([
+      ['Acme', ['a']],
+      ['Beta', ['b']],
+      ['Gamma', []],
+      ['None', ['c', 'd']],
+    ])
+    // Cards cannot be dropped onto these columns: they are no State and no Sprint.
+    expect(columns.every((column) => column.stateId === null && column.sprintId === undefined)).toBe(true)
+    // Without the group (still loading) the Board falls back to its State columns instead of showing nothing.
+    expect(buildColumns(board, { ...defaultDefinition(), group: 'LABEL_GROUP', labelGroupId: 'g-customer' }, [], members, labels).map((column) => column.name)).toEqual(['Todo', 'In Progress', 'Done'])
+  })
+
+  it('falls back to the default grouping of a deleted group and keeps its labels as plain label conditions', () => {
+    const view: ViewDefinition = { ...withFilter({ labelSets: [{ labelIds: ['l-acme'], includeNone: 'g-gone' }, { labelIds: [], includeNone: 'g-gone' }, { labelIds: ['l-north'], includeNone: 'g-customer' }] }), group: 'LABEL_GROUP', labelGroupId: 'g-gone' }
+    const resolved = resolveLabelGroups(view, [group({})], 'STATUS')
+    expect(resolved.group).toBe('STATUS')
+    expect(resolved.labelGroupId).toBeNull()
+    expect(resolved.filter.labelSets).toEqual([{ labelIds: ['l-acme'] }, { labelIds: ['l-north'], includeNone: 'g-customer' }])
+    // Nothing is decided before the groups are known, and a View that names a group still there is left as it is.
+    expect(resolveLabelGroups(view, undefined, 'STATUS')).toBe(view)
+    const intact: ViewDefinition = { ...defaultDefinition(), group: 'LABEL_GROUP', labelGroupId: 'g-customer' }
+    expect(resolveLabelGroups(intact, [group({})], 'STATUS')).toBe(intact)
+  })
+
+  it('offers a Board only the groups that take one label', () => {
+    const grouped: ViewDefinition = { ...defaultDefinition(), group: 'LABEL_GROUP', labelGroupId: 'g-area' }
+    const multiple = [group({ id: 'g-area', selection: 'MULTIPLE' })]
+    expect(fitLayout(grouped, 'PROJECT', 'TABLE', multiple)).toBe(grouped)
+    expect(fitLayout(grouped, 'PROJECT', 'BOARD', multiple).group).toBe('STATUS')
+    expect(fitLayout(grouped, 'PROJECT', 'BOARD', [group({ id: 'g-area', selection: 'SINGLE' })])).toBe(grouped)
+    // Not in a Team or Workspace View, which has no labels.
+    expect(fitLayout(grouped, 'TEAM', 'TABLE', multiple).group).toBe('CATEGORY')
   })
 })

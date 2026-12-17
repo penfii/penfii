@@ -92,7 +92,7 @@ No columns are added to `doc_pages`. DDL is plain, depends only on 0001-0007.
 ### 2.2 Personal activity ("continue working", PFI-078)
 
 Three real sources, merged per doc by the latest activity, each row carries `kinds` (VIEWED / EDITED / COMMENTED) and `at` per kind:
-- **Viewed**: `doc_views`. Written by `POST /v1/docs/{id}/view` (idempotent upsert, `last_viewed_at=now()`, count+1), called by the doc screen once per
+- **Viewed**: `recent_visits` rows of kind `DOC` (renamed from `doc_views` in `0009_after_v0_6_0`, PFI-149; the table also holds TICKET, CONVERSATION and PROJECT visits, see `server/crates/core/src/recent.rs`). Written by `POST /v1/docs/{id}/view` (idempotent upsert, `last_viewed_at=now()`, count+1), called by the doc screen once per
   open of a doc after content loaded and ≥ a short dwell (client debounce; server also ignores a second write for the same doc within 60 s to bound writes).
   The server requires readable; non-readable ⇒ 404, nothing written. The write is not an event and never touches `doc_pages.updated_at/revision`.
 - **Edited**: `domain_events` `doc.updated` with `facts.source IN ('materialize','save')` where `actor_user_id = me` or `editorIds @> [me]`, plus `doc.created` by me.
@@ -101,10 +101,10 @@ Not synthesized: `updated_at`, title/project/layout changes. Before this migrati
 when the person has none (no backfill).
 Filter and render: join current `doc_pages` (live), apply `doc_rights.read`, project scope filter via current `project_id`, return title, Project name (only if the person
 participates, same rule as search), path (ancestors that are readable; a hidden ancestor ends the path with "…" without a title).
-Delete/retention: `DELETE /v1/docs/{id}/view` (me) and `DELETE /v1/me/doc-views` (all of mine) remove only `doc_views` rows (docs, favorites, org feed unchanged).
-Retention: keep latest 200 rows per person+workspace, and drop rows older than 180 days; swept by the existing lifecycle sweeper (cheap indexed delete); account
+Delete/retention: `DELETE /v1/docs/{id}/view` (me) and `DELETE /v1/me/doc-views` (all of mine) remove only `recent_visits` rows of kind `DOC` (docs, favorites, org feed unchanged).
+Retention (PFI-149, replaces the 200-row / 180-day rule above): each person chooses 7, 30 or 90 days per Workspace (`recent_visit_settings`, default 90) and may switch recording off; at most 500 rows are kept per person and Workspace; an hourly sweeper (`recent::spawn_sweeper`) removes expired rows and rows whose target no longer exists. The Docs home card says when recording is off (`recording: false` in `GET /v1/workspaces/{id}/docs/recent`). The "edited" and "commented" sources look back 180 days. Originally: keep latest 200 rows per person+workspace, and drop rows older than 180 days; swept by the existing lifecycle sweeper (cheap indexed delete); account
 removal / workspace-member removal deletes the person's rows (FK cascade on user; member removal handled where participant rows are revoked, `membership.rs`).
-Own data only: no endpoint returns another person's views; admins/owners have no access; org feed never reads `doc_views`.
+Own data only: no endpoint returns another person's views; admins/owners have no access; org feed never reads `recent_visits`.
 Permission revoke: rows stay but are filtered at read; deleted/lost ⇒ not shown.
 
 ### 2.3 Org activity feed (PFI-080)

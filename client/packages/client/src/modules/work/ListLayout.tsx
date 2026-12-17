@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react'
-import { LabelChip } from './LabelChip'
+import { TicketLabelChips } from './LabelChip'
 import type { WorkflowState } from '@penfii/contracts'
 import { Avatar } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -156,9 +156,7 @@ export function ListLayout({
                     ) : null}
                     {show('PRIORITY') && isPriority(ticket.priority) ? <span className={`priority-chip priority-${ticket.priority.toLowerCase()}`}>{t(`work.priority.${ticket.priority}`)}</span> : null}
                     {show('SPRINT') && ticket.sprint ? <span className="sprint-chip" title={ticket.sprint.name}>{ticket.sprint.name}</span> : null}
-                    {(show('LABELS') ? ticket.labels.slice(0, 2) : []).map((label) => (
-                      <LabelChip key={label.id} label={label} />
-                    ))}
+                    {show('LABELS') ? <TicketLabelChips projectId={ticket.projectId} labels={ticket.labels} limit={2} /> : null}
                     {show('DUE_ON') && ticket.dueOn ? (
                       <time dateTime={ticket.dueOn} className={overdue ? 'ticket-due overdue' : 'ticket-due'} title={overdue ? t('work.card.overdue') : undefined}>
                         {formatDue(ticket.dueOn, locale)}

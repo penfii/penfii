@@ -1,10 +1,11 @@
 import { ChosenSelect } from '../../design/ChosenSelect'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import { useTicketPanel } from './panelParam'
 import type { MessageKey } from '../../i18n/messages'
 import { moveErrorKey } from './moveErrors'
+import { AddExistingChild } from './AddExistingChild'
 import { OpenChildrenNote } from './ParentNotices'
 import type { Ticket } from '@penfii/contracts'
 import { api } from '../../api'
@@ -49,6 +50,12 @@ export function HierarchySection({
   const [collapsed, setCollapsed] = useState(false)
   const { openCreate } = useTicketPanel()
   const [togglingId, setTogglingId] = useState<string | null>(null)
+  const [addedId, setAddedId] = useState<string | null>(null)
+  const addedRow = useRef<HTMLButtonElement>(null)
+  // A child that was just added is highlighted and takes focus once its row is on screen.
+  useEffect(() => {
+    if (addedId && children.data?.some((child) => child.id === addedId)) addedRow.current?.focus()
+  }, [addedId, children.data])
   const [toggleError, setToggleError] = useState<MessageKey | null>(null)
   const parents = eligibleParents(ticket, ctx.board)
   const states = new Map(ctx.board.states.map((state) => [state.id, state]))
@@ -152,11 +159,11 @@ export function HierarchySection({
           ) : null}
           {collapsed ? null : children.isSuccess && children.data.length > 0 ? (
             <ul className="child-list">
-              {(showAllChildren ? children.data : children.data.slice(0, 5)).filter((child) => !hideDone || states.get(child.statusId)?.category !== 'DONE').map((child) => {
+              {(showAllChildren || children.data.slice(5).some((child) => child.id === addedId) ? children.data : children.data.slice(0, 5)).filter((child) => !hideDone || states.get(child.statusId)?.category !== 'DONE').map((child) => {
                 const state = states.get(child.statusId)
                 const finished = state?.category === 'DONE'
                 return (
-                  <li key={child.id} className={state?.category === 'CANCELED' ? 'child-row canceled' : 'child-row'}>
+                  <li key={child.id} className={[state?.category === 'CANCELED' ? 'child-row canceled' : 'child-row', child.id === addedId ? 'added' : ''].filter(Boolean).join(' ')}>
                     {nextKind === 'SUBTASK' && canEdit ? (
                       <input
                         type="checkbox"
@@ -166,7 +173,7 @@ export function HierarchySection({
                         onChange={() => void toggleDone(child)}
                       />
                     ) : null}
-                    <button type="button" className="child-open" onClick={() => onOpen(child.id)}>
+                    <button type="button" ref={child.id === addedId ? addedRow : undefined} className="child-open" onClick={() => onOpen(child.id)}>
                       <small className="ticket-key">{child.key}</small>
                       <span className={finished ? 'child-title done' : 'child-title'}>{child.title}</span>
                     </button>
@@ -183,6 +190,7 @@ export function HierarchySection({
             </button>
           ) : null}
           {canEdit ? (
+            <div className="child-add-actions">
             <Button
               type="button"
               variant="secondary"
@@ -199,6 +207,8 @@ export function HierarchySection({
             >
               + {t(`work.children.add.${kind as 'EPIC' | 'TASK'}`)}
             </Button>
+            <AddExistingChild parent={ticket} parentDone={states.get(ticket.statusId)?.category === 'DONE'} onAdded={setAddedId} />
+            </div>
           ) : null}
         </div>
       ) : null}

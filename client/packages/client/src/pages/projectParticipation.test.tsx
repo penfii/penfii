@@ -4,7 +4,7 @@ import { Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Space } from '@penfii/contracts'
 
-const api = vi.hoisted(() => ({ getSpace: vi.fn(), getFavorites: vi.fn(), me: vi.fn(), listPeople: vi.fn(), getProjectPermissions: vi.fn(), getProjectBoard: vi.fn(), getProjectMembers: vi.fn() }))
+const api = vi.hoisted(() => ({ getSpace: vi.fn(), getFavorites: vi.fn(), me: vi.fn(), listPeople: vi.fn(), getProjectPermissions: vi.fn(), getProjectBoard: vi.fn(), getProjectMembers: vi.fn(), getProjectJoinGuide: vi.fn() }))
 vi.mock('../api', () => ({ api }))
 vi.mock('../modules/work/Work', () => ({ Work: () => createElement('p', null, 'INSIDE') }))
 vi.mock('../modules/work/PlanningPage', () => ({ PlanningPage: () => createElement('p', null, 'INSIDE') }))
@@ -52,6 +52,7 @@ beforeEach(() => {
   api.listPeople.mockResolvedValue([])
   api.getProjectBoard.mockReturnValue(new Promise(() => undefined))
   api.getProjectMembers.mockResolvedValue([])
+  api.getProjectJoinGuide.mockResolvedValue({ projectId: 'out', name: 'Theirs', archived: false, contacts: [] })
   localStorage.removeItem('penfii.recentProjects.w.u1')
 })
 afterEach(cleanup)

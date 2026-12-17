@@ -63,3 +63,38 @@ test('a Doc dragged toward empty Projects can reach the overflow and move into i
   // The Project now holds a Doc, so it has its own group with the page in it.
   await expect(tree.getByRole('button', { name: projectName })).toBeVisible()
 })
+
+// A Project heading in the Docs list that first read as the Project's id and then as its name changed its height under a
+// pointer that was already pressed on a row, so the drag began on another element and the drop rows never came (found by the
+// full run, where the Space answers after the list). The list now waits for the names: it never shows an id.
+test('the Docs list waits for the Projects’ names and keeps a row where it is while they arrive', async ({ page }) => {
+  await logIn(page, accountA.email)
+  const api = new Api(page.request)
+  const workspaceId = await api.workspaceId()
+  const tag = randomUUID().slice(0, 8)
+  const projectName = `e2e-pfi085-names-${tag}`
+  const project = await api.createProject(workspaceId, projectName)
+  const response = await page.request.post(`/v1/workspaces/${workspaceId}/docs`, {
+    headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
+    data: { title: `e2e-pfi085-named-${tag}`, visibility: 'PROJECT', scopeProjectId: project.id, contentMd: 'x\n', projectId: project.id },
+  })
+  expect(response.status()).toBe(201)
+
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/space', async (route) => {
+    await gate
+    await route.continue()
+  })
+  const treeAnswered = page.waitForResponse((answer) => answer.url().includes(`/workspaces/${workspaceId}/docs/tree`))
+  await page.goto(`/w/${workspaceId}/docs`)
+  await treeAnswered
+  const tree = page.getByRole('navigation', { name: 'Document list' })
+  // The pages are known, the names are not: no heading (and so no id) is shown yet.
+  await expect(page.getByRole('complementary', { name: 'Docs' }).locator('[aria-busy="true"]').first()).toBeVisible()
+  await expect(tree).toHaveCount(0)
+  await expect(page.getByText(project.id)).toHaveCount(0)
+  release()
+  await expect(tree.getByRole('button', { name: new RegExp(projectName) })).toBeVisible()
+  await expect(page.getByText(project.id)).toHaveCount(0)
+})

@@ -159,6 +159,17 @@ export function hasMarkers(text: string, labels: MergeLabels): boolean {
   return text.split('\n').some((line) => line === labels.mine || line === labels.theirs)
 }
 
+/**
+ * The marker lines that open the parts still to settle ("<<<<<<< mine"), and how many there are; when only closing lines
+ * are left (the person deleted the opening ones), those are counted instead.
+ */
+export function markedParts(text: string, labels: MergeLabels): { lines: string[]; count: number } {
+  const lines = text.split('\n')
+  const mine = lines.filter((line) => line === labels.mine).length
+  if (mine > 0) return { lines: [labels.mine], count: mine }
+  return { lines: [labels.theirs], count: lines.filter((line) => line === labels.theirs).length }
+}
+
 /** For each line of `text`, whether `other` lacks it (for marking the differences in a side-by-side view). */
 export function lineChanges(text: string, other: string): boolean[] {
   return Array.from(matchLines(text.split('\n'), other.split('\n')).match, (index) => index < 0)

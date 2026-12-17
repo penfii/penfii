@@ -581,7 +581,10 @@ async fn subscriptions_mutes_settings_and_profile(pool: PgPool) {
 
     // Profile: reads what the web reads; a partial update keeps the other fields.
     let me = call(&env, &owner, "me_get", json!({})).await;
-    let web = rest(&env, "GET", "/v1/me", &env.owner_cookie, None, None).await;
+    let mut web = rest(&env, "GET", "/v1/me", &env.owner_cookie, None, None).await;
+    // `accessVersion` is what a web client compares with its user socket's `user.ready`; an MCP client has no socket.
+    assert!(web.body["accessVersion"].is_string());
+    web.body.as_object_mut().unwrap().remove("accessVersion");
     assert_eq!(ok(&me), &web.body);
     let first = call(
         &env,

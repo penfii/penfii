@@ -200,7 +200,7 @@ test('project draft continues under its parent, survives a reload and recovers a
   await page.goBack()
   await expect(draftCard).toContainText(title)
 
-  await page.getByRole('button', { name: 'New document', exact: true }).click()
+  await page.getByRole('main').getByRole('button', { name: 'New document', exact: true }).click()
   await prompt.getByRole('button', { name: 'Continue', exact: true }).click()
   await expect(draftTitle).toHaveValue(title)
   await expect(page).toHaveURL(new RegExp(`parent=${parent.id}`))
@@ -218,7 +218,7 @@ test('project draft continues under its parent, survives a reload and recovers a
   await page.goBack()
   await expect(draftCard).toContainText(title)
 
-  await page.getByRole('button', { name: 'New document', exact: true }).click()
+  await page.getByRole('main').getByRole('button', { name: 'New document', exact: true }).click()
   await prompt.getByRole('button', { name: 'Discard and start new' }).click()
   await expect(draftTitle).toHaveValue('')
   await expect(page.locator('[data-doc-editor] textarea.md-textarea')).toHaveValue('')
@@ -470,6 +470,9 @@ test('revoking edit permission while a document is open prevents the pending sav
   const doc = await docs.create('editable then revoked', { projectId: project.id, visibility: 'RESTRICTED', participants: [{ userId: reader.id, role: 'EDITOR' }], contentMd: 'Original body' })
   try {
     allowProblem(new RegExp(`404 PUT .*${doc.id}/content`))
+    // The open page reads the Doc again when it hears that its access changed (or after the refused save): the 404 of that read is the
+    // behaviour under test, and which of the two arrives before the test ends depends on the engine's timing.
+    allowProblem(new RegExp(`404 GET [^ ]*/v1/docs/${doc.id}$`))
     allowProblem(/Failed to load resource: the server responded with a status of 404/)
     await editor.goto(`/w/${docs.workspace}/projects/${project.id}/docs?doc=${doc.id}`)
     await editor.getByRole('button', { name: 'Edit', exact: true }).click()

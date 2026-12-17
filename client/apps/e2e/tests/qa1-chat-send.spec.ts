@@ -70,18 +70,35 @@ test('a message sent again from its "Not sent" row takes its files out of the co
   const channel = await api.createChannel(workspaceId, `e2e-qa1-resend-${Date.now()}`)
   const stamp = Date.now()
   await logIn(page, accountA.email)
+  // The box reads its stored Draft once the Space has loaded, which on a slow machine can be after the file was attached: a
+  // read still on its way when the network goes away fails with the browser's own error. The network goes away only after it.
+  const draftRead = page.waitForResponse((response) => response.request().method() === 'GET' && response.url().includes(`/v1/drafts?contextKind=CHANNEL_COMPOSE&contextId=${channel.conversationId}`))
+  // The same for the note that this channel was opened (PFI-149): it is sent once the channel is listed, and nothing waits for
+  // it, so it can still be on its way when the network goes away and then fails with the browser's own offline error.
+  const visitNoted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/v1/recent-visits'))
   await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
   const composer = page.locator('.composer').first()
   const box = composer.getByRole('textbox', { name: 'Write a message' })
 
   // One message first, online: the parts of the page that show a message are loaded before the network goes away.
+  // The list is read again once the answer to the send is in; that read too must be over before the network goes away.
+  const messagesUrl = new RegExp(`/v1/conversations/${channel.conversationId}/messages(\\?|$)`)
+  let warmUpAnswered = false
+  const listReread = page.waitForResponse((response) => {
+    if (!messagesUrl.test(response.url())) return false
+    if (response.request().method() === 'POST') warmUpAnswered = true
+    return response.request().method() === 'GET' && warmUpAnswered
+  })
   await box.fill(`warm up ${stamp}`)
   await box.press('Enter')
   await expect(page.getByRole('article').filter({ hasText: `warm up ${stamp}` })).toBeVisible()
+  await listReread
 
   await box.fill(`with a file ${stamp}`)
   await attach(page, [{ name: 'resend.txt', mimeType: 'text/plain', buffer: Buffer.from('resend') }])
   await expect(composer.getByRole('button', { name: 'Remove file: resend.txt' })).toBeVisible()
+  await draftRead
+  await visitNoted
 
   await context.setOffline(true)
   await composer.getByRole('button', { name: 'Send', exact: true }).click()

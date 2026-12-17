@@ -1,10 +1,12 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { formatSize } from '../files/AttachmentList'
 import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
-import type { FileProvider, MarkdownEditorProps } from '../markdown-editor/types'
+import type { FileProvider, MarkdownEditorHandle, MarkdownEditorProps } from '../markdown-editor/types'
+import type { MergeLabels } from '../markdown-editor/mergeText'
+import { ConflictMarksBar } from './ConflictMarksBar'
 import { DocMarkdown } from './DocMarkdown'
 import { pageFileProvider, useDocProviders } from './markdownProviders'
 import { showPlace } from './docPlace'
@@ -16,6 +18,8 @@ type Props = Pick<MarkdownEditorProps, 'value' | 'onChange' | 'onSubmit' | 'onCa
   /** Why files cannot be added here (a template carries none). Without a `docId` the default is "after saving". */
   noFiles?: string
   label?: string
+  /** The marker lines of a re-apply that may still be in the text: the bar under the tools counts and walks them (PFI-129). */
+  marks?: MergeLabels | null
 }
 
 /**
@@ -38,8 +42,9 @@ function keepPlace(panel: HTMLElement, source: string, caret: { offset: number; 
   setTimeout(() => observer.disconnect(), 1500)
 }
 
-export default function DocEditor({ workspaceId, docId, noFiles, label, ...props }: Props) {
+export default function DocEditor({ workspaceId, docId, noFiles, label, marks, ...props }: Props) {
   const { t } = useI18n()
+  const editor = useRef<MarkdownEditorHandle>(null)
   const providers = useDocProviders(workspaceId)
   const info = useQuery(queries.serverInfo())
   const limit = info.data?.limits.fileMaxBytes ?? null
@@ -50,7 +55,9 @@ export default function DocEditor({ workspaceId, docId, noFiles, label, ...props
   return (
     <div className="doc-markdown-editor" data-doc-editor>
       <MarkdownEditor
+        ref={editor}
         {...props}
+        stickyNotice={marks ? <ConflictMarksBar text={props.value} labels={marks} editor={editor} /> : undefined}
         {...providers}
         context="doc"
         submit="mod-enter"

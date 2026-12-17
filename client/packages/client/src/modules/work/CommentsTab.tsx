@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TicketComment } from '@penfii/contracts'
 import { isApiError, isVersionConflict, newIdempotencyKey } from '@penfii/api-client'
+import { readOnlyRefusal } from '../spaces/lifecycle'
 import { api } from '../../api'
 import { Avatar, Button, useConfirm } from '../../design/ui'
 import { AuthorCard } from '../people/AuthorCard'
@@ -28,6 +29,7 @@ import { markdownFits } from './ticketModel'
 import { TicketMarkdownEditor, TicketMarkdownView, useTicketMarkdownUploads } from './TicketMarkdown'
 import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
 import { leavesTicketPanel } from './panelParam'
+import { markWorded } from '../../ui/errorText'
 
 type EditResult = 'saved' | 'failed' | TicketComment
 
@@ -348,7 +350,7 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
   useUnsent(`ticket:${ticketId}`, 'comment', draft)
   const [busy, setBusy] = useState(false)
   // M53: a Ticket the person can no longer see or comment on is said, not offered for another try.
-  const [failed, setFailed] = useState<false | 'error' | 'offline' | 'accessEnded'>(false)
+  const [failed, setFailed] = useState<false | 'error' | 'offline' | 'accessEnded' | 'archived'>(false)
   const clearOffline = useCallback(() => setFailed((now) => (now === 'offline' ? false : now)), [])
   useClearWhenOnline(failed === 'offline', clearOffline)
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
@@ -390,7 +392,9 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
     } catch (cause) {
       // The text stays in the box for another try.
       const ended = isApiError(cause) && (cause.status === 404 || cause.status === 403)
-      setFailed(ended ? 'accessEnded' : isOfflineRefusal(cause) ? 'offline' : 'error')
+      // The Project was archived while the comment was being written: the text stays and the line says why (PFI-156).
+      if (readOnlyRefusal(cause) === 'project') markWorded(cause)
+      setFailed(readOnlyRefusal(cause) === 'project' ? 'archived' : ended ? 'accessEnded' : isOfflineRefusal(cause) ? 'offline' : 'error')
       if (ended) void queryClient.invalidateQueries({ queryKey: queryKeys.ticket(ticketId) })
     } finally {
       running.current = false
@@ -429,7 +433,7 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
         {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
-        {failed ? <p className="board-error" role="alert">{t(failed === 'accessEnded' ? 'work.comments.accessEnded' : 'work.comments.error')}</p> : null}
+        {failed ? <p className="board-error" role="alert">{t(failed === 'archived' ? 'life.refused.project' : failed === 'accessEnded' ? 'work.comments.accessEnded' : 'work.comments.error')}</p> : null}
       </FileDropZone>
     </form>
   )

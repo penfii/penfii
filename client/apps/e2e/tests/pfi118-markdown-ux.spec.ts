@@ -16,6 +16,31 @@ const SIZES = [
   { name: '200% zoom', viewport: { width: 640, height: 360 }, deviceScaleFactor: 2 },
 ]
 
+/**
+ * A rule read carries `recentProblems.since`, the start of the "last 7 days" window: it is the time of the read minus seven days, so
+ * two reads never agree on it (PFI-128). The rest of the read model (count, latest run, last result) must stay as it was. This returns the
+ * read without that one time, and the time itself, so a test can still check it did not go backwards.
+ */
+function withoutWindowStart(rule: Record<string, unknown>): { rest: Record<string, unknown>; since: number } {
+  const copy = JSON.parse(JSON.stringify(rule)) as Record<string, unknown>
+  const holders: Array<Record<string, unknown>> = []
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(visit)
+    else if (value && typeof value === 'object') {
+      const object = value as Record<string, unknown>
+      const problems = object.recentProblems as Record<string, unknown> | undefined
+      if (problems && typeof problems === 'object') holders.push(problems)
+      Object.values(object).forEach(visit)
+    }
+  }
+  visit(copy)
+  expect(holders, 'the rule read carries its recent problems once').toHaveLength(1)
+  const since = Date.parse(String(holders[0].since))
+  expect(Number.isNaN(since), 'the window start is a time').toBe(false)
+  delete holders[0].since
+  return { rest: copy, since }
+}
+
 async function call<T = unknown>(request: APIRequestContext, method: string, path: string, data?: unknown): Promise<T> {
   const response = await request.fetch(path, { method, headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data })
   const text = await response.text()
@@ -310,7 +335,7 @@ test('the channel create dialog counts its description as the server does and ne
   const workspaceId = await owner.workspaceId()
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspaceId}/chat`)
-  await page.getByRole('button', { name: '+ New conversation' }).click()
+  await page.getByRole('button', { name: 'Add a channel or section' }).click()
   await page.getByRole('menuitem', { name: 'New channel' }).click()
   const dialog = page.getByRole('dialog', { name: 'New channel' })
   await dialog.getByLabel('Channel name').fill(`e2e-desc-${randomUUID().slice(0, 6)}`)
@@ -379,7 +404,10 @@ for (const size of SIZES) {
         await noPageOverflow(page)
 
         const after = await call<Record<string, unknown>>(request, 'GET', `/v1/automation/rules/${rule.id}`)
-        expect(after, 'the rule, its definition and its revision are as they were').toEqual(before)
+        const was = withoutWindowStart(before)
+        const now = withoutWindowStart(after)
+        expect(now.rest, 'the rule, its definition and its revision are as they were').toEqual(was.rest)
+        expect(now.since, 'the window of recent problems moved forward, not back').toBeGreaterThanOrEqual(was.since)
         expect(writes, 'nothing was written to the rule').toEqual([])
         const runs = await call<{ runs: unknown[] }>(request, 'GET', `/v1/automation/rules/${rule.id}/runs?limit=10`)
         expect(runs.runs, 'nothing ran').toEqual([])

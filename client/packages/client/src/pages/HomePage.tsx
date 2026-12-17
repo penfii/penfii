@@ -40,6 +40,8 @@ export function HomePage() {
         {/* Saved (Favorites and Later) is also in the side list; here it is one step from the start. */}
         <p>
           <Link className="btn btn-secondary" to={`/w/${workspaceId}/saved`} title={t('saved.homeLead')}>{t('saved.openSaved')}</Link>
+          {' '}
+          <Link className="btn btn-secondary" to={`/w/${workspaceId}/recent`} title={t('recent.openHint')}>{t('recent.open')}</Link>
         </p>
       </header>
       <div className="home-columns">

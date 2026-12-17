@@ -1,44 +1,56 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useParams, useSearchParams } from 'react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import type { DocComment } from '@penfii/contracts'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
-import { useSession } from '../identity/useSession'
 import { deriveFromComment, deriveFromSelection, rememberDocSource, sourceLink } from '../work/fromDoc'
 import { CREATE_KEYS, CREATE_PANEL, setDocSourceParams } from '../work/panelParam'
+import { isArchived } from '../spaces/lifecycle'
 
 type DocFacts = { id: string; title: string; projectId: string | null; scopeProjectId: string | null }
 
 /**
  * Opens the common Ticket form beside the Doc, from a selection of the page or from one of its comments (PFI-105). The
  * excerpt is kept for this tab under a short key (the address carries the key, never the text). The Doc's own Project
- * is the target when the person may create there; otherwise the Project is chosen first. Nothing is written to the Doc.
+ * is the target when the person may create there (it is not archived and they take part and may edit); otherwise the
+ * Project is chosen first. Nothing is written to the Doc.
+ *
+ * Who the person is and what they may do are read when they act, and waited for when they are not in yet: acting a
+ * moment after the page opened must not send them to "choose the Project" because the Space had not arrived (a value
+ * captured when the component last drew is whatever had arrived by then).
  */
 export function useTicketFromDoc(doc: DocFacts) {
   const { workspaceId = '' } = useParams()
   const [params, setParams] = useSearchParams()
-  const session = useSession()
-  const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
+  const queryClient = useQueryClient()
+  // The address as it is when the reads are in, not when the person pressed (they may have moved while this waited).
+  const current = useRef(params)
+  current.current = params
   return useCallback(
     async (part: { selection: string } | { comment: DocComment }) => {
       const commentId = 'comment' in part ? part.comment.id : undefined
       const link = sourceLink({ workspaceId, docId: doc.id, commentId, docTitle: doc.title })
-      const derived = 'comment' in part ? await deriveFromComment(part.comment.bodyMd, link) : deriveFromSelection(part.selection, link)
+      const [derived, space, me] = await Promise.all([
+        'comment' in part ? deriveFromComment(part.comment.bodyMd, link) : deriveFromSelection(part.selection, link),
+        // A read that fails leaves the Project to be chosen: the form still opens.
+        queryClient.ensureQueryData(queries.space(workspaceId)).catch(() => undefined),
+        queryClient.ensureQueryData(queries.me()).catch(() => undefined),
+      ])
       const selKey = newIdempotencyKey()
       rememberDocSource(selKey, { docId: doc.id, commentId, docTitle: doc.title, derived })
-      const next = new URLSearchParams(params)
+      const next = new URLSearchParams(current.current)
       for (const key of CREATE_KEYS) next.delete(key)
       next.set('panel', CREATE_PANEL)
       const own = doc.projectId ?? doc.scopeProjectId
-      const target = own ? space.data?.projects.find((project) => project.id === own) : undefined
-      if (target && target.participating !== false && target.canEdit !== false) next.set('newProject', target.id)
-      if (session.data?.id) next.set('newAssignee', session.data.id)
+      const target = own ? space?.projects.find((project) => project.id === own) : undefined
+      if (target && !isArchived(target) && target.participating !== false && target.canEdit !== false) next.set('newProject', target.id)
+      if (me?.id) next.set('newAssignee', me.id)
       setDocSourceParams(next, { docId: doc.id, commentId, selKey })
       setParams(next)
     },
-    [doc.id, doc.title, doc.projectId, doc.scopeProjectId, params, setParams, session.data?.id, space.data, workspaceId],
+    [doc.id, doc.title, doc.projectId, doc.scopeProjectId, queryClient, setParams, workspaceId],
   )
 }
 
@@ -132,7 +144,7 @@ export function DocSelectionTicket({ containerRef, onCreate }: { containerRef: R
       // A press must not move the focus or the selection out of the text before the click is handled.
       onMouseDown={(event) => event.preventDefault()}
     >
-      <button type="button" onClick={() => void navigator.clipboard?.writeText(shown.text)}>{t('message.copy')}</button>
+      <button type="button" onClick={() => void navigator.clipboard?.writeText(shown.text)}>{t('work.create.fromDoc.copy')}</button>
       <button type="button" aria-keyshortcuts="Alt+Shift+T" aria-label={t('work.create.fromDoc.selection')} onClick={() => start(shown.text)}>{t('work.create.fromDoc.menu')}</button>
     </div>
   )

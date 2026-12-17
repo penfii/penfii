@@ -2,7 +2,8 @@ import type { SelectHTMLAttributes } from 'react'
 import { ChosenSelect } from '../../design/ChosenSelect'
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import type { BoardTicket, ProjectMember, Ticket, TicketLabel, TicketType } from '@penfii/contracts'
+import { Link, useParams } from 'react-router'
+import type { BoardTicket, LabelGroup, ProjectMember, Ticket, TicketLabel, TicketType } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -10,6 +11,7 @@ import { queryKeys } from '../../queryKeys'
 import type { ProjectContext } from './projectContext'
 import { PRIORITIES, isPriority } from './ticketModel'
 import { refreshOwn } from './ownWrites'
+import { useLabelGroups } from './labelGroups'
 
 /*
  * Field editors shared by the Create Ticket panel and the Ticket detail panel, so both read and
@@ -146,38 +148,98 @@ export function LabelField({
     create.mutate(value)
   }
 
+  const grouped = useLabelGroups(projectId)
+  const { workspaceId = '' } = useParams()
+  const groups = grouped.groups.filter((group) => labels.some((label) => label.groupId === group.id))
+  const toggle = (label: TicketLabel, group: LabelGroup | null) => {
+    if (chosen.has(label.id)) return onChange(selected.filter((id) => id !== label.id))
+    // Choosing another label of a single-choice group replaces the one there.
+    const others = group?.selection === 'SINGLE' ? selected.filter((id) => labels.find((item) => item.id === id)?.groupId !== group.id) : selected
+    onChange([...others, label.id])
+  }
+  const button = (label: TicketLabel, group: LabelGroup | null) => {
+    const single = group?.selection === 'SINGLE'
+    return (
+      <button
+        key={label.id}
+        type="button"
+        role={single ? 'radio' : undefined}
+        className={chosen.has(label.id) ? 'label-toggle on' : 'label-toggle'}
+        aria-pressed={single ? undefined : chosen.has(label.id)}
+        aria-checked={single ? chosen.has(label.id) : undefined}
+        disabled={disabled}
+        onClick={() => toggle(label, group)}
+      >
+        {label.name}
+      </button>
+    )
+  }
+  // A Ticket restored with two labels of a single-choice group (the group changed meanwhile) is asked to keep one.
+  const crowded = groups.filter((group) => group.selection === 'SINGLE' && selected.filter((id) => labels.find((item) => item.id === id)?.groupId === group.id).length > 1)
+
+  const createForm = canCreate ? (
+    <div className="label-create">
+      <input
+        aria-label={t('projects.labelName')}
+        placeholder={t('projects.labelName')}
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            add()
+          }
+        }}
+      />
+      <Button type="button" variant="secondary" disabled={!name.trim() || busy} onClick={add}>{t('projects.addLabel')}</Button>
+    </div>
+  ) : null
+
+  if (groups.length === 0) {
+    return (
+      <div className="label-picker">
+        {labels.length === 0 ? <span className="hint">{t('work.labels.empty')}</span> : null}
+        {labels.map((label) => button(label, null))}
+        {createForm}
+      </div>
+    )
+  }
+  const ungrouped = labels.filter((label) => !groups.some((group) => group.id === label.groupId))
   return (
-    <div className="label-picker">
-      {labels.length === 0 ? <span className="hint">{t('work.labels.empty')}</span> : null}
-      {labels.map((label) => (
-        <button
-          key={label.id}
-          type="button"
-          className={chosen.has(label.id) ? 'label-toggle on' : 'label-toggle'}
-          aria-pressed={chosen.has(label.id)}
-          disabled={disabled}
-          onClick={() => onChange(chosen.has(label.id) ? selected.filter((id) => id !== label.id) : [...selected, label.id])}
-        >
-          {label.name}
-        </button>
-      ))}
-      {canCreate ? (
-        <div className="label-create">
-          <input
-            aria-label={t('projects.labelName')}
-            placeholder={t('projects.labelName')}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                add()
-              }
-            }}
-          />
-          <Button type="button" variant="secondary" disabled={!name.trim() || busy} onClick={add}>{t('projects.addLabel')}</Button>
-        </div>
+    <div className="label-picker label-picker-grouped">
+      {groups.map((group) => {
+        const mine = labels.filter((label) => label.groupId === group.id)
+        const single = group.selection === 'SINGLE'
+        return (
+          <fieldset key={group.id} className="label-section">
+            <legend>{group.name}{single ? <small className="hint"> · {t('labelGroups.single')}</small> : null}</legend>
+            <div role={single ? 'radiogroup' : 'group'} aria-label={group.name} className="label-section-items">
+              {single ? (
+                <button
+                  type="button"
+                  role="radio"
+                  className={mine.some((label) => chosen.has(label.id)) ? 'label-toggle' : 'label-toggle on'}
+                  aria-checked={!mine.some((label) => chosen.has(label.id))}
+                  disabled={disabled}
+                  onClick={() => onChange(selected.filter((id) => !mine.some((label) => label.id === id)))}
+                >
+                  {t('labelGroups.picker.none')}
+                </button>
+              ) : null}
+              {mine.map((label) => button(label, group))}
+            </div>
+            {crowded.includes(group) ? <small className="field-error" role="alert">{t('labelGroups.picker.keepOne', { group: group.name })}</small> : null}
+          </fieldset>
+        )
+      })}
+      {ungrouped.length > 0 ? (
+        <fieldset className="label-section">
+          <legend>{t('labelGroups.none')}</legend>
+          <div role="group" aria-label={t('labelGroups.none')} className="label-section-items">{ungrouped.map((label) => button(label, null))}</div>
+        </fieldset>
       ) : null}
+      {createForm}
+      {workspaceId ? <Link className="label-manage-link" to={`/w/${workspaceId}/projects/${projectId}/settings`}>{t('labelGroups.picker.manage')}</Link> : null}
     </div>
   )
 }

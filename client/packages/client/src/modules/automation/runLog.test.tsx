@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { ApiError } from '@penfii/api-client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
@@ -34,7 +35,7 @@ const run = (over: Record<string, unknown> = {}) => ({
 })
 const rule = (over: Record<string, unknown> = {}) => ({
   id: 'r1', workspaceId: 'w', scopeKind: 'PROJECT', projectId: 'p1', name: 'Escalate', description: null, ownerUserId: 'u', ownerName: 'Owner',
-  state: 'ACTIVE', suspendedReason: null, activeVersionNo: 2, triggerKind: 'EVENT', draftRevision: 1, hasUnpublishedChanges: false, updatedAt: '2026-12-09T00:00:00Z', ...over,
+  state: 'ACTIVE', suspendedReason: null, activeVersionNo: 2, triggerKind: 'EVENT', draftRevision: 1, hasUnpublishedChanges: false, recentProblems: { count: 0, windowDays: 7, since: '2026-12-02T00:00:00Z', latestAt: null, lastFinishedState: null }, updatedAt: '2026-12-09T00:00:00Z', ...over,
 })
 
 function Where() {
@@ -86,6 +87,15 @@ describe('Run log', () => {
     expect(await screen.findByRole('link', { name: 'Weekly' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Escalate' })).toBeTruthy()
     expect(api.listWorkspaceAutomationRuns).toHaveBeenCalledWith('w', { limit: 100, ruleId: undefined, state: undefined, from: undefined })
+  })
+
+  it('offers "All failures and blocks" as one result and asks the server for exactly that set (PFI-128)', async () => {
+    renderAt('/w/w/automation/runs?result=PROBLEMS&period=7d')
+    await screen.findByRole('link', { name: 'Weekly' })
+    const result = screen.getByLabelText<HTMLSelectElement>('Result')
+    expect(result.value).toBe('PROBLEMS')
+    expect([...result.options].map((option) => option.textContent).slice(0, 2)).toEqual(['All', 'All failures and blocks'])
+    await waitFor(() => expect(api.listWorkspaceAutomationRuns.mock.calls.at(-1)![1]).toMatchObject({ state: 'PROBLEMS' }))
   })
 
   it('asks the server for one result, one rule and a period, and keeps them in the address', async () => {
@@ -274,6 +284,26 @@ describe('New rule', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(api.createAutomationRule).toHaveBeenCalled())
     expect(api.createAutomationRule.mock.calls[0]![0]).toMatchObject({ name: 'Alpha automation rule 2', description: 'Escalates', ownerUserId: undefined })
+  })
+
+  it('says the server\'s own 400 sentence under the description when the server refuses it (PFI-140)', async () => {
+    api.createAutomationRule.mockRejectedValueOnce(new ApiError(400, 'validation_failed', 'description must be at most 2000 characters'))
+    api.getAutomationRule.mockReturnValue(new Promise(() => {}))
+    renderAt('/w/w/automation')
+    fireEvent.click(await screen.findByRole('button', { name: 'New rule' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: 'Drifted' } })
+    const description = within(dialog).getByLabelText('Description (optional)')
+    fireEvent.change(description, { target: { value: 'short enough for this client' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+    const said = await within(dialog).findByText('description must be at most 2000 characters')
+    expect(said.getAttribute('role')).toBe('alert')
+    // It is the description's own message, tied to it, and the generic one is not said as well.
+    expect(description.getAttribute('aria-describedby')).toContain(said.id)
+    expect(within(dialog).queryByText('That did not work. Please try again.')).toBeNull()
+    // Typing again takes it away.
+    fireEvent.change(description, { target: { value: 'shorter' } })
+    expect(within(dialog).queryByText('description must be at most 2000 characters')).toBeNull()
   })
 
   it('creates the rule for the owner that was found by name among those who may own it (PFI-066 #9)', async () => {

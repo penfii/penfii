@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_core::drafts;
 use penfii_core::personal;
+use penfii_core::recent;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -14,7 +15,7 @@ use crate::error::ApiError;
 use crate::extract::{self, Actor, Body};
 
 use axum::Router;
-use axum::routing::{delete, get, patch, put};
+use axum::routing::{delete, get, patch, post, put};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -56,6 +57,143 @@ pub(super) fn routes() -> Router<AppState> {
             "/v1/later/{id}/reminder",
             put(set_reminder).delete(cancel_reminder),
         )
+        .route("/v1/recent-visits", post(record_recent_visit))
+        .route(
+            "/v1/workspaces/{id}/recent-visits",
+            get(list_recent_visits).delete(clear_recent_visits),
+        )
+        .route(
+            "/v1/workspaces/{id}/recent-visits/settings",
+            get(recent_visit_settings).put(set_recent_visit_settings),
+        )
+        .route(
+            "/v1/workspaces/{id}/recent-visits/retention-preview",
+            get(recent_visit_retention_preview),
+        )
+        .route(
+            "/v1/workspaces/{id}/recent-visits/{kind}/{target_id}",
+            delete(remove_recent_visit),
+        )
+}
+
+// ---- Recent visits (PFI-149) ----------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecentVisitBody {
+    kind: String,
+    target_id: Uuid,
+}
+
+/// The beacon of a screen that was really shown. Nothing but the web app calls it.
+async fn record_recent_visit(
+    State(state): State<AppState>,
+    Actor(user_id): Actor,
+    Body(body): Body<RecentVisitBody>,
+) -> Result<Response, ApiError> {
+    recent::record(&state.pool, user_id, &body.kind, body.target_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecentVisitsQuery {
+    kind: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_recent_visits(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user_id): Actor,
+    extract::Q(query): extract::Q<RecentVisitsQuery>,
+) -> Result<Response, ApiError> {
+    let page = recent::list(
+        &state.pool,
+        user_id,
+        workspace_id,
+        query.kind.as_deref(),
+        query.cursor.as_deref(),
+        query.limit,
+    )
+    .await?;
+    Ok(Json(page).into_response())
+}
+
+async fn clear_recent_visits(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    let removed = recent::clear(&state.pool, user_id, workspace_id).await?;
+    Ok(Json(json!({"removed": removed})).into_response())
+}
+
+async fn remove_recent_visit(
+    State(state): State<AppState>,
+    Path((workspace_id, kind, target_id)): Path<(Uuid, String, Uuid)>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    recent::remove(&state.pool, user_id, workspace_id, &kind, target_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn recent_visit_settings(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user_id): Actor,
+) -> Result<Response, ApiError> {
+    Ok(Json(recent::settings(&state.pool, user_id, workspace_id).await?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecentVisitSettingsBody {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    retention_days: Option<i32>,
+}
+
+async fn set_recent_visit_settings(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user_id): Actor,
+    Body(body): Body<RecentVisitSettingsBody>,
+) -> Result<Response, ApiError> {
+    let (settings, removed) = recent::update_settings(
+        &state.pool,
+        user_id,
+        workspace_id,
+        body.enabled,
+        body.retention_days,
+    )
+    .await?;
+    Ok(Json(json!({
+        "enabled": settings.enabled,
+        "retentionDays": settings.retention_days,
+        "count": settings.count,
+        "maxCount": settings.max_count,
+        "removed": removed,
+    }))
+    .into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RetentionPreviewQuery {
+    days: i32,
+}
+
+async fn recent_visit_retention_preview(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Actor(user_id): Actor,
+    extract::Q(query): extract::Q<RetentionPreviewQuery>,
+) -> Result<Response, ApiError> {
+    let count = recent::retention_preview(&state.pool, user_id, workspace_id, query.days).await?;
+    Ok(Json(json!({"count": count})).into_response())
 }
 
 // ---- Personal Work: Favorites, Later, Pins ------------------------------------------------

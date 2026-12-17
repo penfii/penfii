@@ -9,6 +9,9 @@ import { useCreate } from '../shell/create'
 import { isWorkspaceManager } from '../modules/spaces/capabilities'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { QueryError } from '../ui/QueryError'
+import { ArchivedChip } from '../modules/spaces/ArchivedChip'
+import { JoinGuidePopover } from '../modules/spaces/JoinGuide'
+import { useOpenSettings } from '../shell/settings/useOpenSettings'
 import { FavoriteButton } from '../modules/personal/SavedButtons'
 import { browseProjects, joinFilter, myProjects, takesPart, type JoinFilter } from './projectsModel'
 
@@ -100,15 +103,21 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
   const query = params.get('q') ?? ''
   const join = joinFilter(params.get('join'))
   const open = useCreate()
-  const canCreate = isWorkspaceManager(useWorkspaceRole(workspaceId))
-  const shown = browseProjects(projects, join, query)
+  const role = useWorkspaceRole(workspaceId)
+  const canCreate = isWorkspaceManager(role)
+  const showArchived = params.get('archived') === '1'
+  const hasArchived = projects.some((project) => Boolean(project.archivedAt))
+  const openSettings = useOpenSettings(workspaceId)
+  // The trash link is for the people who run a Project or the Workspace; the server lists only what each may restore.
+  const canOpenTrash = isWorkspaceManager(role) || projects.some((project) => project.canManage === true)
+  const shown = browseProjects(projects, join, query, showArchived)
   const counts: Record<JoinFilter, number> = {
-    all: browseProjects(projects, 'all', query).length,
-    in: browseProjects(projects, 'in', query).length,
-    out: browseProjects(projects, 'out', query).length,
+    all: browseProjects(projects, 'all', query, showArchived).length,
+    in: browseProjects(projects, 'in', query, showArchived).length,
+    out: browseProjects(projects, 'out', query, showArchived).length,
   }
   // Searching and filtering are this person's own way of looking: they live in the address (replace), never on the server.
-  const update = (patch: { q?: string; join?: JoinFilter }) =>
+  const update = (patch: { q?: string; join?: JoinFilter; archived?: boolean }) =>
     setParams((current) => {
       const next = new URLSearchParams(current)
       next.set('browse', 'all')
@@ -118,6 +127,8 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
       else next.delete('q')
       if (nextJoin === 'all') next.delete('join')
       else next.set('join', nextJoin)
+      if (patch.archived === true) next.set('archived', '1')
+      else if (patch.archived === false) next.delete('archived')
       return next
     }, { replace: true })
   // The box owns what is typed; the address follows it (X2-02).
@@ -136,6 +147,13 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
       </header>
       <div className="project-browse-tools">
         <input type="search" className="view-search" aria-label={t('projects.search')} placeholder={t('projects.search')} {...search} />
+        {hasArchived ? (
+          <label className="filter-choice">
+            <input type="checkbox" checked={showArchived} onChange={(event) => update({ archived: event.target.checked })} />
+            <span>{t('life.list.showArchived')}</span>
+          </label>
+        ) : null}
+        {canOpenTrash ? <button type="button" className="btn btn-ghost life-trash-link" onClick={() => openSettings('/space-trash')}>{t('life.list.trashLink')} <span aria-hidden="true">→</span></button> : null}
         <div className="view-layouts" role="group" aria-label={t('projects.joinFilter')}>
           {FILTERS.map((item) => (
             <button key={item} type="button" className={item === join ? 'view-layout on' : 'view-layout'} aria-pressed={item === join} onClick={() => update({ join: item })}>
@@ -156,12 +174,14 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
           {shown.map((project) => (
             <li key={project.id} className="project-row-slot">
               <Link className="result-hit" to={`/w/${workspaceId}/projects/${project.id}`}>
-                <strong>{project.name}</strong>
+                <strong>{project.name}{project.archivedAt ? <ArchivedChip /> : null}</strong>
                 <small>
                   {project.ticketPrefix ? `${project.ticketPrefix} · ` : ''}
                   {takesPart(project) ? t('projects.participating') : t('projects.joinNeeded')}
                 </small>
               </Link>
+              {/* Whoever cannot open a Project is told how to ask to join, with the same content as its access screen. */}
+              {takesPart(project) ? null : <JoinGuidePopover workspaceId={workspaceId} projectId={project.id} projectName={project.name} />}
               {/* A Project's inside, and so a shortcut to it, is for its participants. */}
               {takesPart(project) ? <FavoriteButton workspaceId={workspaceId} kind="PROJECT" targetId={project.id} label={project.name} className="icon-button project-row-favorite" /> : null}
             </li>

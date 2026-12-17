@@ -1,7 +1,7 @@
 //! What the doc home shows (PFI-077..080): a person's own recent activity, the Workspace's doc activity, and
 //! the counts and key docs of the Projects.
 //!
-//! Every answer is built from records that exist (`doc_views`, `domain_events`, `doc_comments`, `project_pins`)
+//! Every answer is built from records that exist (`recent_visits`, `domain_events`, `doc_comments`, `project_pins`)
 //! and is checked against the person's rights when it is read, never when it was written: a page that was
 //! deleted, moved out of the scope, or that the person can no longer read is simply absent, with its title,
 //! count and path. Nothing here changes a page.
@@ -18,11 +18,8 @@ use crate::access;
 use crate::error::CoreError;
 use crate::visibility;
 
-/// Rows kept per person and Workspace in `doc_views`, and how long.
-const KEEP_VIEWS: i64 = 200;
-const KEEP_VIEWS_DAYS: i32 = 180;
-/// A second "opened" of the same page within this time is not written again.
-const VIEW_THROTTLE_SECONDS: i32 = 60;
+/// "My recent" looks this far back for edits and comments (the visits follow the person's own retention).
+const EDIT_LOOKBACK_DAYS: i32 = 180;
 /// Edits by one person to one page this close together are one row of the feed.
 const EDIT_GROUP_MINUTES: i64 = 30;
 /// The feed looks this far back.
@@ -35,55 +32,11 @@ const MAX_PASSES: usize = 6;
 // Personal views
 // ---------------------------------------------------------------------------------------------
 
-/// Notes that the person opened the page. A page they cannot read is not found and nothing is written. Only the
-/// latest time and a count are kept; the page, its revision and its last-edited time are untouched.
+/// Notes that the person opened the page, in the one store of recent visits ([`crate::recent`]). A page they cannot
+/// read is not found and nothing is written; with recording stopped nothing is written either. Only the latest time and a
+/// count are kept; the page, its revision and its last-edited time are untouched.
 pub async fn record_view(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<(), CoreError> {
-    let mut tx = pool.begin().await?;
-    let workspace: Uuid = sqlx::query_scalar(
-        "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
-    )
-    .bind(page_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(CoreError::NotFound)?;
-    access::require_member(&mut tx, workspace, actor).await?;
-    if !visibility::docs(&mut tx, actor, &[page_id])
-        .await?
-        .contains(&page_id)
-    {
-        return Err(CoreError::NotFound);
-    }
-    let written = sqlx::query(
-        "INSERT INTO penfii.doc_views(user_id,page_id,workspace_id) VALUES($1,$2,$3)
-         ON CONFLICT (user_id,page_id) DO UPDATE
-           SET last_viewed_at=now(), view_count=penfii.doc_views.view_count+1
-           WHERE penfii.doc_views.last_viewed_at < now() - make_interval(secs => $4)",
-    )
-    .bind(actor)
-    .bind(page_id)
-    .bind(workspace)
-    .bind(f64::from(VIEW_THROTTLE_SECONDS))
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if written > 0 {
-        // Keep the history short: the latest rows of this person in this Workspace, none older than the limit.
-        sqlx::query(
-            "DELETE FROM penfii.doc_views v WHERE v.user_id=$1 AND v.workspace_id=$2 AND (
-               v.last_viewed_at < now() - make_interval(days => $3)
-               OR v.page_id NOT IN (SELECT page_id FROM penfii.doc_views
-                                    WHERE user_id=$1 AND workspace_id=$2
-                                    ORDER BY last_viewed_at DESC, page_id DESC LIMIT $4))",
-        )
-        .bind(actor)
-        .bind(workspace)
-        .bind(KEEP_VIEWS_DAYS)
-        .bind(KEEP_VIEWS)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    Ok(())
+    crate::recent::record(pool, actor, "DOC", page_id).await
 }
 
 /// Removes the person's own record of opening one page. Nothing else changes. With `workspace_id` (a caller that
@@ -112,26 +65,29 @@ pub async fn delete_view(
             return Err(CoreError::NotFound);
         }
     }
-    sqlx::query("DELETE FROM penfii.doc_views WHERE user_id=$1 AND page_id=$2")
-        .bind(actor)
-        .bind(page_id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "DELETE FROM penfii.recent_visits WHERE user_id=$1 AND kind='DOC' AND target_id=$2",
+    )
+    .bind(actor)
+    .bind(page_id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
-/// Removes every record of the person opening pages in the Workspace.
+/// Removes every record of the person opening pages in the Workspace. Visits to Tickets, conversations and Projects stay:
+/// they are cleared from the recent-visits page.
 pub async fn clear_views(pool: &PgPool, actor: Uuid, workspace_id: Uuid) -> Result<u64, CoreError> {
     let mut conn = pool.acquire().await?;
     access::require_member(&mut conn, workspace_id, actor).await?;
-    Ok(
-        sqlx::query("DELETE FROM penfii.doc_views WHERE user_id=$1 AND workspace_id=$2")
-            .bind(actor)
-            .bind(workspace_id)
-            .execute(&mut *conn)
-            .await?
-            .rows_affected(),
+    Ok(sqlx::query(
+        "DELETE FROM penfii.recent_visits WHERE user_id=$1 AND workspace_id=$2 AND kind='DOC'",
     )
+    .bind(actor)
+    .bind(workspace_id)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -340,8 +296,10 @@ fn parse_cursor(text: &str) -> Result<(DateTime<Utc>, &str), CoreError> {
 /// most `$8`. The edits are found by `domain_events_doc_editors_idx` and `domain_events_doc_creator_idx` (migration 0008).
 pub const MY_RECENT_SQL: &str = "
     WITH mine AS (
-      SELECT v.page_id, 'VIEWED' AS kind, v.last_viewed_at AS at
-        FROM penfii.doc_views v WHERE v.user_id=$1 AND v.workspace_id=$2
+      SELECT v.target_id AS page_id, 'VIEWED' AS kind, v.last_visited_at AS at
+        FROM penfii.recent_visits v WHERE v.user_id=$1 AND v.workspace_id=$2 AND v.kind='DOC'
+         AND v.last_visited_at > now() - make_interval(days => COALESCE(
+               (SELECT s.retention_days FROM penfii.recent_visit_settings s WHERE s.user_id=$1 AND s.workspace_id=$2), 90))
       UNION ALL
       SELECT e.target_id, 'EDITED', e.occurred_at FROM penfii.domain_events e
        WHERE e.target_kind='DOC' AND e.event_kind='doc.updated' AND e.facts->'editorIds' ? ($1)::text
@@ -375,7 +333,7 @@ struct MyKind {
 }
 
 /// The pages the person opened, edited or commented on, newest first, one row per page. Opened comes from
-/// `doc_views`; edited from the doc events that carry a person's content change (and the page they created);
+/// `recent_visits`; edited from the doc events that carry a person's content change (and the page they created);
 /// commented from their comments that are not deleted. A content change names its writers, the actor among them, in
 /// `facts.editorIds` (every writer since v0.1.0 does), which is what is looked up, by an index (migration 0008).
 /// `kind` limits the rows to one of `VIEWED`, `EDITED`, `COMMENTED`. The answer is the person's own: it never holds
@@ -419,7 +377,7 @@ pub async fn recent(
             .bind(workspace_id)
             .bind(kinds)
             .bind(project_id)
-            .bind(KEEP_VIEWS_DAYS)
+            .bind(EDIT_LOOKBACK_DAYS)
             .bind(after.map(|a| a.0))
             .bind(after.map(|a| a.1))
             .bind(BATCH)
@@ -482,7 +440,9 @@ pub async fn recent(
         None
     }
     .map(|(at, id)| format!("{}.{id}", at.timestamp_micros()));
-    Ok(json!({"items": items, "nextCursor": next}))
+    // Whether openings are being recorded now: the doc home says so above the list (PFI-149).
+    let (recording, _) = crate::recent::stored_settings(&mut conn, actor, workspace_id).await?;
+    Ok(json!({"items": items, "nextCursor": next, "recording": recording}))
 }
 
 // ---------------------------------------------------------------------------------------------

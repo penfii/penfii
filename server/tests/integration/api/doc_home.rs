@@ -125,11 +125,13 @@ async fn my_recent_docs_hold_only_my_real_activity_and_only_pages_i_can_read_now
         view(world, &alice, &id(&theirs)).await,
         StatusCode::NO_CONTENT
     );
-    let count: i32 = sqlx::query_scalar("SELECT view_count FROM penfii.doc_views WHERE page_id=$1")
-        .bind(id(&theirs).parse::<Uuid>().unwrap())
-        .fetch_one(&world.pool)
-        .await
-        .unwrap();
+    let count: i32 = sqlx::query_scalar(
+        "SELECT visit_count FROM penfii.recent_visits WHERE kind='DOC' AND target_id=$1",
+    )
+    .bind(id(&theirs).parse::<Uuid>().unwrap())
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
     assert_eq!(count, 1);
 
     // Bob's list has his pages, never Alice's opening of one.
@@ -243,12 +245,12 @@ async fn my_view_history_is_kept_short_and_pages_by_cursor(pool: PgPool) {
         .await));
     }
     for (n, page) in pages.iter().enumerate() {
-        sqlx::query("INSERT INTO penfii.doc_views(user_id,page_id,workspace_id,last_viewed_at) VALUES($1,$2,$3, now() - make_interval(mins => $4))")
+        sqlx::query("INSERT INTO penfii.recent_visits(user_id,kind,target_id,workspace_id,last_visited_at) VALUES($1,'DOC',$2,$3, now() - make_interval(mins => $4))")
             .bind(alice_id).bind(page.parse::<Uuid>().unwrap()).bind(ws).bind(n as i32 * 10).execute(&world.pool).await.unwrap();
     }
     // Rows older than the limit go on the next write.
     sqlx::query(
-        "UPDATE penfii.doc_views SET last_viewed_at = now() - interval '200 days' WHERE page_id=$1",
+        "UPDATE penfii.recent_visits SET last_visited_at = now() - interval '200 days' WHERE kind='DOC' AND target_id=$1",
     )
     .bind(pages[3].parse::<Uuid>().unwrap())
     .execute(&world.pool)
@@ -256,11 +258,12 @@ async fn my_view_history_is_kept_short_and_pages_by_cursor(pool: PgPool) {
     .unwrap();
     let fresh = id(&make_doc(world, &bob, ws, "Fresh", json!({})).await);
     assert_eq!(view(world, &alice, &fresh).await, StatusCode::NO_CONTENT);
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.doc_views WHERE user_id=$1")
-        .bind(alice_id)
-        .fetch_one(&world.pool)
-        .await
-        .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM penfii.recent_visits WHERE user_id=$1")
+            .bind(alice_id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
     assert_eq!(left, 4);
     // Pages by cursor, newest first, with no repeat and none lost.
     let base = format!("/v1/workspaces/{ws}/docs/recent?kind=VIEWED&limit=2");

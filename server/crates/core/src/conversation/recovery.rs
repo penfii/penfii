@@ -44,7 +44,8 @@ pub struct ChannelImpact {
 
 /// The private channels the person is the last active manager of. For the warning before removing a
 /// member or disabling an account and for the operator's `user-disable`; it only informs, nothing
-/// is refused because of it. Archived channels and public channels are left out.
+/// is refused because of it. Public channels are left out; archived and trashed ones count, because only a manager
+/// can bring them back.
 pub(crate) async fn offboarding_impact_in(
     conn: &mut PgConnection,
     workspace_id: Uuid,
@@ -53,7 +54,7 @@ pub(crate) async fn offboarding_impact_in(
     let rows = sqlx::query_as::<_, (Uuid, String, Option<Uuid>)>(&format!(
         "SELECT ch.id, ch.name, ch.project_id
          FROM penfii.channels ch JOIN penfii.conversations c ON c.id = ch.id
-         WHERE c.workspace_id = $1 AND ch.visibility = 'PRIVATE' AND ch.archived_at IS NULL
+         WHERE c.workspace_id = $1 AND ch.visibility = 'PRIVATE'
            AND EXISTS (SELECT 1 FROM {m} x WHERE x.channel_id = ch.id AND x.user_id = $2)
            AND NOT EXISTS (SELECT 1 FROM {m} x WHERE x.channel_id = ch.id AND x.user_id <> $2)
          ORDER BY ch.name, ch.id",
@@ -364,7 +365,8 @@ pub async fn channels_without_manager(
          FROM penfii.channels ch
          JOIN penfii.conversations c ON c.id = ch.id
          LEFT JOIN penfii.projects p ON p.id = ch.project_id
-         WHERE c.workspace_id = $1 AND ch.visibility = 'PRIVATE' AND ch.archived_at IS NULL
+         WHERE c.workspace_id = $1 AND ch.visibility = 'PRIVATE'
+           AND (p.id IS NULL OR p.trashed_at IS NULL)
            AND NOT EXISTS (SELECT 1 FROM {m} x WHERE x.channel_id = ch.id)
          ORDER BY c.created_at, ch.id",
         m = ACTIVE_CHANNEL_MANAGERS

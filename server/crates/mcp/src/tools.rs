@@ -531,6 +531,7 @@ pub async fn run(
                 ctx,
                 Some(penfii_core::platform::ChangeNotice::Project {
                     project_id,
+                    change_seq: None,
                     write_id: None,
                 }),
             );

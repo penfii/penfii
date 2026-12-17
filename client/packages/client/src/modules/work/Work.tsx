@@ -29,6 +29,8 @@ import { useIsMobile } from '../../design/useIsMobile'
 import { useCompactWidth } from './useCompactWidth'
 import { useScrollMemory } from './useScrollMemory'
 import { refreshOwn } from './ownWrites'
+import { useProjectBoard } from './useProjectBoard'
+import { isArchived } from '../spaces/lifecycle'
 
 /**
  * Work: one Ticket dataset shown as a Board, a List or a Table, from wherever the person is. A
@@ -63,6 +65,7 @@ function sectionLabels(t: ReturnType<typeof useI18n>['t']) {
     priority: (value: string) => t(`work.priority.${value as 'LOW'}`),
     category: (value: 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'CANCELED') => t(`work.category.${value}`),
     noMilestone: t('view.group.noMilestone'),
+    noLabel: t('view.group.noLabel'),
   }
 }
 
@@ -88,7 +91,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   const full = useWorkFullScreen(layout === 'TABLE' && !mobile, view.loaded)
   const { projectId, workspaceId } = target
   const queryClient = useQueryClient()
-  const board = useQuery({ ...queries.projectBoard(projectId), refetchOnWindowFocus: true })
+  const board = useProjectBoard(projectId, { refetchOnWindowFocus: true })
   const planning = useQuery(queries.projectPlanning(projectId))
   const labels = useQuery(queries.projectLabels(projectId))
   const members = useQuery(queries.projectMembers(projectId))
@@ -100,6 +103,8 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   const stateNameOf = (stateId: string | undefined) => board.data?.states.find((state) => state.id === stateId)?.name ?? ''
 
   const projectName = space.data?.projects.find((project) => project.id === projectId)?.name ?? ''
+  // The banner above already says an archived Project is read-only; the note about missing edit access would be wrong there.
+  const archivedProject = isArchived(space.data?.projects.find((project) => project.id === projectId))
   const channels = useMemo(() => (space.data?.channels ?? []).filter((channel) => channel.projectId === projectId), [space.data, projectId])
   const data = board.data
   const tickets = useMemo(
@@ -130,7 +135,10 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
 
   const definition = view.definition
   const labelSet = sectionLabels(t)
-  const sections = layout === 'BOARD' ? [] : buildSections(tickets, definition, { states: data.states, sprints: planning.data?.sprints, members: members.data ?? [], labels: labelSet })
+  // The Label group a Table groups by (or a Board's columns are), with the labels in it.
+  const labelGroup = definition.group === 'LABEL_GROUP' ? view.labelGroups.find((group) => group.id === definition.labelGroupId) : undefined
+  const labelGroupContext = labelGroup ? { group: labelGroup, labels: (labels.data ?? []).filter((label) => label.groupId === labelGroup.id) } : undefined
+  const sections = layout === 'BOARD' ? [] : buildSections(tickets, definition, { states: data.states, sprints: planning.data?.sprints, members: members.data ?? [], labels: labelSet, labelGroup: labelGroupContext })
   // The count of Tickets the View shows, whatever the layout draws.
   const shown = new Set(buildSections(tickets, { ...definition, group: 'NONE' }, { labels: labelSet }).flatMap((section) => section.tickets.map((ticket) => ticket.id))).size
   const total = tickets.length
@@ -232,6 +240,9 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
         definition={definition}
         dirty={view.dirty}
         labels={labels.data ?? []}
+        labelGroups={view.labelGroups}
+        groupGone={view.labelGroupGone}
+        onDismissGroupGone={view.dismissLabelGroupGone}
         members={members.data ?? []}
         types={types.data ?? []}
         planning={planning.data}
@@ -250,8 +261,9 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
         actions={<WorkflowButton projectId={projectId} board={data} />}
       />
       <div className="board-toolbar">
-        {!data.canEdit ? <p className="board-note" role="note">{t('work.board.readOnly')}</p> : <span />}
+        {!data.canEdit && !archivedProject ? <p className="board-note" role="note">{t('work.board.readOnly')}</p> : <span />}
         {shown !== total ? <small className="field-hint">{t('view.filter.result', { shown: String(shown), total: String(total) })}</small> : null}
+        {layout === 'TABLE' && labelGroup?.selection === 'MULTIPLE' ? <small className="field-hint">{t('labelGroups.view.overlap')}</small> : null}
         {data.canEdit && layout !== 'BOARD' ? <Button type="button" variant="secondary" onClick={() => openCreate({ projectId })}>{t('work.addTicket')}</Button> : null}
         <Button type="button" variant="ghost" aria-pressed={showArchive} onClick={() => setShowArchive((on) => !on)}>{t('archive.open')}</Button>
         {layout === 'TABLE' && !mobile ? (
@@ -263,7 +275,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
       </div>
       {showArchive ? <ArchivedTickets projectId={projectId} onOpen={(id) => open(id)} onClose={() => setShowArchive(false)} /> : null}
       {layout === 'BOARD' ? (
-        <BoardLayout projectId={projectId} data={data} definition={definition} planning={planning.data} members={members.data ?? []} message={message} onMessage={setMessage} />
+        <BoardLayout projectId={projectId} data={data} definition={definition} labelGroup={labelGroupContext} planning={planning.data} members={members.data ?? []} message={message} onMessage={setMessage} />
       ) : (
         <>
           {message ? <p className="board-error" role="alert">{message}</p> : null}

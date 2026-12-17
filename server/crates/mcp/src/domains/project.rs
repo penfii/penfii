@@ -8,9 +8,13 @@
 //! designations) raises or lowers other people's rights: Administrative, `project:manage`.
 //! `project_create` and `workflow_state_delete` (in `crate::catalog`) keep their original class.
 
+use penfii_contracts::SpaceLifecycleRequest;
 use penfii_core::oauth::{Principal, RiskClass};
 use penfii_core::platform::ChangeNotice;
-use penfii_core::work::{self, StateInput, StateUpdate};
+use penfii_core::space_lifecycle::{self, Action};
+use penfii_core::work::{
+    self, StateInput, StateUpdate, TemplateInput, TemplateUpdate, label_groups,
+};
 use penfii_core::{calendar, conversation, organization, personal, project_access};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -20,16 +24,85 @@ use super::Handled;
 use crate::McpContext;
 use crate::catalog::{
     Dedupe, IDEMPOTENT_WRITE, Operation, Toolset, WorkspaceResolver, idempotency_key_property,
-    object_schema, uuid_property, workspace_id_property,
+    markdown_input, object_schema, uuid_property, workspace_id_property,
 };
+use crate::content_input::{Feedback, TEXT_LIMITS, Target};
 use crate::tools::{
-    Done, Failure, announce, done, int_arg, optional_uuid, string_arg, to_value, uuid_arg,
+    Done, Failure, announce, done, idempotency, int_arg, markdown_output, nullable, optional_uuid,
+    parse_uuid, reject_markdown_argument, string_arg, to_value, uuid_arg, uuid_list,
 };
+
+const CHANNEL_RESOLVER: WorkspaceResolver = WorkspaceResolver::Query {
+    arg: "channelId",
+    sql: "SELECT workspace_id FROM penfii.conversations WHERE id = $1",
+};
+
+fn lifecycle_properties(id_name: &str, what: &str) -> Value {
+    json!({
+        id_name: uuid_property(what),
+        "command": {"type": "string", "enum": ["archive", "unarchive", "trash", "restore-from-trash"],
+                    "description": "archive: read-only, out of default lists, every link still opens. unarchive: back. trash: hidden from everybody but the people who may restore it. restore-from-trash: back to what it was (live or archived)."},
+        "expectedState": {"type": "string", "enum": ["ACTIVE", "ARCHIVED", "TRASHED"],
+                          "description": "The state you saw; when it has changed the call is refused with state_changed."},
+        "idempotencyKey": idempotency_key_property()
+    })
+}
+
+fn schema_project_lifecycle() -> Value {
+    object_schema(
+        lifecycle_properties("projectId", "Project id."),
+        &["projectId", "command"],
+    )
+}
+
+fn schema_channel_lifecycle() -> Value {
+    object_schema(
+        lifecycle_properties("channelId", "Channel id."),
+        &["channelId", "command"],
+    )
+}
+
+fn schema_space_trash() -> Value {
+    object_schema(
+        json!({"workspaceId": workspace_id_property()}),
+        &["workspaceId"],
+    )
+}
+
+fn lifecycle_request(args: &Value) -> Result<(Action, SpaceLifecycleRequest), Failure> {
+    let word =
+        string_arg(args, "command").ok_or_else(|| Failure::invalid("command is required"))?;
+    let action = Action::parse(word).ok_or_else(|| {
+        Failure::invalid("command must be archive, unarchive, trash or restore-from-trash")
+    })?;
+    let expected = string_arg(args, "expectedState").map(str::to_string);
+    Ok((
+        action,
+        SpaceLifecycleRequest {
+            expected_state: expected,
+        },
+    ))
+}
 
 const PIN_RESOLVER: WorkspaceResolver = WorkspaceResolver::Query {
     arg: "pinId",
     sql: "SELECT p.workspace_id FROM penfii.project_pins pp
           JOIN penfii.projects p ON p.id = pp.project_id WHERE pp.id = $1",
+};
+
+const TEMPLATE: WorkspaceResolver = WorkspaceResolver::Query {
+    arg: "templateId",
+    sql: "SELECT workspace_id FROM penfii.ticket_templates WHERE id = $1",
+};
+
+const LABEL_GROUP: WorkspaceResolver = WorkspaceResolver::Query {
+    arg: "groupId",
+    sql: "SELECT workspace_id FROM penfii.label_groups WHERE id = $1",
+};
+
+const LABEL: WorkspaceResolver = WorkspaceResolver::Query {
+    arg: "labelId",
+    sql: "SELECT p.workspace_id FROM penfii.labels l JOIN penfii.projects p ON p.id = l.project_id WHERE l.id = $1",
 };
 
 fn project_only() -> Value {
@@ -64,6 +137,106 @@ fn schema_label_create() -> Value {
                "color": {"type": "string", "description": "Optional color such as #3366ff."},
                "idempotencyKey": idempotency_key_property()}),
         &["projectId", "name"],
+    )
+}
+
+fn template_value_properties(map: &mut serde_json::Map<String, Value>, clearable: bool) {
+    let nullable_type = |base: Value| -> Value {
+        if clearable {
+            let mut v = base;
+            v["type"] = json!([v["type"].clone(), "null"]);
+            v
+        } else {
+            base
+        }
+    };
+    map.insert("name".into(), json!({"type": "string", "minLength": 1, "maxLength": 80, "description": "1 to 80 characters; unique in the Project ignoring case."}));
+    map.insert("summary".into(), json!({"type": "string", "maxLength": 200, "description": "One line saying what the template is for."}));
+    map.insert("title".into(), json!({"type": "string", "maxLength": 300, "description": "The title to start from; empty fills nothing."}));
+    map.insert("description".into(), markdown_input("The description to start from; empty fills nothing. A template carries no files and no hidden references."));
+    map.insert("typeId".into(), nullable_type(json!({"type": "string", "format": "uuid", "description": "Ticket type id from project_ticket_types."})));
+    map.insert(
+        "priority".into(),
+        if clearable {
+            json!({"type": ["string", "null"], "enum": ["LOW", "MEDIUM", "HIGH", "URGENT", null]})
+        } else {
+            json!({"type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"]})
+        },
+    );
+    map.insert("assigneeId".into(), nullable_type(json!({"type": "string", "format": "uuid", "description": "Person id from member_search; they must take part in the Project."})));
+    map.insert("labelIds".into(), json!({"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 50, "description": "Label ids from label_list; at most one of a single-choice label group."}));
+    map.insert("estimate".into(), nullable_type(json!({"type": "string", "description": "A decimal string in the Project's estimate unit (a Task takes it)."})));
+    map.insert("isDefault".into(), json!({"type": "boolean", "description": "Make this the Project's default template (the create form applies it on opening); the previous default is cleared."}));
+}
+
+fn schema_template_create() -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("projectId".into(), uuid_property("Project id."));
+    template_value_properties(&mut map, false);
+    map.insert("idempotencyKey".into(), idempotency_key_property());
+    object_schema(Value::Object(map), &["projectId", "name"])
+}
+
+fn schema_template_update() -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "templateId".into(),
+        uuid_property("Template id from ticket_template_list."),
+    );
+    map.insert("expectedVersion".into(), json!({"type": "integer", "description": "version from ticket_template_get; a stale value is refused (version_conflict) so nobody's edit is overwritten."}));
+    template_value_properties(&mut map, true);
+    object_schema(Value::Object(map), &["templateId", "expectedVersion"])
+}
+
+fn schema_template_get() -> Value {
+    object_schema(
+        json!({"templateId": uuid_property("Template id from ticket_template_list.")}),
+        &["templateId"],
+    )
+}
+
+fn schema_template_delete() -> Value {
+    object_schema(
+        json!({"templateId": uuid_property("Template id from ticket_template_list."),
+               "expectedVersion": {"type": "integer", "description": "version from ticket_template_get."}}),
+        &["templateId", "expectedVersion"],
+    )
+}
+
+fn schema_label_group_create() -> Value {
+    object_schema(
+        json!({"projectId": uuid_property("Project id."),
+               "name": {"type": "string", "minLength": 1, "maxLength": 50},
+               "selection": {"type": "string", "enum": ["MULTIPLE", "SINGLE"], "description": "MULTIPLE (default): any number of the group's labels on a Ticket. SINGLE: at most one."},
+               "idempotencyKey": idempotency_key_property()}),
+        &["projectId", "name"],
+    )
+}
+
+fn schema_label_group_update() -> Value {
+    object_schema(
+        json!({"groupId": uuid_property("Label group id from label_group_list."),
+               "expectedVersion": {"type": "integer", "description": "version from label_group_list."},
+               "name": {"type": "string", "minLength": 1, "maxLength": 50},
+               "selection": {"type": "string", "enum": ["MULTIPLE", "SINGLE"], "description": "Changing to SINGLE is refused with label_group_conflict (and the Tickets to settle) while a live Ticket carries two of the group's labels; settle them with ticket_update, then repeat."},
+               "position": {"type": "integer", "minimum": 0, "description": "The place in the Project's group order, counted from 0."}}),
+        &["groupId", "expectedVersion"],
+    )
+}
+
+fn schema_label_group_delete() -> Value {
+    object_schema(
+        json!({"groupId": uuid_property("Label group id from label_group_list."),
+               "expectedVersion": {"type": "integer", "description": "version from label_group_list."}}),
+        &["groupId", "expectedVersion"],
+    )
+}
+
+fn schema_label_move() -> Value {
+    object_schema(
+        json!({"labelId": uuid_property("Label id from label_list."),
+               "groupId": {"type": ["string", "null"], "format": "uuid", "description": "The label group to put the label in (label_group_list); null takes it out of its group. Into a SINGLE group the move is refused with label_group_conflict while a live Ticket would carry two of its labels."}}),
+        &["labelId", "groupId"],
     )
 }
 
@@ -383,6 +556,118 @@ pub static OPS: &[Operation] = &[
     .dedupe(Dedupe::CoreKey),
     Operation::new(
         Toolset::Project,
+        "project.ticket_template_list",
+        "ticket_template_list",
+        "List ticket templates",
+        "List the ticket templates of a Project (Project editors and admins): defaults to start a new Ticket from. A client reads a template and sends an ordinary ticket_create; nothing is applied on the server. Each template lists in `unavailable` the values you cannot use now (a retired label, an assignee who left the Project, a label group that became single-choice).",
+        READ_SCOPE,
+        RiskClass::Read,
+        PROJECT,
+        project_only,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.ticket_template_get",
+        "ticket_template_get",
+        "Read a ticket template",
+        "Read one ticket template with its version (the expectedVersion of an update) and the values you cannot use now.",
+        READ_SCOPE,
+        RiskClass::Read,
+        TEMPLATE,
+        schema_template_get,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.ticket_template_create",
+        "ticket_template_create",
+        "Create a ticket template",
+        "Create a ticket template in a Project (Project admins): a name, and any of a title, a description, a type, a priority, an assignee, labels and an estimate; every value is optional. At most 50 per Project; the name is unique ignoring case. Saved values are checked as a new Ticket's are (and at most one label of a single-choice label group). Pass idempotencyKey to retry safely.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        PROJECT,
+        schema_template_create,
+    )
+    .dedupe(Dedupe::CoreKey),
+    Operation::new(
+        Toolset::Project,
+        "project.ticket_template_update",
+        "ticket_template_update",
+        "Change a ticket template",
+        "Change a ticket template (Project admins); also sets or clears the Project's default (isDefault). Needs expectedVersion; a stale one is refused with the current version. null clears typeId, priority, assigneeId and estimate. Tickets made from it earlier do not change.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        TEMPLATE,
+        schema_template_update,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.ticket_template_delete",
+        "ticket_template_delete",
+        "Delete a ticket template",
+        "Delete a ticket template (Project admins). Tickets made from it are not touched. Needs expectedVersion. A deleted template cannot be restored through MCP.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        TEMPLATE,
+        schema_template_delete,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.label_group_list",
+        "label_group_list",
+        "List label groups",
+        "List the label groups of a Project in order, with each group's selection (MULTIPLE or SINGLE) and version. A label's groupId (label_list) says which group it is in.",
+        READ_SCOPE,
+        RiskClass::Read,
+        PROJECT,
+        project_only,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.label_group_create",
+        "label_group_create",
+        "Create a label group",
+        "Create a label group in a Project (Project editors and admins, as for labels). At most 50 per Project; the name is unique ignoring case. Pass idempotencyKey to retry safely.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        PROJECT,
+        schema_label_group_create,
+    )
+    .dedupe(Dedupe::CoreKey),
+    Operation::new(
+        Toolset::Project,
+        "project.label_group_update",
+        "label_group_update",
+        "Change a label group",
+        "Rename a label group, change its selection or its place in the order (Project editors and admins). Needs expectedVersion. Changing to SINGLE while a live Ticket carries two of its labels is refused with label_group_conflict and the Tickets to settle: nothing is removed automatically.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        LABEL_GROUP,
+        schema_label_group_update,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.label_group_delete",
+        "label_group_delete",
+        "Delete a label group",
+        "Delete a label group only: its labels stay, in no group, and no Ticket changes. Needs expectedVersion.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        LABEL_GROUP,
+        schema_label_group_delete,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.label_move",
+        "label_move",
+        "Move a label into a group",
+        "Put a label into a label group, or take it out of its group (groupId null). Project editors and admins. Into a SINGLE group the move is refused with label_group_conflict and the Tickets to settle while a live Ticket would carry two of its labels.",
+        WRITE_SCOPE,
+        RiskClass::Write,
+        LABEL,
+        schema_label_move,
+    ),
+    Operation::new(
+        Toolset::Project,
         "workflow.create_state",
         "workflow_state_create",
         "Add a workflow state",
@@ -556,6 +841,41 @@ pub static OPS: &[Operation] = &[
         schema_designation,
     )
     .annotations(IDEMPOTENT_WRITE),
+    Operation::new(
+        Toolset::Project,
+        "project.lifecycle",
+        "project_lifecycle",
+        "Archive, trash or restore a Project",
+        "Archive, unarchive, move to the trash or restore from the trash a Project (Project admins only). Archived: read-only, out of the default lists, nothing below it changes. Trashed: hidden from everybody but the people who may restore it; a restore returns the state it had. Administrative: it changes what everyone in the Project can do. Permanent deletion is not offered.",
+        MANAGE_SCOPE,
+        RiskClass::Administrative,
+        PROJECT,
+        schema_project_lifecycle,
+    )
+    .annotations(IDEMPOTENT_WRITE),
+    Operation::new(
+        Toolset::Project,
+        "channel.lifecycle",
+        "channel_lifecycle",
+        "Archive, trash or restore a channel",
+        "Archive, unarchive, move to the trash or restore from the trash a channel (its manager, its Project's admin, or a Workspace owner or admin for a public Workspace-wide channel). An archived channel is read-only; one in the trash is hidden from everybody but the people who may restore it.",
+        MANAGE_SCOPE,
+        RiskClass::Administrative,
+        CHANNEL_RESOLVER,
+        schema_channel_lifecycle,
+    )
+    .annotations(IDEMPOTENT_WRITE),
+    Operation::new(
+        Toolset::Project,
+        "space.trash_list",
+        "space_trash_list",
+        "List Projects and channels in the trash",
+        "The Projects and channels the person may restore from the trash, newest first: name, who moved it and when, and the state a restore returns it to. Never the content.",
+        READ_SCOPE,
+        RiskClass::Read,
+        WorkspaceResolver::Argument,
+        schema_space_trash,
+    ),
 ];
 
 fn project_changed(ctx: &McpContext, project_id: Uuid) {
@@ -563,6 +883,7 @@ fn project_changed(ctx: &McpContext, project_id: Uuid) {
         ctx,
         Some(ChangeNotice::Project {
             project_id,
+            change_seq: None,
             write_id: None,
         }),
     );
@@ -712,6 +1033,180 @@ pub(super) async fn run(
                     crate::tools::optional_idempotency(args)?.as_deref(),
                 )
                 .await?;
+                Ok(Done::about(to_value(&label)?, "label", label.id))
+            }
+            "project.ticket_template_list" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let templates = work::list_templates(pool, user, project_id).await?;
+                let mut items = to_value(&templates)?;
+                crate::tools::markdown_items(&mut items, "descriptionMd", "description");
+                Ok(Done::about(
+                    json!({"templates": items}),
+                    "project",
+                    project_id,
+                ))
+            }
+            "project.ticket_template_get" => {
+                let template =
+                    work::get_template(pool, user, uuid_arg(args, "templateId")?).await?;
+                let mut value = to_value(&template)?;
+                markdown_output(&mut value, "descriptionMd", "description");
+                Ok(Done::about(value, "ticket_template", template.id))
+            }
+            "project.ticket_template_create" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                reject_markdown_argument(args, "description")?;
+                let mut feedback = Feedback::default();
+                let description = feedback
+                    .read(
+                        args.get("description"),
+                        "description",
+                        Target::Conversation,
+                        TEXT_LIMITS,
+                    )?
+                    .unwrap_or_default();
+                let template = work::create_template(
+                    pool,
+                    user,
+                    project_id,
+                    TemplateInput {
+                        name: string_arg(args, "name").unwrap_or("").to_string(),
+                        summary: string_arg(args, "summary").unwrap_or("").to_string(),
+                        title: string_arg(args, "title").unwrap_or("").to_string(),
+                        description_md: description,
+                        type_id: nullable(args, "typeId", parse_uuid)?.flatten(),
+                        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?
+                            .flatten(),
+                        assignee_id: nullable(args, "assigneeId", parse_uuid)?.flatten(),
+                        label_ids: uuid_list(args, "labelIds")?.unwrap_or_default(),
+                        estimate: nullable(args, "estimate", |v| v.as_str().map(str::to_string))?
+                            .flatten(),
+                        is_default: args
+                            .get("isDefault")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    },
+                    &idempotency(args)?,
+                )
+                .await?;
+                let mut value = to_value(&template)?;
+                markdown_output(&mut value, "descriptionMd", "description");
+                Ok(feedback.apply(Done::about(value, "ticket_template", template.id)))
+            }
+            "project.ticket_template_update" => {
+                let template_id = uuid_arg(args, "templateId")?;
+                reject_markdown_argument(args, "description")?;
+                let mut feedback = Feedback::default();
+                let description = feedback.read(
+                    args.get("description"),
+                    "description",
+                    Target::Conversation,
+                    TEXT_LIMITS,
+                )?;
+                let template = work::update_template(
+                    pool,
+                    user,
+                    template_id,
+                    int_arg(args, "expectedVersion")?,
+                    TemplateUpdate {
+                        name: string_arg(args, "name").map(str::to_string),
+                        summary: string_arg(args, "summary").map(str::to_string),
+                        title: string_arg(args, "title").map(str::to_string),
+                        description_md: description,
+                        type_id: nullable(args, "typeId", parse_uuid)?,
+                        priority: nullable(args, "priority", |v| v.as_str().map(str::to_string))?,
+                        assignee_id: nullable(args, "assigneeId", parse_uuid)?,
+                        label_ids: uuid_list(args, "labelIds")?,
+                        estimate: nullable(args, "estimate", |v| v.as_str().map(str::to_string))?,
+                        is_default: args.get("isDefault").and_then(Value::as_bool),
+                    },
+                )
+                .await?;
+                let mut value = to_value(&template)?;
+                markdown_output(&mut value, "descriptionMd", "description");
+                Ok(feedback.apply(Done::about(value, "ticket_template", template.id)))
+            }
+            "project.ticket_template_delete" => {
+                let template_id = uuid_arg(args, "templateId")?;
+                work::delete_template(pool, user, template_id, int_arg(args, "expectedVersion")?)
+                    .await?;
+                Ok(Done::about(
+                    json!({"deleted": true}),
+                    "ticket_template",
+                    template_id,
+                ))
+            }
+            "project.label_group_list" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let groups = label_groups::list_groups(pool, user, project_id).await?;
+                Ok(Done::about(
+                    json!({"labelGroups": to_value(&groups)?}),
+                    "project",
+                    project_id,
+                ))
+            }
+            "project.label_group_create" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let group = label_groups::create_group(
+                    pool,
+                    user,
+                    project_id,
+                    string_arg(args, "name").unwrap_or(""),
+                    string_arg(args, "selection").unwrap_or("MULTIPLE"),
+                    &idempotency(args)?,
+                )
+                .await?;
+                project_changed(ctx, project_id);
+                Ok(Done::about(to_value(&group)?, "label_group", group.id))
+            }
+            "project.label_group_update" => {
+                let group = label_groups::update_group(
+                    pool,
+                    user,
+                    uuid_arg(args, "groupId")?,
+                    int_arg(args, "expectedVersion")?,
+                    label_groups::GroupUpdate {
+                        name: string_arg(args, "name").map(str::to_string),
+                        selection: string_arg(args, "selection").map(str::to_string),
+                        position: match args.get("position") {
+                            None | Some(Value::Null) => None,
+                            Some(v) => {
+                                Some(v.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(
+                                    || Failure::invalid("position must be an integer"),
+                                )?)
+                            }
+                        },
+                    },
+                )
+                .await?;
+                project_changed(ctx, group.project_id);
+                Ok(Done::about(to_value(&group)?, "label_group", group.id))
+            }
+            "project.label_group_delete" => {
+                let group_id = uuid_arg(args, "groupId")?;
+                label_groups::delete_group(pool, user, group_id, int_arg(args, "expectedVersion")?)
+                    .await?;
+                Ok(Done::about(
+                    json!({"deleted": true}),
+                    "label_group",
+                    group_id,
+                ))
+            }
+            "project.label_move" => {
+                let label_id = uuid_arg(args, "labelId")?;
+                let group_id = match args.get("groupId") {
+                    Some(Value::Null) => None,
+                    Some(v) => Some(
+                        parse_uuid(v)
+                            .ok_or_else(|| Failure::invalid("groupId must be a UUID or null"))?,
+                    ),
+                    None => {
+                        return Err(Failure::invalid(
+                            "groupId is required (null takes the label out of its group)",
+                        ));
+                    }
+                };
+                let label = label_groups::move_label(pool, user, label_id, group_id).await?;
                 Ok(Done::about(to_value(&label)?, "label", label.id))
             }
             "workflow.create_state" => {
@@ -996,6 +1491,44 @@ pub(super) async fn run(
                     "project",
                     project_id,
                 ))
+            }
+            "project.lifecycle" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let (action, request) = lifecycle_request(args)?;
+                let key = crate::tools::optional_idempotency(args)?;
+                let (after, notices) = space_lifecycle::project_command(
+                    pool,
+                    user,
+                    project_id,
+                    action,
+                    &request,
+                    key.as_deref(),
+                )
+                .await?;
+                announce(ctx, notices);
+                Ok(Done::about(to_value(&after)?, "project", project_id))
+            }
+            "channel.lifecycle" => {
+                let channel_id = uuid_arg(args, "channelId")?;
+                let (action, request) = lifecycle_request(args)?;
+                let key = crate::tools::optional_idempotency(args)?;
+                let (after, notices) = space_lifecycle::channel_command(
+                    pool,
+                    user,
+                    channel_id,
+                    action,
+                    &request,
+                    key.as_deref(),
+                )
+                .await?;
+                announce(ctx, notices);
+                Ok(Done::about(to_value(&after)?, "channel", channel_id))
+            }
+            "space.trash_list" => {
+                let trash =
+                    space_lifecycle::space_trash(pool, user, uuid_arg(args, "workspaceId")?)
+                        .await?;
+                Ok(done(to_value(&trash)?))
             }
             other => Err(Failure::new(
                 "internal_error",

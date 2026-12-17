@@ -57,6 +57,24 @@ describe('Timeline', () => {
     expect(screen.getByText(/In Asia\/Seoul/)).toBeTruthy()
   })
 
+  it('PFI-146: puts the axis head, the labels and the bars at twice the size when the root font size is 200 %', async () => {
+    mount()
+    await screen.findAllByRole('button', { name: /^PFI-1 Task 1, / })
+    const bar = () => document.querySelector('[data-gantt-bar] rect:not(.hit)')!
+    const head = Number(document.querySelector('.gantt-svg line.grid')!.getAttribute('y1'))
+    const barHeight = Number(bar().getAttribute('height'))
+    cleanup()
+    document.documentElement.style.fontSize = '32px'
+    try {
+      mount()
+      await screen.findAllByRole('button', { name: /^PFI-1 Task 1, / })
+      expect(Number(document.querySelector('.gantt-svg line.grid')!.getAttribute('y1'))).toBe(head * 2)
+      expect(Number(bar().getAttribute('height'))).toBe(barHeight * 2)
+    } finally {
+      document.documentElement.style.fontSize = ''
+    }
+  })
+
   it('offers to create the calendar when there is none, to someone who can manage it', async () => {
     api.getProjectSchedule.mockResolvedValue(schedule({ calendar: null }))
     mount()

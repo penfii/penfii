@@ -43,6 +43,13 @@ export const SKIPS: readonly SkipEntry[] = [
     gap: 'native IME composition in Firefox, Safari and on phones',
     ticket: 'PFI-116',
   },
+  {
+    reason: 'The clipboard permissions are granted to Chromium only.',
+    kind: 'engine',
+    coveredBy: 'Chromium reading the clipboard after Copy message link; the unit tests of the copy and its fallback dialog; the link-opening specs, which run in all three engines',
+    gap: 'the clipboard write itself in Firefox and Safari',
+    ticket: 'PFI-158',
+  },
   { reason: 'Playwright does not emulate a mobile device in Firefox', ...PHONE_FIREFOX },
   {
     reason: 'the text-size preference is set for Firefox only; Chromium and WebKit use the font-size substitute of pfi094-responsive',

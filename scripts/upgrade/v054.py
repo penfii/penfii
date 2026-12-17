@@ -25,7 +25,7 @@ from seed_v054 import SHORT_TEXT, seed
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGACY = "5ad0f8596dd0cf41547e8f17e3df370d2fa8d54f"
-S3_IMAGE = "pgsty/silo:RELEASE.2026-12-07T07-00-00Z"
+S3_IMAGE = "pgsty/silo:RELEASE.2026-12-16T00-00-00Z"
 TAR_IMAGE = "postgres:17.12-bookworm"
 
 # The key and the legacy body columns are deliberately defined independently of the migrator.

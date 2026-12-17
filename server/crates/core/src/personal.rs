@@ -5,6 +5,7 @@
 use penfii_contracts::{
     DocRef, FavoriteItem, LaterItem, PinItem, ProjectPins, SavedRef, TicketRef,
 };
+use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
@@ -382,6 +383,52 @@ async fn lock_favorites(
     Ok(())
 }
 
+/// The lifecycle refusal for a Project or channel that the person can read but that is archived (`resolve` leaves
+/// those out of the Favorites): `project_archived`, or `channel_read_only` naming what to lift. `None` for anything
+/// else, including a place the person may not see, so the refusal tells nothing that "not found" would not.
+async fn archived_refusal(
+    conn: &mut PgConnection,
+    actor_id: Uuid,
+    workspace_id: Uuid,
+    kind: &str,
+    target_id: Uuid,
+) -> Result<Option<CoreError>, CoreError> {
+    match kind {
+        "PROJECT" => {
+            let archived: Option<bool> = sqlx::query_scalar(
+                "SELECT archived_at IS NOT NULL AND trashed_at IS NULL FROM penfii.projects WHERE id=$1 AND workspace_id=$2",
+            )
+            .bind(target_id)
+            .bind(workspace_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if archived == Some(true) && project_role(conn, target_id, actor_id).await?.1.is_some()
+            {
+                return Ok(Some(CoreError::project_not_writable("project_archived")));
+            }
+        }
+        "CHANNEL" => {
+            let in_workspace: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM penfii.conversations WHERE id=$1 AND workspace_id=$2)",
+            )
+            .bind(target_id)
+            .bind(workspace_id)
+            .fetch_one(&mut *conn)
+            .await?;
+            if in_workspace
+                && let Some(access) =
+                    crate::access::load_conversation(conn, actor_id, target_id).await?
+                && access.can_read()
+                && let Some(by) = access.read_only_by()
+            {
+                return Ok(Some(crate::access::read_only_error(by)));
+            }
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
 pub async fn add_favorite(
     pool: &PgPool,
     actor_id: Uuid,
@@ -394,9 +441,15 @@ pub async fn add_favorite(
     }
     let mut tx = pool.begin().await?;
     crate::access::require_member(&mut tx, workspace_id, actor_id).await?;
-    let target = resolve(&mut tx, actor_id, workspace_id, kind, target_id)
-        .await?
-        .ok_or(CoreError::NotFound)?;
+    let Some(target) = resolve(&mut tx, actor_id, workspace_id, kind, target_id).await? else {
+        // A place the person can see but that is archived is refused the way every other write to it is; one they cannot
+        // see (or that does not exist, or is in the trash) stays "not found".
+        return Err(
+            archived_refusal(&mut tx, actor_id, workspace_id, kind, target_id)
+                .await?
+                .unwrap_or(CoreError::NotFound),
+        );
+    };
     lock_favorites(&mut tx, actor_id, workspace_id).await?;
     // The same target is saved once; saving it again keeps its place and its folder. A new one goes
     // after every other Favorite of the Workspace, whatever folder they are in.
@@ -1012,6 +1065,17 @@ pub async fn add_pin(
     if inserted.rows_affected() == 0 {
         return Err(CoreError::conflict("pin_exists", "this is already pinned"));
     }
+    // The title and the address are free text and stay out of the entry.
+    crate::admin::audit(
+        &mut tx,
+        workspace_id,
+        Some(actor_id),
+        "pin.added",
+        "PROJECT",
+        project_id,
+        json!({"kind": kind, "ticketId": ticket_id, "docId": doc_id}),
+    )
+    .await?;
     tx.commit().await?;
     list_pins(pool, actor_id, project_id).await
 }
@@ -1075,13 +1139,13 @@ pub async fn move_pin(
 
 pub async fn remove_pin(pool: &PgPool, actor_id: Uuid, pin_id: Uuid) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
-    let project_id: Uuid =
-        sqlx::query_scalar("SELECT project_id FROM penfii.project_pins WHERE id=$1 FOR UPDATE")
+    let (project_id, kind): (Uuid, String) =
+        sqlx::query_as("SELECT project_id, kind FROM penfii.project_pins WHERE id=$1 FOR UPDATE")
             .bind(pin_id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(CoreError::NotFound)?;
-    let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
+    let (workspace_id, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     if !crate::project_role::can_manage_or_designated(
         &mut tx,
         project_id,
@@ -1099,6 +1163,16 @@ pub async fn remove_pin(pool: &PgPool, actor_id: Uuid, pin_id: Uuid) -> Result<(
         .bind(pin_id)
         .execute(&mut *tx)
         .await?;
+    crate::admin::audit(
+        &mut tx,
+        workspace_id,
+        Some(actor_id),
+        "pin.removed",
+        "PROJECT",
+        project_id,
+        json!({"pinId": pin_id, "kind": kind}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }

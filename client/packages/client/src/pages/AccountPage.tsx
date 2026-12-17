@@ -5,6 +5,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import { errorText } from '../ui/errorText'
 import { Button, Field } from '../design/ui'
+import { notify } from '../design/notices'
+import { resetLayout } from '../shell/layoutPrefs'
 import { applyTheme, readTheme, saveTheme, type ThemeMode } from '../design/theme'
 import { NotificationSettings } from '../modules/attention/NotificationSettings'
 import { LocaleToggle, useI18n } from '../i18n/I18nProvider'
@@ -13,14 +15,19 @@ import { queryKeys } from '../queryKeys'
 import { queries } from '../queries'
 import { ResponsiveShell } from '../shell/ResponsiveShell'
 import { LAST_WORKSPACE_KEY } from '../shell/account'
+import { RecentSettings } from '../modules/recent/RecentSettings'
 import { ProfileSettings } from './ProfileSettings'
+import { ChatDisplaySettings } from '../modules/conversations/ChatDisplaySettings'
 import './settingsActions.css'
+import { SpaceTrashScreen } from '../modules/spaces/SpaceTrashScreen'
 
 export function SettingsPage() {
   const { pathname } = useLocation()
   const { workspaceId = '' } = useParams()
   if (pathname.endsWith('/notifications')) return <div className="page-scroll settings-page"><NotificationSettings /></div>
   if (pathname.endsWith('/appearance')) return <AppearanceSettings />
+  if (pathname.endsWith('/recent')) return <RecentSettings workspaceId={workspaceId} />
+  if (pathname.endsWith('/space-trash')) return <SpaceTrashScreen workspaceId={workspaceId} />
   if (pathname.endsWith('/apps')) return <div className="page-scroll settings-page"><ConnectedApps /></div>
   if (pathname.endsWith('/account')) {
     return <AccountScreen />
@@ -60,6 +67,21 @@ export function AppearanceSettings() {
               {t(label)}
             </Button>
           ))}
+        </div>
+        <ChatDisplaySettings />
+        <h2>{t('appearance.layout')}</h2>
+        <p className="hint">{t('appearance.layoutHint')}</p>
+        <div className="row-actions">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              const undo = resetLayout()
+              notify({ message: t('appearance.layoutDone'), action: { label: t('notice.undo'), run: undo } })
+            }}
+          >
+            {t('appearance.layoutReset')}
+          </Button>
         </div>
       </section>
     </div>

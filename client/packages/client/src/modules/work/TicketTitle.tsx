@@ -1,10 +1,9 @@
 import { useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent, type MouseEvent, type PointerEvent } from 'react'
 import { useI18n } from '../../i18n/I18nProvider'
+import { ShortCount } from '../markdown-editor/ShortCountLine'
+import { TICKET_TITLE_MAX as TITLE_MAX } from '../../ui/fieldLimits'
+import { shortLength, shortState } from '../markdown-editor/shortCount'
 
-/** The server's limit for a ticket title. */
-const TITLE_MAX = 300
-/** From here the count is marked, so the limit does not come as a surprise. */
-const TITLE_WARN = 280
 /** Line height of the title at the default text size (20px text on 28px lines), and how many lines it shows before it scrolls inside. The line height in use is read from the field, so it follows the reader's text size. */
 const LINE = 28
 const MAX_LINES = 6
@@ -106,6 +105,8 @@ export function TicketTitle({
   function commit() {
     if (!canEdit) return
     const value = draft.trim()
+    // Over the limit nothing is sent and the saved title stays; the count under the field says by how much (PFI-139).
+    if (shortLength(value) > TITLE_MAX) return
     if (!value) {
       onDraft(title)
       return
@@ -160,10 +161,12 @@ export function TicketTitle({
     )
   }
 
-  const length = draft.length
+  const length = shortLength(draft)
+  const count = shortState(length, TITLE_MAX)
+  const over = count === 'over'
   const showFailure = titleFailed && failed
   return (
-    <div ref={area} className={['ticket-title-edit', editing ? 'is-editing' : '', showFailure ? 'is-failed' : ''].filter(Boolean).join(' ')} onFocus={() => setEditing(true)} onBlur={onAreaBlur}>
+    <div ref={area} className={['ticket-title-edit', editing ? 'is-editing' : '', showFailure ? 'is-failed' : '', over ? 'is-over' : ''].filter(Boolean).join(' ')} onFocus={() => setEditing(true)} onBlur={onAreaBlur}>
       {showFailure ? (
         <div className="ticket-title-error" role="alert">
           <p>{t('work.title.saveFailed')}</p>
@@ -178,10 +181,11 @@ export function TicketTitle({
         rows={1}
         className="ticket-title-input"
         aria-label={t('work.field.title')}
-        aria-describedby={editing || showFailure ? 'ticket-title-meta' : undefined}
+        aria-describedby={editing || showFailure || over ? 'ticket-title-meta' : undefined}
+        aria-invalid={over || undefined}
+        data-limit-over={over ? 'true' : undefined}
         aria-busy={saving || undefined}
         value={draft}
-        maxLength={TITLE_MAX}
         readOnly={saving}
         onChange={(event) => onDraft(singleLineTitle(event.target.value))}
         onBeforeInput={(event: FormEvent<HTMLTextAreaElement>) => {
@@ -191,6 +195,7 @@ export function TicketTitle({
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault()
+            if (over) return
             commit()
             event.currentTarget.blur()
           } else if (event.key === 'Enter') {
@@ -204,11 +209,13 @@ export function TicketTitle({
           }
         }}
       />
-      {editing || showFailure ? <div className="ticket-title-meta" id="ticket-title-meta">
+      {editing || showFailure || over ? <div className="ticket-title-meta" id="ticket-title-meta">
         <span className="ticket-title-hint">{saving ? <span role="status">{t('work.title.saving')}</span> : <span className="keyboard-hint">{t('work.title.hint')}</span>}</span>
-        <span className={length >= TITLE_WARN ? 'ticket-title-count is-near' : 'ticket-title-count'} aria-label={`${t('work.title.count')} ${String(length)}/${String(TITLE_MAX)}`}>{length}/{TITLE_MAX}</span>
+        {count === 'normal'
+          ? <span className="ticket-title-count" aria-label={`${t('work.title.count')} ${String(length)}/${String(TITLE_MAX)}`}>{length}/{TITLE_MAX}</span>
+          : <ShortCount id="ticket-title-count" length={length} max={TITLE_MAX} state={count} shown quiet={null} onDemand />}
         <button type="button" className="btn btn-ghost ticket-title-cancel" aria-label={t('work.title.cancelLabel')} disabled={saving} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={cancel}>{t('work.title.cancel')}</button>
-        <button type="button" className="btn btn-secondary ticket-title-save" aria-label={t('work.title.saveLabel')} disabled={saving} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => { commit(); field.current?.blur() }}>{t('work.title.save')}</button>
+        <button type="button" className="btn btn-secondary ticket-title-save" aria-label={t('work.title.saveLabel')} disabled={saving} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => { if (over) { field.current?.focus(); return } commit(); field.current?.blur() }}>{t('work.title.save')}</button>
       </div> : null}
     </div>
   )

@@ -56,7 +56,9 @@ const SETTINGS_TITLES: Record<string, MessageKey> = {
   '/settings/account': 'settings.account',
   '/settings/notifications': 'settings.notifications',
   '/settings/appearance': 'settings.appearance',
+  '/settings/recent': 'settings.recent',
   '/settings/apps': 'settings.apps',
+  '/settings/space-trash': 'life.trash.title',
   '/settings/admin': 'admin.section.general',
   '/settings/admin/members': 'admin.section.members',
   '/settings/admin/teams': 'admin.section.teams',
@@ -81,6 +83,7 @@ export function resolveScreen(workspaceId: string, section: string, pathname: st
   const conversationId = /\/(?:c|chat)\/([^/]+)/.exec(rest)?.[1] ?? null
   const docId = params.get('doc')
   if (vault) title = { kind: 'key', key: 'mobile.vault' }
+  else if (rest === '/recent') title = { kind: 'key', key: 'recent.title' }
   else if (rest === '/my-work') title = { kind: 'key', key: 'shell.projects.tasks' }
   else if (rest === '/settings' && params.get(PUSH_KEY) === 'profile') title = { kind: 'key', key: 'settings.profile' }
   else if (SETTINGS_TITLES[rest]) title = { kind: 'key', key: SETTINGS_TITLES[rest] }

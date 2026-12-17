@@ -32,8 +32,8 @@ pub use sprints::{
 };
 pub(crate) use sprints::{SPRINT_COLUMNS, snapshot_assignment_end, sprint_from};
 pub use views::{
-    EstimateFilter, ViewDefinition, ViewDisplay, ViewFilter, ViewSort, ViewTarget, create_view,
-    delete_view, list_views, update_view,
+    EstimateFilter, LabelSet, ViewDefinition, ViewDisplay, ViewFilter, ViewSort, ViewTarget,
+    create_view, delete_view, list_views, update_view,
 };
 
 use penfii_contracts::ProjectPlanning;

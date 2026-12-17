@@ -1232,9 +1232,16 @@ async fn map_messages(
                 .get(&row.author_id)
                 .cloned()
                 .unwrap_or_else(|| (String::new(), "HUMAN".to_string()));
-            let reply_count = replies.get(&row.id).copied().unwrap_or(0);
+            let (reply_count, last_reply_at) = replies.get(&row.id).copied().unwrap_or((0, None));
             let files = attachments.remove(&row.id).unwrap_or_default();
-            to_message(row, grouped, name, kind, reply_count, files)
+            to_message(
+                row,
+                grouped,
+                name,
+                kind,
+                (reply_count, last_reply_at),
+                files,
+            )
         })
         .collect())
 }
@@ -1258,15 +1265,16 @@ async fn author_info(
         .collect())
 }
 
+/// How many replies each thread root has and when the newest one was written (deleted replies count for neither).
 async fn reply_counts(
     conn: &mut PgConnection,
     ids: &[Uuid],
-) -> Result<HashMap<Uuid, i64>, CoreError> {
+) -> Result<HashMap<Uuid, (i64, Option<DateTime<Utc>>)>, CoreError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows = sqlx::query_as::<_, (Uuid, i64)>(
-        "SELECT thread_root_id, count(*)::bigint
+    let rows = sqlx::query_as::<_, (Uuid, i64, Option<DateTime<Utc>>)>(
+        "SELECT thread_root_id, count(*)::bigint, max(created_at)
          FROM penfii.messages
          WHERE thread_root_id = ANY($1) AND deleted_at IS NULL
          GROUP BY thread_root_id",
@@ -1274,7 +1282,10 @@ async fn reply_counts(
     .bind(ids)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .map(|(root, count, last)| (root, (count, last)))
+        .collect())
 }
 
 async fn reaction_map(
@@ -1332,7 +1343,7 @@ fn to_message(
     reactions: Vec<Reaction>,
     author_display_name: String,
     author_kind: String,
-    reply_count: i64,
+    (reply_count, last_reply_at): (i64, Option<DateTime<Utc>>),
     attachments: Vec<MessageAttachment>,
 ) -> Message {
     let deleted = row.deleted_at.is_some();
@@ -1351,6 +1362,7 @@ fn to_message(
         created_at: row.created_at,
         edited_at: row.edited_at,
         reply_count,
+        last_reply_at,
         reactions,
         attachments,
     }

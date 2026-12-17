@@ -345,7 +345,7 @@ async fn handle_project(
                         if send_json(&mut sink, &frame).await.is_err() { return; }
                     }
                     // Many tickets changed at once: the client reads the Board again.
-                    ChangeNotice::Project { project_id: event_project, write_id } => {
+                    ChangeNotice::Project { project_id: event_project, change_seq, write_id } => {
                         if event_project != project_id { continue; }
                         match work::project_readable(&state.pool, project_id, user_id).await {
                             Ok(()) => {}
@@ -353,6 +353,9 @@ async fn handle_project(
                             Err(_) => return,
                         }
                         let mut frame = json!({"v":1,"type":"project.resync_required","projectId":project_id});
+                        // A change that took a number in the Project's feed (a Mirror placement) names it, so the client can
+                        // move its position past it when it reads the Project again.
+                        if let Some(seq) = change_seq { frame["changeSeq"] = json!(seq); }
                         with_write_id(&mut frame, write_id.as_ref(), &watch.token);
                         if send_json(&mut sink, &frame).await.is_err() { return; }
                     }
@@ -585,7 +588,14 @@ pub(crate) async fn user_ws(
 async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch, user_id: Uuid) {
     let (mut sink, mut stream) = socket.split();
     let mut rx = state.changes.subscribe();
-    let _ = send_json(&mut sink, &json!({"v":1,"type":"user.ready"})).await;
+    // The version is read after the subscription: a change that commits after this read is announced on `rx` (an access
+    // change ends this socket) or is in the version the next connection reads, and one that committed before it is in this one.
+    // When it cannot be read the frame has none, and the client reads everything that depends on access again.
+    let mut ready = json!({"v":1,"type":"user.ready"});
+    if let Ok(version) = penfii_core::platform::access_version(&state.pool, user_id).await {
+        ready["accessVersion"] = json!(version);
+    }
+    let _ = send_json(&mut sink, &ready).await;
     // Conversations that changed since the last "unread.changed": looked at together, at most once per window, so a busy
     // channel costs one membership check and one frame a second, and the frame names nothing.
     let mut window = UnreadWindow::default();

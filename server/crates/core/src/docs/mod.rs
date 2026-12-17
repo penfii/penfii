@@ -414,21 +414,50 @@ fn project_mismatch() -> CoreError {
     )
 }
 
+/// A page in an archived Project takes no comment, edit or removal of one: the page and its comments are read-only
+/// until the Project is unarchived (the page's own rights already forbid editing it, see `visibility::doc_rights`).
+async fn require_project_open(conn: &mut PgConnection, page_id: Uuid) -> Result<(), CoreError> {
+    let closed: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM penfii.projects pr WHERE pr.id IN (p.project_id, p.scope_project_id)
+                        AND (pr.archived_at IS NOT NULL OR pr.trashed_at IS NOT NULL))
+         FROM penfii.doc_pages p WHERE p.id = $1",
+    )
+    .bind(page_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if closed == Some(true) {
+        return Err(CoreError::conflict(
+            "project_archived",
+            "the Project is archived and takes no changes",
+        ));
+    }
+    Ok(())
+}
+
 async fn check_project(
     conn: &mut PgConnection,
     workspace_id: Uuid,
     project_id: Option<Uuid>,
 ) -> Result<(), CoreError> {
     if let Some(project) = project_id {
-        let found: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM penfii.projects WHERE id=$1 AND workspace_id=$2)",
+        let found: Option<bool> = sqlx::query_scalar(
+            "SELECT archived_at IS NOT NULL FROM penfii.projects
+             WHERE id=$1 AND workspace_id=$2 AND trashed_at IS NULL",
         )
         .bind(project)
         .bind(workspace_id)
-        .fetch_one(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await?;
-        if !found {
-            return Err(CoreError::validation("unknown Project"));
+        match found {
+            None => return Err(CoreError::validation("unknown Project")),
+            // A page is not made in, or moved into, an archived Project.
+            Some(true) => {
+                return Err(CoreError::conflict(
+                    "project_archived",
+                    "the Project is archived and takes no changes",
+                ));
+            }
+            Some(false) => {}
         }
     }
     Ok(())
@@ -1676,6 +1705,7 @@ pub async fn create_comment(
 ) -> Result<Value, CoreError> {
     let mut tx = pool.begin().await?;
     let (workspace, _) = lock_readable(&mut tx, actor, page_id).await?;
+    require_project_open(&mut tx, page_id).await?;
     let request = json!({"pageId": page_id, "body": body, "fileIds": file_ids});
     if let Some(key) = idempotency_key
         && let Some(made) = crate::platform::replay::<Value>(
@@ -1877,6 +1907,7 @@ pub async fn edit_comment_versioned(
 ) -> Result<Value, CoreError> {
     let mut tx = pool.begin().await?;
     let (workspace, _) = lock_readable(&mut tx, actor, page_id).await?;
+    require_project_open(&mut tx, page_id).await?;
     let old = sqlx::query(
         "SELECT author_id, body_md, version FROM penfii.doc_comments WHERE id=$1 AND page_id=$2 AND deleted_at IS NULL FOR UPDATE",
     )
@@ -1981,6 +2012,7 @@ pub async fn delete_comment(
 ) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
     let (workspace, _) = lock_readable(&mut tx, actor, page_id).await?;
+    require_project_open(&mut tx, page_id).await?;
     let author: Uuid = sqlx::query_scalar(
         "SELECT author_id FROM penfii.doc_comments WHERE id=$1 AND page_id=$2 AND deleted_at IS NULL FOR UPDATE",
     )

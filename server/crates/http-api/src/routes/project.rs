@@ -129,6 +129,7 @@ async fn update_project(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id,
+        change_seq: None,
         write_id: None,
     }]);
     Ok(Json(project).into_response())
@@ -168,6 +169,7 @@ async fn put_project_calendar(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id,
+        change_seq: None,
         write_id: None,
     }]);
     let status = if body.expected_version == 0 {

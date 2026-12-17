@@ -27,8 +27,15 @@ describe('a Popover panel taller than the room under it', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
     const panel = screen.getByRole('dialog')
     expect(panel.style.maxHeight).toBe('')
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => frames.push(callback))
     height = 900
     act(() => notify())
+    // Not inside the observer's callback: changing the observed box there is a loop the browser reports as an error.
+    expect(panel.style.maxHeight).toBe('')
+    act(() => notify())
+    expect(frames).toHaveLength(1)
+    act(() => frames.shift()?.(0))
     expect(panel.style.maxHeight).toBe('292px')
   })
 })

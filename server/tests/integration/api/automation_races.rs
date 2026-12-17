@@ -1181,12 +1181,17 @@ async fn every_table_the_permission_reads_use_is_gated_or_reviewed(pool: PgPool)
         visibility,
         "pub(crate) fn ticket_readable_sql",
     ));
-    let function: String =
-        sqlx::query_scalar("SELECT prosrc FROM pg_proc WHERE proname='in_share_scope'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    sql.push_str(&function);
+    // `in_share_scope` and the half of it that reads the grants (`has_project_role`, migration 0009).
+    let functions: Vec<String> = sqlx::query_scalar(
+        "SELECT prosrc FROM pg_proc WHERE proname IN ('in_share_scope', 'has_project_role') ORDER BY proname",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(functions.len(), 2);
+    for function in functions {
+        sql.push_str(&function);
+    }
     let mut used = std::collections::BTreeSet::new();
     let mut rest = sql.as_str();
     while let Some(at) = rest.find("penfii.") {
@@ -1211,6 +1216,7 @@ async fn every_table_the_permission_reads_use_is_gated_or_reviewed(pool: PgPool)
     // Not permission data of a step: the function itself, and rows whose workspace and kind never change.
     let reviewed = [
         "in_share_scope",      // the function: its tables are read here from its body
+        "has_project_role",    // the grants half of it: read here from its body too
         "permission_gate_key", // the gate's own function
         "conversations",       // a conversation's workspace and kind never change
     ];
@@ -1406,21 +1412,45 @@ async fn a_bulk_permission_change_and_running_steps_all_finish_without_a_deadloc
         .execute(&f.world.pool)
         .await
         .unwrap();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let loops: Vec<_> = (0..2)
-        .map(|_| {
-            let (f, stop) = (f.clone(), stop.clone());
+    // The order is controlled, not timed: the bulk change starts only after every loop has finished a step (so the loops
+    // are running, not still being scheduled), and the test goes on after the commit only when every loop has finished a
+    // step that began after the commit (so nothing starved). How long either takes does not matter, only the order.
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let counts: Vec<std::sync::Arc<AtomicUsize>> = (0..2)
+        .map(|_| std::sync::Arc::new(AtomicUsize::new(0)))
+        .collect();
+    let loops: Vec<_> = counts
+        .iter()
+        .map(|count| {
+            let (f, stop, count) = (f.clone(), stop.clone(), count.clone());
             tokio::spawn(async move {
-                let mut done = 0;
-                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                while !stop.load(SeqCst) {
                     let got = step(f.clone()).await;
                     assert!(got.is_ok(), "{got:?}");
-                    done += 1;
+                    count.fetch_add(1, SeqCst);
                 }
-                done
             })
         })
         .collect();
+    // A loop that fails or hangs ends the wait with its own message (a hang is the 60 seconds, never a wait for load).
+    let reach = |wanted: Vec<usize>, what: &'static str| {
+        let counts = counts.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while counts.iter().zip(&wanted).any(|(c, w)| c.load(SeqCst) < *w) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .expect(what)
+        }
+    };
+    reach(
+        vec![1, 1],
+        "the step loops never ran a step before the bulk change",
+    )
+    .await;
     let bulk = tokio::time::timeout(Duration::from_secs(60), async {
         let mut tx = probe.begin().await.unwrap();
         sqlx::query("DELETE FROM penfii.channel_members WHERE channel_id=$1")
@@ -1436,17 +1466,20 @@ async fn a_bulk_permission_change_and_running_steps_all_finish_without_a_deadloc
         tx.commit().await.unwrap();
     })
     .await;
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut steps = 0;
+    bulk.expect("the bulk change did not finish");
+    // A step may have been in flight at the commit; one more finished after it proves the steps go on.
+    let after: Vec<usize> = counts.iter().map(|c| c.load(SeqCst) + 2).collect();
+    reach(after, "the steps did not go on after the bulk change").await;
+    stop.store(true, SeqCst);
     for task in loops {
-        steps += tokio::time::timeout(Duration::from_secs(60), task)
+        tokio::time::timeout(Duration::from_secs(60), task)
             .await
             .expect("a step loop hung")
             .unwrap();
     }
-    bulk.expect("the bulk change did not finish");
-    println!("BULK steps completed while the bulk change ran: {steps}");
-    assert!(steps > 0);
+    let steps: usize = counts.iter().map(|c| c.load(SeqCst)).sum();
+    println!("BULK steps completed around the bulk change: {steps}");
+    assert!(steps >= 2 * 3);
 }
 
 /// The lead's requirement 2, through the real service functions (the test above reaches the triggers with SQL): 150

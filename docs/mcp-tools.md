@@ -82,7 +82,7 @@ Both wrapper keys are required and `value` must be present with the correct type
 
 Read tools put viewer Markdown in `description`, `body` or `content` with `format: "markdown"` and `contentVersion: 2`. Hidden references appear as opaque placeholders.
 
-Limits: a value of `description` and `body` of a Ticket or Doc comment is at most 20,000 bytes of UTF-8 as stored (`body_too_large`). A message and a message draft take the size the Web takes, `PENFII_MESSAGE_BODY_MAX_BYTES` (65,536 by default), so a message written in either can be edited in the other. Doc `content` is at most 200,000 characters and the page limit `PENFII_DOC_MAX_CONTENT_BYTES`. A NUL character is `body_invalid_character`; a malformed `penfii:` link is `reference_invalid`; a Ticket, Doc or record you cannot read is `reference_forbidden`; a file you cannot use is `file_unusable`; a placeholder that was not issued is `restricted_token_invalid`; a blank comment or message without files is `body_empty` (see [Markdown in the API](api.md#markdown), which lists the same codes). The tool answer carries `warnings` (`richtext_deprecated`) and `losses` when a legacy `richtext` input was converted.
+Limits: a value of `description` and `body` of a Ticket or Doc comment is at most 20,000 bytes of UTF-8 as stored (`body_too_large`). A message and a message draft take the size the Web takes, `PENFII_MESSAGE_BODY_MAX_BYTES` (65,536 by default), so a message written in either can be edited in the other. Doc `content` is at most 200,000 characters and the page limit `PENFII_DOC_MAX_CONTENT_BYTES`. A NUL character is `body_invalid_character` in a Markdown field and `invalid_arguments` in any other text value (a name, a pin title or address, a time zone; HTTP answers `400 validation` for those, see [Markdown in the API](api.md#markdown)), and nothing is stored in either case; a malformed `penfii:` link is `reference_invalid`; a Ticket, Doc or record you cannot read is `reference_forbidden`; a file you cannot use is `file_unusable`; a placeholder that was not issued is `restricted_token_invalid`; a blank comment or message without files is `body_empty` (see [Markdown in the API](api.md#markdown), which lists the same codes). The tool answer carries `warnings` (`richtext_deprecated`) and `losses` when a legacy `richtext` input was converted.
 
 **Argument checks.** Before a tool runs, the gateway checks the arguments against the `inputSchema` the tool lists: every `required` argument is present, each argument has the JSON type, `enum` value and UUID form the schema names, nested objects and list items are checked the same way, and an argument the schema does not list is refused where the schema says `additionalProperties: false` (all tools do, at the top level). A failed check is `invalid_arguments` with the field path (`participants is required`, `` `carryToSprintId` must be a UUID ``) and nothing is written. Lengths and ranges are checked by the same code as on the Web, not here. The scope is checked first, then the shape of the arguments, then membership, policy and what the person may read, so an argument error never tells you anything about a resource you cannot see: a hidden and a missing id are refused alike. A required argument sent as `null` is refused. For an optional one it depends on the tool. In a tool that has an argument whose schema allows `null`, `null` means *clear this field* (`ticket_update` `assigneeId`, `priority`, `dueOn`, `parentId`; `doc_move` `parentId`; `me_update_profile` fields): there `null` is accepted only for those arguments, and `null` for any other optional argument is refused as `invalid_arguments` ("leave out an argument you do not use"), so a client that fills every optional field with `null` fails loudly instead of clearing the assignee, priority or due date by accident. In a tool with no such argument, an optional argument sent as `null` counts as absent. The description of every tool of the first kind says so and names the arguments that clear. A retired input is left out of the check and nothing else: the rest of the call is checked as before. The gateway's limit of 120 calls a minute for each grant counts refused calls too. A body that repeats a JSON key is refused as on every HTTP route (`-32700`). The retired inputs listed above (`markdown` on the text tools, `representation` of `doc_get`, `role` of `invitation_create`) and the retired `doc_blocks_edit` keep their own answers with a hint.
 
@@ -115,7 +115,7 @@ lists the manual rules a person may run on a Project, `automation_owner_candidat
 active member who may manage the rule) also with a template, and `scopeKind` `WORKSPACE` (no `projectId`, Workspace
 owner or admin, not from a template) for a rule over several Projects; `automation_rule_update` hands a rule to another
 owner. `automation_rule_preview` takes the web app's `exampleEvent` (`field`, `before`, `after`) to judge a rule that
-triggers on a change, and `automation_rule_runs` filters by `from` and `to` as the history screen does. Activating,
+triggers on a change, and `automation_rule_runs` filters by `from` and `to` as the history screen does; `state` `PROBLEMS` (also on `automation_workspace_runs`) stands for every result that needs action (FAILED, PARTIAL, BLOCKED_PERMISSION, BLOCKED_WORKFLOW, BLOCKED_MAPPING, BLOCKED_LOOP), and `recentProblems.since` is the `from` that lists exactly the counted runs. Activating,
 enabling and re-approving are Administrative tools: they need `project:manage` and a Workspace
 policy that allows administrative tools, and each is refused (`scope_changed`) when the scope differs from the one
 whose hash you pass.
@@ -272,12 +272,12 @@ from the server: reconnect it, or re-list the tools in the client. Every answer 
 
 ### Catalog size
 
-The full catalog under the standard Workspace policy is 241 tools and 273,590 bytes as a compact JSON
-array (roughly 68,397 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer).
-Descriptions are 53,946 bytes, input schemas 123,841, and the rest is annotations, security schemes and
+The full catalog under the standard Workspace policy is 253 tools and 290,746 bytes as a compact JSON
+array (roughly 72,686 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer).
+Descriptions are 58,134 bytes, input schemas 131,954, and the rest is annotations, security schemes and
 `_meta`. The Automation tools (PFI-072, with the parity tools after it) are 19 of them under the standard
 policy (23 when administrative and destructive tools are allowed: activating, enabling, re-approving and
-deleting a rule are hidden by default) and 20,231 bytes, 7.4% of the catalog (measured 2026-12-15).
+deleting a rule are hidden by default) and 20,822 bytes, 7.2% of the catalog (measured 2026-12-16).
 From the repository root, `tools/mcp-bench/response-sizes.sh` starts a throwaway PostgreSQL server on a
 random loopback port and prints the measurement. The direct command,
 `cargo test --test integration -- measure_catalog --ignored --nocapture` in `server/`, also needs
@@ -443,9 +443,100 @@ and is recorded per client as it is verified. Use the web app if the client cann
 transfer the file over HTTP and the file does not fit inline. A download link takes a
 readable `fileId`. Use the web app for an attachment whose file is accessible only
 through the attachment ID.
+## Resources and live updates
+
+Besides tools, the server offers **Resources**: the same data a read tool returns, with a name (a URI) that a client can
+read again and ask to be told about when it changes. A Resource is read with the same checks as its tool: the scope, the
+Workspace MCP policy and the person's own permission. They are advertised as the `resources` capability in both
+protocol eras (`server/discover` for 2026-07-28, `initialize` for 2025-11-25).
+
+| URI | What `resources/read` returns | Same as the tool | Scope |
+|---|---|---|---|
+| `penfii://tickets/{ticketId}` | A Ticket | `ticket_get` | `ticket:read` |
+| `penfii://tickets/{ticketId}/comments` | The Ticket's comments | `ticket_comments_list` | `ticket:read` |
+| `penfii://projects/{projectId}/tickets` | The first 50 Tickets of a Project, the newest changes first | `ticket_list` with `limit` 50 | `ticket:read` |
+
+An id is written in lower case with hyphens, with no query, fragment or trailing slash; any other spelling is not a
+Resource. `resources/templates/list` returns these three templates. `resources/list` returns one entry per Project the
+person takes part in (not archived, 50 per page, `cursor` for the next page) and nothing without `ticket:read`; it does
+not list Tickets (the list is the Project's own Resource). Channels, messages and Docs are not Resources yet: use the
+tools (`conversation_changes_list` for new messages).
+
+`resources/read` answers `{"contents": [{"uri", "mimeType": "application/json", "text"}]}`. `text` is the tool's
+structured result as JSON, so a client that already parses a tool's result parses it again. Under 2026-07-28 the result
+also carries `resultType: "complete"`, `ttlMs: 0` and `cacheScope: "private"`: do not cache a Resource, ask to be told.
+**A Resource the person may not read is "not found", the same as one that does not exist**: the Ticket of a Workspace the
+person is not in, a Project without a role, MCP turned off for the Workspace, a grant limited to another Workspace, a
+wrong id and a spelling that is not a Resource all answer `-32602` "Resource not found" with `data.uri` (`-32002` in the
+2025-11-25 era), with HTTP status `200` and no `contents`. A connection without `ticket:read` is told so with the usual
+`403 insufficient_scope` (it names the scope; it says nothing about the Resource). For 2026-07-28 the `Mcp-Name` header of
+`resources/read` is the URI and must equal `params.uri` (`-32020` otherwise).
+
+### Being told about a change (`subscriptions/listen`, 2026-07-28)
+
+A client opens a stream with one `POST /mcp`:
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "subscriptions/listen",
+ "params": {"notifications": {"resourceSubscriptions": ["penfii://tickets/…", "penfii://tickets/…/comments"]},
+            "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}
+```
+
+with `Mcp-Method: subscriptions/listen`. The answer is `200 text/event-stream` that stays open (`Cache-Control: no-store`,
+`X-Accel-Buffering: no`). Each event is `event: message` with one JSON-RPC message in `data`; a line that starts with `:`
+is a keep-alive every 15 seconds. The first message is `notifications/subscriptions/acknowledged`
+(`_meta["io.modelcontextprotocol/subscriptionId"]` is the request `id`) and lists, in
+`notifications.resourceSubscriptions`, the URIs the server will watch. A URI that is not a Resource, does not exist or may
+not be read by this person is **left out without an error**, as `resources/read` hides it. After that, each change is one
+`notifications/resources/updated` with `params.uri` (and the subscription id): it carries no content. Read the Resource
+again.
+
+What tells a stream:
+
+- A Ticket's revision (`penfii://tickets/{id}`) and the Project list that holds it, for a change made in the web app, by
+  a tool, by an Automation rule or by another client of the same person. The Ticket Resource changes with its revisions
+  (fields, status, assignee, Sprint, move, trash and restore); a reorder changes the list only.
+- A comment added, edited or deleted changes `…/comments` only: comments are not Ticket revisions.
+- A change in the Project that the Ticket revision does not show (a Sprint or Milestone edited, a Project's settings)
+  makes the list notify once for every change of the Project, not once per Ticket.
+- Nothing else: a change of another Project, an attached file only, a message, an Inbox entry and the like do not.
+
+What a client can rely on, and what not:
+
+- **At least once, no replay.** A burst of changes can be one notice per URI (a stream coalesces what it has not written
+  yet), and a client that was disconnected reads again after it opens a new stream; there is no `Last-Event-ID` and no
+  event id. Reading after a notice always gives the current state.
+- **Access is checked again before every notice.** If the person lost access to a Ticket or Project (a role taken away, a
+  member removed, MCP turned off for the Workspace) the next change makes **one** last `updated` for that URI (a read then
+  says "not found") and the URI is dropped from the stream; nothing about the Resource's content is sent. Right
+  before **each** notice it writes (a change and a "gone" alike, however many are waiting) the stream also asks the
+  database whether the token, the grant and the account still stand, and ends without writing when they do not; a
+  revoked grant, an expired token or a disabled account is never sent another notice. The same check runs every 30
+  seconds, so a stream with nothing to say ends within 30 seconds of the revocation.
+- **Streams end** when the client closes the connection (that is how a client cancels), when the access token expires (at
+  most one hour), when the grant is revoked or the account disabled (at the next notice, or within 30 seconds), when the client does not read for
+  30 seconds, and when the server stops. When the server ends it on purpose (the token's expiry, a restart) the last
+  event is the JSON-RPC result of the opening request (`resultType: "complete"`, with the subscription id); an end without
+  it is a failure and the client opens a new stream, reads again and continues.
+- **A quiet stream is not a proof.** The server tells open streams from the memory of the process that handled the change,
+  as it does for the web app's sockets ([Known limitations](known-limitations.md)); changes made through another instance
+  reach a stream only through the check every 30 seconds of the Project's change feed (Ticket changes only). Run one instance.
+- **Limits.** 50 URIs per stream, 4 open streams per grant, 256 per process; more is refused (`-32602` with `data.limit`
+  for URIs, `429` for streams). Opening a stream and each `resources/read` or `resources/list` count as one call of the
+  per-grant rate limit (120 a minute); keep-alives and checks do not.
+- **The 2025-11-25 era has no subscription.** `resources/subscribe`, `resources/unsubscribe` and the GET stream of that
+  revision are not implemented (`-32601`, `405`); a client of that era reads Resources and polls. There is no session.
+
+**How far this was checked.** The official TypeScript SDK (`@modelcontextprotocol/client` 2.5.0) ran against a disposable stack through the web container (Caddy): `listResourceTemplates`, `listResources`, `readResource` (equal to `ticket_get`), `listen` with an acknowledgment that leaves out an unreadable URI, notices for a Ticket, comment and Project list change made on the web (with other Projects' and siblings' changes silent), a client `close()`, a revoked grant ending the stream within the 30-second check, and in the 2025-11-25 era a read without `listen` (`pfi132-mcp-resources.spec.ts`). That run found the web container compressing the stream, which it no longer does for `/mcp`. This is a protocol-level SDK run, **not** a product client: Claude Code, Codex CLI, OpenCode and ChatGPT were **not** run against Resources or `subscriptions/listen` (unverified); do not read the SDK result as support by those products.
+
+A reverse proxy must not buffer or compress `/mcp` responses and must allow a response to stay open for an hour; see
+[the MCP gateway](self-hosting.md#the-mcp-gateway-optional). Logging: a stream writes one `penfii::diag` line when it
+opens and one when it closes ([Operations](operations.md#diagnosing-a-failed-mcp-request)) and one row in the call history
+(`subscriptions_listen`), none with a URI or a token.
+
 ## Conversation changes
 
-There is no WebSocket in MCP. `conversation_changes_list` returns what changed after a cursor; poll it. A cursor below the oldest change still kept (the replay floor, which the WebSocket answers with `resync_required`) is `resync_required` here and on `GET /v1/conversations/{id}/changes` too: read the messages again and follow from the newest `changeSeq`; `afterSeq` 0 starts at the oldest kept change. A write made through MCP tells the web app's open sockets exactly what the same write over HTTP tells them (same notices, same order, one `changeSeq` sequence).
+There is no WebSocket in MCP, and Channels are not [Resources](#resources-and-live-updates) yet. `conversation_changes_list` returns what changed after a cursor; poll it. A cursor below the oldest change still kept (the replay floor, which the WebSocket answers with `resync_required`) is `resync_required` here and on `GET /v1/conversations/{id}/changes` too: read the messages again and follow from the newest `changeSeq`; `afterSeq` 0 starts at the oldest kept change. A write made through MCP tells the web app's open sockets exactly what the same write over HTTP tells them (same notices, same order, one `changeSeq` sequence).
 
 ## Who did it
 
@@ -519,7 +610,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `automation_rule_duplicate` | `project:write` | write | Make a new draft rule from this rule's draft, named "<name> (copy)" and owned by you; with `idempotencyKey` a retry returns the copy that was made |
 | `automation_rule_enable` | `project:manage` | administrative | Turn a DISABLED rule's published version back on, approved by you for its scope (scopeHash from `automation_rule_reapproval_get`) |
 | `automation_rule_get` | `project:read` | read | Read one rule: its draft (trigger, branches, scope, settings) and draftRevision, the active version, and the approval (who approved which scope, and whether it is still valid) |
-| `automation_rule_list` | `project:read` | read | List the Automation rules you may manage in a Workspace, with state (DRAFT, ACTIVE, DISABLED, SUSPENDED and why), owner and active version |
+| `automation_rule_list` | `project:read` | read | List the Automation rules you may manage in a Workspace, with state (DRAFT, ACTIVE, DISABLED, SUSPENDED and why), owner and active version, and `recentProblems` (failed or blocked runs of the last 7 days, when the latest ended, the result of the latest finished run) |
 | `automation_rule_preview` | `project:read` | read | Judge the saved draft against one Ticket you can read and say which branch would run and which actions with their parameters filled in |
 | `automation_rule_reapprove` | `project:manage` | administrative | Approve a SUSPENDED rule's published version and scope again as yourself |
 | `automation_rule_reapproval_get` | `project:read` | read | The scope of the published version, whether you may approve it, and its scopeHash |
@@ -712,11 +803,19 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 ### project
 | Tool | Scope | Risk | What it does |
 | `label_create` | `project:write` | write | Create a label in a Project (Project admins); the name is 1 to 50 characters |
+| `label_group_create` | `project:write` | write | Create a label group in a Project (Project editors and admins, as for labels); at most 50 per Project, the name is 1 to 50 characters and unique ignoring case (PFI-169) |
+| `label_group_delete` | `project:write` | write | Delete a label group only: its labels stay, in no group, and no Ticket changes; needs `expectedVersion` |
+| `label_group_list` | `project:read` | read | List the label groups of a Project in order, with each group's selection (`MULTIPLE` or `SINGLE`) and version |
+| `label_group_update` | `project:write` | write | Rename a label group, change its selection or its place in the order; to `SINGLE` while a live Ticket carries two of its labels is refused with `label_group_conflict` and the Tickets to settle |
 | `label_list` | `project:read` | read | List the labels of a Project (ids for ticket_create/ticket_update labelIds) |
+| `label_move` | `project:write` | write | Put a label into a label group, or take it out of its group (`groupId` null); into a `SINGLE` group refused with `label_group_conflict` while a live Ticket would carry two of its labels |
 | `project_calendar_get` | `project:read` | read | Read the Project's work calendar (time zone, weekly working hours, holidays, version) used to derive planned ends; says when none is set |
 | `project_calendar_put` | `project:write` | write | Create (expectedVersion 0) or replace the Project's work calendar (Project admins) |
 | `project_create` | `project:write` | write | Create a Project in a Workspace (Workspace owner or admin only); with `idempotencyKey` a retry returns the Project that was made |
 | `project_designation_set` | `project:manage` | administrative | Allow a direct EDITOR to waive dependencies and/or manage pins (Project admins) |
+| `project_lifecycle` | `project:manage` | administrative | Archive, unarchive, move to the trash or restore from the trash a Project (Project admins only) |
+| `channel_lifecycle` | `project:manage` | administrative | Archive, unarchive, move to the trash or restore from the trash a channel (its manager, its Project's admin, or a Workspace owner or admin for a public Workspace-wide channel) |
+| `space_trash_list` | `project:read` | read | The Projects and channels the person may restore from the trash, newest first |
 | `project_get` | `project:read` | read | Read one Project: name, ticket prefix, estimate unit, its workflow states (with the workflow version), labels and ticket types |
 | `project_grant_remove` | `project:manage` | administrative | Remove a person's direct Project role (Project admins) |
 | `project_grant_set` | `project:manage` | administrative | Give a person a direct role (ADMIN, EDITOR, VIEWER) in a Project, or change it |
@@ -734,6 +833,11 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `project_team_unlink` | `project:manage` | administrative | Unlink a Team from a Project; its members lose the access that came through it (Project admins) |
 | `project_ticket_types` | `project:read` | read | List the ticket types of a Project (ids for ticket_create typeId) |
 | `project_update` | `project:write` | write | Change a Project setting (today: the estimate unit; Project admins) |
+| `ticket_template_create` | `project:write` | write | Create a ticket template in a Project (Project admins): a name and any of a title, a description, a type, a priority, an assignee, labels and an estimate (PFI-150) |
+| `ticket_template_delete` | `project:write` | write | Delete a ticket template (Project admins); Tickets made from it are not touched; needs `expectedVersion` |
+| `ticket_template_get` | `project:read` | read | Read one ticket template with its version and the values you cannot use now (`unavailable`) |
+| `ticket_template_list` | `project:read` | read | List the ticket templates of a Project (Project editors and admins): defaults to start a new Ticket from; a client reads one and sends an ordinary `ticket_create` |
+| `ticket_template_update` | `project:write` | write | Change a ticket template (Project admins), or set or clear the Project's default (`isDefault`); needs `expectedVersion` |
 | `workflow_draft_discard` | `project:write` | write | Delete your own private workflow draft of a Project (Project admins); the workflow is not changed |
 | `workflow_draft_save` | `project:write` | write | Save a workflow definition as your own private draft (Project admins) without changing the workflow; the admin applies it in the web editor or with `workflow_apply` |
 | `workflow_apply` | `project:write` | write | Replace a Project's workflow mode and transitions with a complete definition (Project admins); validateOnly reports errors, warnings and impact first. The system rules cannot be changed. |
@@ -750,6 +854,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `ticket_archive` | `ticket:write` | write | Archive a Ticket (Project admins; a person who is not an admin and cannot read the Ticket, because it belongs to a private channel they are not in, gets `not_found`, as the route does): it stays readable but leaves the default lists |
 | `ticket_bulk_update` | `ticket:write` | write | Apply one change (state, assignee, priority, labels, sprint, milestones, archive, trash) to up to 100 Tickets |
 | `ticket_change_status` | `ticket:write` | write | Move a Ticket to another workflow state; optional `transitionId`, `inputs`, `reason`, `comment` for transitions that ask for them |
+| `ticket_child_candidates` | `ticket:read` | read | List the existing Tickets that can be added now as children of an Epic or a Task (same Project, editable by the person, with the current parent and Sprint change); add one with `ticket_update` |
 | `ticket_children_list` | `ticket:read` | read | List the child Tickets (Tasks of an Epic, Subtasks of a Task) the person can see, as compact items |
 | `ticket_comment` | `ticket:write` | write | Add a comment to a Ticket the person can read |
 | `ticket_comment_delete` | `ticket:write` | destructive | Delete a comment (the author, a Project admin or a Channel manager may) |

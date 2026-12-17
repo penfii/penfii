@@ -69,9 +69,11 @@ for (const size of SIZES) {
       await panel.getByRole('button', { name: 'Edit description', exact: true }).click()
       await editorIn(panel).fill('Where **ops** talk')
       await panel.getByRole('button', { name: 'Save', exact: true }).click()
-      await expect(panel.locator('strong')).toHaveText('ops')
+      // The description's own view: the archive and trash confirmations of the lifecycle section are closed dialogs inside this
+      // one, and their emphasised lines are in the page too.
+      await expect(panel.locator('.short-markdown-view strong')).toHaveText('ops')
       await page.reload()
-      await expect(page.getByRole('dialog', { name: 'Channel settings' }).locator('strong')).toHaveText('ops')
+      await expect(page.getByRole('dialog', { name: 'Channel settings' }).locator('.short-markdown-view strong')).toHaveText('ops')
       await noPageOverflow(page)
     })
 

@@ -23,7 +23,16 @@ export const FileIcon = () => <Icon size={22}><path d="M7 3h7l5 5v12a1 1 0 0 1-1
 export const EyeIcon = () => <Icon><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" /><circle cx="12" cy="12" r="2.5" /></Icon>
 export const PinIcon = () => <Icon><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7" /></Icon>
 export const BookmarkIcon = () => <Icon><path d="M6 4h12v16l-6-4-6 4z" /></Icon>
-export const ThreadIcon = () => <Icon><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-5 4v-4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" /></Icon>
+/** The thread: a bubble with a second one behind it, so it is not taken for the single bubble of a chat (PFI-159). */
+export const ThreadIcon = () => <Icon><path d="M8 4h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-2" /><path d="M4 8h9a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" /></Icon>
+/** The reaction control: a face and a plus. */
+export const ReactionAddIcon = () => <Icon><path d="M20 12.5A8.5 8.5 0 1 1 11.5 4" /><path d="M8.5 14a4 4 0 0 0 6 0M9 10h.01M14 10h.01M18 3v5m-2.5-2.5h5" /></Icon>
+export const LinkIcon = () => <Icon><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></Icon>
+export const CopyIcon = () => <Icon><path d="M9 9h10v11H9zM5 15V4h10" /></Icon>
+export const PlusIcon = () => <Icon><path d="M12 5v14M5 12h14" /></Icon>
+export const UnreadIcon = () => <Icon><path d="M4 6h16v12H4zM4 7l8 6 8-6" /></Icon>
+export const PencilIcon = () => <Icon><path d="m4 20 1-4L16 5l3 3L8 19zM14 7l3 3" /></Icon>
+export const HistoryIcon = () => <Icon><path d="M4 12a8 8 0 1 0 2.5-5.8M4 5v4h4M12 8v4l3 2" /></Icon>
 /** A star; `filled` when the thing is in Favorites, outlined when it is not. */
 export const StarIcon = ({ filled = false }: { filled?: boolean }) => <Icon><path d="m12 4 2.4 5 5.6.7-4.1 3.8 1.1 5.5-5-2.8-5 2.8 1.1-5.5L4 9.7 9.6 9z" fill={filled ? 'currentColor' : 'none'} /></Icon>
 

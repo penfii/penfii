@@ -32,8 +32,12 @@ async function makeTree(request: APIRequestContext) {
 async function checkLayout(page: Page, projectName: string, titles: string[], mostKeyLines: number) {
   const tree = page.getByRole('navigation', { name: 'Document list' })
   const group = tree.locator('button.doc-group', { hasText: projectName })
-  // On a phone the list opens from the bar above the page.
-  if (!(await tree.isVisible())) await page.getByRole('button', { name: 'Documents: Docs home' }).click()
+  // On a phone the list opens from the bar above the page, and starts open or closed by what is chosen. Which it is is told once
+  // the list is shown or the bar says it is closed: the list appears only when the Projects' names have come, and asking before
+  // that took a list that was not there yet for a closed one (and would then have closed an open one).
+  const closedBar = page.getByRole('button', { name: 'Documents: Docs home', expanded: false })
+  await expect(tree.or(closedBar)).toBeVisible()
+  if (!(await tree.isVisible())) await closedBar.click()
   await expect(group).toHaveAttribute('aria-expanded', 'true')
   for (const title of titles.slice(0, -1)) {
     const toggle = tree.getByRole('button', { name: `Expand: ${title}` })

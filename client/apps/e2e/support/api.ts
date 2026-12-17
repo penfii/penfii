@@ -37,14 +37,14 @@ export class Api {
   }
 
   /**
-   * A person made for one test, who has never written to anyone: a member of the Workspace, invited by this (owner) account
+   * A person made for one test, who has never written to anyone: a member of the Workspace (or its admin or owner, by `role`), invited by this (owner) account
    * and joined through the invitation. Their password is the one `passwordFor` gives an address it does not know. Use it
    * where a test needs "somebody else" whose screens hold nothing another spec may have left (a DM from Alpha to Bravo, say).
    */
-  async newPerson(workspaceId: string, label: string): Promise<{ email: string; name: string }> {
+  async newPerson(workspaceId: string, label: string, role: 'MEMBER' | 'ADMIN' | 'OWNER' = 'MEMBER'): Promise<{ email: string; name: string }> {
     const tag = randomUUID().slice(0, 8)
     const person = { email: `e2e-${label}-${tag}@example.test`, name: `E2E ${label} ${tag}` }
-    const { inviteToken } = await this.call<{ inviteToken: string }>('POST', `/v1/workspaces/${workspaceId}/invitations`, { email: person.email, role: 'MEMBER' })
+    const { inviteToken } = await this.call<{ inviteToken: string }>('POST', `/v1/workspaces/${workspaceId}/invitations`, { email: person.email, role })
     // Accepting signs the person in; in a request context of its own, so this one stays the owner's.
     const own = await playwrightRequest.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080', ignoreHTTPSErrors: true })
     try {
@@ -139,6 +139,26 @@ export class Api {
     expect(response.status()).toBeLessThan(300)
     const text = await response.text()
     return text && text !== 'null' ? (JSON.parse(text) as { payload?: unknown }) : null
+  }
+
+  /**
+   * Shows or hides one field of the Ticket field policy and returns what puts the policy back as it was found. The policy is
+   * the Workspace's, and a stack has one Workspace (it is made once, at bootstrap), so it cannot belong to a test. A test that
+   * needs a field shown or hidden therefore sets it first, never assuming what another spec left, and restores it in `finally`.
+   */
+  async setTicketFieldVisible(workspaceId: string, fieldKey: string, visible: boolean): Promise<() => Promise<void>> {
+    type Groups = Array<{ key: string; fields: Array<{ key: string; visible: boolean }> }>
+    const path = `/v1/workspaces/${workspaceId}/ticket-field-settings`
+    const read = () => this.call<{ version: number; groups: Groups }>('GET', path)
+    const write = async (groups: Groups) => {
+      await this.call('PUT', path, { expectedVersion: (await read()).version, groups })
+    }
+    const plain = (groups: Groups) => groups.map((group) => ({ key: group.key, fields: group.fields.map(({ key, visible: shown }) => ({ key, visible: shown })) }))
+    const original = plain((await read()).groups)
+    if (original.some((group) => group.fields.some((field) => field.key === fieldKey && field.visible !== visible))) {
+      await write(original.map((group) => ({ key: group.key, fields: group.fields.map((field) => (field.key === fieldKey ? { ...field, visible } : field)) })))
+    }
+    return () => write(original)
   }
 
   async me(): Promise<{ id: string; displayName: string }> {

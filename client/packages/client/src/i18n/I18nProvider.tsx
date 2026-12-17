@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { loadCatalog, loadCatalogPart, loadedCatalog, partLoaded, type PartName } from './catalog'
 import { initialLocale, saveLocale } from './locale'
 import type { Locale, MessageKey } from './messages'
+import { titleClaimed } from '../app/titleOwner'
 
 type I18nValue = {
   locale: Locale
@@ -43,7 +44,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!catalog) return
     document.documentElement.lang = locale
-    document.title = catalog['app.name']
+    // A shell names the Workspace and the place itself (shell/documentTitle.ts); only a page without one gets the bare name.
+    if (!titleClaimed()) document.title = catalog['app.name']
   }, [catalog, locale])
 
   const value = useMemo<I18nValue | null>(() => {
@@ -100,6 +102,11 @@ export function useCatalogPart(name: PartName): boolean {
     return () => { live = false }
   }, [ready, locale, name])
   return ready
+}
+
+/** Draws nothing until the texts of a catalog part are in, then its children: a screen of its own is wrapped in it. */
+export function CatalogPart({ name, children }: { name: PartName; children: ReactNode }) {
+  return useCatalogPart(name) ? <>{children}</> : null
 }
 
 export function LocaleToggle() {

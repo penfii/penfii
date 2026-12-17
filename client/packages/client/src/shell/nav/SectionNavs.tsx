@@ -7,11 +7,12 @@ import { useUnread } from '../../modules/attention/useUnread'
 import { useI18n } from '../../i18n/I18nProvider'
 import { SEARCH_TABS } from '../../modules/search/resultHref'
 import { isWorkspaceManager } from '../../modules/spaces/capabilities'
-import { useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
+import { useManagesSpaces, useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
 
 export function SettingsNav({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n()
   const role = useWorkspaceRole(workspaceId)
+  const managesSpaces = useManagesSpaces(workspaceId)
   const location = useLocation()
   // Beside a settings screen (Automation) a category opens over that screen, and closing returns to it, as from anywhere
   // else; before, it opened over the workspace home and the screen was lost (PR-30).
@@ -19,7 +20,7 @@ export function SettingsNav({ workspaceId }: { workspaceId: string }) {
   const state: SettingsRouteState | undefined = onSettingsAddress ? undefined : { settingsBackground: { pathname: location.pathname, search: location.search, hash: location.hash } }
   return (
     <>
-      {settingsGroups(isWorkspaceManager(role), workspaceId).map((group) => (
+      {settingsGroups(isWorkspaceManager(role), workspaceId, managesSpaces).map((group) => (
         <section key={group.id} className="tree-block">
           <h3>{t(group.heading)}</h3>
           <ul>
@@ -88,11 +89,13 @@ export function InboxNav({ workspaceId }: { workspaceId: string }) {
 
 
 export function DocsNav({ workspaceId }: { workspaceId: string }) {
+  const { t } = useI18n()
   const [params, setParams] = useSearchParams()
   const selected = params.get('doc')
   return (
     <DocTree
       workspaceId={workspaceId}
+      sidebar={{ fold: 'docs', title: t('nav.docs'), homeCurrent: !selected && params.get('draft') !== '1' }}
       selectedId={selected === 'new' ? null : selected}
       onSelect={(id, options) => {
         const next = new URLSearchParams(params)

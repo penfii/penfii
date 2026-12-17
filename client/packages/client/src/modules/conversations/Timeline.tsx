@@ -8,6 +8,7 @@ import { dayLabel } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { DisplayNames } from '../../markdown/env'
 import { errorText } from '../../ui/errorText'
+import { notify } from '../../design/notices'
 import { useConversationLive } from './live'
 import { MessageRow } from './MessageRow'
 import { dedupeMessages, mergeMessages, openTimeline, presentMessage, type UnreadStart } from './messages'
@@ -25,7 +26,8 @@ import {
 import { useAutoRead } from './useAutoRead'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
-import { centerMessage, startAtMessage, useFollowScroll } from './scroll'
+import { centerMessage, focusRow, revealMessage, startAtMessage, useFollowScroll, useKeepPlace } from './scroll'
+import { useChatDensity } from './chatPreferences'
 import { useVisibleSeqs } from './useVisibleSeqs'
 import { useShown } from './useShown'
 
@@ -41,6 +43,8 @@ export type TimelineHandle = {
   upsert: (message: Message) => void
   noteOwnSeq: (seq: number) => void
   noteReply: (rootId: string) => void
+  /** Brings a loaded message into view and marks it for a moment; false when it is not loaded. */
+  reveal: (messageId: string) => boolean
 }
 
 export function Timeline({
@@ -60,6 +64,8 @@ export function Timeline({
   onNotFound,
   targetMessageId = null,
   onLeaveTarget,
+  watchMessageId = null,
+  onWatchedInView,
 }: {
   ref?: Ref<TimelineHandle>
   workspaceId: string
@@ -81,6 +87,9 @@ export function Timeline({
   targetMessageId?: string | null
   /** Back to the latest messages: the address stops aiming at a message. */
   onLeaveTarget?: () => void
+  /** A message whose being on screen is reported (the open thread's first message). */
+  watchMessageId?: string | null
+  onWatchedInView?: (inView: boolean) => void
 }) {
   const { locale, t } = useI18n()
   const queryClient = useQueryClient()
@@ -102,7 +111,6 @@ export function Timeline({
     setHasNewerState(value)
   }, [])
   const [anchorId, setAnchorId] = useState<string | null>(null)
-  const [targetMissing, setTargetMissing] = useState(false)
   // A message to bring into view once it is on screen: centred (an opened message) or at the top (the first unread).
   const revealPending = useRef<{ id: string; start: boolean } | null>(null)
   // M49: the first unread message as the conversation was opened; the "new messages" line stays before it.
@@ -119,7 +127,9 @@ export function Timeline({
   useEffect(() => {
     setLineAbove(false)
     if (!unreadLine || !scrollRoot || typeof IntersectionObserver !== 'function') return
-    const observer = new IntersectionObserver(([entry]) => {
+    const observer = new IntersectionObserver((entries) => {
+      // A busy page delivers the records of several frames at once, oldest first: the last one is the line's place now.
+      const entry = entries[entries.length - 1]
       if (!entry) return
       const top = entry.rootBounds?.top ?? scrollRoot.getBoundingClientRect().top
       setLineAbove(!entry.isIntersecting && entry.boundingClientRect.bottom <= top)
@@ -128,6 +138,8 @@ export function Timeline({
     return () => observer.disconnect()
   }, [unreadLine, scrollRoot])
   const [ownSeqs, setOwnSeqs] = useState<number[]>([])
+  // The one message row the Tab key stops at (PFI-159): the one that last had the focus, else the newest.
+  const [rovingId, setRovingId] = useState<string | null>(null)
   const [read, setRead] = useState<ReadState | null>(null)
   const [generation, setGeneration] = useState<number | null>(null)
   const [title, setTitle] = useState<string | null>(null)
@@ -141,6 +153,8 @@ export function Timeline({
   const follow = useFollowScroll(scrollRoot, messages.length, conversationId)
   const followRef = useRef(follow)
   followRef.current = follow
+  // Switching the chat density changes every row's height: the reader stays on the message they were reading.
+  useKeepPlace(scrollRoot, useChatDensity()[0])
 
   // An opened message is brought into view once its surroundings are on screen (after the list's own scroll handling).
   useLayoutEffect(() => {
@@ -149,6 +163,8 @@ export function Timeline({
     if (pending.start ? startAtMessage(scrollRoot, pending.id) : centerMessage(scrollRoot, pending.id)) {
       revealPending.current = null
       followRef.current.settle()
+      // A message a link opened takes the keyboard focus (PFI-158); the first unread one only scrolls into place.
+      if (!pending.start) focusRow(scrollRoot, pending.id)
     }
   }, [messages, scrollRoot])
 
@@ -169,10 +185,15 @@ export function Timeline({
   const noteReply = useCallback((rootId: string) => {
     snapshotEpoch.current += 1
     setMessages((current) => current.map((message) => (
-      message.id === rootId ? { ...message, replyCount: message.replyCount + 1 } : message
+      message.id === rootId ? { ...message, replyCount: message.replyCount + 1, lastReplyAt: new Date().toISOString() } : message
     )))
   }, [])
-  useImperativeHandle(ref, () => ({ upsert, noteOwnSeq, noteReply }), [noteOwnSeq, noteReply, upsert])
+  const reveal = useCallback((messageId: string) => {
+    if (!scrollRoot || !messagesRef.current.some((message) => message.id === messageId)) return false
+    revealMessage(scrollRoot, messageId)
+    return true
+  }, [scrollRoot])
+  useImperativeHandle(ref, () => ({ upsert, noteOwnSeq, noteReply, reveal }), [noteOwnSeq, noteReply, reveal, upsert])
 
   const changesRef = useRef(live.changes)
   changesRef.current = live.changes
@@ -240,7 +261,6 @@ export function Timeline({
     setHasNewer(false)
     setAnchorId(null)
     setUnreadLineId(null)
-    setTargetMissing(false)
     setLoading(true)
     setError(null)
     const conversation = live.snapshot
@@ -277,7 +297,8 @@ export function Timeline({
         setHasOlder(opened.hasOlder)
         setHasNewer(opened.hasNewer)
         setAnchorId(opened.anchorId)
-        setTargetMissing(opened.missing)
+        // The conversation opens at the latest messages and says so; nothing of the message is shown.
+        if (opened.missing) notify({ kind: 'info', message: t('timeline.targetMissing') })
         const firstUnreadId = opened.anchorId ? null : (opened.firstUnreadId ?? null)
         setUnreadLineId(firstUnreadId)
         if (opened.anchorId) revealPending.current = { id: opened.anchorId, start: false }
@@ -471,11 +492,20 @@ export function Timeline({
     })
   }
 
+  const watched = watchMessageId ? messages.find((message) => message.id === watchMessageId) : undefined
+  const watchedInView = watched ? visible.seqs.includes(watched.streamSeq) : false
+  const onWatchedInViewRef = useRef(onWatchedInView)
+  onWatchedInViewRef.current = onWatchedInView
+  useEffect(() => {
+    onWatchedInViewRef.current?.(watchedInView)
+  }, [watchedInView])
+
   const own = new Set(ownSeqs)
   const unread =
     (read?.manualUnread ?? false) ||
     messages.some((message) => message.streamSeq > (read?.readThroughSeq ?? 0) && !own.has(message.streamSeq))
   let previousDay = ''
+  const rowStop = rovingId !== null && messages.some((message) => message.id === rovingId) ? rovingId : messages[messages.length - 1]?.id
   // Opening a thread keeps the opened message, so the list does not jump back to the latest.
   const keepTarget = targetMessageId ? `?${TARGET_MESSAGE_PARAM}=${encodeURIComponent(targetMessageId)}` : ''
 
@@ -490,7 +520,6 @@ export function Timeline({
         </header>
       )}
       {showDmWarning ? <p className="dm-warning">{t('dm.history')}</p> : null}
-      {targetMissing ? <p className="target-missing" role="status">{t('timeline.targetMissing')}</p> : null}
       <div className="scroller" ref={setScrollRoot}>
         {hasOlder && !loading && messages.length > 0 ? (
           <PageSentinel key={messages[0]?.id} root={scrollRoot} onReach={reachTop} />
@@ -506,7 +535,7 @@ export function Timeline({
           const base = threadBase ?? `/w/${workspaceId}/c/${conversationId}`
           return (
             <div key={message.id}>
-              {separator ? <div className="day-sep">{day}</div> : null}
+              {separator ? <div className="day-sep"><span>{day}</span></div> : null}
               {message.id === unreadLineId ? (
                 <div ref={setUnreadLine} className="unread-line" role="separator" aria-label={t('timeline.unreadLine')}><span>{t('timeline.unreadLine')}</span></div>
               ) : null}
@@ -525,6 +554,8 @@ export function Timeline({
                 threadHref={`${base}/t/${message.id}${keepTarget}`}
                 threadActive={message.id === activeThreadId}
                 targeted={message.id === anchorId && anchorId === targetMessageId}
+                tabbable={message.id === rowStop}
+                onFocusRow={() => setRovingId(message.id)}
               />
             </div>
           )
@@ -540,7 +571,7 @@ export function Timeline({
         </button>
       ) : follow.pending > 0 ? (
         <button type="button" className="jump-latest" onClick={follow.jump}>
-          {t('timeline.newMessages', { count: String(follow.pending) })}
+          {t('timeline.newerBelow', { count: String(follow.pending) })}
         </button>
       ) : null}
       {error ? <p className="form-error">{error}</p> : null}

@@ -484,6 +484,11 @@ fn more_rows() -> Vec<Row> {
             |fx| format!("/v1/tickets/{}/children", fx.hidden_ticket),
         ),
         hidden_ticket_read(
+            "a hidden Ticket's child candidates are missing",
+            "ticket_child_candidates",
+            |fx| format!("/v1/tickets/{}/child-candidates", fx.hidden_ticket),
+        ),
+        hidden_ticket_read(
             "a hidden Ticket's references are missing",
             "ticket_references_list",
             |fx| format!("/v1/tickets/{}/references", fx.hidden_ticket),

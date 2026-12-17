@@ -6,7 +6,7 @@ import { isApiError, isNotFound, isVersionConflict, newIdempotencyKey } from '@p
 import { api } from '../../api'
 import { canDeleteMessage } from '../spaces/capabilities'
 import { queries } from '../../queries'
-import { formatStamp } from '../../format'
+import { formatDate, formatMessageTime, formatStamp } from '../../format'
 import { displayedMinute } from './group'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { DisplayNames } from '../../markdown/env'
@@ -24,7 +24,7 @@ import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase, type KeptEdit } fr
 import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
 import { Avatar, Button, useConfirm } from '../../design/ui'
 import { AuthorCard, IntegrationAvatar } from '../people/AuthorCard'
-import { BookmarkIcon, MoreIcon, ThreadIcon } from '../../design/icons'
+import { BookmarkIcon, CopyIcon, HistoryIcon, LinkIcon, MoreIcon, PencilIcon, PlusIcon, ReactionAddIcon, ThreadIcon, TrashIcon, UnreadIcon } from '../../design/icons'
 import { MessageBody } from './MessageBody'
 import { prefillFromMessage, rememberPrefill } from '../work/fromChat'
 import { CREATE_PANEL, CREATE_KEYS } from '../work/panelParam'
@@ -37,7 +37,14 @@ import { Sheet } from '../../design/Sheet'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useLongPress } from '../../design/useLongPress'
 import { queryKeys } from '../../queryKeys'
-import { useClipboardCopy } from '../../ui/clipboard'
+import { useClipboardCopy, writeClipboard } from '../../ui/clipboard'
+import { notify } from '../../design/notices'
+import { REPLY_FOCUS_STATE, messageHref } from './messageHref'
+import { MenuEntries, siblingRow, useBarTip, useRovingBar, type MenuEntry } from './messageActions'
+import { MessageLinkDialog } from './MessageLinkDialog'
+import { useChatDensity } from './chatPreferences'
+import { readOnlyReason } from '../spaces/lifecycle'
+import { markWorded } from '../../ui/errorText'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -66,6 +73,8 @@ export function MessageRow({
   commentActive,
   compact = false,
   readOnly = false,
+  tabbable = true,
+  onFocusRow,
 }: {
   message: Message
   currentUserId: string
@@ -88,9 +97,14 @@ export function MessageRow({
   onOpenReference?: (messageId: string) => void
   onComment?: () => void
   commentActive?: boolean
+  /** A message that continues the previous one (same author, same minute): it has no header. Not the chat density setting. */
   compact?: boolean
   /** The channel is read-only (its Team is archived): the actions that write (react, reply, comment, edit, delete) are not offered. */
   readOnly?: boolean
+  /** The one row of its list the Tab key stops at; the arrow keys move between rows (roving tabindex, PFI-159). */
+  tabbable?: boolean
+  /** Focus came into this row: the list makes it the row the Tab key stops at. */
+  onFocusRow?: () => void
 }) {
   const { locale, t } = useI18n()
   const nameOf = useMentionNameOf(names)
@@ -162,7 +176,9 @@ export function MessageRow({
       const next = new URLSearchParams(searchParams)
       for (const key of CREATE_KEYS) next.delete(key)
       next.set('panel', CREATE_PANEL)
-      if (channel?.projectId) {
+      // A Project that is archived takes no new Ticket, so the form is not tied to it (nor to that channel); the person picks one.
+      const channelProject = space.data?.projects.find((item) => item.id === channel?.projectId)
+      if (channel?.projectId && channelProject && !channelProject.archivedAt) {
         next.set('newProject', channel.projectId)
         next.set('newChannel', channel.id)
       }
@@ -194,7 +210,7 @@ export function MessageRow({
   // The refusal "the channel became read-only" is true only while it is: when the Team is restored the line goes, the typed text stays, and any other error is left as it is.
   const wasReadOnly = useRef(readOnly)
   useEffect(() => {
-    if (wasReadOnly.current && !readOnly) setError((now) => (now === t('message.readOnlyRefused') ? null : now))
+    if (wasReadOnly.current && !readOnly) setError((now) => (now === t('message.readOnlyRefused') || now === t('life.refused.project') || now === t('life.refused.channel') ? null : now))
     wasReadOnly.current = readOnly
   }, [readOnly, t])
   const clipboard = useClipboardCopy()
@@ -265,7 +281,12 @@ export function MessageRow({
 
   /** The text of a refused write: a channel that turned read-only says why in the person's language (the edit box keeps the text). */
   function writeError(caught: unknown): string {
-    if (isApiError(caught) && caught.status === 409 && caught.code === 'channel_read_only') return t('message.readOnlyRefused')
+    if (isApiError(caught) && caught.status === 409 && caught.code === 'channel_read_only') {
+      markWorded(caught)
+      // The Project or the channel itself is archived (PFI-156); anything else keeps the Team wording.
+      const reason = readOnlyReason(caught)
+      return reason === 'PROJECT' ? t('life.refused.project') : reason === 'CHANNEL' ? t('life.refused.channel') : t('message.readOnlyRefused')
+    }
     if (isOfflineRefusal(caught)) return t('offline.write')
     return errorText(caught, t('error.generic'), t('error.dbUnavailable'))
   }
@@ -382,97 +403,218 @@ export function MessageRow({
     })}
   </div>
   )
-  const menuItems = (
-    <>
-    {threadHref ? <Link role="menuitem" to={threadHref} onClick={() => closeMenu()}>{t('message.openThread')}</Link> : null}
-    {onComment && !readOnly ? (
-      <button type="button" role="menuitem" aria-pressed={commentActive ?? false} onClick={() => { closeMenu(); onComment() }}>
-        {t('message.threadReply')}
+
+  // ---- the message link (PFI-158) ----
+  const [linkShown, setLinkShown] = useState<string | null>(null)
+  /** Back on the button that opened the menu, once the menu is gone (a copy, a dialog that closed). */
+  function focusActions() {
+    requestAnimationFrame(() => {
+      const element = moreButton.current ?? toggleRef.current
+      if (element?.isConnected) element.focus({ preventScroll: true })
+    })
+  }
+  async function copyLink() {
+    const link = new URL(messageHref(workspaceId, { conversationId, messageId: message.id, threadRootId: message.threadRootId }), window.location.origin).toString()
+    closeMenu()
+    if (await writeClipboard(link)) {
+      notify({ kind: 'success', message: t('message.linkCopied') })
+      focusActions()
+    } else {
+      setLinkShown(link)
+    }
+  }
+
+  // ---- what the bar and the menu offer (PFI-159) ----
+  // An archived Project takes no new Ticket: with none left to make one in, the entry is not offered (hidden, not disabled).
+  const ticketProjects = space.data?.projects.filter((project) => !project.archivedAt)
+  const canMakeTicket = Boolean(conversationId) && !message.deleted && (ticketProjects === undefined || ticketProjects.length > 0)
+  /** A message of the main list opens its thread; a reply inside a thread has no thread of its own. */
+  const canReplyInThread = Boolean(threadHref) && !readOnly
+  const entries: MenuEntry[] = []
+  if (conversationId) entries.push({ kind: 'item', id: 'link', label: t('message.copyLink'), icon: <LinkIcon />, run: () => void copyLink() })
+  entries.push({ kind: 'item', id: 'copy', label: t('message.copy'), icon: <CopyIcon />, run: () => void copyText() })
+  if (canMakeTicket) entries.push({ kind: 'item', id: 'ticket', label: t('message.makeTicket'), icon: <PlusIcon />, run: () => { void makeTicket(closeMenu) } })
+  entries.push({ kind: 'item', id: 'unread', label: t('message.markUnread'), icon: <UnreadIcon />, run: () => { closeMenu(); onManualUnread(message.streamSeq) } })
+  if (onComment && !readOnly) entries.push({ kind: 'item', id: 'reply-here', label: t('message.replyHere'), icon: <ThreadIcon />, pressed: commentActive ?? false, run: () => { closeMenu(); onComment() } })
+  if (onReply && !readOnly) entries.push({ kind: 'item', id: 'reply', label: t('message.threadReply'), icon: <ThreadIcon />, pressed: replyActive ?? false, run: () => { closeMenu(); onReply() } })
+  if (mine && !readOnly) entries.push({ kind: 'item', id: 'edit', label: t('message.edit'), icon: <PencilIcon />, run: () => { closeMenu(); startEdit('actions') } })
+  if (mine) entries.push({ kind: 'item', id: 'history', label: t('message.history'), icon: <HistoryIcon />, run: () => { closeMenu(); void showHistory() } })
+  if (!readOnly && canDeleteMessage(message, currentUserId, channelRole)) {
+    entries.push({ kind: 'separator', id: 'before-delete' })
+    entries.push({ kind: 'item', id: 'delete', label: t('message.delete'), icon: <TrashIcon />, danger: true, run: () => { closeMenu(); void remove() } })
+  }
+
+  // ---- the row ----
+  const grouped = compact
+  const density = useChatDensity()[0]
+  const authorName = names[message.authorId] || message.authorDisplayName || message.authorId
+  const clock = displayedMinute(message.createdAt, locale) ?? message.createdAt
+  const rowTabbable = tabbable && !mobile
+  const roving = useRovingBar(tabbable, 2 + (readOnly ? 0 : 1) + (canReplyInThread ? 1 : 0))
+  const barTip = useBarTip(roving.bar)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  function onRowKeyDown(event: KeyboardEvent<HTMLElement>) {
+    // Only for the row itself: a key typed in the edit box, a menu or a button is theirs.
+    if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const next = siblingRow(event.currentTarget, event.key === 'ArrowDown' ? 1 : -1)
+      if (!next) return
+      event.preventDefault()
+      next.focus()
+    } else if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') {
+      if (message.deleted || editing) return
+      event.preventDefault()
+      if (mobile) setSheet(true)
+      else setMore(true)
+    }
+  }
+  const sheetLater = () => { closeMenu(); void saveForLater(message.id) }
+  const replyLabel = t('message.replyInThread')
+
+  const bar = !message.deleted && editText === null && !mobile ? (
+    // Not while editing: the bar would cover the edit box (CA-10). First in the row, so one Tab from the row reaches it.
+    <div
+      className="hover-actions"
+      role="toolbar"
+      aria-label={t('message.barLabel')}
+      ref={roving.bar}
+      onKeyDown={roving.onKeyDown}
+      onFocus={(event) => { roving.onFocus(event); barTip.handlers.onFocus(event) }}
+      onBlur={barTip.handlers.onBlur}
+      onPointerOver={barTip.handlers.onPointerOver}
+      onPointerLeave={barTip.handlers.onPointerLeave}
+      onClick={barTip.handlers.onClick}
+    >
+      {readOnly ? null : (
+        <>
+          <span className="bar-react">
+            <button
+              type="button"
+              className="bar-button"
+              data-bar-item
+              data-tip={t('message.react')}
+              tabIndex={roving.tabIndexOf(0)}
+              aria-label={t('message.react')}
+              aria-haspopup="true"
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen((open) => !open)}
+              onKeyDown={(event) => { if (event.key === 'Escape' && pickerOpen) { event.stopPropagation(); setPickerOpen(false) } }}
+            >
+              <ReactionAddIcon />
+            </button>
+            {pickerOpen ? <div className="reaction-popover">{reactionBar(() => setPickerOpen(false))}</div> : null}
+          </span>
+          <span className="bar-divider" aria-hidden="true" />
+        </>
+      )}
+      {canReplyInThread && threadHref ? (
+        <Link
+          className="bar-button bar-reply thread-open"
+          to={threadHref}
+          state={{ [REPLY_FOCUS_STATE]: true }}
+          data-bar-item
+          data-tip={replyLabel}
+          tabIndex={roving.tabIndexOf(readOnly ? 0 : 1)}
+          aria-label={replyLabel}
+          aria-current={threadActive ? 'page' : undefined}
+        >
+          <ThreadIcon />
+          <span aria-hidden="true">{t('message.replyShort')}</span>
+        </Link>
+      ) : null}
+      <button type="button" className="bar-button hover-later" data-bar-item data-tip={t('saved.later.addMessage')} tabIndex={roving.tabIndexOf((readOnly ? 0 : 1) + (canReplyInThread ? 1 : 0))} aria-label={t('saved.later.addMessage')} onClick={() => void saveForLater(message.id)}>
+        <BookmarkIcon />
       </button>
-    ) : null}
-    {onReply && !readOnly ? (
-      <button type="button" role="menuitem" aria-pressed={replyActive ?? false} onClick={() => { closeMenu(); onReply() }}>
-        {t('message.threadReply')}
+      <button
+        type="button"
+        className="bar-button more-toggle"
+        ref={toggleRef}
+        data-bar-item
+        data-tip={t('message.more')}
+        tabIndex={roving.tabIndexOf((readOnly ? 0 : 1) + (canReplyInThread ? 1 : 0) + 1)}
+        aria-haspopup="menu"
+        aria-expanded={more}
+        aria-label={t('message.more')}
+        onClick={() => setMore((current) => !current)}
+      >
+        <MoreIcon />
       </button>
-    ) : null}
-    <button type="button" role="menuitem" onClick={() => void copyText()}>
-      {t('message.copy')}
-    </button>
-    {conversationId && !message.deleted ? (
-      <button type="button" role="menuitem" onClick={() => { void makeTicket(closeMenu) }}>
-        {t('message.makeTicket')}
-      </button>
-    ) : null}
-    <button type="button" role="menuitem" onClick={() => { closeMenu(); void saveForLater(message.id) }}>
-      {t('saved.later.addMessage')}
-    </button>
-    <button type="button" role="menuitem" onClick={() => { closeMenu(); onManualUnread(message.streamSeq) }}>
-      {t('message.markUnread')}
-    </button>
-    {mine ? (
-      <>
-        {readOnly ? null : (
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              closeMenu()
-              startEdit('actions')
-            }}
-          >
-            {t('message.edit')}
-          </button>
-        )}
-        <button type="button" role="menuitem" onClick={() => { closeMenu(); void showHistory() }}>
-          {t('message.history')}
-        </button>
-      </>
-    ) : null}
-    {!readOnly && canDeleteMessage(message, currentUserId, channelRole) ? (
-      <>
-        <hr className="menu-separator" />
-        <button type="button" role="menuitem" className="menu-danger" onClick={() => { closeMenu(); void remove() }}>
-          {t('message.delete')}
-        </button>
-      </>
-    ) : null}
-    </>
+      {barTip.tip ? <span className="bar-tip" aria-hidden="true" data-end={barTip.tip.end ? '' : undefined} style={barTip.tip.end ? undefined : { left: barTip.tip.left }}>{barTip.tip.text}</span> : null}
+      {more ? (
+        <div className="hover-menu" role="menu" aria-label={t('message.more')} ref={menuRef} onKeyDown={onMenuKey}>
+          <MenuEntries entries={entries} />
+        </div>
+      ) : null}
+    </div>
+  ) : null
+
+  const referenceNode = message.replyToId ? (
+    <MessageReference
+      name={referenced ? names[referenced.authorId] || referenced.authorDisplayName || referenced.authorId : ''}
+      message={referenced ?? null}
+      onOpen={referenced && onOpenReference ? () => onOpenReference(referenced.id) : undefined}
+    />
+  ) : null
+  const headerNode = grouped ? null : (
+    <header className="message-meta">
+      <AuthorCard workspaceId={workspaceId} userId={message.authorId} name={authorName} authorKind={message.authorKind} />
+      {density === 'compact' ? null : (
+        <>
+          <span aria-hidden="true">·</span>
+          <time dateTime={message.createdAt} title={formatStamp(message.createdAt, locale)}>
+            {clock}
+          </time>
+          {editedLink}
+        </>
+      )}
+    </header>
   )
+  const textNode = editing ? null : <div className="message-text"><MessageBody message={message} names={names} /></div>
 
   return (
     <article
       ref={ref}
       className={[compact ? 'message compact' : 'message group-start', threadActive ? 'thread-active' : '', targeted ? 'message-target' : ''].filter(Boolean).join(' ')}
       aria-current={targeted ? 'location' : undefined}
+      aria-label={t('message.rowLabel', { name: authorName, time: formatStamp(message.createdAt, locale) })}
+      tabIndex={rowTabbable ? 0 : -1}
+      data-density={density}
       data-stream-seq={message.streamSeq}
       data-message-id={message.id}
       data-mine={mine || undefined}
       data-editable={editable || undefined}
-      onMouseLeave={() => setMore(false)}
+      onMouseLeave={() => { setMore(false); setPickerOpen(false) }}
+      onFocus={onFocusRow}
+      onKeyDown={onRowKeyDown}
       {...press}
     >
+      {bar}
       <div className="message-gutter">
-        {compact ? null : message.authorKind === 'INTEGRATION' ? <IntegrationAvatar /> : <Avatar name={names[message.authorId] || message.authorDisplayName || message.authorId} />}
+        {density === 'compact'
+          ? <time className="gutter-time" dateTime={message.createdAt} title={formatStamp(message.createdAt, locale)}>{clock}</time>
+          : compact
+            ? <time className="gutter-time" dateTime={message.createdAt} title={formatStamp(message.createdAt, locale)}>{formatDate(locale, { timeStyle: 'short' }, new Date(message.createdAt))}</time>
+            : message.authorKind === 'INTEGRATION' ? <IntegrationAvatar /> : <Avatar name={authorName} />}
       </div>
       <div className="message-main">
-      {compact ? null : <header className="message-meta">
-        <AuthorCard workspaceId={workspaceId} userId={message.authorId} name={names[message.authorId] || message.authorDisplayName || message.authorId} authorKind={message.authorKind} />
-        <span aria-hidden="true">·</span>
-        <time dateTime={message.createdAt} title={formatStamp(message.createdAt, locale)}>
-          {displayedMinute(message.createdAt, locale) ?? message.createdAt}
-        </time>
-        {editedLink}
-      </header>}
-      {message.replyToId ? (
-        <MessageReference
-          name={referenced ? names[referenced.authorId] || referenced.authorDisplayName || referenced.authorId : ''}
-          message={referenced ?? null}
-          onOpen={referenced && onOpenReference ? () => onOpenReference(referenced.id) : undefined}
-        />
-      ) : null}
-      {editing ? null : <MessageBody message={message} names={names} />}
-      {/* A grouped (compact) row has no header, so the marker follows the text; otherwise an edit would show nowhere. */}
-      {compact && !editing ? editedLink : null}
+      {density === 'compact' ? (
+        // One line: time (in the gutter), author, text; a quote of the message replied to comes above it.
+        <>
+          {referenceNode}
+          <div className="message-line">
+            {headerNode}
+            {textNode}
+          </div>
+        </>
+      ) : (
+        <>
+          {headerNode}
+          {referenceNode}
+          {textNode}
+        </>
+      )}
+      {/* A row without a header (a grouped one, or any in the compact density) has no header to carry the marker; otherwise an edit would show nowhere. */}
+      {(grouped || density === 'compact') && !editing ? editedLink : null}
       {conflictBody !== undefined ? (
         <div className="conflict">
           <p>{t('edit.conflict')}</p>
@@ -572,7 +714,9 @@ export function MessageRow({
       {message.replyCount > 0 && threadHref ? (
         <Link className={threadActive ? 'reply-count active' : 'reply-count'} to={threadHref} aria-current={threadActive ? 'page' : undefined}>
           <ThreadIcon />
-          {t('message.replies', { count: String(message.replyCount) })}
+          {message.lastReplyAt
+            ? t('message.repliesLast', { count: String(message.replyCount), time: formatMessageTime(message.lastReplyAt, locale) })
+            : t('message.replies', { count: String(message.replyCount) })}
         </Link>
       ) : null}
       {commentCount > 0 && onShowComments ? (
@@ -596,35 +740,6 @@ export function MessageRow({
           ))}
         </div>
       ) : null}
-      {!message.deleted && editText === null ? (
-        // Not while editing: the bar would cover the edit box (CA-10).
-        <div className="hover-actions">
-          {readOnly ? null : reactionBar()}
-          {threadHref ? (
-            <Link
-              className="thread-open"
-              to={threadHref}
-              aria-label={t('message.openThread')}
-              title={t('message.openThread')}
-              aria-current={threadActive ? 'page' : undefined}
-            >
-              <ThreadIcon />
-            </Link>
-          ) : null}
-          <button type="button" className="hover-later" title={t('saved.later.addMessage')} onClick={() => void saveForLater(message.id)}>
-            <BookmarkIcon />
-            <span className="visually-hidden">{t('saved.later.addMessage')}</span>
-          </button>
-          <button type="button" className="more-toggle" ref={toggleRef} aria-haspopup="menu" aria-expanded={more} aria-label={t('message.more')} title={t('message.more')} onClick={() => setMore((current) => !current)}>
-            <MoreIcon />
-          </button>
-          {more ? (
-            <div className="hover-menu" role="menu" aria-label={t('message.more')} ref={menuRef} onKeyDown={onMenuKey}>
-            {menuItems}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
       {mobile && !message.deleted ? (
         // There is no hover on a phone: this is the visible way to the actions (a long press does the same).
         <button ref={moreButton} type="button" className="message-more" aria-haspopup="dialog" aria-label={t('message.more')} onClick={() => setSheet(true)}>
@@ -634,7 +749,14 @@ export function MessageRow({
       {sheet ? (
         <Sheet open title={t('message.more')} onClose={closeMenu}>
           {readOnly ? null : <div className="m-sheet-reactions">{reactionBar(closeMenu)}</div>}
-          <div className="m-sheet-menu" role="menu" aria-label={t('message.more')}>{menuItems}</div>
+          <div className="m-sheet-menu" role="menu" aria-label={t('message.more')}>
+            {canReplyInThread && threadHref ? (
+              <Link role="menuitem" to={threadHref} state={{ [REPLY_FOCUS_STATE]: true }} onClick={() => closeMenu()}><span className="menu-icon" aria-hidden="true"><ThreadIcon /></span><span>{t('message.replyShort')}</span></Link>
+            ) : null}
+            <button type="button" role="menuitem" onClick={sheetLater}><span className="menu-icon" aria-hidden="true"><BookmarkIcon /></span><span>{t('saved.later.addMessage')}</span></button>
+            <hr className="menu-separator" />
+            <MenuEntries entries={entries} />
+          </div>
         </Sheet>
       ) : null}
       {laterNote ? <p className="hint" role="status">{laterNote}</p> : null}
@@ -651,6 +773,7 @@ export function MessageRow({
       ) : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       {clipboard.fallback}
+      {linkShown ? <MessageLinkDialog link={linkShown} onClose={() => { setLinkShown(null); focusActions() }} /> : null}
       </div>
       {confirmDialog}
     </article>

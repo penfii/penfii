@@ -18,6 +18,8 @@ DELETE	/v1/pins/{id}	other	project domain
 DELETE	/v1/projects/{id}/subscription	tool	subscription_set (kind PROJECT, watching false)
 DELETE	/v1/tickets/{id}/subscription	tool	subscription_set (kind TICKET, watching false)
 DELETE	/v1/workspaces/{id}/favorites/{kind}/{target_id}	tool	favorite_remove
+DELETE	/v1/workspaces/{id}/recent-visits	excluded	KEEP-ui: clears the web app's Recent visits page; a person's own reading history is a screen of the web app and its personal setting, and an assistant acting for them does not list or erase it (doc_views_forget stays for Docs)
+DELETE	/v1/workspaces/{id}/recent-visits/{kind}/{target_id}	excluded	KEEP-ui: removes one row of the web app's Recent visits page (the same rule as clearing it)
 GET	/v1/drafts	excluded	KEEP-ui: the web compose box restores one draft by its context (channel or thread) when it opens; draft_list returns every draft of the Workspace, so nothing is unreachable
 GET	/v1/drafts/kept	excluded	KEEP-ui: the web page shows its own unsent text of a conversation that the person was removed from; draft_list leaves such drafts out on purpose, a removed member does not read the conversation through its drafts
 GET	/v1/me	tool	me_get
@@ -40,6 +42,9 @@ GET	/v1/workspaces/{id}/favorite-folders	tool	favorite_folder_list
 GET	/v1/workspaces/{id}/favorites	tool	favorite_list
 GET	/v1/workspaces/{id}/inbox	tool	inbox_list
 GET	/v1/workspaces/{id}/later	tool	later_list
+GET	/v1/workspaces/{id}/recent-visits	excluded	KEEP-ui: the web app's Recent visits page (Tickets, Docs, conversations and Projects the person opened); doc_recent_list keeps the Doc part for tool clients, and a tool client has no opening of its own to come back to
+GET	/v1/workspaces/{id}/recent-visits/retention-preview	excluded	KEEP-ui: counts what a shorter retention would remove, for the confirmation dialog of the web app's personal setting
+GET	/v1/workspaces/{id}/recent-visits/settings	excluded	KEEP-ui: the person's own Recent visits setting (recording on or off, retention) in the web app's personal settings
 GET	/v1/workspaces/{id}/subscriptions	tool	subscription_list
 PATCH	/v1/favorite-folders/{id}	tool	favorite_folder_rename
 PATCH	/v1/later/{id}	tool	later_update
@@ -55,6 +60,7 @@ POST	/v1/me/push-subscriptions	web	KEEP-technical: registers a browser or device
 POST	/v1/me/reauth/password	web	KEEP-security: sign-in re-confirmation by password; the recent sign-in is what the web app asks for before a dangerous action, so an approval in a client cannot replace it
 POST	/v1/me/reauth/{provider}/start	web	KEEP-security: sign-in re-confirmation with an external provider (the same rule as password re-confirmation)
 POST	/v1/projects/{id}/pins	other	project domain
+POST	/v1/recent-visits	excluded	KEEP-technical: the beacon of a screen that is really shown in the web app (records an opening); an MCP read is not an opening
 POST	/v1/workspaces/{id}/favorite-folders	tool	favorite_folder_create
 POST	/v1/workspaces/{id}/inbox/commands/read-all	tool	inbox_read_all
 POST	/v1/workspaces/{id}/later	tool	later_add
@@ -70,3 +76,4 @@ PUT	/v1/workspaces/{id}/favorite-folders/order	tool	favorite_folder_order
 PUT	/v1/workspaces/{id}/favorites	tool	favorite_add
 PUT	/v1/workspaces/{id}/favorites/order	tool	favorite_order
 PUT	/v1/workspaces/{id}/favorites/{kind}/{target_id}/folder	tool	favorite_move
+PUT	/v1/workspaces/{id}/recent-visits/settings	excluded	KEEP-ui: changes the person's own Recent visits setting in the web app's personal settings; an MCP connection does not change how the person's browsing is recorded

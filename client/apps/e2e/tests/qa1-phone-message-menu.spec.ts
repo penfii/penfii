@@ -41,12 +41,12 @@ test('every item of the message actions sheet works by touch on a phone', async 
 
   // Thread: the thread opens.
   await open()
-  await item('Thread').tap()
+  await item('Reply').tap()
   await expect(page).toHaveURL(/thread|\/t\//)
   await page.goto(address)
 
   // Copy, Save for later, Mark unread: each closes the sheet and leaves the screen where it was.
-  for (const name of ['Copy', /later/i, 'Mark unread from here']) {
+  for (const name of ['Copy text', /later/i, 'Mark unread from here']) {
     await open()
     await item(name).first().tap()
     await expect(page.getByRole('menu', { name: 'Message actions' })).toHaveCount(0)
@@ -80,7 +80,7 @@ test('the thread bar keeps a long channel name off its title on a phone', async 
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspace}/c/${channel.conversationId}`)
   await page.locator('.message', { hasText: 'Thread root for the bar' }).getByRole('button', { name: 'Message actions' }).tap()
-  await page.getByRole('menu', { name: 'Message actions' }).getByRole('menuitem', { name: 'Thread' }).tap()
+  await page.getByRole('menu', { name: 'Message actions' }).getByRole('menuitem', { name: 'Reply' }).tap()
   const bar = page.locator('.mobile-bar').last()
   const title = bar.getByRole('heading')
   await expect(title).toHaveText('Thread')

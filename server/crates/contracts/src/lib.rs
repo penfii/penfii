@@ -29,6 +29,17 @@ pub struct User {
     pub has_avatar: bool,
 }
 
+/// What `GET /v1/me` returns: the person, and the version of their access (PFI-137). The client keeps the version and
+/// compares it with the one `user.ready` carries; equal means nothing that decides what they may read changed between.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    #[serde(flatten)]
+    pub user: User,
+    /// Opaque; compare for equality only.
+    pub access_version: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
@@ -147,7 +158,11 @@ pub struct Project {
     /// Fixed Ticket Key prefix, upper case, for example `PFI`.
     pub ticket_prefix: String,
     pub estimate_unit: String,
+    /// Set while the Project is archived: out of the default lists, read-only, every link still opens.
     pub archived_at: Option<DateTime<Utc>>,
+    /// Who archived it (a Workspace member's id; read the name from the member list). `None` when it is not archived.
+    #[serde(default)]
+    pub archived_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub team_ids: Vec<Uuid>,
     /// Whether the person asking takes part in the Project. Every Workspace member sees the Project in the
@@ -183,6 +198,71 @@ pub struct TicketLabel {
     pub id: Uuid,
     pub name: String,
     pub color: Option<String>,
+    /// The label group the label is in; absent for a label in no group (PFI-169).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<Uuid>,
+}
+
+/// A group of a Project's labels (PFI-169). `selection` is `MULTIPLE` (any number of its labels on a Ticket) or
+/// `SINGLE` (a live Ticket carries at most one of them). Groups are listed in their order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelGroup {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub selection: String,
+    pub position: i32,
+    pub version: i64,
+}
+
+/// A set of defaults a new Ticket of one Project may start from (PFI-150). Every value is optional; a blank one fills
+/// nothing. A template and the Tickets made with it are not linked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketTemplate {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    /// 1 to 80 characters; unique in the Project ignoring case.
+    pub name: String,
+    /// One line that says what the template is for (at most 200 characters); empty when none.
+    pub summary: String,
+    /// The title to start from; empty fills nothing.
+    pub title: String,
+    /// Markdown (`CONTRACT.md` section 5); empty fills nothing. References the reader cannot read are hidden.
+    pub description_md: String,
+    pub type_id: Option<Uuid>,
+    pub priority: Option<String>,
+    pub assignee_id: Option<Uuid>,
+    pub label_ids: Vec<Uuid>,
+    /// A decimal string in the Project's estimate unit; only a Task takes it.
+    pub estimate: Option<String>,
+    /// The template the create form applies on opening; at most one per Project.
+    pub is_default: bool,
+    pub version: i64,
+    pub created_by: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    /// The values the reader cannot apply now and why, without anything private about other people.
+    #[serde(default)]
+    pub unavailable: Vec<TicketTemplateProblem>,
+}
+
+/// A value of a template that cannot be applied to a new Ticket now (PFI-150): `code` is `type_unavailable`,
+/// `assignee_unavailable`, `labels_unavailable`, `label_group_single` or `estimate_unavailable`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketTemplateProblem {
+    /// `typeId`, `assigneeId`, `labelIds` or `estimate`.
+    pub field: String,
+    pub code: String,
+    /// The labels that are no longer usable (`labels_unavailable`), or all the labels of the group that now takes
+    /// one (`label_group_single`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub label_ids: Vec<Uuid>,
+    /// The name of the single-selection group (`label_group_single`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -674,7 +754,11 @@ pub struct Channel {
     pub team_id: Option<Uuid>,
     pub project_id: Option<Uuid>,
     pub allow_member_invites: bool,
+    /// Set while the channel is archived: read-only, listed under the archived channels, every link still opens.
     pub archived_at: Option<DateTime<Utc>>,
+    /// Who archived it. `None` when it is not archived.
+    #[serde(default)]
+    pub archived_by: Option<Uuid>,
     pub role: Option<String>,
     /// Root messages the caller has not read. Zero when the caller is not a member.
     #[serde(default)]
@@ -775,6 +859,9 @@ pub struct Message {
     /// Replies whose thread root is this message. Zero on replies themselves.
     #[serde(default)]
     pub reply_count: i64,
+    /// When the newest of those replies was written; `null` when there is none.
+    #[serde(default)]
+    pub last_reply_at: Option<DateTime<Utc>>,
     pub reactions: Vec<Reaction>,
     #[serde(default)]
     pub attachments: Vec<MessageAttachment>,
@@ -808,6 +895,51 @@ pub struct ReferenceCandidate {
     pub restricted: bool,
     /// When a Doc last changed, to tell same-titled Docs apart (none for a Ticket).
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A Ticket that can be added as a child of an Epic or a Task now (PFI-168).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildCandidate {
+    pub id: Uuid,
+    pub key: String,
+    pub title: String,
+    /// `TASK` under an Epic, `SUBTASK` under a Task.
+    pub hierarchy_kind: String,
+    pub status_name: String,
+    /// `NOT_STARTED`, `IN_PROGRESS`, `DONE` or `CANCELED`.
+    pub status_category: String,
+    /// The Ticket it is a child of now, when it has one the reader may open. Adding it moves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_parent: Option<ChildCandidateParent>,
+    /// A Subtask that moves to a Task in another Sprint (or none): the names before and after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprint_change: Option<SprintChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildCandidateParent {
+    pub id: Uuid,
+    pub key: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SprintChange {
+    /// The Sprint name now; none when the Ticket is in no Sprint.
+    pub from: Option<String>,
+    /// The Sprint name after the move; none when the new parent is in no Sprint.
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildCandidates {
+    pub items: Vec<ChildCandidate>,
+    /// Another candidate exists beyond `items` (narrow the query).
+    pub has_more: bool,
 }
 
 /// Where a message sits in its conversation, for opening it in place.
@@ -1157,6 +1289,9 @@ pub struct SearchQuery {
     /// IANA time zone for `before:` and `after:`.
     #[serde(default)]
     pub tz: Option<String>,
+    /// Also find what is in archived Projects and channels (`true`). Default: left out.
+    #[serde(default)]
+    pub include_archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1284,6 +1419,10 @@ pub struct ProjectView {
     pub scope: String,
     pub owner_id: Uuid,
     pub definition: serde_json::Value,
+    /// Set when the stored View was grouped by a Label group that has since been deleted: `definition` is
+    /// already the one that falls back to the default grouping, and this names the group that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_label_group_id: Option<Uuid>,
     pub version: i64,
     pub can_edit: bool,
     pub created_at: DateTime<Utc>,
@@ -2068,7 +2207,28 @@ pub struct AutomationRuleSummary {
     pub draft_revision: i32,
     /// The draft differs from the active version.
     pub has_unpublished_changes: bool,
+    /// Runs that ended in a result that needs action in the last 7 days (PFI-128).
+    pub recent_problems: AutomationRecentProblems,
     pub updated_at: DateTime<Utc>,
+}
+
+/// What a rule's list row says about its recent runs. The same definition as the run log's `PROBLEMS` result filter:
+/// finished runs whose state is `FAILED`, `PARTIAL`, `BLOCKED_PERMISSION`, `BLOCKED_WORKFLOW`, `BLOCKED_MAPPING` or
+/// `BLOCKED_LOOP`, queued in the window. It holds counts and times only, never anything about a target.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRecentProblems {
+    /// How many such runs were queued since `since`.
+    pub count: i64,
+    /// The length of the window in days (7), the one the run log offers as "last 7 days".
+    pub window_days: i32,
+    /// The start of the window (inclusive): the `from` the run log is opened with to list exactly these runs.
+    pub since: DateTime<Utc>,
+    /// When the latest of them ended; absent when there is none.
+    pub latest_at: Option<DateTime<Utc>>,
+    /// The result of the rule's latest finished run, whatever its age and kind (`SUCCEEDED` means it has recovered);
+    /// absent when no run has finished.
+    pub last_finished_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2366,4 +2526,98 @@ pub struct CreateFromTemplateRequest {
     pub owner_user_id: Option<Uuid>,
     #[serde(default)]
     pub inputs: serde_json::Map<String, serde_json::Value>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Project and channel lifecycle (PFI-156): archive, unarchive, trash, restore.
+// ---------------------------------------------------------------------------------------------
+
+/// The lifecycle state of a Project or a channel, as a command answers it and as the state read gives it. The two marks
+/// are independent: a Project is archived, in the trash, both or neither, and restoring from the trash returns it to
+/// what it was before (`restoresTo`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceLifecycle {
+    /// `PROJECT` or `CHANNEL`.
+    pub kind: String,
+    pub id: Uuid,
+    /// Set while it is archived.
+    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_by: Option<Uuid>,
+    /// Set while it is in the trash. Only a person who may restore it is ever told.
+    pub trashed_at: Option<DateTime<Utc>>,
+    pub trashed_by: Option<Uuid>,
+}
+
+/// The request body of a lifecycle command. Nothing is needed; `expectedState` lets a client that opened a confirmation
+/// say which state it saw, and the command is refused, and not run, when the state has changed since.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpaceLifecycleRequest {
+    /// `ACTIVE`, `ARCHIVED` or `TRASHED`.
+    #[serde(default)]
+    pub expected_state: Option<String>,
+}
+
+/// A Project or a channel in the trash, as the people who may restore it see it. The content is never shown.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedSpace {
+    /// `PROJECT` or `CHANNEL`.
+    pub kind: String,
+    pub id: Uuid,
+    pub name: String,
+    /// A Project's Ticket key prefix.
+    pub ticket_prefix: Option<String>,
+    /// A channel's visibility, `PUBLIC` or `PRIVATE`. A private channel is listed only to someone who runs it.
+    pub visibility: Option<String>,
+    /// A channel's Project, when it has one, for the line under the name.
+    pub project_id: Option<Uuid>,
+    pub project_name: Option<String>,
+    pub trashed_at: DateTime<Utc>,
+    pub trashed_by: Uuid,
+    pub trashed_by_name: String,
+    /// `ACTIVE`, or `ARCHIVED` when it was archived before it was moved to the trash.
+    pub restores_to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceTrash {
+    pub items: Vec<TrashedSpace>,
+}
+
+/// What a link to a Project or a channel shows to someone who may restore it while it is in the trash: its name, when it
+/// was moved and by whom, and what restoring brings back. Anyone else gets "not found".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceLifecycleState {
+    pub lifecycle: SpaceLifecycle,
+    pub name: String,
+    /// The person asking may restore it from the trash (only ever true for a trashed one).
+    pub can_restore: bool,
+    /// Set for the people who may restore it; `None` for a Project or channel that is not in the trash.
+    pub trashed: Option<TrashedSpace>,
+}
+
+/// One person a member who cannot enter a Project may ask how to take part: a Workspace owner or admin (PFI-124).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinGuideContact {
+    pub user_id: Uuid,
+    pub display_name: String,
+    pub role: String,
+    pub has_avatar: bool,
+}
+
+/// What the screen of a Project the person cannot enter shows: the Project's name, whether it is archived, and up to three
+/// Workspace owners and admins to ask (the owner first, then by name; the person themself and accounts that are
+/// disabled are left out). Nothing of the Project's own people, roles, counts or content.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectJoinGuide {
+    pub project_id: Uuid,
+    pub name: String,
+    pub archived: bool,
+    pub contacts: Vec<JoinGuideContact>,
 }

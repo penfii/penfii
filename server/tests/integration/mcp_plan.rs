@@ -371,6 +371,61 @@ async fn milestones_dependencies_and_views_follow_core_rules(pool: PgPool) {
     .await;
     let views = mcp_ok(&env, &token, "view_list", json!({"projectId": project_id})).await;
     assert!(views["views"].as_array().unwrap().is_empty());
+    // A view grouped by a label group that was deleted is read with the default grouping, and saves as it is read (PFI-169).
+    let group = rest(
+        &env,
+        "POST",
+        &format!("/v1/projects/{project_id}/label-groups"),
+        &env.owner_cookie,
+        Some("k-group-1"),
+        Some(json!({"name": "Customer", "selection": "SINGLE"})),
+    )
+    .await;
+    assert_eq!(group.status, 201, "{}", group.body);
+    let group_id = group.body["id"].as_str().unwrap().to_string();
+    let grouped = mcp_ok(
+        &env,
+        &token,
+        "view_create",
+        json!({"projectId": project_id, "name": "By customer", "layout": "TABLE", "idempotencyKey": "v-group",
+               "definition": {"group": "LABEL_GROUP", "labelGroupId": group_id,
+                              "filter": {"labelSets": [{"labelIds": [], "includeNone": group_id}]}}}),
+    )
+    .await;
+    assert_eq!(grouped["definition"]["group"], "LABEL_GROUP");
+    let removed = rest(
+        &env,
+        "DELETE",
+        &format!("/v1/label-groups/{group_id}?expectedVersion=1"),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert!(removed.status.is_success(), "{}", removed.body);
+    let views = mcp_ok(&env, &token, "view_list", json!({"projectId": project_id})).await;
+    let read = views["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == grouped["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(read["definition"]["group"], "STATUS", "{read}");
+    assert_eq!(read["missingLabelGroupId"], json!(group_id));
+    assert!(
+        read["definition"]["filter"].get("labelSets").is_none(),
+        "{read}"
+    );
+    let saved = mcp_ok(
+        &env,
+        &token,
+        "view_update",
+        json!({"viewId": read["id"], "expectedVersion": read["version"], "definition": read["definition"]}),
+    )
+    .await;
+    assert_eq!(saved["definition"], read["definition"]);
+    assert!(saved.get("missingLabelGroupId").is_none(), "{saved}");
     // Workspace-wide views.
     let wide = mcp_ok(&env, &token, "view_create_workspace",
         json!({"workspaceId": env.workspace_id, "targetKind": "WORKSPACE", "name": "All", "idempotencyKey": "vw1"})).await;

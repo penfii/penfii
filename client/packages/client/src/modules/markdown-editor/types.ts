@@ -79,6 +79,10 @@ export interface MarkdownEditorProps {
   attach?: ReactNode
   /** A short box's last controls in its row: send, or save and cancel. */
   send?: ReactNode
+  /** A short box whose row is a line of its own under the text, however long the text grows (the chat composer, PFI-161). */
+  stacked?: boolean
+  /** The key that sends and the key that breaks the line, said at the right end of the open Write/Preview head (PFI-161). */
+  sendHint?: string
   /** Ids of what describes the text (a count, an error), for the text's `aria-describedby`. */
   describedBy?: string
   /** The text is not valid as it is (`aria-invalid`), for example over its limit. */
@@ -123,6 +127,8 @@ export interface MarkdownEditorProps {
    * caret's line is drawn `y` pixels from the top of the window (where the reader was looking). Without it, the end.
    */
   initialCaret?: { offset: number; y?: number }
+  /** A notice kept with the tabs and tools (it sticks with them while the page scrolls): the Doc's marked overlaps. */
+  stickyNotice?: ReactNode
   /**
    * Preview was drawn after Write: the host may scroll it so that the place of the caret (`offset` in the text, drawn `y`
    * pixels from the top of the window while writing) shows where the caret was. Back in Write, the page returns to where it was.
@@ -135,4 +141,10 @@ export interface MarkdownEditorHandle {
   /** Inserts at the selection as one undo step (an emoji picked outside, a quoted text). */
   insertText: (text: string) => void
   getSelection: () => { start: number; end: number }
+  /**
+   * Puts the caret at the start of the first line that is exactly one of `lines` ("first"), or of the next one after the
+   * caret's line, the last wrapping to the first ("next"); the page is scrolled to it and the focus is in the text. From
+   * Preview the editor goes back to Write. Returns how many such lines there are (0: the caret did not move).
+   */
+  goToLine: (lines: readonly string[], which: 'first' | 'next') => number
 }

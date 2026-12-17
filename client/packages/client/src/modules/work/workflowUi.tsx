@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
-import { useLocation } from 'react-router'
+import { useLocation, useNavigate, useParams } from 'react-router'
 import type { ProjectBoard } from '@penfii/contracts'
 import { Sheet } from '../../design/Sheet'
 import { Button } from '../../design/ui'
@@ -8,7 +8,7 @@ import { useFloatingPanel, useOutsideDismiss } from '../../design/useFloatingPan
 import { useIsMobile } from '../../design/useIsMobile'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useSession } from '../identity'
-import { BoardSettings } from './BoardSettings'
+import { WorkflowSummary } from './WorkflowSummary'
 import { OVERLAY_MAX_WIDTH } from '../../shell/paneWidth'
 import { ticketIdFromPanel } from './panelParam'
 import { clearProjectDrafts, draftKey, readDraft, syncDraftOwner, writeDraft } from './workflowDrafts'
@@ -16,7 +16,7 @@ import { clearProjectDrafts, draftKey, readDraft, syncDraftOwner, writeDraft } f
 // ---- What is open: the Workflow or one column's menu, never both ------------------------------
 
 type Active =
-  | { kind: 'workflow'; stateId: string | null; returnTo: HTMLElement | null }
+  | { kind: 'workflow'; returnTo: HTMLElement | null }
   | { kind: 'column'; stateId: string; view: 'menu' | 'wip' }
   | null
 
@@ -33,14 +33,9 @@ function useOverlayWidth(): boolean {
   return useSyncExternalStore(subscribeOverlay, () => (typeof window.matchMedia === 'function' ? window.matchMedia(OVERLAY_QUERY).matches : false), () => false)
 }
 
-/** The navigation state Project settings sends to open the Workflow once on the Work screen. */
-export type OpenWorkflowIntent = { openWorkflow: string }
-const consumedIntents = new Set<string>()
-
 /**
  * Holds which of the Workflow popover and the column menus is open, for one Project's Work screen. It closes them when a
- * ticket panel comes over the Board (at 1180px and below) or the window crosses the phone width, and it opens the Workflow
- * once when Project settings sent the person here to do that.
+ * ticket panel comes over the Board (at 1180px and below) or the window crosses the phone width.
  */
 export function WorkflowUiProvider({ projectId, canManage, children }: { projectId: string; canManage: boolean; children: ReactNode }) {
   const [active, setActive] = useState<Active>(null)
@@ -66,20 +61,6 @@ export function WorkflowUiProvider({ projectId, canManage, children }: { project
     wasMobile.current = mobile
     setActive(null)
   }, [mobile])
-  // "Open workflow" in Project settings: handled once (a reload, Back or another Project never opens it again), and not
-  // while a ticket panel covers the Board (the person reaches the button once it is closed).
-  const intent = (location.state as Partial<OpenWorkflowIntent> | null)?.openWorkflow
-  useEffect(() => {
-    if (!intent || consumedIntents.has(location.key)) return
-    consumedIntents.add(location.key)
-    try {
-      const state = window.history.state as { usr?: unknown } | null
-      if (state && typeof state === 'object') window.history.replaceState({ ...state, usr: null }, '')
-    } catch {
-      // The kept key above already stops it from opening twice.
-    }
-    if (intent === projectId && !covered) setActive({ kind: 'workflow', stateId: null, returnTo: null })
-  }, [intent, location.key, projectId, covered])
   return <WorkflowUi.Provider value={{ active, setActive }}>{children}</WorkflowUi.Provider>
 }
 
@@ -125,7 +106,6 @@ export function WorkflowButton({ projectId, board }: { projectId: string; board:
   const heading = useRef<HTMLHeadingElement>(null)
   const titleId = useId()
   const open = active?.kind === 'workflow'
-  const focusStateId = open ? active.stateId : null
   const returnTo = open ? active.returnTo : null
   const [width, setWidth] = useState(420)
   const { style, placed } = useFloatingPanel(open && !mobile, trigger, panel, { placement: 'block', align: 'end' })
@@ -141,10 +121,10 @@ export function WorkflowButton({ projectId, board }: { projectId: string; board:
     setWidth(Math.max(240, Math.min(420, (area?.width ?? window.innerWidth) - 32)))
   }, [open, mobile])
   useEffect(() => {
-    if (open && !mobile && placed && !focusStateId) heading.current?.focus()
-  }, [open, mobile, placed, focusStateId])
+    if (open && !mobile && placed) heading.current?.focus()
+  }, [open, mobile, placed])
 
-  const body = <BoardSettings projectId={projectId} board={board} focusStateId={focusStateId} />
+  const body = <WorkflowSummary projectId={projectId} board={board} onNavigate={() => setActive(null)} />
   return (
     <>
       <button
@@ -153,7 +133,7 @@ export function WorkflowButton({ projectId, board }: { projectId: string; board:
         className="btn btn-secondary pop-trigger workflow-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => (open ? close(false) : setActive({ kind: 'workflow', stateId: null, returnTo: trigger.current }))}
+        onClick={() => (open ? close(false) : setActive({ kind: 'workflow', returnTo: trigger.current }))}
       >
         <WorkflowIcon />
         <span className="workflow-trigger-label">{t('workflow.open')}</span>
@@ -178,6 +158,7 @@ export function WorkflowButton({ projectId, board }: { projectId: string; board:
 // ---- A column's ⋯ menu ------------------------------------------------------------------------
 
 const ITEMS = '[role="menuitem"]:not([aria-disabled="true"])'
+const returned = new Set<string>()
 
 /**
  * A Board column's menu: its WIP limit (set it, or read it when the person does not manage the Workflow) and a way to this
@@ -235,6 +216,22 @@ export function ColumnMenu({
     if (event.key === 'Tab') close(false)
   }
 
+  // "Edit this state in workflow": the editor opens on this State, and its back button returns to this column's menu button.
+  const navigate = useNavigate()
+  const { workspaceId } = useParams()
+  const here = useLocation()
+  function openEditor() {
+    setActive(null)
+    if (workspaceId) void navigate(`/w/${workspaceId}/projects/${projectId}/workflow`, { state: { returnTo: `${here.pathname}${here.search}`, stateId, columnFocus: stateId } })
+  }
+  // Back from the editor: focus returns to the button that opened it, once.
+  useEffect(() => {
+    const focus = (here.state as { columnFocus?: string } | null)?.columnFocus
+    if (focus !== stateId || returned.has(here.key)) return
+    returned.add(here.key)
+    trigger.current?.focus()
+  }, [here.key, here.state, stateId])
+
   const limitText = wipLimit === null ? null : String(wipLimit)
   return (
     <span className="column-menu">
@@ -253,7 +250,7 @@ export function ColumnMenu({
               <span>{limitText ? t('workflow.column.wipReadOnly', { limit: limitText }) : t('workflow.column.wipReadOnlyNone')}</span>
             </div>
           )}
-          <button type="button" role="menuitem" onClick={() => setActive({ kind: 'workflow', stateId, returnTo: trigger.current })}>
+          <button type="button" role="menuitem" onClick={openEditor}>
             <span>{canManage ? t('workflow.column.edit') : t('workflow.column.view')}</span>
             <small>{t('workflow.column.editHint')}</small>
           </button>

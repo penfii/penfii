@@ -912,6 +912,10 @@ pub async fn revoke_token(pool: &PgPool, token: &str) -> Result<(), CoreError> {
 pub struct Principal {
     pub user_id: Uuid,
     pub grant_id: Uuid,
+    /// The access token this call was made with (its row, not its value).
+    pub token_id: Uuid,
+    /// When the access token ends. A stream that outlives a call never outlives this.
+    pub expires_at: DateTime<Utc>,
     pub client_pk: Uuid,
     pub client_id: String,
     pub client_name: String,
@@ -930,7 +934,7 @@ pub async fn authenticate_bearer(
         return Ok(None);
     }
     let row = sqlx::query(
-        "SELECT t.id, t.scope, g.id AS grant_id, g.user_id, g.client_pk, g.workspace_ids,
+        "SELECT t.id, t.scope, t.expires_at, g.id AS grant_id, g.user_id, g.client_pk, g.workspace_ids,
                 c.client_id, c.client_name,
                 EXTRACT(EPOCH FROM (now() - t.last_used_at))::float8 AS used_age_seconds
          FROM penfii.oauth_tokens t
@@ -964,12 +968,31 @@ pub async fn authenticate_bearer(
     Ok(Some(Principal {
         user_id: row.try_get("user_id")?,
         grant_id,
+        token_id,
+        expires_at: row.try_get("expires_at")?,
         client_pk: row.try_get("client_pk")?,
         client_id: row.try_get("client_id")?,
         client_name: row.try_get("client_name")?,
         scopes: row.try_get("scope")?,
         workspace_filter: row.try_get("workspace_ids")?,
     }))
+}
+
+/// Whether the access token `token_id` still stands: not expired, not revoked, its grant live and the person's
+/// account enabled. The same conditions as [`authenticate_bearer`], asked by row id, so a stream that is open
+/// for longer than one request can ask again without holding the token itself.
+pub async fn token_still_valid(pool: &PgPool, token_id: Uuid) -> Result<bool, CoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM penfii.oauth_tokens t
+             JOIN penfii.oauth_grants g ON g.id = t.grant_id
+             JOIN penfii.users u ON u.id = g.user_id
+             WHERE t.id = $1 AND t.kind = 'access' AND t.revoked_at IS NULL
+               AND t.expires_at > now() AND g.revoked_at IS NULL AND u.disabled_at IS NULL)",
+    )
+    .bind(token_id)
+    .fetch_one(pool)
+    .await?)
 }
 
 // ---------------------------------------------------------------------------------------------

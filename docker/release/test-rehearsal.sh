@@ -56,6 +56,41 @@ echo "ok: backup requires an explicit destination"
 )
 echo "ok: neighboring subnets accepted and overlap refused"
 
+# The optional data and edge ranges are checked too: valid, apart from each other, and apart from every Docker network.
+(
+  docker() {
+    case "$2" in
+      ls) echo test-network-id;;
+      inspect) printf 'existing 172.29.250.0/25\n';;
+    esac
+  }
+  REHEARSAL_SUBNET=172.29.250.128/26
+  REHEARSAL_DATA_SUBNET=172.29.250.192/26
+  check_rehearsal_subnet
+  for bad in 172.29.250.64/26:'overlaps Docker network existing' 172.29.250.128/25:'overlaps REHEARSAL_DATA_SUBNET' not-a-range:'REHEARSAL_DATA_SUBNET must be an IPv4 range'; do
+    REHEARSAL_DATA_SUBNET="${bad%%:*}"
+    if (check_rehearsal_subnet) >"$work/data-subnet" 2>&1; then
+      echo "error: restore accepted data subnet ${bad%%:*}" >&2
+      exit 1
+    fi
+    grep -q "${bad#*:}" "$work/data-subnet"
+  done
+  REHEARSAL_DATA_SUBNET=172.29.250.192/26
+  REHEARSAL_EDGE_SUBNET=172.29.251.0/24
+  check_rehearsal_subnet
+  for bad in 172.29.250.192/27:'REHEARSAL_DATA_SUBNET 172.29.250.192/26 overlaps REHEARSAL_EDGE_SUBNET' 172.29.250.0/26:'overlaps Docker network existing'; do
+    REHEARSAL_EDGE_SUBNET="${bad%%:*}"
+    if (check_rehearsal_subnet) >"$work/edge-subnet" 2>&1; then
+      echo "error: restore accepted edge subnet ${bad%%:*}" >&2
+      exit 1
+    fi
+    grep -q "${bad#*:}" "$work/edge-subnet"
+  done
+  REHEARSAL_DATA_SUBNET= REHEARSAL_EDGE_SUBNET=
+  check_rehearsal_subnet
+)
+echo "ok: the optional data and edge subnets are validated like the frontend one"
+
 # The missing compose file fails preparation after creating the private rehearsal directory.
 (
   docker() { :; }
@@ -221,3 +256,43 @@ echo "ok: verification rejects changed hashes and missing pre-start object measu
 awk '/pg_restore -U penfii/ { r = NR } /psql_in rh "ANALYZE"/ { a = NR } /report rh > "\$state\/report-restored.txt"/ { b = NR }
      END { exit !(r && a > r && b > a) }' "$scripts_dir/restore-rehearsal.sh"
 echo "ok: the restore analyzes the database after the load and before the baseline"
+
+# When the source stack changed during the rehearsal, smoke.sh prints which container changed and the state, log lines and
+# events behind it: the job's containers are gone by the time anyone looks (PFI-163). A fake docker answers from fixtures.
+(
+  # shellcheck source=docker/release/smoke-diagnose.sh
+  source "$(dirname "$0")/smoke-diagnose.sh"
+  P=penfii-smoke
+  die() { echo "FAIL: $*" >&2; exit 1; }
+  dc() { echo core-api-id minio-id; }
+  docker() {
+    case "$1" in
+      inspect)
+        if [ "$2" = --format ]; then
+          case "$3" in
+            *RestartCount*) echo '  state: status=running running=true restarting=false exit_code=0 oom_killed=true'
+              echo '  restart_count=1 restart_policy=unless-stopped error=""';;
+            *'Health.Log'*) echo '  health probe 04:16:00 exit=0 "ok"';;
+            *com.docker.compose.service*) printf 'core-api core-api-id %s [mounts]\nminio minio-id %s [mounts]\n' "$STARTED_CORE" "$STARTED_MINIO";;
+          esac
+        fi;;
+      logs) echo 'core-api: shutting down';;
+      events) printf '1797400000 die core-api exit=137 signal=\n1797400001 start core-api exit= signal=\n1797400002 exec_start minio exit= signal=\n';;
+      info) echo 'memory=7000000000 cpus=2 docker=29.0.0';;
+    esac
+  }
+  STARTED_CORE=t1 STARTED_MINIO=t1; before="$(source_services)"
+  [ "$(source_services)" = "$before" ]
+  STARTED_CORE=t2; after="$(source_services)"
+  [ "$after" != "$before" ]
+  explain_source_change "$before" "$after" 1797400000 2>"$work/explain"
+  grep -q '^== core-api (core-api-id)' "$work/explain"
+  if grep -q '^== minio (minio-id)' "$work/explain"; then echo "error: reported a container that did not change" >&2; exit 1; fi
+  grep -q 'oom_killed=true' "$work/explain"
+  grep -q 'restart_count=1' "$work/explain"
+  grep -q 'core-api: shutting down' "$work/explain"
+  grep -q 'die core-api exit=137' "$work/explain"
+  if grep -q 'exec_start' "$work/explain"; then echo "error: printed an exec event" >&2; exit 1; fi
+  grep -q 'memory=7000000000' "$work/explain"
+)
+echo "ok: a changed source container is named with its state, log and events"

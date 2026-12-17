@@ -301,6 +301,38 @@ async fn lists_history_comments_and_restore_follow_the_routes(pool: PgPool) {
     )
     .await;
     assert_eq!(children["items"].as_array().unwrap().len(), 3);
+    // The picker's candidates: the Epic's own children are not offered again, and the limit applies.
+    let offered = mcp_ok(
+        &env,
+        &owner,
+        "ticket_child_candidates",
+        json!({"ticketId": epic["id"], "limit": 1}),
+    )
+    .await;
+    assert!(offered["items"].as_array().unwrap().len() <= 1, "{offered}");
+    assert!(offered["hasMore"].is_boolean(), "{offered}");
+    let child_ids: Vec<&Value> = children["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["id"])
+        .collect();
+    assert!(
+        offered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| !child_ids.contains(&&c["id"])),
+        "{offered}"
+    );
+    let refused = mcp_err(
+        &env,
+        &owner,
+        "ticket_child_candidates",
+        json!({"ticketId": epic["id"], "limit": 21}),
+    )
+    .await;
+    assert!(!refused.is_empty());
     assert_eq!(
         mcp_ok(
             &env,

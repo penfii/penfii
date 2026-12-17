@@ -37,6 +37,7 @@ http-body-util = { workspace = true }
 jsonwebtoken = { workspace = true }
 penfii-contracts = { workspace = true }
 penfii-core = { workspace = true, features = ["test-hooks"] }
+penfii-mcp = { workspace = true }
 rand = { workspace = true }
 rsa = { workspace = true }
 serde_json = { workspace = true }

@@ -14,6 +14,8 @@
   --accent-soft: #fbf3dc;
   /* The accent as text or as a small mark on a light surface: the yellow itself reads 1.7:1 there. */
   --accent-text: #8a6412;
+  /* The accent as text on the muted surface (#f1ead3), where #8a6412 reads 4.46:1: 5.07:1. */
+  --accent-text-on-muted: #7f5c10;
   --status-in-progress: #a87a0a;
   --danger: #8d3535;
   --danger-soft: #fdecec;
@@ -101,6 +103,7 @@
   --accent-strong: #f3d48a;
   --accent-soft: #3a3218;
   --accent-text: #e2b340;
+  --accent-text-on-muted: #f3d48a;
   --status-in-progress: #e2b340;
   --danger: #f0b4b4;
   --danger-soft: #3a2424;

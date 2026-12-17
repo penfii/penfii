@@ -44,9 +44,8 @@ export const workflowEn: Record<keyof typeof workflowKo, string> = {
   'workflow.column.wipReadOnlyNone': 'No WIP limit (admins change it)',
   'workflow.column.edit': 'Edit this state in workflow',
   'workflow.column.view': 'View this state in workflow',
-  'workflow.column.editHint': 'Closes the menu and shows this state in the workflow',
+  'workflow.column.editHint': 'Selects this state in the workflow editor',
   'workflow.scroll.back': 'Scroll the toolbar left',
   'workflow.scroll.forward': 'Scroll the toolbar right',
-  'workflow.settings.lead': 'States, their order and the start state for new tickets. The “Workflow” button on the Work screen opens the same panel.',
-  'workflow.settings.open': 'Open workflow',
+  'workflow.settings.lead': 'States, their order and the start state for new tickets. Transitions and rules are edited in the same editor.',
 }

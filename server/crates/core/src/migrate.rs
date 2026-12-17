@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use sqlx::PgPool;
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{Executor, PgPool, Row};
 
 /// Connections in the pool when `PENFII_DB_MAX_CONNECTIONS` is not set.
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
@@ -39,11 +39,46 @@ fn max_connections(raw: Option<&str>) -> Result<u32, String> {
 pub async fn connect(database_url: &str) -> Result<PgPool, sqlx::Error> {
     let max =
         max_connections_from_env().map_err(|message| sqlx::Error::Configuration(message.into()))?;
+    pool_options(max).connect(database_url).await
+}
+
+/// Whether the connection is inside a transaction block; see [`pool_options`]. Only as a simple query.
+const IN_TRANSACTION: &str = "SELECT transaction_timestamp() <> statement_timestamp()";
+
+/// The options of the process pool (see `connect`), with `max` connections.
+///
+/// A connection that comes back to the pool inside a transaction is closed, not handed to the next
+/// caller. SQLx 0.8 lets that happen when a `begin()` is cancelled after PostgreSQL received `BEGIN`
+/// and before its answer was read (a request whose client went away, a task aborted at shutdown): no
+/// `Transaction` exists yet to roll it back, and the release check (`ping`) does not look at the
+/// transaction status. The next borrower would then write inside a transaction nobody commits,
+/// invisible to every other connection and lost when that one closes. Closing the connection ends
+/// that transaction on the server; the cancelled caller had written nothing in it.
+///
+/// The test ([`IN_TRANSACTION`]): `transaction_timestamp()` is when the current transaction began,
+/// `statement_timestamp()` when this statement did. Sent as a simple query, outside an explicit
+/// transaction the statement is its own transaction and PostgreSQL gives both the same time; inside
+/// one they differ by at least the round trip since its `BEGIN`. (Sent as a prepared statement they
+/// would differ anyway: the implicit transaction starts at the parse, the statement at the execute.)
+pub fn pool_options(max: u32) -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(max)
         .acquire_timeout(Duration::from_secs(10))
-        .connect(database_url)
-        .await
+        .after_release(|conn, _| {
+            Box::pin(async move {
+                let open: bool = conn
+                    .fetch_one(sqlx::raw_sql(IN_TRANSACTION))
+                    .await?
+                    .try_get(0)?;
+                if open {
+                    tracing::warn!(
+                        "a database connection came back to the pool inside a transaction (a \
+                         cancelled BEGIN); it is closed instead of being reused"
+                    );
+                }
+                Ok(!open)
+            })
+        })
 }
 
 /// The connection string migrations run with (`PENFII_MIGRATION_DATABASE_URL`): the credential of the

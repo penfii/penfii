@@ -191,6 +191,35 @@ describe('Velocity', () => {
     expect(within(panel).getByText(/Sprint P · Another calculation policy version/)).toBeTruthy()
   })
 
+  it('PFI-146: grows its drawing with the text size, names a cut Sprint in full, and never shrinks to the room', async () => {
+    const long = 'Release hardening sprint'
+    api.getProjectVelocity.mockResolvedValue({ unit: 'POINTS', policyVersion: 1, generatedAt: '2026-11-20T00:00:00Z', scope: 'VISIBLE_TICKETS', sprints: [entry(long, '8'), entry('Sprint 2', '5')] })
+    const chart = async () => {
+      mount(<VelocityPanel projectId="p" />)
+      const panel = await screen.findByRole('region', { name: 'Velocity' })
+      return within(panel).getByRole('img', { name: /last 2 Sprints/i })
+    }
+    const normal = await chart()
+    expect(normal.getAttribute('viewBox')).toBe('0 0 480 170')
+    expect((normal as unknown as SVGElement).style.minWidth).toBe('480px')
+    // The cut name is whole in the chart's name and in its bar's title.
+    expect(normal.getAttribute('aria-label')).toContain(`${long} 8`)
+    expect(normal.querySelector('g > title')?.textContent).toBe('Sprint 2: 5')
+    expect([...normal.querySelectorAll('g > title')].map((title) => title.textContent)).toContain(`${long}: 8`)
+    expect([...normal.querySelectorAll('text')].some((text) => text.textContent === 'Release har…')).toBe(true)
+    cleanup()
+    document.documentElement.style.fontSize = '32px'
+    try {
+      const doubled = await chart()
+      // Every size is twice as large, so the text (rem) keeps its room, and the box around the chart scrolls when it is short of room.
+      expect(doubled.getAttribute('viewBox')).toBe('0 0 960 340')
+      expect((doubled as unknown as SVGElement).style.minWidth).toBe('960px')
+      expect(doubled.parentElement?.classList.contains('chart-scroll')).toBe(true)
+    } finally {
+      document.documentElement.style.fontSize = ''
+    }
+  })
+
   it('says so when nothing is completed or nothing can be compared', async () => {
     api.getProjectVelocity.mockResolvedValue({ unit: null, generatedAt: '2026-11-20T00:00:00Z', scope: 'VISIBLE_TICKETS', sprints: [] })
     mount(<VelocityPanel projectId="p" />)

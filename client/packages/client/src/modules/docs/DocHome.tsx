@@ -35,6 +35,8 @@ function RecentCard({ workspaceId, projectId }: { workspaceId: string; projectId
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
   const recent = useQuery(queries.docRecent(workspaceId, projectId))
+  // The same record and the same recording switch as the Recent visits page (PFI-149).
+  const recording = useQuery({ ...queries.recentVisitSettings(workspaceId), enabled: workspaceId.length > 0 })
   const [note, setNote] = useState<string | null>(null)
   const refresh = () => queryClient.invalidateQueries({ queryKey: queryKeys.all.docRecent(workspaceId) })
   async function clear() {
@@ -58,6 +60,7 @@ function RecentCard({ workspaceId, projectId }: { workspaceId: string; projectId
     <Card title={t('docs.home.recent.title')} action={<button type="button" className="link-button" onClick={() => void clear()}>{t('docs.home.recent.clear')}</button>}>
       {recent.isError ? <QueryError query={recent} compact /> : null}
       {note ? <p className="hint" role="status">{note}</p> : null}
+      {recording.data?.enabled === false ? <p className="hint" role="status">{t('recent.docHomePaused')} <Link to={`/w/${workspaceId}/settings/recent`}>{t('recent.docHomeSettings')}</Link></p> : null}
       {recent.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
       {recent.data && recent.data.items.length === 0 ? <p className="hint">{recent.data.nextCursor ? t('docs.home.feed.olderOnly') : t('docs.home.recent.empty')}</p> : null}
       <ul className="doc-home-list">

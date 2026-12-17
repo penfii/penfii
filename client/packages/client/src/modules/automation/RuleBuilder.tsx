@@ -15,9 +15,12 @@ import { PreviewPanel } from './PreviewPanel'
 import { RunHistory } from './RunHistory'
 import { TriggerEditor } from './TriggerEditor'
 import { describeRule } from './summary'
+import { serverFieldError } from './serverFieldError'
 import { automationKeys } from './keys'
 import { browserZone, timeZones } from '../work/zonedTime'
 import { emptyLeaf, missingForActivation, normalize, stepOf, variablesFor, type Branch, type Definition } from './model'
+import { focusFirstOver } from '../../ui/countedInput'
+import { RULE_DESCRIPTION_MAX, RULE_NAME_MAX } from '../../ui/fieldLimits'
 
 const UNSAVED = { title: 'automation.unsaved.title', body: 'automation.unsaved.body', keep: 'automation.unsaved.keep', leave: 'automation.unsaved.leave', saveAndLeave: 'automation.unsaved.save' } as const
 
@@ -28,6 +31,9 @@ type Props = { workspaceId: string; ruleId: string }
  * back. The active version is read-only here; edits go to the draft, and a new version is published only after validation and the
  * approver's confirmation of the scope the rule will be allowed to touch.
  */
+/** What the save throws when the name or description is over its limit: the person has been taken to it, nothing is said twice. */
+class OverLimit extends Error {}
+
 export function RuleBuilder({ workspaceId, ruleId }: Props) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
@@ -39,6 +45,7 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
   /** A rule just made opens with the focus in its name, where the person goes on (not on the page's body). */
   const focusNameOnce = useRef((location.state as { focusName?: boolean } | null)?.focusName === true)
   const nameInput = useRef<HTMLInputElement>(null)
+  const meta = useRef<HTMLDivElement>(null)
   const detail = useQuery({ queryKey: automationKeys.rule(ruleId), queryFn: () => api.getAutomationRule(ruleId) })
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const rule = detail.data
@@ -83,7 +90,14 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
     queryClient.setQueryData(automationKeys.rule(ruleId), next)
     void queryClient.invalidateQueries({ queryKey: automationKeys.list(workspaceId) })
   }
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; description?: string }>({})
   const failure = (caught: unknown) => {
+    if (caught instanceof OverLimit) return
+    const said = serverFieldError(caught)
+    if (said) {
+      setFieldErrors({ [said.field]: said.message })
+      return
+    }
     if (isApiError(caught)) {
       const details = caught.details as { problems?: AutomationProblem[] } | undefined
       if (caught.code === 'automation_invalid' && details?.problems) {
@@ -100,6 +114,8 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
   const save = useMutation({
     mutationFn: async () => {
       if (!rule || !definition) throw new Error('not loaded')
+      // A name or description over its limit stays as typed and nothing is sent; the person is taken to it (PFI-139, PFI-140).
+      if (focusFirstOver(meta.current)) throw new OverLimit()
       return api.updateAutomationRule(ruleId, { name, description: description || null, definition: definition as never, expectedDraftRevision: rule.draftRevision })
     },
     onSuccess: (next) => { setError(null); setNotice(t('automation.saved')); refresh(next); load(next) },
@@ -192,9 +208,11 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
           {approvalLost || rule.suspendedReason ? <Button variant="secondary" onClick={() => toggle.mutate()} disabled={toggle.isPending}>{t('automation.reapprove')}</Button> : null}
         </p>
       ) : null}
-      <div className="automation-meta">
-        <Field label={t('automation.name')}><input ref={nameInput} value={name} maxLength={120} onChange={(event) => { setName(event.target.value); setDirty(true) }} /></Field>
-        <Field label={t('automation.description')}><input value={description} maxLength={500} onChange={(event) => { setDescription(event.target.value); setDirty(true) }} /></Field>
+      <div ref={meta} className="automation-meta">
+        <Field label={t('automation.name')} error={fieldErrors.name} limit={{ value: name, max: RULE_NAME_MAX }}><input ref={nameInput} value={name} onChange={(event) => { setName(event.target.value); setDirty(true); setFieldErrors({}) }} /></Field>
+        <div className="automation-description">
+          <Field label={t('automation.description')} error={fieldErrors.description} limit={{ value: description, max: RULE_DESCRIPTION_MAX }}><textarea className="automation-description-input" rows={3} value={description} onChange={(event) => { setDescription(event.target.value); setDirty(true); setFieldErrors({}) }} /></Field>
+        </div>
         <dl className="automation-facts">
           <dt>{t('automation.actor')}</dt><dd>{t('automation.actorName')}</dd>
           <dt>{t('automation.owner')}</dt><dd>{rule.ownerName}</dd>

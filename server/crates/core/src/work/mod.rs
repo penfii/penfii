@@ -4,12 +4,15 @@ mod activity;
 pub mod automation_hooks;
 mod board;
 mod changes;
+pub mod child_candidates;
 mod comments;
 mod copy;
+pub mod label_groups;
 pub mod mirror;
 mod move_project;
 mod restore;
 mod states;
+mod templates;
 mod tickets;
 pub mod transition;
 pub mod transition_options;
@@ -20,7 +23,7 @@ pub use activity::{activity, revision_detail, revisions, ticket_activity};
 pub use board::{
     FullBoard, FullBoardColumn, board, create_project_label, create_project_label_keyed,
     full_board, project_labels, project_members, project_readable, project_ticket_types,
-    ticket_change_visible,
+    ticket_announceable, ticket_change_visible, ticket_readable,
 };
 pub use changes::{ProjectChange, ProjectChanges, project_changes_since};
 pub(crate) use changes::{project_change, record_change, record_status_category};
@@ -34,6 +37,10 @@ pub use move_project::{MoveInput, MoveResult, move_to_project, resolve_key};
 pub use restore::{RestoreInput, restore_ticket};
 pub use states::{
     StateInput, StateUpdate, create_state, create_state_keyed, delete_state, update_state, workflow,
+};
+pub use templates::{
+    MAX_TEMPLATES_PER_PROJECT, TemplateInput, TemplateUpdate, create_template, delete_template,
+    get_template, list_templates, update_template,
 };
 pub use tickets::{
     AssigneeProblem, TicketInput, TicketUpdate, assignee_problem, change_status,
@@ -176,7 +183,7 @@ pub(crate) async fn attach_labels(
     conn: &mut PgConnection,
     ticket: &mut Ticket,
 ) -> Result<(), CoreError> {
-    let rows=sqlx::query("SELECT l.id,l.name,l.color FROM penfii.ticket_labels tl JOIN penfii.labels l ON l.id=tl.label_id WHERE tl.ticket_id=$1 AND l.retired_at IS NULL ORDER BY l.name,l.id").bind(ticket.id).fetch_all(&mut *conn).await?;
+    let rows=sqlx::query("SELECT l.id,l.name,l.color,l.group_id FROM penfii.ticket_labels tl JOIN penfii.labels l ON l.id=tl.label_id WHERE tl.ticket_id=$1 AND l.retired_at IS NULL ORDER BY l.name,l.id").bind(ticket.id).fetch_all(&mut *conn).await?;
     ticket.labels = rows
         .into_iter()
         .map(|row| -> Result<_, sqlx::Error> {
@@ -184,6 +191,7 @@ pub(crate) async fn attach_labels(
                 id: row.try_get("id")?,
                 name: row.try_get("name")?,
                 color: row.try_get("color")?,
+                group_id: row.try_get("group_id")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -201,7 +209,7 @@ pub(crate) async fn attach_labels_batch(
     }
     let ids: Vec<Uuid> = tickets.iter().map(|t| t.id).collect();
     let rows = sqlx::query(
-        "SELECT tl.ticket_id,l.id,l.name,l.color FROM penfii.ticket_labels tl
+        "SELECT tl.ticket_id,l.id,l.name,l.color,l.group_id FROM penfii.ticket_labels tl
          JOIN penfii.labels l ON l.id=tl.label_id AND l.retired_at IS NULL
          WHERE tl.ticket_id=ANY($1) ORDER BY l.name,l.id",
     )
@@ -218,6 +226,7 @@ pub(crate) async fn attach_labels_batch(
                 id: row.try_get("id")?,
                 name: row.try_get("name")?,
                 color: row.try_get("color")?,
+                group_id: row.try_get("group_id")?,
             });
     }
     for ticket in tickets.iter_mut() {

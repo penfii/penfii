@@ -1,5 +1,140 @@
 # Changelog
 
+## 0.6.1
+
+Projects and channels can be archived and moved to the trash, Quick jump and a Recent visits page help you find your way back, ticket templates and label groups take the repetition out of ticket work, the workflow editor is one page, chat messages have an action bar and links of their own, and MCP clients can read Tickets as Resources and be told when they change.
+
+### Upgrading from 0.6.0
+
+- **Back up first** with `scripts/backup.sh --pause`, and keep the backup until you have checked the result. `db-setup` runs `admin-cli migrate`, which applies migrations `0009_after_v0_6_0.sql` and `0010_share_scope_one_query.sql`. They:
+  - add the archive and trash columns of Projects and channels, and their write guard;
+  - turn the Doc home's "opened" list (`doc_views`) into the Recent visits store (`recent_visits`); existing rows are kept as Doc visits;
+  - add ticket templates, label groups and the per-person access version;
+  - write the access rule of Projects (`penfii.in_share_scope`) as one query, so that lists filtered by access stay as fast as in 0.6.0 (0010).
+- **Going back is a restore, never a downgrade.** There is no down migration: restore the pre-upgrade backup (PostgreSQL **and** the file store) and start the 0.6.0 directory.
+- **New object store image** `pgsty/silo:RELEASE.2026-12-16T00-00-00Z`. It uses the same volume, bucket and app account and is pulled on the first `up`. PostgreSQL stays `postgres:17.12-bookworm`.
+- **Settings:** no new setting is required.
+- **Reverse proxies:** the bundled web container no longer compresses `/mcp`. If you put your own proxy in front, do not buffer or compress `/mcp` either (see [Self-hosting](docs/self-hosting.md)).
+- **MCP clients:** the server now advertises the `resources` capability in both protocol eras (see *Changed*).
+
+### Changed (API and MCP clients: read this)
+
+- **The MCP server advertises `resources`** in both protocol eras. Clients that list resources at connect make one more call, which counts against the per-grant limit (PFI-132).
+- **`GET /v1/me` returns `accessVersion`**, and the user socket's `user.ready` frame carries the same value. The web app reads its access-dependent lists again only when the value moved (PFI-137).
+- **Archived Projects report themselves read-only.**
+  - `canEdit` and `canManageWorkflow` of the Board, `canEdit` of `space.projects[]` and `canManage` of `GET /v1/projects/{id}/workflow` are `false` for an archived Project.
+  - Ticket templates, label groups, `GET /v1/tickets/{id}/child-candidates` and workflow changes of an archived Project answer `409 project_archived`.
+  - `GET /v1/channels/{id}/lifecycle` for a channel of a Project in the trash answers the Project's state to those who may restore the Project, and `404` to everyone else.
+  - Writes into an archived or trashed place answer `409` with `project_archived`, `project_trashed`, `channel_read_only` (with `reason`: `project`, `team` or `channel`) or `channel_trashed` (PFI-156).
+  - `PUT /v1/workspaces/{id}/favorites` for an archived place answers that refusal instead of `404`.
+- **Search** leaves archived places out unless `includeArchived` is set, and every hit carries `archived` (PFI-156).
+- **Automation rule lists** (`GET` rules and the MCP `automation_rule_list`) carry `recentProblems`, and both run lists accept `state=PROBLEMS` (PFI-128).
+- **Messages** carry `lastReplyAt` (PFI-162).
+- **Labels** carry `groupId`. A saved View's definition may hold `filter.labelSets` and `group: "LABEL_GROUP"` with `labelGroupId`; Views saved before keep their meaning (PFI-169).
+- **`project.resync_required`** may carry `changeSeq`, so a Mirror placement no longer makes the next change read the whole Project (PFI-145).
+- **NUL characters:** the two refusal codes are documented: `body_invalid_character` for Markdown fields, and `validation` / `invalid_arguments` for plain text (PFI-135).
+
+### Added
+
+- **Archive, trash and restore Projects and channels** (PFI-156).
+  - From their settings, with a confirmation that says what changes, and an Undo.
+  - An archived place is read-only but still readable and linkable. It shows a banner or bar, leaves the active lists, the switcher and the pickers, and gathers in an "Archived channels" group.
+  - A trashed place is hidden from everyone who cannot restore it. A restore brings it back whole.
+  - The trash is under Settings › Workspace › Project and channel trash.
+  - Ticket templates, label groups and the workflow of an archived Project stay readable but cannot be changed; the workflow editor opens read-only and says why.
+  - A link to a place in the trash, or to a channel of a Project in the trash, tells those who may restore it so, with a Restore button; everyone else still gets "not found". A message link into an archived channel opens it read-only, with the message marked.
+  - Permanent deletion is not offered.
+  - New MCP tools: `project_lifecycle`, `channel_lifecycle` and `space_trash_list`.
+- **A Project you are not in names the Workspace admins to ask**, and can open a message to them with the question already typed; it is never sent for you (PFI-124, `GET /v1/projects/{id}/join-guide`).
+- **Quick jump** (Ctrl/⌘K, a rail button, a phone Home shortcut) (PFI-148).
+  - It lists commands for the open Ticket, quick actions (new Ticket, new Doc, settings, shortcuts), places and your latest visits.
+  - It shows search errors with a retry.
+- **Recent visits** (PFI-149).
+  - Home › Recent visits lists the Tickets, Docs, conversations and Projects you opened; remove one or clear all.
+  - Settings › Recent visits stops recording and keeps the history for 7, 30 or 90 days.
+  - Trashed places leave the list and come back when restored; places in an archived Project are marked Archived. The list and Quick jump follow an archive, trash or restore at once.
+- **Ticket templates** (PFI-150).
+  - Project admins save templates and mark one as the default; the create form offers them.
+  - A template fills only the fields you have not touched and says what it could not fill.
+  - Quick jump lists *New Ticket from the template …* for each template of the Project you are in, the default first.
+- **Label groups** (PFI-169).
+  - Each group is choose-one or choose-several. The label picker has a section per group.
+  - The filter combines any label of one group with all groups together, with *No value* per group.
+  - A Table can group by a label group, and a Board by a choose-one group.
+- **Add an existing task or subtask as a child** from an Epic or Task panel, with a confirmation when its parent or Sprint would change (PFI-168).
+- **Chat message action bar and menu**: Reply, reactions and *Copy message link* (PFI-158, PFI-159).
+  - A message link opens the conversation at the message, marked and focused. A deleted or unreachable message says so.
+- **The thread panel** shows the place, the original message, the reply count and an empty state (PFI-160).
+- **Settings › Display** (PFI-161, PFI-162):
+  - choose Enter or Ctrl/⌘+Enter to send;
+  - a compact chat density;
+  - day separators and the time of the last reply in the message list.
+- **Settings › Display › Layout › Restore defaults** resets side-list widths and folded sections, with Undo (PFI-155).
+- **MCP Resources and subscriptions** (PFI-131, PFI-132, PFI-133).
+  - `penfii://tickets/{id}`, `penfii://tickets/{id}/comments` and `penfii://projects/{id}/tickets` through `resources/list`, `resources/templates/list` and `resources/read`.
+  - Clients on protocol 2026-07-28 can open `subscriptions/listen` and are told when a Ticket, its comments or a Project's Ticket list change. Access, and the grant itself, are checked again before every notice.
+- **Audit entries** for workflow states, labels, pins, the work calendar, the estimate unit, Project and Team creation and Workspace settings (PFI-134), and for archive, trash and restore.
+- **`scripts/qa-cleanup.mjs`** moves leftover `qa-*` / `e2e-*` Projects and channels of a test deployment to the trash through the API, after a person approves the list (PFI-157).
+
+### Changed
+
+- **The workflow editor is one page** with the tabs States, Transitions, and Mode and rules (PFI-126).
+  - State changes save at once. Transitions, the mode and the rules stay a draft that you review before applying.
+  - The Board's Workflow button shows a summary and opens the editor.
+- **Project settings open for every participant**, with the cards each person may use (PFI-169).
+- **Every sidebar section has the same header** (PFI-155):
+  - a fold toggle that is remembered;
+  - a "+" where you may add;
+  - the unread total only while folded.
+- **The rail and the sidebar keep their width at 200% text** and wrap long names inside (PFI-147).
+- **The browser tab title starts with the Workspace name** (PFI-154).
+- **The automation rule list** shows the failures and blocks of the last 7 days, with a link to the filtered run history (PFI-128).
+- **An automation rule's description** takes 2,000 characters and several lines (PFI-140).
+- **The slash menu** shows each entry's Markdown and shortcut (PFI-125).
+- **Short inputs** count characters the way the server does and show a count instead of silently cutting pasted text (PFI-139).
+- **Chart text** (workflow graph, report and Gantt axes, the Gantt drag hint) follows the browser text size, and charts scroll inside their box (PFI-146).
+- **The document save state** moves to its own line when the tool bar is narrow (PFI-143).
+- **After re-applying over someone else's save**, the overlapping parts are counted in a bar under the editor tools, with *Go to first* and *Next* (PFI-129).
+- **Scheduled and due-date rules** pick their target Tickets faster when few or none match (PFI-136).
+- **The web app's styles** come in one stylesheet with the first page (about 11 kB more, compressed), so a screen opened later no longer waits for a stylesheet of its own.
+
+### Fixed
+
+- **님 or 께 typed right after a chosen mention** joins it without the temporary space (PFI-127).
+- **A click on a Ticket or Doc chip that is still loading** is kept, and opens when the chip is ready, unless you have moved to another page meanwhile (PFI-141).
+- **A Ticket made from a Doc comment or selection** right after the page opens goes to the Doc's Project instead of asking which Project; an archived Project is never chosen.
+- **The Ticket panel** no longer asks for its subscription, Later state and pins twice when it opens (PFI-144).
+- **A Mirror placement** no longer makes the next change of the Project read the whole Project (PFI-145).
+- **Project settings in Safari:** the cards no longer report broken boxes and every column starts at the same height.
+- **A label's group picker** no longer squeezes the label's name to one letter per line.
+- **Scrolling a chat or thread at a busy moment** loads the older messages and places the "↑ First unread" button from where the rows are now, not from where they were when the list first appeared (PFI-159, PFI-162).
+- **Someone let out of a Project** no longer has the side list ask for that Project's Docs, and a Project they get back shows its Docs again even when the Workspace could not be read at that moment (PFI-137, PFI-156).
+- **Someone removed from a Workspace while its page was opening** is told they cannot open it, instead of keeping a Workspace view from a read the server answered just before the removal (PFI-121, PFI-137).
+- **Scrolling down through unread messages** shows each page of messages as it loads, instead of jumping to the end of the new page and skipping it.
+- **A thread on a phone** is a screen of its own, with one message box, instead of a half-height panel under the channel and its message box (PFI-160).
+- **A thread root shows the time of its last reply** next to the reply count (PFI-162).
+- **The Doc editor's tool bar and its notices** (such as "overlaps marked" after a conflict) stay at the top of a Doc opened from a Project's Docs, as they do from Docs.
+- **A Ticket of an archived Project** says that the Project is archived, not that you lack edit rights, and offers no comment box (PFI-156).
+- **The "Show original in the channel" link in a thread** has enough contrast on its light background (5.1:1 instead of 4.46:1).
+- **A popover whose content grows after it opens** (the author card, filters) is fitted again in the next frame, so WebKit no longer reports a ResizeObserver loop error.
+- **A database connection left inside a transaction** by a request that was cancelled just as it began one (its client went away, or the server was stopping) is closed instead of being lent to the next request, whose writes could otherwise stay uncommitted, unseen by everyone else, and be lost (PFI-136).
+
+### Security
+
+- **The object store image** moves to `pgsty/silo:RELEASE.2026-12-16T00-00-00Z`, which has no High or Critical finding (PFI-164).
+- **The web image builds Caddy 2.11.9** with Go 1.27.5, `golang.org/x/net` 0.64.0 and `klauspost/compress` 1.20.2. This removes the findings of the Go standard library and of those modules (PFI-164).
+- The findings that remain in the images, and the review of image signing, are in [Development](docs/development.md). In short: `postgres:17.12-bookworm` still carries Debian packages without a fix (Critical, *won't fix*) and three Highs that Debian has fixed but the official image does not carry yet (libpam, zlib, login and passwd); the web image keeps one `go-jose` High.
+- **An MCP subscription stream** no longer sends a notice after its grant was revoked, its token expired or the account was disabled; it ends instead (PFI-132).
+
+### Development
+
+- **Fixed network ranges** for the release smoke test and the restore rehearsal: the five Docker networks they create use small pinned ranges instead of a /16 each. The settings are `SMOKE_DATA_SUBNET`, `REHEARSAL_DATA_SUBNET` and `REHEARSAL_EDGE_SUBNET`; leaving them unset keeps the old behaviour (PFI-138).
+- **Release rehearsal diagnostics:** when the rehearsal finds that a source container changed, it prints which container, its state, its last log lines and the Docker events (PFI-163).
+- **E2E isolation:** the E2E audit items A6, A10, A11, B3 and B11 make the data they change instead of using the shared accounts (PFI-142).
+- **Two tests that failed only sometimes** now control their order instead of relying on timing:
+  - the bulk permission change test;
+  - `transition.test.tsx`.
+
 ## 0.6.0
 
 Markdown release: everything people write (Ticket descriptions and comments, chat messages, Doc pages, versions, templates, Doc comments, drafts and short text fields) is stored and exchanged as Markdown instead of rich-text JSON, live co-editing of Doc pages is removed, and the upgrade converts the stored text once. It also adds Workflow transitions and rules, Tickets from Doc lines and comments, more Automation actions and templates, dragged Mirror cards, and a rehearsed upgrade and restore at scale. **The HTTP API and MCP text fields change in ways that break existing clients, and the upgrade cannot be undone except by restoring a backup:** read *Upgrading from 0.5.4* and *Changed* before you upgrade.

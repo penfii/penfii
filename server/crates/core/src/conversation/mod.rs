@@ -41,6 +41,7 @@ pub(crate) struct ChannelRow {
     project_id: Option<Uuid>,
     allow_member_invites: bool,
     archived_at: Option<DateTime<Utc>>,
+    archived_by: Option<Uuid>,
     role: Option<String>,
 }
 
@@ -91,7 +92,7 @@ pub async fn create_channel(
     }
     if let Some(project_id) = project_id {
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM penfii.projects WHERE id = $1 AND workspace_id = $2)",
+            "SELECT EXISTS(SELECT 1 FROM penfii.projects WHERE id = $1 AND workspace_id = $2 AND trashed_at IS NULL)",
         )
         .bind(project_id)
         .bind(workspace_id)
@@ -122,6 +123,18 @@ pub async fn create_channel(
             .is_some_and(crate::project_role::can_manage)
         {
             return Err(CoreError::forbidden("project admin required"));
+        }
+        // An archived Project takes no new channel.
+        let archived: bool =
+            sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id = $1")
+                .bind(project_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if archived {
+            return Err(CoreError::conflict(
+                "project_archived",
+                "the Project is archived and takes no changes",
+            ));
         }
         // A Team narrows who takes part: the creator has to be one of them, being a Project admin is no way around it.
         if team_id.is_some() {
@@ -236,6 +249,7 @@ pub(crate) async fn insert_channel(
         project_id,
         allow_member_invites: false,
         archived_at: None,
+        archived_by: None,
         role: Some("MANAGER".to_string()),
         unread_count: 0,
     })
@@ -406,7 +420,10 @@ pub async fn update_channel(
         )?),
     };
     let mut tx = pool.begin().await?;
-    crate::platform::permission_change_gate(
+    // The gate is taken first, as for every change of who reads a channel. It is not counted as an access change here: an
+    // edit of the description changes none, and the row trigger counts the visibility or the invitation switch when one is
+    // written.
+    crate::platform::permission_change_lock(
         &mut tx,
         crate::platform::ChangeOf::Conversation(channel_id),
     )
@@ -562,7 +579,8 @@ pub struct ManagedChannel {
 }
 
 /// The private channels of a Project, for the Project's admin, whether or not they can read them
-/// (FEA-049). Archived ones are included and marked.
+/// (FEA-049). Archived ones are included and marked (their lifecycle commands are run from here, for a channel the
+/// admin cannot read); one in the trash is not listed, it is in the Workspace trash.
 pub async fn project_private_channels(
     pool: &PgPool,
     actor_id: Uuid,
@@ -584,7 +602,7 @@ pub async fn project_private_channels(
                           AND penfii.in_share_scope(ch.project_id, ch.team_id, cm.user_id))
          FROM penfii.channels ch
          JOIN penfii.conversations c ON c.id = ch.id
-         WHERE ch.project_id = $1 AND ch.visibility = 'PRIVATE'
+         WHERE ch.project_id = $1 AND ch.visibility = 'PRIVATE' AND ch.trashed_at IS NULL
          ORDER BY ch.archived_at IS NOT NULL, ch.name, ch.id",
         m = recovery::ACTIVE_CHANNEL_MANAGERS
     ))
@@ -1356,13 +1374,13 @@ async fn load_channel(
 ) -> Result<Option<ChannelRow>, CoreError> {
     let row = sqlx::query_as::<_, ChannelRow>(&format!(
         "SELECT ch.id, c.workspace_id, ch.name, ch.description, ch.topic, ch.visibility,
-                ch.team_id, ch.project_id, ch.allow_member_invites, ch.archived_at,
+                ch.team_id, ch.project_id, ch.allow_member_invites, ch.archived_at, ch.archived_by,
                 {role} AS role
          FROM penfii.channels ch
          JOIN penfii.conversations c ON c.id = ch.id
          LEFT JOIN penfii.channel_members cm
             ON cm.channel_id = ch.id AND cm.user_id = $2
-         WHERE ch.id = $1",
+         WHERE ch.id = $1 AND ch.trashed_at IS NULL",
         role = access::CHANNEL_ROLE
     ))
     .bind(channel_id)
@@ -1384,6 +1402,7 @@ fn channel_from(row: ChannelRow) -> Channel {
         project_id: row.project_id,
         allow_member_invites: row.allow_member_invites,
         archived_at: row.archived_at,
+        archived_by: row.archived_by,
         role: row.role,
         unread_count: 0,
     }

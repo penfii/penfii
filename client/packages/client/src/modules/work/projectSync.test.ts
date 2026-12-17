@@ -100,6 +100,34 @@ describe('applying the frames of a Project socket', () => {
     expect(state.lastSeq).toBe(3)
   })
 
+  it('moves its position past the number a resync_required names, so the next change is no hole (PFI-145)', () => {
+    const { client, keys, reset } = spy()
+    const state = newSyncState()
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    // A Mirror placement took number 8 and is announced as a resync with it.
+    handleProjectFrame(client, 'p', state, { type: 'project.resync_required', projectId: 'p', changeSeq: 8 })
+    expect(state.lastSeq).toBe(8)
+    // The Ticket change after it is number 9: one Ticket is read, not the whole Project.
+    reset()
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 't9', changeSeq: 9 })
+    vi.advanceTimersByTime(BATCH_MS)
+    expect(keys()).not.toContain(key(queryKeys.projectCalendar('p')))
+    expect(state.lastSeq).toBe(9)
+    // A resync without a number leaves the position alone, and one with an older number never moves it back.
+    handleProjectFrame(client, 'p', state, { type: 'project.resync_required', projectId: 'p' })
+    expect(state.lastSeq).toBe(9)
+    handleProjectFrame(client, 'p', state, { type: 'project.resync_required', projectId: 'p', changeSeq: 4 })
+    expect(state.lastSeq).toBe(9)
+    // Without the number (a server that does not send it) the next change is a hole and reads the Project, as before.
+    const old = newSyncState()
+    handleProjectFrame(client, 'p', old, { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    handleProjectFrame(client, 'p', old, { type: 'project.resync_required', projectId: 'p' })
+    handleProjectFrame(client, 'p', old, { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    reset()
+    handleProjectFrame(client, 'p', old, { type: 'project.ticket.change', projectId: 'p', ticketId: 't9', changeSeq: 9 })
+    expect(keys()).toContain(key(queryKeys.projectCalendar('p')))
+  })
+
   it('reads the Project again when it reconnects without a position, or when the server is behind it', () => {
     const { client, keys, reset } = spy()
     const state = newSyncState()

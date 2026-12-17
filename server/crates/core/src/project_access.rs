@@ -474,6 +474,9 @@ pub struct ProjectWithoutAdmin {
     pub id: Uuid,
     pub name: String,
     pub ticket_prefix: String,
+    /// The Project is archived or in the trash: nobody can restore it either, so it is listed like any other.
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub trashed_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Who held the admin role directly and cannot act now (left the Workspace, or account disabled).
     pub former_admins: Vec<FormerAdmin>,
 }
@@ -486,7 +489,7 @@ pub struct FormerAdmin {
 }
 
 /// The Projects of the Workspace that have no active admin, by any source, oldest first. Workspace
-/// owners and admins only; archived Projects are left out. Only names are shown, never content.
+/// owners and admins only; archived and trashed ones are listed with their state. Only names are shown, never content.
 pub async fn projects_without_admin(
     pool: &PgPool,
     actor: Uuid,
@@ -494,8 +497,19 @@ pub async fn projects_without_admin(
 ) -> Result<Vec<ProjectWithoutAdmin>, CoreError> {
     let mut conn = pool.acquire().await?;
     crate::admin::require_manager(&mut conn, workspace_id, actor).await?;
-    let rows = sqlx::query_as::<_, (Uuid, String, String, sqlx::types::Json<Vec<FormerAdminRow>>)>(&format!(
-        "SELECT p.id, p.name, p.ticket_prefix,
+    #[allow(clippy::type_complexity)]
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            String,
+            Option<chrono::DateTime<chrono::Utc>>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            sqlx::types::Json<Vec<FormerAdminRow>>,
+        ),
+    >(&format!(
+        "SELECT p.id, p.name, p.ticket_prefix, p.archived_at, p.trashed_at,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', f.id, 'displayName', f.display_name)
                                            ORDER BY f.display_name, f.id)
                           FROM (
@@ -520,7 +534,7 @@ pub async fn projects_without_admin(
                                                    AND wm.user_id = u.id AND wm.state = 'ACTIVE')
                           ) f), '[]'::jsonb)
          FROM penfii.projects p
-         WHERE p.workspace_id = $1 AND p.archived_at IS NULL
+         WHERE p.workspace_id = $1
            AND NOT EXISTS (SELECT 1 FROM {ACTIVE_ADMIN_SOURCES} a WHERE a.project_id = p.id)
          ORDER BY p.created_at, p.id"
     ))
@@ -529,19 +543,23 @@ pub async fn projects_without_admin(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, ticket_prefix, former)| ProjectWithoutAdmin {
-            id,
-            name,
-            ticket_prefix,
-            former_admins: former
-                .0
-                .into_iter()
-                .map(|f| FormerAdmin {
-                    user_id: f.user_id,
-                    display_name: f.display_name,
-                })
-                .collect(),
-        })
+        .map(
+            |(id, name, ticket_prefix, archived_at, trashed_at, former)| ProjectWithoutAdmin {
+                id,
+                name,
+                ticket_prefix,
+                archived_at,
+                trashed_at,
+                former_admins: former
+                    .0
+                    .into_iter()
+                    .map(|f| FormerAdmin {
+                        user_id: f.user_id,
+                        display_name: f.display_name,
+                    })
+                    .collect(),
+            },
+        )
         .collect())
 }
 
@@ -615,7 +633,9 @@ pub async fn recover_admin(
         }
         Some(false) => {}
     }
-    let (_, before) = project_role(&mut tx, project_id, user_id).await?;
+    // Also for a Project in the trash: the recovery is what makes it restorable.
+    let (_, before) =
+        crate::project_role::project_role_in_trash(&mut tx, project_id, user_id).await?;
     sqlx::query(
         "INSERT INTO penfii.project_user_grants (project_id, user_id, role) VALUES ($1, $2, 'ADMIN')
          ON CONFLICT (project_id, user_id) DO UPDATE SET role = 'ADMIN',
@@ -658,7 +678,8 @@ pub struct ProjectImpact {
 
 /// The Projects the person is the last active admin of, in the sense of [`ProjectImpact`]. For the
 /// warning before removing a member or disabling an account, and for the operator's `user-disable`.
-/// Archived Projects are left out. It only informs: nothing is refused because of it.
+/// Archived and trashed Projects are counted, because only an admin can bring them back. It only informs: nothing is
+/// refused because of it.
 pub(crate) async fn offboarding_impact_in(
     conn: &mut PgConnection,
     workspace_id: Uuid,
@@ -669,7 +690,7 @@ pub(crate) async fn offboarding_impact_in(
                 CASE WHEN NOT EXISTS (SELECT 1 FROM {a} x WHERE x.project_id = p.id AND x.user_id <> $2)
                      THEN 'NO_ADMIN' ELSE 'NO_DIRECT_ADMIN' END
          FROM penfii.projects p
-         WHERE p.workspace_id = $1 AND p.archived_at IS NULL
+         WHERE p.workspace_id = $1
            AND (
                 (EXISTS (SELECT 1 FROM {a} x WHERE x.project_id = p.id AND x.source = 'DIRECT' AND x.user_id = $2)
                  AND NOT EXISTS (SELECT 1 FROM {a} x WHERE x.project_id = p.id AND x.source = 'DIRECT' AND x.user_id <> $2))

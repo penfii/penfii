@@ -148,6 +148,16 @@ pub async fn create_state_keyed(
     .bind(project_id)
     .fetch_one(&mut *tx)
     .await?;
+    crate::admin::audit(
+        &mut tx,
+        workspace,
+        Some(actor_id),
+        "workflow_state.created",
+        "PROJECT",
+        project_id,
+        json!({"stateId": id, "category": input.category, "isInitial": input.is_initial, "version": version}),
+    )
+    .await?;
     let made = (
         version,
         WorkflowState {
@@ -279,6 +289,29 @@ pub async fn update_state(
     .bind(project_id)
     .fetch_one(&mut *tx)
     .await?;
+    let workspace: Uuid =
+        sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    crate::admin::audit(
+        &mut tx,
+        workspace,
+        Some(actor_id),
+        "workflow_state.updated",
+        "PROJECT",
+        project_id,
+        json!({
+            "stateId": state_id,
+            "renamed": name != old.name,
+            "categoryChanged": category != old.category,
+            "positionChanged": position != old.position,
+            "initialChanged": initial != old.is_initial,
+            "wipLimitChanged": wip_limit != old.wip_limit,
+            "version": version,
+        }),
+    )
+    .await?;
     tx.commit().await?;
     Ok((
         version,
@@ -388,6 +421,21 @@ pub async fn delete_state(
     )
     .bind(project_id)
     .fetch_one(&mut *tx)
+    .await?;
+    let workspace: Uuid =
+        sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    crate::admin::audit(
+        &mut tx,
+        workspace,
+        Some(actor_id),
+        "workflow_state.deleted",
+        "PROJECT",
+        project_id,
+        json!({"stateId": state_id, "category": category, "version": version}),
+    )
     .await?;
     tx.commit().await?;
     Ok(version)

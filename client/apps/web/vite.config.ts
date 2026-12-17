@@ -13,6 +13,14 @@ export default defineConfig({
   resolve: {
     dedupe: ['react', 'react-dom'],
   },
+  build: {
+    // One stylesheet, in the page: the sheets of the lazy chunks (about 12 kB gzip) come with the first load. With a sheet of their own, an
+    // import waits for it before it runs, after Vite has already added a modulepreload link for each of its scripts; a sheet that is late
+    // under load leaves those links unused, and WebKit then warns "preloaded using link preload but not used within a few seconds" about any
+    // of them (which the end-to-end run counts as a problem). Left to the module loader instead, the scripts would be read level by level
+    // (measured: a Doc's first open 0.5 s slower at 100 ms latency). In one sheet nothing waits and every script link is used at once.
+    cssCodeSplit: false,
+  },
   optimizeDeps: {
     exclude: ['@penfii/client', '@penfii/api-client', '@penfii/contracts'],
   },

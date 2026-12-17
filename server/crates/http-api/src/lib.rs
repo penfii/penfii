@@ -163,6 +163,8 @@ pub struct RouterConfig {
     pub health: Option<std::sync::Arc<penfii_core::health::ReceiptHealth>>,
     /// The key that encrypts Signature-webhook secrets (`PENFII_WEBHOOK_KEK`); the process reads it once at start.
     pub webhook_kek: Option<[u8; 32]>,
+    /// The limits of MCP `subscriptions/listen` streams, and the signal that ends them when the process stops.
+    pub mcp_listen: penfii_mcp::ListenTuning,
     /// How often an open live socket asks again whether its web session is still alive (a revoked or
     /// expired session ends its sockets within this time). Tests make it short.
     pub ws_session_recheck: std::time::Duration,
@@ -194,6 +196,7 @@ impl RouterConfig {
             diag: diag::Diag::default(),
             health: None,
             webhook_kek: None,
+            mcp_listen: penfii_mcp::ListenTuning::default(),
             ws_session_recheck: std::time::Duration::from_secs(15),
             upload_budget_bytes: None,
             upload_wait: std::time::Duration::from_secs(30),
@@ -243,6 +246,7 @@ pub fn router_from(config: RouterConfig) -> Router {
         diag,
         health,
         webhook_kek,
+        mcp_listen,
         ws_session_recheck,
         upload_budget_bytes,
         upload_wait,
@@ -263,6 +267,7 @@ pub fn router_from(config: RouterConfig) -> Router {
                 mailer: mailer.clone(),
                 invite_links: invite_links.clone(),
             },
+            mcp_listen,
         ))
     });
     let upload_budget = routes::files::upload_budget(&limits, upload_budget_bytes);
@@ -343,6 +348,14 @@ fn assemble(
         // and the diagnostic line of a failed MCP or OAuth request (see `diag`).
         .layer(middleware::from_fn_with_state(diag, diag::trace))
         .with_state(state)
+}
+
+/// The limits of MCP subscription streams as the process runs them, ended by `drain` becoming `true`.
+pub fn mcp_listen_tuning(drain: tokio::sync::watch::Receiver<bool>) -> penfii_mcp::ListenTuning {
+    penfii_mcp::ListenTuning {
+        drain: Some(drain),
+        ..penfii_mcp::ListenTuning::default()
+    }
 }
 
 /// What a request handler's panic is answered with: the same `{code, message}` as any internal error.

@@ -1,0 +1,3 @@
+.short-count { margin: var(--space-1) 0 0; font-size: 0.8rem; line-height: 1.35; color: var(--text-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.short-count[data-state='near'] { color: var(--warning-text); }
+.short-count[data-state='over'] { color: var(--danger); font-weight: 650; }

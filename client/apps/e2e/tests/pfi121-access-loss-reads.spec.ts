@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Request, Route } from '@playwright/test'
-import { accountA } from '../support/accounts'
-import { apiAs, logIn } from '../support/api'
+import { accountA, passwordFor } from '../support/accounts'
+import { apiAs } from '../support/api'
 import { expect, test } from '../support/test'
 
 // PFI-121, the race behind security-flows:275 in Chromium (`GET …/work` and `GET …/docs/tree` "(net::ERR_ABORTED)" on the page
@@ -18,8 +18,12 @@ test('reads of a Workspace the person has just lost are given up by the app afte
   const owner = await apiAs(request, accountA.email)
   const workspaceId = await owner.workspaceId()
   const person = await owner.newPerson(workspaceId, 'lost')
-  await logIn(page, person.email)
-  const personId = ((await (await page.request.get('/v1/me')).json()) as { id: string }).id
+  // Signed in through the context's own requests, so the first document this page loads is the one under test. A page of the
+  // sign-in (the Home screen) would still be reading, and have a socket of its own, when `goto` replaces it: the reads held
+  // and the `user.ready` waited for below could be that page's, and the member removed before this one had asked for anything.
+  const login = await page.context().request.post('/v1/session/login', { headers: HEADERS, data: { email: person.email, password: passwordFor(person.email) } })
+  expect(login.ok(), await login.text()).toBe(true)
+  const personId = ((await (await page.context().request.get('/v1/me')).json()) as { id: string }).id
 
   // Hold the Home screen's Workspace reads: they stay on the wire until the app stops them.
   const held: Route[] = []
@@ -27,8 +31,7 @@ test('reads of a Workspace the person has just lost are given up by the app afte
   await page.route(reads, (route) => { held.push(route) })
   const stopped = new Set<Request>()
   page.on('requestfailed', (failed) => { if (reads.test(failed.url())) stopped.add(failed) })
-  // The landing page of the sign-in may ask for the same reads before the goto below replaces it (they are held too, and the
-  // navigation stops them): wait for one of each that is still on the wire.
+  // One of each read of this page that is still on the wire.
   const open = () => held.filter((route) => !stopped.has(route.request()))
     .map((route) => new URL(route.request().url()).pathname.split('/').slice(4).join('/')).sort()
   // The page must hear about the removal: its own socket is open (the server says `user.ready`) before the member is removed.

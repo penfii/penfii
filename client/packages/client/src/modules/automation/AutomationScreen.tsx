@@ -1,6 +1,6 @@
 import { useUrlText } from '../../app/useUrlText'
 import './automation.css'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import type { AutomationRuleSummary } from '@penfii/contracts'
@@ -15,9 +15,13 @@ import { automationKeys } from './keys'
 import { PersonPicker } from '../spaces/PersonPicker'
 import { OwnerPicker } from './OwnerPicker'
 import { RuleBuilder } from './RuleBuilder'
+import { serverFieldError } from './serverFieldError'
 import { RunLog } from './RunHistory'
 import { useRememberedScroll } from './listScroll'
 import { emptyDefinition } from './model'
+import { focusFirstOver } from '../../ui/countedInput'
+import { RULE_DESCRIPTION_MAX, RULE_NAME_MAX } from '../../ui/fieldLimits'
+import { liveProjects } from '../spaces/lifecycle'
 
 const STATES = ['ACTIVE', 'DRAFT', 'DISABLED', 'SUSPENDED'] as const
 
@@ -36,6 +40,9 @@ export function AutomationScreen() {
     </div>
   )
 }
+
+/** The rule whose run history was opened from the list: its link gets the focus back when the list is shown again (PFI-128). */
+let openedHistory: string | null = null
 
 function RuleList({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n()
@@ -56,6 +63,12 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
     queryFn: () => api.listAutomationRules(workspaceId, { projectId: projectId || undefined, state: state || undefined, q: q || undefined }),
   })
   const anchor = useRememberedScroll(`rules:${workspaceId}:${params.toString()}`, rules.isSuccess)
+  useEffect(() => {
+    if (!rules.isSuccess || openedHistory === null) return
+    const link = document.querySelector<HTMLElement>(`[data-rule-history="${openedHistory}"]`)
+    openedHistory = null
+    link?.focus({ preventScroll: true })
+  }, [rules.isSuccess])
   const refresh = () => queryClient.invalidateQueries({ queryKey: automationKeys.list(workspaceId) })
   const act = useMutation({
     mutationFn: async (a: { kind: 'duplicate' | 'delete'; rule: AutomationRuleSummary }) => {
@@ -109,7 +122,23 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
               {rule.hasUnpublishedChanges ? <Badge tone="preview">{t('automation.draftChanges')}</Badge> : null}
               {rule.state === 'SUSPENDED' && rule.suspendedReason ? <span className="hint">{t(`automation.suspended.${rule.suspendedReason}` as MessageKey)}</span> : null}
             </div>
-            <p className="hint">{rule.description ?? ''} {projectName(rule.projectId)} · {t('automation.owner')}: {rule.ownerName}{rule.activeVersionNo ? ` · v${rule.activeVersionNo}` : ''}</p>
+            {rule.description ? <p className="hint automation-rule-description">{rule.description}</p> : null}
+            <p className="hint">{projectName(rule.projectId)} · {t('automation.owner')}: {rule.ownerName}{rule.activeVersionNo ? ` · v${rule.activeVersionNo}` : ''}</p>
+            {rule.recentProblems.count > 0 ? (
+              <p className="automation-recent">
+                <span aria-hidden="true" className="automation-recent-icon">⚠</span>
+                <span>{t('automation.recent.problems', { count: String(rule.recentProblems.count) })}{rule.recentProblems.lastFinishedState === 'SUCCEEDED' ? ` ${t('automation.recent.recovered')}` : ''}</span>
+                <Link
+                  to={`/w/${workspaceId}/automation/${rule.id}?tab=history&result=PROBLEMS&period=7d`}
+                  state={{ from: `/w/${workspaceId}/automation${params.toString() ? `?${params.toString()}` : ''}`, returnTo }}
+                  aria-label={t('automation.recent.historyOf', { name: rule.name })}
+                  data-rule-history={rule.id}
+                  onClick={() => { openedHistory = rule.id }}
+                >
+                  {t('automation.recent.history')}
+                </Link>
+              </p>
+            ) : null}
             <div className="automation-rule-actions">
               <Button variant="ghost" onClick={() => act.mutate({ kind: 'duplicate', rule })}>{t('automation.duplicate')}</Button>
               <Button
@@ -145,7 +174,7 @@ const templateName = (t: ReturnType<typeof useI18n>['t'], tpl: { id: string; nam
 function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onCreated }: { open: boolean; workspaceId: string; defaultProject: string; isAdmin: boolean; onClose: () => void; onCreated: (id: string) => void }) {
   const { t } = useI18n()
   const space = useQuery(queries.space(workspaceId))
-  const projects = (space.data?.projects ?? []).filter((p) => p.canManage || isAdmin)
+  const projects = liveProjects(space.data?.projects ?? []).filter((p) => p.canManage || isAdmin)
   const [name, setName] = useState('')
   const [kind, setKind] = useState<'PROJECT' | 'WORKSPACE'>('PROJECT')
   const [project, setProject] = useState(defaultProject)
@@ -155,6 +184,7 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [personName, setPersonName] = useState('')
   const [description, setDescription] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; description?: string }>({})
   const [owner, setOwner] = useState<{ id: string; displayName: string } | null>(null)
   const me = useQuery({ ...queries.me(), enabled: open })
   const chosen = project || projects[0]?.id || ''
@@ -187,20 +217,24 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
         definition: emptyDefinition(kind === 'PROJECT' ? [chosen] : picked) as never,
       }),
     onSuccess: (rule) => { setName(''); setDescription(''); setOwner(null); onCreated(rule.id) },
-    onError: () => setError(t('automation.error.generic')),
+    onError: (caught) => {
+      const said = serverFieldError(caught)
+      if (said) setFieldErrors({ [said.field]: said.message })
+      else setError(t('automation.error.generic'))
+    },
   })
   const needed = (spec?.inputs ?? []).filter((i) => i.required).every((i) => Boolean(inputs[i.name]))
   const ready = (name.trim().length > 0 || template !== '') && (kind === 'PROJECT' ? chosen !== '' : picked.length > 0) && needed
   return (
     <Dialog open={open} title={t('automation.new')} size="md" onClose={onClose}>
-      <form onSubmit={(event) => { event.preventDefault(); if (ready) create.mutate() }}>
-        <Field label={t('automation.name')} hint={t('automation.name.hint')}><input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} data-autofocus /></Field>
+      <form onSubmit={(event) => { event.preventDefault(); if (focusFirstOver(event.currentTarget)) return; if (ready) create.mutate() }}>
+        <Field label={t('automation.name')} hint={t('automation.name.hint')} error={fieldErrors.name} limit={{ value: name, max: RULE_NAME_MAX }}><input value={name} onChange={(event) => { setName(event.target.value); setFieldErrors({}) }} data-autofocus /></Field>
         {name.trim() === '' && suggestion ? (
           <p className="hint">
             {t('automation.suggest.lead')} <Button type="button" variant="ghost" onClick={() => setName(suggestion)}>{suggestion}</Button>
           </p>
         ) : null}
-        <Field label={t('automation.description')}><input value={description} maxLength={500} onChange={(event) => setDescription(event.target.value)} /></Field>
+        <Field label={t('automation.description')} error={fieldErrors.description} limit={{ value: description, max: RULE_DESCRIPTION_MAX }}><textarea className="automation-description-input" rows={3} value={description} onChange={(event) => { setDescription(event.target.value); setFieldErrors({}) }} /></Field>
         <div>
           <OwnerPicker workspaceId={workspaceId} projectId={kind === 'PROJECT' && !spec?.inputs.some((input) => input.kind === 'PROJECT') ? chosen || null : null} taken={new Set(owner ? [owner.id] : [])} label={t('automation.owner.choose')} onPick={setOwner} />
           <p className="hint">{owner ? t('automation.owner.chosen', { name: owner.displayName }) : t('automation.owner.recommend', { name: me.data?.displayName ?? '' })} {owner ? <Button type="button" variant="ghost" onClick={() => setOwner(null)}>{t('automation.owner.reset')}</Button> : null}</p>
@@ -251,7 +285,7 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
             <Field key={input.name} label={t(`automation.template.input.${input.name}` as MessageKey)}>
               <Select value={inputs[input.name] ?? ''} onChange={(event) => setInputs({ ...inputs, [input.name]: event.target.value })}>
                 <option value="">{t('automation.choose')}</option>
-                {(space.data?.projects ?? []).filter((p) => p.id !== chosen).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {liveProjects(space.data?.projects ?? []).filter((p) => p.id !== chosen).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </Select>
             </Field>
           ) : input.kind === 'CHANNEL' ? (

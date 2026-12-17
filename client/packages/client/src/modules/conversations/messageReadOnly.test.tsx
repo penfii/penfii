@@ -89,14 +89,14 @@ describe('a message in a read-only channel, on a phone', () => {
     expect(names(sheetOf(mount(true)))).not.toContain('Reply')
   })
 
-  it('offers no edit and no delete, and keeps what reads: thread, copy, save for later, mark unread, history', () => {
+  it('offers no edit and no delete, and keeps what reads: the link, copy, save for later, mark unread, history', () => {
     const writable = names(sheetOf(mount(false)))
     expect(writable).toEqual(expect.arrayContaining(['Edit', 'Delete']))
     cleanup()
     const readOnly = names(sheetOf(mount(true)))
     expect(readOnly).not.toContain('Edit')
     expect(readOnly).not.toContain('Delete')
-    expect(readOnly).toEqual(expect.arrayContaining(['Thread', 'Copy', 'Save for later', 'Mark unread from here', 'History']))
+    expect(readOnly).toEqual(expect.arrayContaining(['Copy message link', 'Copy text', 'Save for later', 'Mark unread from here', 'History']))
   })
 
   it('switches live: the open message loses its write actions when the channel turns read-only, and gets them back', () => {
@@ -121,7 +121,7 @@ describe('a message in a read-only channel, on a desktop', () => {
     expect(names(menu)).not.toContain('Edit')
     expect(names(menu)).not.toContain('Delete')
     expect(names(menu)).not.toContain('Reply')
-    expect(names(menu)).toContain('Copy')
+    expect(names(menu)).toContain('Copy text')
   })
 })
 

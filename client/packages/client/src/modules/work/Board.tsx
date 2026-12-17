@@ -19,7 +19,7 @@ import { holdBoardRefresh, noteOwnChange, refreshTicket } from './refresh'
 import { moveErrorKey } from './moveErrors'
 import { useTransitionFlow } from './transition'
 import { allTickets } from './ticketModel'
-import { buildColumns, canReorder, siblingIds } from './viewModel'
+import { buildColumns, canReorder, siblingIds, type LabelGroupContext } from './viewModel'
 import { useMirrorMoves } from './MirrorCards'
 import { useStateGate } from './statePaths'
 import { useScrollMemory } from './useScrollMemory'
@@ -35,6 +35,7 @@ export function BoardLayout({
   projectId,
   data,
   definition,
+  labelGroup,
   planning,
   members,
   onMessage,
@@ -43,6 +44,8 @@ export function BoardLayout({
   projectId: string
   data: ProjectBoard
   definition: ViewDefinition
+  /** The Label group the columns are by, when the View groups by one. */
+  labelGroup?: LabelGroupContext
   planning: ProjectPlanning | undefined
   members: ProjectMember[]
   message: string
@@ -158,9 +161,10 @@ export function BoardLayout({
         definition,
         planning?.sprints ?? [],
         members,
-        { unassigned: t('view.group.none'), noPriority: t('view.group.noPriority'), backlog: t('view.group.backlog'), priority: (value) => t(`work.priority.${value as 'LOW'}`) },
+        { unassigned: t('view.group.none'), noPriority: t('view.group.noPriority'), backlog: t('view.group.backlog'), priority: (value) => t(`work.priority.${value as 'LOW'}`), noLabel: t('view.group.noLabel') },
+        labelGroup,
       ),
-    [data, definition, planning, members, t],
+    [data, definition, planning, members, labelGroup, t],
   )
 
   const states = new Map(data.states.map((state) => [state.id, state]))
@@ -330,7 +334,7 @@ export function BoardLayout({
   const sprintGrouping = definition.group === 'SPRINT'
   const hint = !data.canEdit || total === 0
     ? null
-    : definition.group === 'ASSIGNEE' || definition.group === 'PRIORITY'
+    : definition.group === 'ASSIGNEE' || definition.group === 'PRIORITY' || definition.group === 'LABEL_GROUP'
       ? t('view.hint.fixedGroup')
       : !byOrder
         ? t('view.hint.fixedSort')

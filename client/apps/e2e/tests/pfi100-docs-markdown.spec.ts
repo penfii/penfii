@@ -45,7 +45,7 @@ test.describe('PFI-100 Docs on Markdown', () => {
     const title = `e2e-pfi100-place-${unique()}`
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/docs`)
-    await page.getByRole('button', { name: '+ New document' }).click()
+    await page.locator('.workspace-nav').getByRole('button', { name: 'New document' }).click()
     await page.getByRole('textbox', { name: 'Title (required)' }).fill(title)
     await page.locator('.doc-draft-bar').getByRole('button', { name: 'Save', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Who can see this?' })

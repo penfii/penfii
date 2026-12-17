@@ -2,6 +2,7 @@ import type { HierarchyKind } from '@penfii/contracts'
 import { clearDraftOf, clearOwnDraft, findDraft, ownDraft, takeDraft, writeOwnDraft } from '../../app/tabDrafts'
 import { decodeDraft, encodeDraft } from '../markdown-editor/draft'
 import { literalMarkdown } from './literalMarkdown'
+import { TEMPLATE_FIELDS, type TemplateField } from './templateFields'
 
 /**
  * The unsent "create ticket" form, kept in this browser so closing the panel (Esc, back, a reload) does not lose
@@ -36,6 +37,11 @@ export type TicketDraft = {
   typeId: string | null
   labelIds: string[]
   estimate: string
+  /** The ticket template the form was started from (PFI-150), and which fields it filled and which the person edited. */
+  templateId: string | null
+  templateName: string | null
+  templateFilled: TemplateField[]
+  templateTouched: TemplateField[]
   hadAttachments: boolean
   /** Epoch milliseconds of the last edit. */
   updatedAt: number
@@ -57,6 +63,7 @@ export function ticketDraftKey(userId: string, workspaceId: string, projectId: s
 const KINDS: readonly string[] = ['EPIC', 'TASK', 'SUBTASK']
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 const nullable = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null)
+const fields = (value: unknown): TemplateField[] => (Array.isArray(value) ? value.filter((item): item is TemplateField => TEMPLATE_FIELDS.includes(item as TemplateField)) : [])
 
 function parse(raw: string): TicketDraft | null {
   try {
@@ -84,6 +91,10 @@ function parse(raw: string): TicketDraft | null {
       typeId: nullable(data.typeId),
       labelIds: Array.isArray(data.labelIds) ? data.labelIds.filter((id): id is string => typeof id === 'string') : [],
       estimate: text(data.estimate),
+      templateId: nullable(data.templateId),
+      templateName: nullable(data.templateName),
+      templateFilled: fields(data.templateFilled),
+      templateTouched: fields(data.templateTouched),
       hadAttachments: data.hadAttachments === true,
       updatedAt,
     }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type Page, type Response } from '@playwright/test'
 import { conversationSocketReady, Journal, people, projectSocketReady, Stage, together, userSocketReady, type Actor, type EngineName } from '../support/multiUser'
 import { passwordFor } from '../support/accounts'
+import { pressInTicketFooter } from '../support/ticketFooter'
 
 // Several people at once, each signed in in a browser context of their own, on different browser engines:
 //   owner   -> Chromium   (workspace OWNER, makes and administers the Project)
@@ -158,7 +159,7 @@ test('a Project and its channels made by the owner show up only for the people i
       await expect(projectCard(member.page, projectName)).toContainText('Taking part')
       await projectCard(member.page, projectName).click()
       await expect(member.page.getByRole('heading', { name: projectName, level: 1 })).toBeVisible()
-      await sidebar(member.page).getByRole('button', { name: 'Expand Chat' }).click()
+      // The Project's Chat section is open until the person folds it (PFI-155).
       await expect(sidebar(member.page).getByRole('link', { name: `# ${room.name}` })).toBeVisible()
       await expect(sidebar(member.page).getByRole('link', { name: `# ${secret.name}` })).toBeVisible()
     }),
@@ -167,7 +168,6 @@ test('a Project and its channels made by the owner show up only for the people i
       await expect(projectCard(member2.page, projectName)).toContainText('Taking part')
       await projectCard(member2.page, projectName).click()
       await expect(member2.page.getByRole('heading', { name: projectName, level: 1 })).toBeVisible()
-      await sidebar(member2.page).getByRole('button', { name: 'Expand Chat' }).click()
       await expect(sidebar(member2.page).getByRole('link', { name: `# ${room.name}` })).toBeVisible()
       await expect(sidebar(member2.page).getByRole('link', { name: `# ${secret.name}` })).toHaveCount(0)
     }),
@@ -558,7 +558,7 @@ test('ticket: archived by the Project admin while others have it open and one is
   const comment = `comment while archiving ${stamp}`
   await ticketPanel(member.page).getByRole('textbox', { name: 'Write a comment' }).fill(comment)
   member.allow(/^4\d\d /)
-  await ticketPanel(owner.page).getByRole('button', { name: 'Archive', exact: true }).click()
+  await pressInTicketFooter(ticketPanel(owner.page).getByRole('button', { name: 'Archive', exact: true }))
   const confirm = owner.page.getByRole('dialog').filter({ has: owner.page.getByRole('button', { name: 'Archive', exact: true }) }).last()
   await expect(confirm).toBeVisible()
   const [archived, commented] = await together(
@@ -1183,14 +1183,19 @@ test('private channel membership and Project participation change while the pers
       return done
     }),
     () => member.act('press Send', async () => {
-      const done = apiResponse(member.page, 'POST', /\/messages$/)
-      // The removal can reach this page first and take the composer away: then nothing is sent, which is as good as a refusal.
-      const pressed = await member.page.getByRole('button', { name: 'Send' }).click({ timeout: 5_000 }).then(() => true, () => false)
-      if (!pressed) {
-        void done.catch(() => undefined)
-        return null
-      }
-      return done
+      // "Sent" or "composer gone" is decided by what cannot arrive late: the request leaving the page, or the composer
+      // going. (The response of a request that was never made, or the click's own result, can both come too late: the
+      // removal may reach the page between finding the button and the click handler, and then nothing is sent.)
+      const left = member.page.waitForRequest((request) => request.method() === 'POST' && /\/messages$/.test(new URL(request.url()).pathname))
+      const composerGone = expect(member.page.getByRole('textbox', { name: 'Write a message' })).toHaveCount(0, { timeout: 30_000 }).then(() => null)
+      void left.catch(() => undefined)
+      void composerGone.catch(() => undefined)
+      await member.page.getByRole('button', { name: 'Send' }).click({ timeout: 5_000 }).catch(() => undefined)
+      const request = await Promise.race([left, composerGone])
+      if (!request) return null
+      const response = await request.response()
+      if (!response) throw new Error('the Send request was made but got no response')
+      return response
     }),
   )
   journal.write('stage', 'removal race', `remove ${removed.status()}, send ${sent ? String(sent.status()) : 'composer gone before Send'}`)
@@ -1209,10 +1214,18 @@ test('private channel membership and Project participation change while the pers
 
   // Project participation: member2 is let out of the Project while looking at its channel, then let in again.
   const channelSocket = conversationSocketReady(member2.page, room.id)
+  // The page marks what it shows as read a moment after the rows appear (when there is anything unread). That mark
+  // must be answered before the removal, or it can be on its way when the access goes and be refused with 404.
+  const latest = Math.max(...(await owner.json<Array<{ streamSeq: number }>>('GET', `/v1/conversations/${room.id}/messages`)).map((item) => item.streamSeq))
+  const stored = await member2.json<{ readThroughSeq: number }>('GET', `/v1/conversations/${room.id}`)
+  const marked = latest > stored.readThroughSeq
+    ? member2.page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === `/v1/conversations/${room.id}/read`)
+    : null
   await member2.act('open the Project-members channel', async () => {
     await member2.page.goto(projectUrl(`/chat/${room.id}`))
     await expect(member2.page.getByRole('heading', { name: `# ${room.name}`, level: 1 })).toBeVisible()
     await channelSocket
+    await marked
   })
   // Losing the Project ends the conversation socket in the socket itself (close code 4404): a normal end, so the browser
   // shows no refused handshake, no failed request and no further attempt. Nothing is allowed for it here.

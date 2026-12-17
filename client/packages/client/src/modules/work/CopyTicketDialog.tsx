@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, newIdempotencyKey } from '@penfii/api-client'
 import type { CopyExcluded, CopyInclude, CopyTicketResult, Ticket } from '@penfii/contracts'
 import { Button, Dialog, Field, Select } from '../../design/ui'
+import { focusFirstOver } from '../../ui/countedInput'
+import { TICKET_TITLE_MAX } from '../../ui/fieldLimits'
 import { notify } from '../../design/notices'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
@@ -13,6 +15,7 @@ import { useTicketPanel } from './panelParam'
 import { checkInput, checkRow } from './transferStyles'
 import { projectLabel } from '../../format'
 import { refreshOwn } from './ownWrites'
+import { liveProjects } from '../spaces/lifecycle'
 
 const DEFAULT_INCLUDE: CopyInclude = { priority: true, ticketType: true, labels: true, assignee: false, estimate: false, schedule: false, attachments: false }
 const INCLUDE_KEYS = ['priority', 'ticketType', 'labels', 'assignee', 'estimate', 'schedule', 'attachments'] as const
@@ -40,7 +43,7 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
   const queryClient = useQueryClient()
   const panel = useTicketPanel()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
-  const projects = (space.data?.projects ?? []).filter((project) => project.participating !== false)
+  const projects = liveProjects(space.data?.projects ?? []).filter((project) => project.participating !== false)
   const [target, setTarget] = useState(ticket.projectId)
   const [title, setTitle] = useState(ticket.title)
   // '' is the target's first state (the server's default); anything else is reached by a transition.
@@ -59,6 +62,7 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (busy || title.trim() === '') return
+    if (focusFirstOver(event.currentTarget)) return
     setBusy(true)
     setError(null)
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: newIdempotencyKey() }
@@ -109,8 +113,8 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
               {states.filter((state) => !state.isInitial).map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
             </Select>
           </Field>
-          <Field label={t('work.copy.titleField')}>
-            <input value={title} maxLength={300} disabled={busy} onChange={(event) => setTitle(event.target.value)} />
+          <Field label={t('work.copy.titleField')} limit={{ value: title, max: TICKET_TITLE_MAX }}>
+            <input value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)} />
           </Field>
           <fieldset disabled={busy}>
             <legend>{t('work.copy.include')}</legend>

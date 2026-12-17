@@ -4,7 +4,7 @@ import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 
-// CA-04: the browser tab says where the person is, in which Workspace, and how many Chat messages are unread.
+// CA-04, PFI-154: the browser tab says in which Workspace the person is (first), where, and how many Chat messages are unread.
 
 const baseURL = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080'
 const unreadIn = (title: string) => Number(/^\((\d+)\) /.exec(title)?.[1] ?? 0)
@@ -31,12 +31,12 @@ test('the tab title names the place and the Workspace and counts unread messages
 
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspace}/inbox`)
-  await expect(page).toHaveTitle(/^\(\d+\) Inbox – .+ – Penfii$/)
+  await expect(page).toHaveTitle(/^\(\d+\) .+ – Inbox – Penfii$/)
   const before = unreadIn(await page.title())
   expect(before).toBeGreaterThanOrEqual(2)
 
   // Opening the channel reads it: the place is the channel, and its two messages leave the count.
   await page.goto(`/w/${workspace}/c/${channel.conversationId}`)
-  await expect(page).toHaveTitle(new RegExp(`#${name} – .+ – Penfii$`))
+  await expect(page).toHaveTitle(new RegExp(` – #${name} – Penfii$`))
   await expect.poll(async () => unreadIn(await page.title())).toBe(before - 2)
 })

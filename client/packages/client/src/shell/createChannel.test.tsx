@@ -55,9 +55,23 @@ describe('Creating a channel: the name', () => {
     expect(name.getAttribute('aria-invalid')).toBeNull()
   })
 
-  it('limits the name to 200 characters', async () => {
+  it('counts the name as the server does and never cuts it (PFI-139)', async () => {
     const name = await openDialog()
-    expect(name.maxLength).toBe(200)
+    // 200 emoji are 400 UTF-16 units and 200 scalars: within the limit and kept whole; the limit itself is the last of the near range.
+    fireEvent.change(name, { target: { value: '👍'.repeat(200) } })
+    expect(name.value).toBe('👍'.repeat(200))
+    expect(name.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.getByText('200 of 200 characters · 0 left')).toBeTruthy()
+    // Spaces around the name are not counted; a name one over the limit stays as typed and is marked in words.
+    fireEvent.change(name, { target: { value: `  ${'a'.repeat(201)}  ` } })
+    expect(name.value).toBe(`  ${'a'.repeat(201)}  `)
+    expect(name.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByText(/201 of 200 characters · 1 over the limit/)).toBeTruthy()
+    submit()
+    expect(api.createChannel).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(name)
+    fireEvent.change(name, { target: { value: ` ${'a'.repeat(200)} ` } })
+    expect(name.getAttribute('aria-invalid')).toBeNull()
   })
 })
 

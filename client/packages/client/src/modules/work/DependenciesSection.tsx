@@ -3,13 +3,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import type { DependencyEdge, Ticket } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button } from '../../design/ui'
+import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import type { ProjectContext } from './projectContext'
 import { refreshTicket } from './refresh'
 import { allTickets, errorCode } from './ticketModel'
 import { CloseIcon } from '../../design/icons'
+import { focusFirstOver } from '../../ui/countedInput'
+import { DEPENDENCY_REASON_MAX } from '../../ui/fieldLimits'
 
 type Failure = 'cycle' | 'exists' | 'invalid' | 'forbidden' | 'generic' | 'reason' | null
 
@@ -84,6 +86,7 @@ export function DependenciesSection({ ticket, ctx, onOpen }: { ticket: Ticket; c
           className="dep-waive"
           onSubmit={(event) => {
             event.preventDefault()
+            if (focusFirstOver(event.currentTarget)) return
             if (!reason.trim()) return
             const edge = waiving
             void change(() => (edge.waived ? api.restoreDependency(edge.id, reason.trim(), newIdempotencyKey()) : api.waiveDependency(edge.id, reason.trim(), newIdempotencyKey()))).then((ok) => {
@@ -91,10 +94,9 @@ export function DependenciesSection({ ticket, ctx, onOpen }: { ticket: Ticket; c
             })
           }}
         >
-          <label className="field">
-            <span>{t(waiving.waived ? 'work.dep.restoreReason' : 'work.dep.waiveReason', { key: waiving.ticket.key })}</span>
-            <input autoFocus maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} />
-          </label>
+          <Field label={t(waiving.waived ? 'work.dep.restoreReason' : 'work.dep.waiveReason', { key: waiving.ticket.key })} limit={{ value: reason, max: DEPENDENCY_REASON_MAX }}>
+            <input autoFocus value={reason} onChange={(event) => setReason(event.target.value)} />
+          </Field>
           <small className="field-hint">{t(waiving.waived ? 'work.dep.restoreHint' : 'work.dep.waiveHint')}</small>
           <div className="dialog-actions">
             <Button type="button" variant="ghost" onClick={() => setWaiving(null)}>{t('view.cancel')}</Button>

@@ -42,6 +42,12 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+// The dialog is opened by an effect after it is mounted (`showModal` in Dialog), so for a moment its content is in the DOM but
+// not reachable by role: a jsdom <dialog> without `open` is hidden. `findByLabelText` and a DOM query find it in that moment, and
+// a `getByRole` right after them then failed now and then on a loaded machine. A test that goes on with role queries first waits
+// for the dialog itself, which is found only once it is open.
+const opened = () => screen.findByRole('dialog')
+
 async function reasonBox() {
   return waitFor(() => {
     const found = document.querySelector<HTMLTextAreaElement>('.short-markdown-field textarea.md-textarea')
@@ -68,6 +74,7 @@ describe('a status change that needs a choice or input', () => {
       .mockResolvedValueOnce({})
     mount(attempt)
     fireEvent.click(screen.getByText('go'))
+    await opened()
     const select = await screen.findByLabelText('Assignee')
     const submit = screen.getByRole('button', { name: 'Change' })
     expect((submit as HTMLButtonElement).disabled).toBe(true)
@@ -133,6 +140,7 @@ describe('a status change that needs a choice or input', () => {
     const attempt = vi.fn().mockRejectedValueOnce(needInput({ reasonRequired: true, missing: [] })).mockResolvedValueOnce({})
     mount(attempt)
     fireEvent.click(screen.getByText('go'))
+    await opened()
     const box = await reasonBox()
     const change = screen.getByRole('button', { name: 'Change' }) as HTMLButtonElement
     expect(change.disabled, 'a required reason is needed').toBe(true)
@@ -151,6 +159,7 @@ describe('a status change that needs a choice or input', () => {
     const attempt = vi.fn().mockRejectedValueOnce(needInput({ missing: [{ field: 'priority', rule: 'INPUT' }], reasonRequired: true })).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
     mount(attempt)
     fireEvent.click(screen.getByText('go'))
+    await opened()
     fireEvent.change(await screen.findByLabelText('Priority'), { target: { value: 'HIGH' } })
     fireEvent.input(await reasonBox(), { target: { value: 'customer waiting' } })
     const submit = screen.getByRole('button', { name: 'Change' })
@@ -162,11 +171,31 @@ describe('a status change that needs a choice or input', () => {
     await waitFor(() => expect(outcome).toEqual({ ok: true }))
   })
 
+  // The order that made a test fail now and then (PFI-142), held still: the dialog's content is in the DOM at the commit, and
+  // it can be reached by role only after the effect that opens it has run. Here the effect's `showModal` waits for the test.
+  it('has its content in the DOM before it can be reached by role, so a test waits for the open dialog', async () => {
+    const showModal = HTMLDialogElement.prototype.showModal
+    const held: Array<() => void> = []
+    const spy = vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { held.push(() => showModal.call(this)) })
+    try {
+      mount(vi.fn().mockRejectedValueOnce(needInput()))
+      fireEvent.click(screen.getByText('go'))
+      await screen.findByLabelText('Assignee')
+      expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      held.forEach((open) => open())
+      await opened()
+      expect(screen.getByRole('button', { name: 'Change' })).toBeTruthy()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('reports Cancel as a cancelled change, not a failure', async () => {
     const attempt = vi.fn().mockRejectedValueOnce(needInput())
     mount(attempt)
     fireEvent.click(screen.getByText('go'))
-    await screen.findByLabelText('Assignee')
+    await opened()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(outcome).toEqual({ ok: false, cause: null, cancelled: true }))
     expect(attempt).toHaveBeenCalledTimes(1)
@@ -188,6 +217,7 @@ describe('a status change that needs a choice or input', () => {
     const attempt = vi.fn().mockRejectedValueOnce(needInput()).mockResolvedValueOnce({})
     renderWithProviders(<StrictMode><Host attempt={attempt} /></StrictMode>, { route: '/', path: '/' })
     fireEvent.click(screen.getByText('go'))
+    await opened()
     const select = await screen.findByLabelText('Assignee')
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(outcome).toBeNull()

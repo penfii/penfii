@@ -46,11 +46,27 @@ describe('Create actions follow who the server lets create', () => {
   ])('offers a Workspace channel to %s: %s', async (role, offered) => {
     api.listWorkspaces.mockResolvedValue(workspaces(role))
     api.getSpace.mockResolvedValue(space(false))
+    const client = mount('/w/w/chat', 'chat')
+    await waitFor(() => expect(client.getQueryData(queryKeys.workspaces)).toBeTruthy())
+    // The Channels header's "+" (PFI-155): a new channel for who may create one, and a new section for everyone. Alone, a section is
+    // started at once (the "+" has nothing to choose from); with a channel too it opens a menu of the two.
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a channel or section' }))
+    if (offered) {
+      await screen.findByRole('menuitem', { name: 'New section' })
+      await screen.findByRole('menuitem', { name: 'New channel' })
+    } else {
+      await screen.findByRole('textbox', { name: 'Section name' })
+      expect(screen.queryByRole('menuitem')).toBeNull()
+    }
+  })
+
+  it('offers a new direct message and a group conversation from the Direct messages header', async () => {
+    api.listWorkspaces.mockResolvedValue(workspaces('MEMBER'))
+    api.getSpace.mockResolvedValue(space(false))
     mount('/w/w/chat', 'chat')
-    fireEvent.click(await screen.findByRole('button', { name: /\+ New/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a direct message' }))
     await screen.findByRole('menuitem', { name: 'New direct message' })
-    if (offered) await screen.findByRole('menuitem', { name: 'New channel' })
-    else expect(screen.queryByRole('menuitem', { name: 'New channel' })).toBeNull()
+    await screen.findByRole('menuitem', { name: 'New group conversation' })
   })
 
   it.each([

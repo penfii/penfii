@@ -5,12 +5,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
-import { useI18n } from '../../i18n/I18nProvider'
+import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { axisLabelDays, buildAxis, dayAtX, edgePath, fitDayWidth, ganttRows, nonWorkingSpans, planBar, planConflict, planConflicts, resizeDuration, scheduleBody, shiftStart, unplannedReason, workDayMinutes, type GanttRow } from './ganttModel'
 import { useTicketPanel } from './panelParam'
 import { useNow } from '../../ui/useNow'
+import { useChartScale } from '../../ui/chartScale'
+import { tipPlace } from './dragTip'
 import { formatMinutes } from './planValues'
 import { errorCode } from './ticketModel'
 import { browserZone, formatZoned, localInputToInstant } from './zonedTime'
@@ -22,7 +24,8 @@ import { refreshOwn } from './ownWrites'
 const ROW_FINE = 30
 /** A finger needs more room than a pointer: rows are taller where the pointer is coarse. */
 const ROW_TOUCH = 40
-const HEAD = 34
+/** The chart's own sizes at the default text size; the text size multiplies them (`useChartScale`). */
+const HEAD_FINE = 34
 /** How long after we move the chart ourselves its scroll still counts as ours. */
 const QUIET_MS = 1200
 
@@ -56,7 +59,12 @@ function Legend({ calendar, conflicts }: { calendar: boolean; conflicts: boolean
  * month and the shared filters are the person's own way of looking: they are kept in the address (replacing, so Back is not
  * filled with them) and never change anything shared.
  */
-export function TimelinePage({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
+export function TimelinePage(props: Parameters<typeof TimelinePageBody>[0]) {
+  // The views' texts are a catalog part (`timeline`): nothing is drawn until they are in.
+  return <CatalogPart name="timeline"><TimelinePageBody {...props} /></CatalogPart>
+}
+
+function TimelinePageBody({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
   const { t } = useI18n()
   const [params, setParams] = useSearchParams()
   const mode = params.get('mode') === 'calendar' ? 'calendar' : 'gantt'
@@ -132,9 +140,11 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   const settle = useRef(0)
   const today = useNow()
   const [coarse] = useState(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches)
-  // Rows follow the reader's text size (the root font size), so a label never overflows its row at 200 % text; 1 at the default size.
-  const textScale = Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16)
-  const ROW = Math.round((coarse ? ROW_TOUCH : ROW_FINE) * textScale)
+  // Rows, the axis head, bars and the places of labels follow the reader's text size (the root font size), so nothing overflows
+  // its row at 200 % text and the axis text (rem) keeps its room; 1 at the default size.
+  const S = useChartScale()
+  const ROW = Math.round((coarse ? ROW_TOUCH : ROW_FINE) * S)
+  const HEAD = Math.round(HEAD_FINE * S)
   const scrollRef = useRef<HTMLDivElement>(null)
   const schedule = useQuery(queries.projectSchedule(projectId))
   useProjectLive(projectId)
@@ -480,7 +490,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                   </marker>
                 </defs>
                 {off.map((span) => (
-                  <rect key={span.x} x={span.x} y={HEAD - 6} width={span.width} height={height - HEAD + 6} className={span.holiday ? 'nonworking holiday' : 'nonworking'}>
+                  <rect key={span.x} x={span.x} y={HEAD - 6 * S} width={span.width} height={height - HEAD + 6 * S} className={span.holiday ? 'nonworking holiday' : 'nonworking'}>
                     <title>{span.name ? t('timeline.holiday', { name: span.name }) : t('timeline.offDay')}</title>
                   </rect>
                 ))}
@@ -488,14 +498,14 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                   const start = axis.x(`${sprint.startsOn}T00:00:00Z`)
                   const end = axis.x(`${sprint.endsOn}T00:00:00Z`) + axis.dayWidth
                   if (!Number.isFinite(start) || !Number.isFinite(end)) return null
-                  return <rect key={sprint.id} className={`sprint-band state-${sprint.state.toLowerCase()}`} x={Math.min(start, end)} y={2} width={Math.max(Math.abs(end - start), 2)} height={8}><title>{t('timeline.sprintBand', { name: sprint.name })}</title></rect>
+                  return <rect key={sprint.id} className={`sprint-band state-${sprint.state.toLowerCase()}`} x={Math.min(start, end)} y={2 * S} width={Math.max(Math.abs(end - start), 2)} height={8 * S}><title>{t('timeline.sprintBand', { name: sprint.name })}</title></rect>
                 })}
                 {(planning.data?.milestones ?? []).filter((milestone) => milestone.targetOn && milestone.state !== 'CANCELED').map((milestone) => {
                   const x = axis.x(`${milestone.targetOn}T00:00:00Z`)
                   if (!Number.isFinite(x)) return null
                   return (
                     <g key={milestone.id}>
-                      <line x1={x} x2={x} y1={12} y2={height} className={`milestone-line state-${milestone.state.toLowerCase()}`} />
+                      <line x1={x} x2={x} y1={12 * S} y2={height} className={`milestone-line state-${milestone.state.toLowerCase()}`} />
                       <title>{t('timeline.milestoneLine', { name: milestone.name })}</title>
                     </g>
                   )
@@ -504,15 +514,15 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                   const showLabel = labelDays.has(at)
                   return (
                   <g key={day.label}>
-                    <line x1={day.x} x2={day.x} y1={HEAD - 6} y2={height} className="grid" />
-                    {showLabel ? <text x={day.x + 3} y={HEAD - 12} className="axis-label">{day.label.slice(5)}</text> : null}
+                    <line x1={day.x} x2={day.x} y1={HEAD - 6 * S} y2={height} className="grid" />
+                    {showLabel ? <text x={day.x + 3 * S} y={HEAD - 12 * S} className="axis-label">{day.label.slice(5)}</text> : null}
                   </g>
                   )
                 })}
                 {today >= axis.from && today <= axis.to ? (
                   <g>
-                    <line x1={axis.x(today)} x2={axis.x(today)} y1={HEAD - 6} y2={height} className="today" />
-                    <text x={axis.x(today) + 3} y={12} className="axis-label today-label">{t('timeline.today')}</text>
+                    <line x1={axis.x(today)} x2={axis.x(today)} y1={HEAD - 6 * S} y2={height} className="today" />
+                    <text x={axis.x(today) + 3 * S} y={12 * S} className="axis-label today-label">{t('timeline.today')}</text>
                   </g>
                 ) : null}
                 {data.edges.map((edge) => {
@@ -539,7 +549,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                 })}
                 {rows.map((row, at) => {
                   const bar = planBar(row.item)
-                  const y = HEAD + at * ROW + (ROW - ROW_FINE) / 2
+                  const y = HEAD + at * ROW + (ROW - ROW_FINE * S) / 2
                   const ticket = row.item.ticket
                   return (
                     <g key={ticket.id}>
@@ -564,27 +574,33 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                         >
                           <rect className="hit" x={axis.x(bar.start) - 8} y={HEAD + at * ROW} width={Math.max(axis.x(bar.end) - axis.x(bar.start), 4) + 16} height={ROW} />
                           {bar.milestone ? (
-                            <polygon points={`${String(axis.x(bar.start))},${String(y + 7)} ${String(axis.x(bar.start) + 7)},${String(y + 14)} ${String(axis.x(bar.start))},${String(y + 21)} ${String(axis.x(bar.start) - 7)},${String(y + 14)}`} />
+                            <polygon points={`${String(axis.x(bar.start))},${String(y + 7 * S)} ${String(axis.x(bar.start) + 7 * S)},${String(y + 14 * S)} ${String(axis.x(bar.start))},${String(y + 21 * S)} ${String(axis.x(bar.start) - 7 * S)},${String(y + 14 * S)}`} />
                           ) : (
-                            <rect x={axis.x(bar.start)} y={y + (row.hasChildren ? 10 : 6)} width={Math.max(axis.x(bar.end) - axis.x(bar.start), 4)} height={row.hasChildren ? 6 : 14} rx={3} />
+                            <rect x={axis.x(bar.start)} y={y + (row.hasChildren ? 10 : 6) * S} width={Math.max(axis.x(bar.end) - axis.x(bar.start), 4)} height={(row.hasChildren ? 6 : 14) * S} rx={3 * S} />
                           )}
                           {!bar.milestone && !row.hasChildren && data.canEdit && row.item.schedule?.durationMinutes != null ? (
                             <rect
                               className="bar-handle"
-                              x={axis.x(bar.end) - 4 + (drag?.id === ticket.id && drag.kind === 'resize' ? drag.days * axis.dayWidth : 0)}
-                              y={y + 6}
-                              width={8}
-                              height={14}
+                              x={axis.x(bar.end) - 4 * S + (drag?.id === ticket.id && drag.kind === 'resize' ? drag.days * axis.dayWidth : 0)}
+                              y={y + 6 * S}
+                              width={8 * S}
+                              height={14 * S}
                               onPointerDown={(event) => beginDrag(event, row, 'resize')}
                             />
                           ) : null}
-                          {drag?.id === ticket.id && drag.moved && drag.days !== 0 ? (
-                            <text className="drag-tip" x={axis.x(bar.end) + 12 + (drag.kind === 'resize' ? drag.days * axis.dayWidth : 0)} y={y + 18}>
-                              {drag.kind === 'move'
-                                ? formatZoned(shiftStart(row.item.schedule ?? { plannedStartAt: null, durationMinutes: null, isScheduleMilestone: false }, drag.days, zone)?.plannedStartAt ?? bar.start.toISOString(), zone, locale)
-                                : formatMinutes(Math.max(1, (row.item.schedule?.durationMinutes ?? 0) + drag.days * dayMinutes), labels)}
-                            </text>
-                          ) : null}
+                          {drag?.id === ticket.id && drag.moved && drag.days !== 0 ? (() => {
+                            const tip = drag.kind === 'move'
+                              ? formatZoned(shiftStart(row.item.schedule ?? { plannedStartAt: null, durationMinutes: null, isScheduleMilestone: false }, drag.days, zone)?.plannedStartAt ?? bar.start.toISOString(), zone, locale)
+                              : formatMinutes(Math.max(1, (row.item.schedule?.durationMinutes ?? 0) + drag.days * dayMinutes), labels)
+                            // The tip is on the right of the bar; where the chart ends before the text does, it goes to the left of the bar.
+                            const shift = drag.days * axis.dayWidth
+                            const place = tipPlace({ start: axis.x(bar.start), end: axis.x(bar.end), shift, resize: drag.kind === 'resize', chartWidth: axis.width, text: tip, scale: S })
+                            return (
+                              <text className="drag-tip" textAnchor={place.anchor} x={place.x} y={y + 18 * S}>
+                                {tip}
+                              </text>
+                            )
+                          })() : null}
                         </g>
                       ) : null}
                     </g>

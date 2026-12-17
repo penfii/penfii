@@ -67,7 +67,26 @@ pub struct TicketUpdate {
     pub schedule: Option<Option<ScheduleInput>>,
 }
 
+/// A Ticket's whole set of labels: every one an active label of the Project, none twice, and no more than one of a
+/// single-choice group (PFI-169).
 pub(super) async fn validate_labels(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    label_ids: &[Uuid],
+) -> Result<(), CoreError> {
+    validate_labels_plain(conn, project_id, label_ids).await?;
+    if let Some(violation) = super::label_groups::single_violations(conn, project_id, label_ids)
+        .await?
+        .into_iter()
+        .next()
+    {
+        return Err(super::label_groups::single_error(&violation));
+    }
+    Ok(())
+}
+
+/// The labels exist and are in use: every one an active label of the Project, none twice.
+pub(super) async fn validate_labels_plain(
     conn: &mut PgConnection,
     project_id: Uuid,
     label_ids: &[Uuid],

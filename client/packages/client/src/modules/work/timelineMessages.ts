@@ -1,5 +1,6 @@
 /* Texts of the Timeline (Gantt). */
 
+/** Texts of the Timeline and Calendar views. A catalog part (`timeline`): loaded with those views, not with the first screen. */
 export const timelineKo = {
   'timeline.mode': '보기 방식',
   'timeline.mode.gantt': '간트',

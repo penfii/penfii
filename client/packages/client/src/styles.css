@@ -117,8 +117,8 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
 .message, .comment-origin { transition: background-color 0.45s ease; }
 .message.flash, .comment-origin.flash { background: var(--accent-soft); }
 /* The message a link opened stays marked (not only flashed), so it can be found again after scrolling. */
-.message.message-target, .comment-origin.message-target { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-.target-missing { margin: var(--space-2) var(--space-4) 0; padding: 0.4rem 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 0.82rem; }
+.message.message-target, .comment-origin.message-target { animation: target-mark 1.5s ease-out; }
+@keyframes target-mark { 0%, 70% { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); } 100% { background: transparent; box-shadow: inset 3px 0 0 transparent; } }
 .comment-target { margin: 0 var(--space-4) 0.35rem; }
 .comment-target-head { display: flex; justify-content: space-between; align-items: center; color: var(--text-muted); font-size: 0.75rem; }
 .comment-target-head button { border: 0; background: transparent; color: var(--text-muted); padding: 0; }
@@ -485,8 +485,9 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
 
 /* PFI-115: a short narrow window (a phone turned sideways, a 400 % zoom: 320 × 256 CSS px). The channel and its thread are stacked
    and each keeps its own message box, which together left the replies no height at all. With a thread open the thread takes the
-   window; the heading's link back to the channel and the thread's own close button are the way out, as on a phone. */
-@media (max-width: 960px) and (max-height: 480px) {
+   window; the heading's link back to the channel and the thread's own close button are the way out. A phone (640 px and less) does the
+   same at any height: the thread is a screen of its own, with one message box (PFI-160). */
+@media (max-width: 640px), (max-width: 960px) and (max-height: 480px) {
   .conversation:has(.thread-column) > .column:not(.thread-column) { display: none; }
 }
 
@@ -676,4 +677,88 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
 @media (max-height: 480px) {
   .composer { margin: 0 var(--space-3) var(--space-2); }
   .thread-panel .transcript-head { padding-block: var(--space-1); }
+}
+
+/* PFI-162: the message list. A date line with its rule, a time at the left of a row that has no header, the reply count as a
+   link with the thread icon, and the compact density (no avatar; the time, the author and the text on one line). */
+.day-sep { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-4) calc(var(--message-margin) + var(--message-pad)) var(--space-2); color: var(--text-muted); font-size: 0.8rem; text-align: left; }
+.day-sep::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
+.message:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.message .gutter-time { display: block; color: var(--text-muted); font-size: 0.68rem; line-height: 1.6; white-space: nowrap; text-align: center; font-variant-numeric: tabular-nums; }
+.message.compact[data-density='basic'] .gutter-time { opacity: 0; padding-top: 0.15rem; transition: opacity 0.15s ease; }
+.message.compact[data-density='basic']:hover .gutter-time, .message.compact[data-density='basic']:focus-within .gutter-time { opacity: 1; }
+.reply-count { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 28px; margin: 0.1rem 0 0 -0.35rem; padding: 0 0.35rem; border-radius: var(--radius-sm); color: var(--accent-strong); font-size: 0.8rem; font-weight: 700; text-decoration: none; cursor: pointer; }
+.reply-count:hover { text-decoration: underline; }
+.reply-count:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+@media (pointer: coarse) { .reply-count { min-height: 44px; } }
+:root { --compact-time: 4.75rem; --compact-author: 8rem; }
+.message[data-density='compact'] { align-items: baseline; padding-block: 0.12rem; }
+.message.group-start[data-density='compact'] { margin-top: 0.1rem; }
+.message[data-density='compact'] .message-gutter { width: var(--compact-time); }
+.message[data-density='compact'] .gutter-time { text-align: left; font-size: 0.75rem; opacity: 1; padding-top: 0; }
+.message[data-density='compact'] .message-line { display: flex; align-items: baseline; gap: 0.5rem; }
+.message[data-density='compact'] .message-meta { display: block; flex: 0 0 var(--compact-author); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message[data-density='compact'].compact .message-line::before { content: ''; flex: 0 0 var(--compact-author); }
+.message[data-density='compact'] .message-text { flex: 1 1 0; min-width: 0; }
+
+/* PFI-159: the action bar over a row's top edge: reaction | reply (icon and word) · later · more. A name appears as a tooltip
+   on hover and on keyboard focus. The menu's items have a 16px icon on the left; the danger item is red text, never a red button. */
+.hover-actions { top: -0.7rem; height: auto; min-height: 2.125rem; padding: 2px 4px; gap: 2px; }
+.hover-actions .bar-button { position: relative; width: 28px; height: 28px; padding: 0; display: inline-grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font: inherit; text-decoration: none; cursor: pointer; }
+.hover-actions .bar-button:hover, .hover-actions .bar-button[aria-expanded='true'] { background: var(--bg-muted); color: var(--text); }
+.hover-actions .bar-button:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.hover-actions .bar-button.bar-reply { width: auto; padding: 0 0.5rem; display: inline-flex; align-items: center; gap: 0.3rem; color: var(--text); font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
+.hover-actions .bar-button.bar-reply[aria-current='page'] { background: var(--accent-soft); }
+.bar-divider { align-self: stretch; width: 1px; margin: 4px 2px; background: var(--border); }
+.bar-react { position: relative; display: inline-flex; }
+.reaction-popover { position: absolute; top: calc(100% + 4px); left: 0; z-index: 4; padding: 2px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-sm); }
+.reaction-popover .reaction-bar button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; font-size: 0.95rem; cursor: pointer; }
+.reaction-popover .reaction-bar button:hover { background: var(--bg-muted); }
+.reaction-popover .reaction-bar button[aria-pressed='true'] { background: var(--accent-soft); }
+.hover-actions .bar-tip { position: absolute; top: calc(100% + 4px); transform: translateX(-50%); z-index: 6; padding: 2px 8px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 0.72rem; font-weight: 500; white-space: nowrap; pointer-events: none; }
+.hover-actions .bar-tip[data-end] { right: 0; transform: none; }
+.hover-actions .hover-menu { right: 0; min-width: 12.5rem; box-shadow: var(--shadow-sm); }
+.hover-actions .hover-menu [role='menuitem'] { display: flex; align-items: center; gap: 0.6rem; }
+.menu-icon { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; color: var(--text-secondary); }
+.hover-actions .hover-menu .menu-danger, .hover-actions .hover-menu .menu-danger .menu-icon, .m-sheet-menu .menu-danger, .m-sheet-menu .menu-danger .menu-icon { color: var(--danger); }
+.m-sheet-menu > [role='menuitem'] { gap: 0.75rem; }
+.m-sheet-menu > hr.menu-separator { display: block; min-height: 0; margin: 0.25rem 0; padding: 0; border: 0; border-top: 1px solid var(--border); }
+.message-more { position: absolute; top: 0.2rem; right: var(--space-2); min-width: 44px; min-height: 44px; display: grid; place-items: center; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; }
+.message-link-field { width: 100%; box-sizing: border-box; padding: 0.5rem 0.6rem; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-muted); color: var(--text); font: inherit; }
+.chat-choice { margin: var(--space-4) 0 0; padding: 0; border: 0; display: grid; gap: var(--space-2); }
+.chat-choice legend { padding: 0; margin-bottom: var(--space-2); font-size: 1.1rem; font-weight: 700; }
+.chat-choice-row { display: flex; align-items: flex-start; gap: var(--space-2); cursor: pointer; }
+.chat-choice-row input { margin-top: 0.3rem; }
+.chat-choice-row > span { display: grid; gap: 0.1rem; }
+.chat-choice-label { font-weight: 600; }
+
+/* PFI-160: the thread panel. A header with the channel under the title, the first message as a card, a rule that counts the
+   replies, replies as ordinary rows, and a note for a thread with none. */
+.thread-panel .transcript-head { gap: var(--space-2); }
+.thread-panel .thread-heading { min-width: 0; }
+.thread-panel .thread-heading h2 { line-height: 1.2; }
+.thread-place { margin: 0; overflow: hidden; color: var(--text-muted); font-size: 0.75rem; text-overflow: ellipsis; white-space: nowrap; }
+.thread-panel .transcript-head > .btn { flex: none; }
+.thread-panel .comment-origin { margin: var(--space-3) 0; padding: var(--message-pad); border: 0; border-radius: var(--radius-md); background: var(--bg-muted); }
+.thread-panel .comment-origin .origin-link { color: var(--accent-text-on-muted); }
+.thread-panel .comment-origin.flash, .thread-panel .comment-origin.message-target { background: var(--accent-soft); }
+.comment-origin-row { display: flex; gap: var(--space-3); align-items: flex-start; }
+.comment-origin-main { flex: 1; min-width: 0; font-size: 0.95rem; }
+.comment-origin .avatar { flex: none; width: 32px; height: 32px; }
+.comment-origin .reaction-pills { margin-top: 0.3rem; }
+.reaction-chip { display: inline-flex; align-items: center; gap: 0.2rem; padding: 0 0.4rem; border: 1px solid var(--accent-border); border-radius: 13px; background: var(--accent-soft); color: var(--accent-strong); font-size: 0.78rem; font-weight: 700; }
+.origin-link { display: inline-flex; align-items: center; min-height: 28px; margin-top: var(--space-2); padding: 0; border: 0; background: transparent; color: var(--accent-strong); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+.origin-link:hover { text-decoration: underline; }
+.origin-link:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.reply-divider { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-3) 0 var(--space-2); color: var(--text-muted); font-size: 0.8rem; }
+.reply-divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
+.thread-panel .message { margin-inline: 0; }
+.thread-panel .day-sep { margin-inline: var(--message-pad); }
+.thread-empty { display: grid; justify-items: center; gap: 0.25rem; padding: var(--space-6) var(--space-4); color: var(--text-muted); text-align: center; }
+.thread-empty .icon { width: 32px; height: 32px; margin-bottom: var(--space-2); }
+.thread-empty p { margin: 0; }
+.thread-empty .thread-empty-title { color: var(--text); font-weight: 600; }
+/* A short window at tablet width: the thread takes the whole window (the overlay is the whole of it). */
+@media (min-width: 641px) and (max-width: 960px) and (max-height: 480px) {
+  .conversation .thread-column { width: 100%; }
 }

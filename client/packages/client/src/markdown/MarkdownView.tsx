@@ -11,7 +11,7 @@ import { useGemoji } from './gemoji'
 import { markdownHeadings, parseRefs } from './excerpt'
 import { readingPlugins } from './reading'
 import { MermaidBlock } from './MermaidBlock'
-import { useEnvNavigate, useEnvOpenTicket, useEnvRefResolver } from './envResolver'
+import { useEnvNavigate, useEnvOpenTicket, useEnvPlace, useEnvRefResolver } from './envResolver'
 import { remarkSafeAutolinks } from './autolink'
 import { isInternalImage, rehypeSourcePlaces, remarkHeadingIds, remarkHtmlAsText, remarkPenfiiLinks, safeUrl, sourcePlace, type HeadingEntry } from './plugins'
 import { parsePenfiiUrl, type FileResolution, type ParsedRef, type RefResolution } from './reference'
@@ -116,6 +116,7 @@ export function MarkdownView({ source, context, density = 'comfortable', heading
   const fromEnv = useEnvRefResolver(names)
   const navigate = useEnvNavigate()
   const openTicket = useEnvOpenTicket()
+  const place = useEnvPlace()
   const gemoji = useGemoji(source)
   const ref = resolveRef ?? fromEnv
 
@@ -133,10 +134,16 @@ export function MarkdownView({ source, context, density = 'comfortable', heading
       if (onOpenRef) { onOpenRef(target); return true }
       // A Ticket chip over a conversation opens the Ticket detail there (PFI-107); elsewhere it goes to its Project as before.
       if (target.kind === 'ticket' && openTicket?.(target.id)) return true
-      if (href && navigate) { onPlainClick(event, href, navigate); return event.defaultPrevented }
+      if (href && navigate) {
+        // A click kept until the chip was resolved (PFI-141) has no event: the host moves by itself.
+        if (!event) { navigate(href); return true }
+        onPlainClick(event, href, navigate)
+        return event.defaultPrevented
+      }
       return false
     },
-  }), [ref, resolveFile, onOpenRef, navigate, openTicket])
+    place,
+  }), [ref, resolveFile, onOpenRef, navigate, openTicket, place])
 
   // What the renderers read changes whenever a reference resolves; it travels by context so the renderers keep their identity.
   // A new `components` object would make React Markdown remount every link, chip and block, and a chip that was

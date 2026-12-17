@@ -1,5 +1,6 @@
 import { useState, type DragEvent, type KeyboardEvent } from 'react'
 import { LabelChip } from './LabelChip'
+import { useLabelGroups } from './labelGroups'
 import type { BoardTicket, WorkflowState } from '@penfii/contracts'
 import { Avatar } from '../../design/ui'
 import { Sheet, SheetRow } from '../../design/Sheet'
@@ -59,7 +60,8 @@ export function TicketCard({
   const overdue = isOverdue(ticket.dueOn, done)
   const kind = ticket.hierarchyKind
   const childKey = kind === 'EPIC' ? 'work.card.children.EPIC' : 'work.card.children.TASK'
-  const visibleLabels = ticket.labels.slice(0, 2)
+  const labelGroups = useLabelGroups(ticket.projectId)
+  const visibleLabels = labelGroups.order(ticket.labels).slice(0, 2)
   const open = ticket.dependencies.openBlockers
   // An open predecessor keeps a ticket from being completed; once it is complete, the same
   // predecessor reopening is only a recheck.
@@ -166,7 +168,7 @@ export function TicketCard({
         {visibleLabels.length > 0 ? (
           <span className="ticket-card-labels">
             {visibleLabels.map((label) => (
-              <LabelChip key={label.id} label={label} />
+              <LabelChip key={label.id} label={label} groupName={labelGroups.nameOf(label)} />
             ))}
             {ticket.labels.length > visibleLabels.length ? <span className="label-chip">+{ticket.labels.length - visibleLabels.length}</span> : null}
           </span>

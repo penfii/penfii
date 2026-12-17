@@ -5,7 +5,7 @@ import { apiAs, logIn } from '../support/api'
 
 /** The lead's automation pass (S4): two layout faults, measured in the browser. */
 
-test('the Workflow card in Project settings keeps a gap between its two buttons', async ({ page, request }) => {
+test('the Workflow card in Project settings has one button, to the workflow editor (PFI-126)', async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   const api = await apiAs(request, accountA.email)
   const workspaceId = await api.workspaceId()
@@ -13,11 +13,8 @@ test('the Workflow card in Project settings keeps a gap between its two buttons'
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspaceId}/projects/${project.id}/settings`)
   const links = page.locator('.workflow-card-links > a')
-  await expect(links).toHaveCount(2)
-  const [a, b] = [(await links.nth(0).boundingBox())!, (await links.nth(1).boundingBox())!]
-  // Side by side or one under the other: either way at least 8px apart.
-  const apart = Math.max(b.x - (a.x + a.width), b.y - (a.y + a.height), a.x - (b.x + b.width), a.y - (b.y + b.height))
-  expect(apart, JSON.stringify({ a, b })).toBeGreaterThanOrEqual(8)
+  await expect(links).toHaveCount(1)
+  await expect(links.first()).toHaveAttribute('href', `/w/${workspaceId}/projects/${project.id}/workflow`)
 })
 
 test("a condition's fields line up, and the variable choice comes after the value, not stacked on it", async ({ page, request }) => {

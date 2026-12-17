@@ -7,7 +7,7 @@ const api = vi.hoisted(() => ({
   getInbox: vi.fn(), inboxCommand: vi.fn(), inboxReadAll: vi.fn(),
   getSubscription: vi.fn(), watch: vi.fn(), unwatch: vi.fn(),
   search: vi.fn(), getSpace: vi.fn(), getProjectWorkflow: vi.fn(),
-  getProjectBoard: vi.fn(), getProjectPermissions: vi.fn(), searchDirectory: vi.fn(), setProjectGrant: vi.fn(), removeProjectGrant: vi.fn(), linkProjectTeam: vi.fn(), unlinkProjectTeam: vi.fn(), setProjectTeamRole: vi.fn(), getProjectTeamMembers: vi.fn(), setDesignation: vi.fn(), getProjectPins: vi.fn(),
+  getProjectLabels: vi.fn(), listLabelGroups: vi.fn(), listTicketTemplates: vi.fn(), getProjectBoard: vi.fn(), getProjectPermissions: vi.fn(), searchDirectory: vi.fn(), setProjectGrant: vi.fn(), removeProjectGrant: vi.fn(), linkProjectTeam: vi.fn(), unlinkProjectTeam: vi.fn(), setProjectTeamRole: vi.fn(), getProjectTeamMembers: vi.fn(), setDesignation: vi.fn(), getProjectPins: vi.fn(),
   getNotificationPreferences: vi.fn(), saveNotificationPreferences: vi.fn(), getMutedChannels: vi.fn(), muteChannel: vi.fn(),
   getFavorites: vi.fn(), getFavoriteFolders: vi.fn(), createFavoriteFolder: vi.fn(), deleteFavoriteFolder: vi.fn(), moveFavorite: vi.fn(), renameFavoriteFolder: vi.fn(),
   orderFavorites: vi.fn(), removeFavorite: vi.fn(), getLater: vi.fn(), setReminder: vi.fn(), cancelReminder: vi.fn(), updateLater: vi.fn(), removeLater: vi.fn(),
@@ -45,6 +45,9 @@ const item = (over: object = {}) => ({
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  api.getProjectLabels.mockResolvedValue([])
+  api.listLabelGroups.mockResolvedValue([])
+  api.listTicketTemplates.mockResolvedValue([])
   api.searchDirectory.mockResolvedValue({ query: '', results: [] })
   api.getInbox.mockResolvedValue({ items: [], nextCursor: null, unreadCount: 0, unreadCapped: false })
   api.getFavorites.mockResolvedValue([])
@@ -455,10 +458,43 @@ describe('Project permissions', () => {
     expect(await screen.findByText('Could not change permissions')).toBeTruthy()
   })
 
-  it('shows nothing of the settings to someone who is not an admin', async () => {
-    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: false })
+  it('keeps the settings of an archived Project for its admin, although the Board answers that nothing can be changed (PFI-156)', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: false, canEdit: false, states: [] })
+    api.getSpace.mockResolvedValue({ teams: [], channels: [], dms: [], projects: [{ id: 'p', name: 'Old', archivedAt: '2026-12-01T00:00:00Z', canManage: true }] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    api.getProjectPins.mockResolvedValue({ pins: [], canManage: true })
+    api.getProjectLabels.mockResolvedValue([])
+    api.listLabelGroups.mockResolvedValue([])
+    api.listTicketTemplates.mockResolvedValue([])
     mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
-    expect(await screen.findByText('Only a Project admin can see these settings.')).toBeTruthy()
+    expect(await screen.findByRole('note', { name: 'Archived' })).toBeTruthy()
+    expect(screen.queryByText('Only a Project admin can see these settings.')).toBeNull()
+    // Templates and labels are shown, but frozen with the other cards: nothing in them can be reached or changed.
+    expect(await screen.findByRole('heading', { name: 'Labels' })).toBeTruthy()
+    expect(document.querySelector('.life-frozen')?.hasAttribute('inert')).toBe(true)
+    expect(document.querySelector('.life-frozen')?.querySelector('.templates-card')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'New group' })).toBeNull()
+  })
+
+  it('shows a person the Space does not list as an admin of the archived Project only the labels, to read (PFI-169)', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: false, canEdit: false, states: [] })
+    api.getSpace.mockResolvedValue({ teams: [], channels: [], dms: [], projects: [{ id: 'p', name: 'Old', archivedAt: '2026-12-01T00:00:00Z', canManage: false }] })
+    api.getProjectLabels.mockResolvedValue([])
+    api.listLabelGroups.mockResolvedValue([])
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    expect(await screen.findByRole('heading', { name: 'Labels' })).toBeTruthy()
+    expect(screen.queryByText('Only a Project admin can see these settings.')).toBeNull()
+    expect(api.getProjectPermissions).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'New group' })).toBeNull()
+  })
+
+  it('shows someone who is not an admin only the cards they may use, not the permissions', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: false, canEdit: false })
+    api.getProjectLabels.mockResolvedValue([])
+    api.listLabelGroups.mockResolvedValue([])
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    expect(await screen.findByRole('heading', { name: 'Labels' })).toBeTruthy()
+    expect(screen.queryByText('Only a Project admin can see these settings.')).toBeNull()
     expect(api.getProjectPermissions).not.toHaveBeenCalled()
   })
 })

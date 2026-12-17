@@ -7,6 +7,7 @@ mod conversation;
 mod directory;
 pub(crate) mod files;
 mod inbox;
+mod lifecycle;
 mod organization;
 mod personal;
 mod planning;
@@ -15,6 +16,7 @@ mod push;
 mod reports;
 mod scope;
 mod session;
+mod ticket_templates;
 mod tickets;
 mod webhooks;
 mod workflow;
@@ -39,9 +41,11 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(organization::routes())
         .merge(directory::routes())
         .merge(project::routes())
+        .merge(lifecycle::routes())
         .merge(workflow::routes())
         .merge(automation::routes())
         .merge(tickets::routes())
+        .merge(ticket_templates::routes())
         .merge(planning::routes())
         .merge(reports::routes())
         .merge(scope::routes())

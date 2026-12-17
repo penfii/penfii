@@ -1,5 +1,7 @@
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
+import { ShortCount } from '../modules/markdown-editor/ShortCountLine'
+import { shortLength, shortState } from '../modules/markdown-editor/shortCount'
 import { focusIsLost, focusMainRegion } from './focusMain'
 import { CloseIcon } from './icons'
 import { useSheetBack } from './sheetHistory'
@@ -86,6 +88,7 @@ export function Field({
   need,
   readOnly = false,
   error,
+  limit,
   children,
 }: {
   label: string
@@ -96,21 +99,30 @@ export function Field({
   readOnly?: boolean
   /** Why the value cannot be used; shown under the field and announced. */
   error?: string | null
+  /**
+   * The server's limit on the text in the control (PFI-139), counted as the server counts: trimmed, one per Unicode scalar,
+   * never cut. From the last tenth of the limit a line under the field says how many are left, and over it says how many
+   * to take out; the control is then `aria-invalid` and marked `data-limit-over`, which `focusFirstOver` looks for.
+   */
+  limit?: { value: string; max: number }
   children: ReactNode
 }) {
   const { t } = useI18n()
   const id = useId()
   const state = [need ? t(`field.need.${need}`) : null, readOnly ? t('field.readOnly') : null].filter(Boolean).join(' · ')
-  const ids = { hint: `${id}-hint`, state: `${id}-state`, error: `${id}-error` }
+  const ids = { hint: `${id}-hint`, state: `${id}-state`, error: `${id}-error`, count: `${id}-count` }
+  const count = limit ? shortLength(limit.value) : 0
+  const counted = limit ? shortState(count, limit.max) : 'normal'
   // The hint is inside the label, so it is already part of the name; the state and the error are descriptions.
-  const describedBy = [state ? ids.state : null, error ? ids.error : null].filter(Boolean).join(' ') || undefined
+  const describedBy = [state ? ids.state : null, counted !== 'normal' ? ids.count : null, error ? ids.error : null].filter(Boolean).join(' ') || undefined
   let control = children
   if (isValidElement<FieldControlProps>(children)) {
     const own = children.props
     const textEntry = typeof children.type === 'string' && (children.type === 'input' || children.type === 'textarea')
     control = cloneElement(children, {
       'aria-required': need === 'required' ? true : own['aria-required'],
-      'aria-invalid': error ? true : own['aria-invalid'],
+      'aria-invalid': error || counted === 'over' ? true : own['aria-invalid'],
+      ...(counted === 'over' ? { 'data-limit-over': 'true' } : {}),
       'aria-describedby': [own['aria-describedby'], describedBy].filter(Boolean).join(' ') || undefined,
       ...(readOnly ? (textEntry ? { readOnly: true } : { 'aria-readonly': true }) : {}),
     })
@@ -128,6 +140,7 @@ export function Field({
         {hint ? <small id={ids.hint} className="field-hint">{hint}</small> : null}
       </label>
       {state ? <span id={ids.state} className="visually-hidden">{state}</span> : null}
+      {limit ? <ShortCount id={ids.count} length={count} max={limit.max} state={counted} shown={counted !== 'normal'} quiet={null} onDemand /> : null}
       {error ? <small id={ids.error} className="field-error field-error-block" role="alert">{error}</small> : null}
     </>
   )
@@ -138,6 +151,7 @@ type FieldControlProps = {
   'aria-invalid'?: boolean | 'true' | 'false'
   'aria-describedby'?: string
   'aria-readonly'?: boolean
+  'data-limit-over'?: 'true'
   readOnly?: boolean
 }
 
@@ -187,6 +201,7 @@ export function Dialog({
   presentation = 'sheet',
   size = 'sm',
   closeWithBack = true,
+  closeOnOutsideClick = false,
 }: {
   open: boolean
   title: string
@@ -196,6 +211,8 @@ export function Dialog({
   size?: DialogSize
   /** On a phone the system Back closes the dialog first. A dialog that answers a navigation the router is holding back opts out. */
   closeWithBack?: boolean
+  /** A click on the dimmed page outside the box closes it (a pick-and-go box such as Quick jump); a click inside, padding included, does not. */
+  closeOnOutsideClick?: boolean
 }) {
   const { t } = useI18n()
   const mobile = useIsMobile()
@@ -253,7 +270,15 @@ export function Dialog({
       }}
       // A sheet closes when its dimmed backdrop is tapped (the click lands on the dialog element itself).
       onClick={(event) => {
-        if (mobile && presentation === 'sheet' && event.target === ref.current) onClose()
+        if (event.target !== ref.current) return
+        if (mobile && presentation === 'sheet') {
+          onClose()
+          return
+        }
+        if (!closeOnOutsideClick) return
+        const box = ref.current.getBoundingClientRect()
+        const outside = event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom
+        if (outside) onClose()
       }}
       onCancel={(event) => {
         if (event.target !== ref.current) return

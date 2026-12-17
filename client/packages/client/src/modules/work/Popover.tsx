@@ -123,11 +123,22 @@ export function Popover({
       box.scrollTop = scrollTop
     }
     fit()
-    // Content that arrives or grows after the panel opened (a list that loads) is fitted too.
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit)
+    // Content that arrives or grows after the panel opened (a list that loads) is fitted too, in the next frame: fitting changes
+    // the size of the box being observed, and doing that inside the observer's own callback is a loop the browser reports as
+    // an error ("ResizeObserver loop completed with undelivered notifications", seen in WebKit).
+    let frame = 0
+    const refit = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        fit()
+      })
+    }
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(refit)
     observer?.observe(box)
     window.addEventListener('resize', fit)
     return () => {
+      if (frame) window.cancelAnimationFrame(frame)
       observer?.disconnect()
       window.removeEventListener('resize', fit)
     }

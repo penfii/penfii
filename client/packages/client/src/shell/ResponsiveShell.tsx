@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { useLocation, useParams } from 'react-router'
 import { focusMainRegion } from '../design/focusMain'
 import { useIsMobile } from '../design/useIsMobile'
-import { CommandPalette } from '../modules/attention/CommandPalette'
 import { useUserSocket } from '../modules/attention/useUserSocket'
 import { ShortcutHelpProvider } from '../modules/help/ShortcutHelp'
 import { usePushNavigation } from '../modules/push/registerServiceWorker'
@@ -17,6 +16,7 @@ import { NotFoundState } from '../ui/NotFoundState'
 import { useActiveWorkspace } from './account'
 import { CreateProvider } from './create'
 import { DetailPanel } from './DetailPanel'
+import { QuickJump } from './QuickJump'
 import { usePaneWidth } from './usePaneWidth'
 import { useSlotElements } from './stableSlots'
 import { WorkspaceShell, type ShellSection } from './WorkspaceShell'
@@ -86,7 +86,7 @@ export function ResponsiveShell({
             slots.page,
           ) : null}
           {createPortal(<DetailPanel ticketPane={phone ? undefined : ticketPane} bindClose={phone ? undefined : bindDetailClose} />, slots.detail)}
-          <CommandPalette workspaceId={workspaceId} />
+          <QuickJump workspaceId={workspaceId} />
         </CreateProvider>
       </RichTextEnvProvider>
     </ShortcutHelpProvider>

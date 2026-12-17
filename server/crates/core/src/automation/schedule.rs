@@ -19,6 +19,8 @@ const CATCH_UP_HOURS: i64 = 24;
 /// An occurrence this much older than now counts as missed (the worker was down), not as due.
 const GRACE_MINUTES: i64 = 10;
 pub const MAX_TARGETS: usize = 50;
+/// How many candidates are read at once; a pass holds this many connections of the pool (10 by default) at most, one rule at a time.
+const TARGET_READS_AT_ONCE: usize = 4;
 
 struct RuleRow {
     id: Uuid,
@@ -168,6 +170,22 @@ async fn one_rule(pool: &PgPool, rule: &RuleRow) -> Result<usize, CoreError> {
         .await?;
         return Ok(0);
     };
+    // The Projects a rule is about: while all of them are archived or in the trash nothing is queued, and what was due in
+    // the meantime is not made up for afterwards.
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.projects WHERE id = ANY($1) AND archived_at IS NULL AND trashed_at IS NULL",
+    )
+    .bind(&rule.scope.project_ids)
+    .fetch_one(pool)
+    .await?;
+    if !rule.scope.project_ids.is_empty() && live == 0 {
+        sqlx::query("UPDATE penfii.automation_schedules SET evaluated_until=$2, updated_at=now() WHERE rule_id=$1")
+            .bind(rule.id)
+            .bind(now)
+            .execute(pool)
+            .await?;
+        return Ok(0);
+    }
     let due = occurrences(pool, &rule.definition, from, now).await?;
     let mut queued = 0;
     let missed_policy = match &rule.definition.trigger {
@@ -204,6 +222,7 @@ async fn targets(
     let candidates: Vec<(Uuid, Option<NaiveDate>)> = match due_dates {
         None => sqlx::query_as(
             "SELECT id, due_on FROM penfii.tickets WHERE project_id = ANY($1) AND archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL
+               AND project_id NOT IN (SELECT id FROM penfii.projects WHERE archived_at IS NOT NULL OR trashed_at IS NOT NULL)
              ORDER BY created_at, id LIMIT 500",
         )
         .bind(&rule.scope.project_ids)
@@ -219,6 +238,7 @@ async fn targets(
                 "SELECT t.id, t.due_on FROM penfii.tickets t JOIN penfii.workflow_statuses s ON s.id=t.status_id
                  WHERE t.project_id = ANY($1) AND t.due_on BETWEEN $2 AND $3 AND s.category NOT IN ('DONE','CANCELED')
                    AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
+                   AND t.project_id NOT IN (SELECT id FROM penfii.projects WHERE archived_at IS NOT NULL OR trashed_at IS NOT NULL)
                  ORDER BY t.due_on, t.id LIMIT 500",
             )
             .bind(&rule.scope.project_ids)
@@ -228,15 +248,17 @@ async fn targets(
             .await?
         }
     };
-    let mut out = Vec::new();
-    for (id, due) in candidates {
-        if out.len() >= MAX_TARGETS {
-            break;
-        }
+    // Each candidate is read as the approver (a Ticket read is about a dozen statements), so the candidates are read a few
+    // at a time, in groups: every read of a group is awaited to its end, then the group's results are taken in candidate
+    // order, so which Tickets are chosen, the cap and the first error are what a one-by-one read gives (PFI-136).
+    // A read is never dropped half-way: a read that is cancelled between sending `BEGIN` and getting its answer leaves its
+    // connection inside an open transaction, and the writes that the next user of that connection makes (the runs queued
+    // for these Tickets, the day looked at) then wait there, unseen by anyone else, until the connection is closed.
+    let read = |(id, due): (Uuid, Option<NaiveDate>)| async move {
         // Not readable by the approver, or outside the scope: not a target.
         let Some((_, view)) = views::load_ticket(pool, rule.approver, &rule.scope, id).await?
         else {
-            continue;
+            return Ok::<_, CoreError>(None);
         };
         if let Some(filter) = filter {
             let (sets, vars) = (Default::default(), Default::default());
@@ -249,10 +271,19 @@ async fn targets(
                 today: day,
             };
             if !eval::evaluate(filter, &env).unwrap_or(false) {
-                continue;
+                return Ok(None);
             }
         }
-        out.push((id, due));
+        Ok(Some((id, due)))
+    };
+    let mut out = Vec::new();
+    for group in candidates.chunks(TARGET_READS_AT_ONCE) {
+        for found in futures_util::future::join_all(group.iter().copied().map(read)).await {
+            out.extend(found?);
+            if out.len() >= MAX_TARGETS {
+                return Ok(out);
+            }
+        }
     }
     Ok(out)
 }

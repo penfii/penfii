@@ -44,6 +44,9 @@ export function RichTextEnvProvider({ workspaceId, space, children }: { workspac
     resolver,
     space,
     navigate: (to) => void go.current(to),
+    // The router's location follows only when the page on screen is committed, which a next page whose code is still being fetched holds
+    // back (the router moves in a transition), while the address bar is the reader's place at once: either one moving means they have gone elsewhere.
+    place: () => `${here.current.pathname}${here.current.search}|${window.location.pathname}${window.location.search}`,
     openTicket: (ticketId) => {
       if (!isConversationPath(here.current.pathname)) return false
       void go.current(ticketOverHref(here.current, ticketId))

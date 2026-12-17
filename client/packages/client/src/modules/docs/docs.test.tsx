@@ -129,6 +129,23 @@ describe('Doc tree', () => {
     act(() => dismissNotice())
   })
 
+  // PFI-155 x PFI-085: a Project heading that read as an id and then as a name changed its height (names wrap) under a pointer
+  // that was already on a row, so a drag began on another row.
+  it('keeps the Docs section loading until the Projects’ names are known, so no heading ever shows an id', async () => {
+    let answer: (space: unknown) => void = () => undefined
+    api.getSpace.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    api.getDocTree.mockResolvedValue([{ ...node('a', null, '설계'), visibility: 'PROJECT' as const, projectId: 'q' }])
+    mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} sidebar={{ fold: 'docs', title: 'Docs', homeCurrent: false }} />)
+    await waitFor(() => expect(api.getDocTree).toHaveBeenCalled())
+    await waitFor(() => expect(api.getSpace).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(screen.queryByRole('link', { name: /설계/ })).toBeNull()
+    expect(screen.queryByText('q')).toBeNull()
+    await act(async () => { answer({ teams: [], projects: [{ id: 'q', name: '사내 메신저', teamIds: [] }], channels: [], dms: [] }) })
+    expect(await screen.findByRole('button', { name: /사내 메신저/ })).toBeTruthy()
+    expect(screen.getByRole('link', { name: /설계/ })).toBeTruthy()
+  })
+
   it('shows pages nested under their parents and opens the path to the selected page', async () => {
     mount(<DocTree workspaceId="w" selectedId="b" onSelect={() => undefined} />)
     expect(await screen.findByRole('link', { name: /하위/ })).toBeTruthy()
@@ -717,7 +734,13 @@ describe('Doc page', () => {
       return value
     })
     expect(merged.split('\n')).toEqual(['제목 (민호)', '소개', '첫 문단 (건우)', '끝', '<<<<<<< 내 변경', '건우 추가', '=======', '민호 추가', '>>>>>>> 최신 (박민호)', ''])
-    expect(screen.getByText(/겹치는 부분 1곳/)).toBeTruthy()
+    // PFI-129: the count sits in a bar under the tools (with its two buttons); a screen reader is told once, by the page.
+    const bar = document.querySelector<HTMLElement>('[data-doc-marks]')!
+    expect(within(bar).getByText(/겹치는 부분 1곳이 본문에 표시/)).toBeTruthy()
+    expect(bar.closest('.md-top')).not.toBeNull()
+    expect(within(bar).getAllByRole('button').map((button) => button.textContent)).toEqual(['첫 번째로 이동', '다음'])
+    expect(bar.getAttribute('role')).toBeNull()
+    expect(document.querySelector('[data-doc-announce]')!.textContent).toBe('겹치는 부분 1곳이 표시되었습니다. 첫 번째 위치로 이동했습니다.')
     // L21: the caret waits at the first marked part.
     const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '문서 본문' })
     await waitFor(() => expect(document.activeElement).toBe(box))
@@ -751,6 +774,65 @@ describe('Doc page', () => {
     await waitFor(() => expect(api.saveDoc).toHaveBeenLastCalledWith('p1', { expectedRevisionNo: 4, title: '회의록', contentMd: 'mine' }))
     expect(api.createDocVersion).toHaveBeenCalledWith('p1', 4)
     expect(api.createDocVersion.mock.invocationCallOrder[0]!).toBeLessThan(api.saveDoc.mock.invocationCallOrder[1]!)
+  })
+
+  it('PFI-129: the bar under the tools walks the marked parts, wraps, and goes away with the last one, said once', async () => {
+    api.getDoc.mockResolvedValue(page({ contentMd: 'a\nb\nc\nd\ne\nf\n' }))
+    api.saveDoc.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'conflict'))
+    mount(<DocPageView workspaceId="w" docId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: '편집' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: '문서 본문' }), { target: { value: 'a\nB1\nc\nd\nE1\nf\n' } })
+    api.getDoc.mockResolvedValue(page({ revisionNo: 4, contentMd: 'a\nB2\nc\nd\nE2\nf\n', updatedBy: 'u2' }))
+    fireEvent.click(screen.getByRole('button', { name: '저장' }))
+    const panel = await screen.findByRole('region', { name: '다른 사람이 먼저 이 문서를 저장했습니다' })
+    fireEvent.click(within(panel).getByRole('button', { name: '최신 위에 다시 적용' }))
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '문서 본문' })
+    await waitFor(() => expect(box.value).toContain('<<<<<<< 내 변경'))
+    const bar = document.querySelector<HTMLElement>('[data-doc-marks]')!
+    expect(within(bar).getByText(/겹치는 부분 2곳/)).toBeTruthy()
+    expect(document.querySelector('[data-doc-announce]')!.textContent).toBe('겹치는 부분 2곳이 표시되었습니다. 첫 번째 위치로 이동했습니다.')
+    const starts = box.value.split('\n').reduce<number[]>((out, line, index, lines) => (line === '<<<<<<< 내 변경' ? [...out, lines.slice(0, index).join('\n').length + (index > 0 ? 1 : 0)] : out), [])
+    expect(starts).toHaveLength(2)
+    await waitFor(() => expect(box.selectionStart).toBe(starts[0]))
+    // Next goes to the second part, the focus stays in the text, and the one after it wraps to the first.
+    fireEvent.click(within(bar).getByRole('button', { name: '다음' }))
+    expect(box.selectionStart).toBe(starts[1])
+    expect(document.activeElement).toBe(box)
+    fireEvent.click(within(bar).getByRole('button', { name: '다음' }))
+    expect(box.selectionStart).toBe(starts[0])
+    fireEvent.click(within(bar).getByRole('button', { name: '다음' }))
+    fireEvent.click(within(bar).getByRole('button', { name: '첫 번째로 이동' }))
+    expect(box.selectionStart).toBe(starts[0])
+    // Settling the first part leaves one, still counted; the last one removes the bar and is said once.
+    fireEvent.change(box, { target: { value: 'a\nB1\nB2\nc\nd\n<<<<<<< 내 변경\nE1\n=======\nE2\n>>>>>>> 최신 (박민호)\nf\n' } })
+    expect(within(document.querySelector<HTMLElement>('[data-doc-marks]')!).getByText(/겹치는 부분 1곳/)).toBeTruthy()
+    expect(document.querySelector('[data-doc-announce]')!.textContent).toBe('겹치는 부분 2곳이 표시되었습니다. 첫 번째 위치로 이동했습니다.')
+    fireEvent.change(box, { target: { value: 'a\nB1\nB2\nc\nd\nE1\nE2\nf\n' } })
+    expect(document.querySelector('[data-doc-marks]')).toBeNull()
+    expect(document.querySelector('[data-doc-announce]')!.textContent).toBe('겹치는 부분을 모두 정리했습니다.')
+  })
+
+  it('PFI-129: from Preview the bar goes back to Write with the caret at the marked part', async () => {
+    // Preview keeps the place with a ResizeObserver, which jsdom does not have.
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    api.getDoc.mockResolvedValue(page({ contentMd: 'a\nb\nc\n' }))
+    api.saveDoc.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'conflict'))
+    mount(<DocPageView workspaceId="w" docId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: '편집' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: '문서 본문' }), { target: { value: 'a\nB1\nc\n' } })
+    api.getDoc.mockResolvedValue(page({ revisionNo: 4, contentMd: 'a\nB2\nc\n', updatedBy: 'u2' }))
+    fireEvent.click(screen.getByRole('button', { name: '저장' }))
+    const panel = await screen.findByRole('region', { name: '다른 사람이 먼저 이 문서를 저장했습니다' })
+    fireEvent.click(within(panel).getByRole('button', { name: '최신 위에 다시 적용' }))
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '문서 본문' })
+    await waitFor(() => expect(box.value).toContain('<<<<<<< 내 변경'))
+    fireEvent.click(screen.getByRole('tab', { name: '미리보기' }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: '미리보기' }).getAttribute('aria-selected')).toBe('true'))
+    fireEvent.click(within(document.querySelector<HTMLElement>('[data-doc-marks]')!).getByRole('button', { name: '첫 번째로 이동' }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: '작성' }).getAttribute('aria-selected')).toBe('true'))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(box.selectionStart).toBe(box.value.indexOf('<<<<<<< 내 변경'))
+    vi.unstubAllGlobals()
   })
 
   it('SI-08: a draft kept from before a reload re-applies on top of the latest from the text it started from', async () => {

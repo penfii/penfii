@@ -1,10 +1,11 @@
+import { OPEN_PALETTE_EVENT } from '../modules/attention/paletteTrigger'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useI18n } from '../i18n/I18nProvider'
 import { queries } from '../queries'
 import { SEARCH_TABS } from '../modules/search/resultHref'
-import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
+import { useManagesSpaces, useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { isWorkspaceManager } from '../modules/spaces/capabilities'
 import { settingsGroups } from '../shell/settingsEntries'
 import { AccountPanel } from './AccountPanel'
@@ -21,6 +22,8 @@ export function HomeShortcuts({ workspaceId }: { workspaceId: string }) {
       <Link to={`${base}/inbox`}>{t('nav.inbox')}</Link>
       <Link to={`${base}/my-work`}>{t('shell.projects.tasks')}</Link>
       <Link to={`${base}/saved`}>{t('mobile.vault')}</Link>
+      <Link to={`${base}/recent`}>{t('mobile.home.recent')}</Link>
+      <button type="button" onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}>{t('mobile.home.quick')}</button>
     </nav>
   )
 }
@@ -29,12 +32,13 @@ export function HomeShortcuts({ workspaceId }: { workspaceId: string }) {
 export function SettingsRoot({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n()
   const role = useWorkspaceRole(workspaceId)
+  const managesSpaces = useManagesSpaces(workspaceId)
   const base = `/w/${workspaceId}/settings`
   return (
     <div className="mobile-list">
       <h2>{t('nav.settings')}</h2>
       <AccountPanel workspaceId={workspaceId} />
-      {settingsGroups(isWorkspaceManager(role), workspaceId).map((group) => (
+      {settingsGroups(isWorkspaceManager(role), workspaceId, managesSpaces).map((group) => (
         <section key={group.id}>
           <h3>{t(group.heading)}</h3>
           <ul>

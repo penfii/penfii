@@ -1,4 +1,5 @@
 import { QueryError } from '../ui/QueryError'
+import { ArchivedChip } from '../modules/spaces/ArchivedChip'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useParams, useSearchParams } from 'react-router'
@@ -36,6 +37,7 @@ export function ContextSidebar({
   const space = useQuery(queries.space(workspaceId))
   const workspaceName = useQuery(queries.workspaces()).data?.find((item) => item.id === workspaceId)?.name
   const projectMode = section === 'projects' && Boolean(projectId)
+  const projectRecord = projectId ? space.data?.projects.find((item) => item.id === projectId) : undefined
   // With a conversation open the list of conversations folds behind a button on a narrow screen, like a Project's sections.
   const chatMode = section === 'chat' && Boolean(conversationId)
   // Docs and Teams fold behind a bar where the shell stacks, so the page starts right under it.
@@ -144,7 +146,7 @@ export function ContextSidebar({
         <div className="nav-titles">
           {workspaceName ? <small className="nav-workspace" title={workspaceName}>{workspaceName}</small> : null}
           {/* Not a heading: it would come before the page's first-level heading in the reading order (A11-17). It names the region. */}
-          <p className="nav-title">{title}</p>
+          <p className="nav-title">{title}{projectMode && space.data?.projects.find((item) => item.id === projectId)?.archivedAt ? <ArchivedChip /> : null}</p>
         </div>
         {collapsible ? (
           <button
@@ -174,9 +176,13 @@ export function ContextSidebar({
           workspaceId={workspaceId}
           projectId={projectId}
           channels={space.data?.channels ?? []}
-          canCreate={canCreateChannel(undefined, space.data?.projects.find((project) => project.id === projectId))}
-          projectCanManage={space.data?.projects.find((project) => project.id === projectId)?.canManage === true}
-          participating={space.data?.projects.find((project) => project.id === projectId)?.participating !== false}
+          projectRecord={projectRecord}
+          canCreate={canCreateChannel(undefined, projectRecord) && !projectRecord?.archivedAt}
+          projectCanManage={projectRecord?.canManage === true}
+          participating={projectRecord?.participating !== false}
+          // A Project the Space does not list (in the trash, or gone) has no inside to read, and until the Space has answered nobody knows
+          // whether it is listed: the views stay, but its documents and channels are not asked for (the server answers "not found").
+          listed={projectRecord !== undefined}
         />
       ) : null}
       {section === 'projects' && !projectId ? <ProjectList workspaceId={workspaceId} apiProjects={space.data?.projects ?? []} /> : null}

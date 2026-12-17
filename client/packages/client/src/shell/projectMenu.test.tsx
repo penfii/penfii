@@ -34,8 +34,9 @@ describe('Project menu on narrow screens', () => {
     mount('/w/w/projects/p1/work')
     const toggle = await screen.findByRole('button', { name: 'Project menu: Work' })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    const sections = ['Overview', 'Work', 'Planning', 'Timeline', 'Docs', 'Chat']
-    for (const label of sections) expect(screen.getByRole('link', { name: label })).toBeTruthy()
+    for (const label of ['Overview', 'Work', 'Planning', 'Timeline']) expect(screen.getByRole('link', { name: label })).toBeTruthy()
+    // Docs and Chat are sections with their own header (PFI-155): a fold button each, open until the person folds it.
+    for (const label of ['Docs', 'Chat']) expect((await screen.findByRole('button', { name: label })).getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByRole('link', { name: 'Work' }).getAttribute('aria-current')).toBe('page')
   })
 

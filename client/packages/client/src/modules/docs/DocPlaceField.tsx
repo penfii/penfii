@@ -16,7 +16,7 @@ export type DocPlace = { projectId: string | null; underParent: boolean }
  */
 export function useDocPlace(workspaceId: string, place: DocPlace, enabled: boolean) {
   const space = useQuery({ ...queries.space(workspaceId), enabled: enabled && workspaceId.length > 0 })
-  const projects = (space.data?.projects ?? []).filter((item) => item.participating !== false)
+  const projects = (space.data?.projects ?? []).filter((item) => item.participating !== false && !item.archivedAt)
   const chooses = !place.underParent && place.projectId === null
   // '' = no Project; byHand: chosen by the person, then never proposed over.
   const [chosen, setChosen] = useState<{ projectId: string; byHand: boolean }>({ projectId: '', byHand: false })

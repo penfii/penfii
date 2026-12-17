@@ -115,6 +115,7 @@ async fn unified_search(
         limit: query.limit,
         cursor: query.cursor.clone(),
         tz: query.tz.clone(),
+        include_archived: query.include_archived.unwrap_or(false),
     };
     match search::search(
         &state.pool,

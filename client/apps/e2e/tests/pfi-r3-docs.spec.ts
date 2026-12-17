@@ -261,6 +261,12 @@ test('PFI-015: MCP sequence cursors match the Web UI newer timeline and older th
   })
   await page.goto(`/w/${workspaceId}/c/${channel.conversationId}/t/${threadRoot.id}?message=${targetReply.id}`)
   await expect(page.locator(`[data-message-id="${targetReply.id}"]`)).toBeVisible()
+  // The thread is still changing its size when its reply is first visible: the rows turn from plain text into rendered
+  // Markdown, and the "show origin" button goes once the channel list shows the root. A list that sits at its end follows
+  // such a change, and a scroll made in the same frame is taken back to the end (no older page is then asked for).
+  // Scroll only after both have happened.
+  await expect(page.locator(`.thread-column [data-message-id="${targetReply.id}"] p`)).toBeVisible()
+  await expect(page.locator('.thread-column .origin-link')).toHaveCount(0)
   await page.locator('.thread-column .scroller').evaluate((element) => { element.scrollTop = 0 })
   const browserOlderMessages = await (await threadResponse).json() as Array<{ id: string; streamSeq: number }>
   expect(ids(browserOlderMessages)).toEqual(ids(expectedOlderMessages))

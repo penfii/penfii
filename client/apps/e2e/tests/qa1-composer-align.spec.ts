@@ -60,6 +60,9 @@ test('at 3840px the header actions stay with the block of messages and the compo
   await logIn(page, accountA.email)
   await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
   await expect(page.locator('.message').last()).toBeVisible()
+  // The messages and the composer are drawn from the conversation itself, the header's actions only once the Workspace list has the
+  // channel (until then the title says "Loading"): wait for what is measured, not for the part that happens to come first.
+  await expect(page.locator('.context-bar .context-actions')).toBeVisible()
   const edges = await page.evaluate(() => {
     const right = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().right
     const column = document.querySelector('.conversation > .column:not(.thread-column)')!

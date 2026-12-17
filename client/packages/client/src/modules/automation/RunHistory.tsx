@@ -14,6 +14,8 @@ import { reasonFor } from './runReasons'
 
 const GOOD = new Set(['SUCCEEDED', 'NO_MATCH'])
 const RESULTS = ['SUCCEEDED', 'NO_MATCH', 'PARTIAL', 'FAILED', 'BLOCKED_PERMISSION', 'BLOCKED_WORKFLOW', 'BLOCKED_MAPPING', 'BLOCKED_LOOP', 'QUEUED', 'RUNNING', 'SKIPPED', 'CANCELED'] as const
+/** "Failures and blocks" is the server's `PROBLEMS`: the results that need action, listed together (PFI-128). */
+const PROBLEMS = 'PROBLEMS'
 const PERIODS = { '1d': 24, '7d': 24 * 7, '30d': 24 * 30 } as const
 type Period = keyof typeof PERIODS
 
@@ -50,6 +52,7 @@ function FilterBar({ filters, set, rules }: { filters: Filters; set: (key: keyof
       <Field label={t('automation.runs.filter.result')}>
         <Select value={filters.result} onChange={(event) => set('result', event.target.value)}>
           <option value="">{t('automation.filter.all')}</option>
+          <option value={PROBLEMS}>{t('automation.run.PROBLEMS')}</option>
           {RESULTS.map((state) => <option key={state} value={state}>{t(`automation.run.${state}` as MessageKey)}</option>)}
         </Select>
       </Field>

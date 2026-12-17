@@ -5,7 +5,7 @@ import type { HierarchyKind } from '@penfii/contracts'
 export const TICKET_PANEL = 'ticket'
 export const CREATE_PANEL = 'ticket-new'
 
-export const CREATE_KEYS = ['newProject', 'newParent', 'newKind', 'newChannel', 'newAssignee', 'newFromConv', 'newFromMsg', 'newFromRoot', 'newFromDoc', 'newFromComment', 'newFromSel'] as const
+export const CREATE_KEYS = ['newProject', 'newParent', 'newKind', 'newChannel', 'newAssignee', 'newFromConv', 'newFromMsg', 'newFromRoot', 'newFromDoc', 'newFromComment', 'newFromSel', 'newTemplate'] as const
 
 /** `?panel=ticket:<id>` is how a Ticket is opened beside the page it was opened from. */
 export function ticketIdFromPanel(panel: string | null): string | null {
@@ -21,6 +21,8 @@ export type CreateContext = {
   channelId?: string
   /** Who the new Ticket starts with (Create from Chat starts it with the person who asked). */
   assigneeId?: string
+  /** The Ticket template the form starts from instead of the Project's default (Quick jump, PFI-150). */
+  templateId?: string
   /** The Chat message the Ticket is made from; its thread is told once the Ticket exists. */
   source?: ChatSource
   /** The Doc line, selection or Doc comment the Ticket is made from (PFI-105). */
@@ -74,6 +76,7 @@ export function createContextFromParams(params: URLSearchParams): CreateContext 
     kind: kind === 'EPIC' || kind === 'TASK' || kind === 'SUBTASK' ? kind : undefined,
     channelId: params.get('newChannel') ?? undefined,
     assigneeId: params.get('newAssignee') ?? undefined,
+    templateId: params.get('newTemplate') ?? undefined,
     source: chatSourceFromParams(params),
     docSource: docSourceFromParams(params),
   }
@@ -111,6 +114,7 @@ export function useTicketPanel() {
       if (context.kind) next.set('newKind', context.kind)
       if (context.channelId) next.set('newChannel', context.channelId)
       if (context.assigneeId) next.set('newAssignee', context.assigneeId)
+      if (context.templateId) next.set('newTemplate', context.templateId)
       if (context.source) {
         next.set('newFromConv', context.source.conversationId)
         next.set('newFromMsg', context.source.messageId)

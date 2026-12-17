@@ -32,21 +32,39 @@ test('the Move dialog starts on "Choose": no Project is picked for the person an
 test('a new automation rule opens with the focus in its name, and Save draft keeps the focus', async ({ page, request }) => {
   const api = await apiAs(request, accountA.email)
   const workspace = await api.workspaceId()
+  // The rule, its name and its Project are this test's: the rule list of the Workspace holds what other specs made, and a name
+  // another run chose is not looked for (the dialog's Project picker lists those specs' Projects too, one named "…rename…").
+  const tag = randomUUID().slice(0, 6)
+  const projectName = `e2e-rule-${tag}`
+  await api.createProject(workspace, projectName)
+  const ruleName = `e2e rule ${tag}`
   await logIn(page, accountA.email)
-  await page.goto(`/w/${workspace}/automation`)
-  await page.getByRole('button', { name: 'New rule' }).click()
-  // getByLabel matches any case-insensitive part of a name: in a full run the dialog's Project picker lists Projects
-  // other tests made (one is named "…rename…"), so the field is named by role and the start of its own name.
-  await page.getByRole('dialog').getByRole('textbox', { name: /^Name\b/ }).fill(`e2e rule ${randomUUID().slice(0, 6)}`)
-  await page.getByRole('button', { name: 'Create', exact: true }).click()
-  const name = page.locator('.automation-meta').getByRole('textbox', { name: /^Name\b/ })
-  await expect(name).toBeFocused()
-  await name.fill('e2e rule renamed')
-  const save = page.getByRole('button', { name: 'Save draft' })
-  await save.focus()
-  await page.keyboard.press('Enter')
-  await expect(page.getByRole('status').filter({ hasText: 'Draft saved' })).toBeVisible()
-  await expect(save).toBeFocused()
+  let ruleId = ''
+  try {
+    await page.goto(`/w/${workspace}/automation`)
+    await page.getByRole('button', { name: 'New rule' }).click()
+    // getByLabel matches any case-insensitive part of a name, so the field is named by role and the start of its own name.
+    const dialog = page.getByRole('dialog', { name: 'New rule' })
+    await dialog.getByRole('textbox', { name: /^Name\b/ }).fill(ruleName)
+    await dialog.getByRole('combobox', { name: /^Project/ }).selectOption({ label: projectName })
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+    await expect(page).toHaveURL(/\/automation\/[0-9a-f-]{36}$/)
+    ruleId = page.url().split('/').pop()!
+    const name = page.locator('.automation-meta').getByRole('textbox', { name: /^Name\b/ })
+    await expect(name).toBeFocused()
+    await name.fill(`${ruleName} renamed`)
+    const save = page.getByRole('button', { name: 'Save draft' })
+    await save.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('status').filter({ hasText: 'Draft saved' })).toBeVisible()
+    await expect(save).toBeFocused()
+  } finally {
+    // The API has no Project deletion, so only the uniquely named Project stays; the rule goes.
+    if (ruleId) {
+      const deleted = await request.delete(`/v1/automation/rules/${ruleId}`, { headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() } })
+      expect(deleted.ok(), await deleted.text()).toBe(true)
+    }
+  }
 })
 
 test('the time of a message reads 오전/오후 in Korean in every engine, as the lists do', async ({ page, request }) => {

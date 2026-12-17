@@ -61,7 +61,7 @@ test('an open channel page turns read-only when its Team is archived, keeps the 
   const writableMenu = await openMore()
   await expect(writableMenu.getByRole('menuitem', { name: 'Edit' })).toBeVisible()
   await expect(writableMenu.getByRole('menuitem', { name: 'Delete' })).toBeVisible()
-  await expect(message.locator('.hover-actions .reaction-bar button').first()).toBeVisible()
+  await expect(message.getByRole('button', { name: 'Add reaction' })).toBeVisible()
   await page.keyboard.press('Escape')
   const composer = page.getByRole('textbox', { name: 'Write a message' })
   await composer.click()
@@ -76,10 +76,10 @@ test('an open channel page turns read-only when its Team is archived, keeps the 
   await expect(composer).toHaveCount(0)
   // The message on the same open page stops offering what writes (no reaction, no Edit, no Delete) and keeps what reads.
   const readOnlyMenu = await openMore()
-  await expect(readOnlyMenu.getByRole('menuitem', { name: 'Copy' })).toBeVisible()
+  await expect(readOnlyMenu.getByRole('menuitem', { name: 'Copy text' })).toBeVisible()
   await expect(readOnlyMenu.getByRole('menuitem', { name: 'Edit' })).toHaveCount(0)
   await expect(readOnlyMenu.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0)
-  await expect(message.locator('.hover-actions .reaction-bar button')).toHaveCount(0)
+  await expect(message.getByRole('button', { name: 'Add reaction' })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
   await call(request, 'POST', `/v1/workspaces/${workspaceId}/teams/${team.id}/restore`, {})

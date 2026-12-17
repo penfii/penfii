@@ -33,3 +33,6 @@ export function withoutTargetMessage(search: string): string {
   const rest = params.toString()
   return rest ? `?${rest}` : ''
 }
+
+/** Router state of a link that opens a thread to write in it ("Reply in thread"): the reply box takes the focus. */
+export const REPLY_FOCUS_STATE = 'replyFocus'

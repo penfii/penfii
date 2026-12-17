@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(), getTicketComments: vi.fn(), getTicketActivity: vi.fn(), getTicketRevisions: vi.fn(), getTicketRevision: vi.fn(), createTicket: vi.fn(), updateTicket: vi.fn(),
   getProjectViews: vi.fn(), getProjectPlanning: vi.fn(), getTicketDependencies: vi.fn(), getProjectCalendar: vi.fn(), putProjectCalendar: vi.fn(), setProjectEstimateUnit: vi.fn(), getProjectPermissions: vi.fn(),
   createSprint: vi.fn(), restoreTicket: vi.fn(), getTicketReferences: vi.fn(), listProjectTrash: vi.fn(), listWorkspaces: vi.fn(),
+  listTicketTemplates: vi.fn(), listLabelGroups: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
 
@@ -51,6 +52,8 @@ beforeEach(() => {
   api.getProjectWorkflow.mockResolvedValue(fixtureWorkflow())
   api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [] }], channels: [], dms: [] })
   api.getProjectLabels.mockResolvedValue([])
+  api.listTicketTemplates.mockResolvedValue([])
+  api.listLabelGroups.mockResolvedValue([])
   api.listProjectTrash.mockResolvedValue({ items: [], nextCursor: null, matched: 0, total: 0 })
   api.listWorkspaces.mockResolvedValue([])
   api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'John Park' }])
@@ -371,11 +374,13 @@ describe('Project settings: estimate unit and work calendar', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Someone changed the calendar first')
   })
 
-  it('is read only for someone who cannot manage the Project, and the page is for admins', async () => {
+  it('shows someone who cannot manage the Project only the cards they may use, and nothing of the calendar', async () => {
     api.getProjectBoard.mockResolvedValue(board('POINTS', [], false))
     mountSettings()
-    expect(await screen.findByText(/Project admin/)).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Labels' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Ticket templates' })).toBeNull()
     expect(api.getProjectCalendar).not.toHaveBeenCalled()
+    expect(api.listTicketTemplates).not.toHaveBeenCalled()
   })
 })
 

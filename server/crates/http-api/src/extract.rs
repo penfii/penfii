@@ -54,6 +54,34 @@ where
     }
 }
 
+/// A JSON body a route does not need: an empty one is the default value; one that is sent is held to the rules of
+/// [`Body`] (JSON content type, no repeated key, no unknown field the type refuses).
+pub struct OptionalBody<T>(pub T);
+
+impl<S, T> FromRequest<S> for OptionalBody<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Default,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let (parts, body) = req.into_parts();
+        let bytes =
+            axum::body::Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+                .await
+                .map_err(|error| ApiError::validation(format!("invalid json: {error}")))?;
+        if bytes.is_empty() {
+            return Ok(Self(T::default()));
+        }
+        let req = Request::from_parts(parts, axum::body::Body::from(bytes));
+        let bytes = json_bytes(req, state).await?;
+        serde_json::from_slice::<T>(&bytes)
+            .map(Self)
+            .map_err(|error| ApiError::validation(error.to_string()))
+    }
+}
+
 /// The bytes of a JSON request body, checked to be JSON of the right content type that repeats no key.
 async fn json_bytes<S: Send + Sync>(
     req: Request,

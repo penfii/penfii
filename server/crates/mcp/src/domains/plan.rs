@@ -440,7 +440,7 @@ pub static OPS: &[Operation] = &[
         "view.list",
         "view_list",
         "List a Project's saved views",
-        "Saved views of a Project: shared ones and the person's own, with id, layout, definition and `version`. Read-only.",
+        "Saved views of a Project: shared ones and the person's own, with id, layout, definition and `version`. A view grouped by a label group that was deleted comes back with the default grouping and `missingLabelGroupId`. Read-only.",
         PLAN_R,
         RiskClass::Read,
         WorkspaceResolver::Project,
@@ -649,7 +649,7 @@ pub static OPS: &[Operation] = &[
         "view.create",
         "view_create",
         "Save a Project view",
-        "Save a view (filters, sorting, grouping) in a Project, personal or shared with the Project. Pass idempotencyKey to retry safely.",
+        "Save a view (filters, sorting, grouping) in a Project, personal or shared with the Project. In definition.filter, labelIds matches Tickets with any of those labels; labelSets is a list of grouped label conditions {labelIds, includeNone?: label group id}: a Ticket needs any label of each set (or, with includeNone, no label of that group) and every set and labelIds must hold. group LABEL_GROUP with labelGroupId groups by a label group (a Board only by a single-choice one). Pass idempotencyKey to retry safely.",
         PLAN_W,
         RiskClass::Write,
         WorkspaceResolver::Project,
@@ -673,7 +673,7 @@ pub static OPS: &[Operation] = &[
         "view.update",
         "view_update",
         "Update a saved view",
-        "Rename a view or change its layout or definition. Needs `version` (view_list). Shared views are changed only by who Core allows.",
+        "Rename a view or change its layout or definition (filter.labelSets and group LABEL_GROUP work as in view_create). Needs `version` (view_list). Shared views are changed only by who Core allows.",
         PLAN_W,
         RiskClass::Write,
         VIEW,
@@ -963,6 +963,7 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: sprint.project_id,
+                    change_seq: None,
                     write_id: None,
                 }],
             );
@@ -997,6 +998,7 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: sprint.project_id,
+                    change_seq: None,
                     write_id: None,
                 }],
             );
@@ -1042,6 +1044,7 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: sprint.project_id,
+                    change_seq: None,
                     write_id: None,
                 }],
             );
@@ -1066,6 +1069,7 @@ async fn run_plan(
                     ctx,
                     [ChangeNotice::Project {
                         project_id,
+                        change_seq: None,
                         write_id: None,
                     }],
                 );
@@ -1095,6 +1099,7 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: milestone.project_id,
+                    change_seq: None,
                     write_id: None,
                 }],
             );
@@ -1123,6 +1128,7 @@ async fn run_plan(
                 ctx,
                 [ChangeNotice::Project {
                     project_id: milestone.project_id,
+                    change_seq: None,
                     write_id: None,
                 }],
             );

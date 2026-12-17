@@ -168,21 +168,22 @@ test.describe('FEA-240: @ offers Tickets and Docs', () => {
 })
 
 test.describe('FEA-224: the Workflow', () => {
-  test('Project settings opens it once on the Work screen, and Back does not open it again', async ({ page, request }) => {
+  test('Project settings leads to the workflow editor, and its back link returns to the settings (PFI-126)', async ({ page, request }) => {
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
     const project = await api.createProject(workspaceId, `QA workflow ${randomUUID().slice(0, 4)}`)
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/projects/${project.id}/settings`)
-    await page.getByRole('link', { name: /Open workflow/ }).click()
-    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/work`))
-    await expect(page.locator('.workflow-panel')).toBeVisible()
-    expect(page.url()).not.toContain('panel=workflow')
-    await page.keyboard.press('Escape')
-    await expect(page.locator('.workflow-panel')).toHaveCount(0)
-    await page.reload()
-    await expect(page.locator('.view-bar-fixed').getByRole('button', { name: 'Workflow' })).toBeVisible()
-    await expect(page.locator('.workflow-panel')).toHaveCount(0)
+    await page.getByRole('link', { name: /Edit workflow/ }).click()
+    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/workflow$`))
+    await expect(page.getByRole('tab', { name: 'States', selected: true })).toBeVisible()
+    await page.getByRole('link', { name: /Back/ }).click()
+    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/settings$`))
+    // The Board's button now opens a summary, not an editor.
+    await page.goto(`/w/${workspaceId}/projects/${project.id}/work`)
+    await page.locator('.view-bar-fixed').getByRole('button', { name: 'Workflow' }).click()
+    await expect(page.locator('.workflow-panel').getByRole('link', { name: /Edit workflow/ })).toBeVisible()
+    await expect(page.locator('.workflow-panel').getByRole('textbox')).toHaveCount(0)
   })
 
   // A column's menu is 32px with a mouse and 44px on touch; these sizes are phones and tablets, so they are touched.

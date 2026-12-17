@@ -106,8 +106,12 @@ export type ServerInfo = {
   }
 }
 
-/** The signed-in person: what `GET /v1/me` returns, the schema `User`. */
-export type Me = User
+/**
+ * The signed-in person: what `GET /v1/me` returns, the schema `Me` (`User` and the version of their access). The version is
+ * optional here because other answers that replace this one in the cache (a profile save) do not carry it; the server
+ * always sends it from `GET /v1/me`.
+ */
+export type Me = User & { accessVersion?: string }
 
 /** A workspace member as every other member may see them. */
 export type WorkspacePerson = {
@@ -200,8 +204,10 @@ export type Project = {
   canManage?: boolean
   /** Whether the person may create and edit Tickets in it (Project editor or admin); a viewer reads only. */
   canEdit?: boolean
-  /** When the Project was archived; an archived Project takes no new Docs. */
+  /** When the Project was archived. An archived Project is read-only; it stays readable and linkable. */
   archivedAt?: string | null
+  /** Who archived it (a Workspace member's id). */
+  archivedBy?: string | null
   createdAt?: string
 }
 
@@ -221,7 +227,17 @@ export type WorkflowState = {
   wipLimit: number | null
 }
 
-export type TicketLabel = { id: string; name: string; color: string | null }
+export type TicketLabel = { id: string; name: string; color: string | null; groupId?: string | null }
+
+/** An existing Ticket that can be added as a child of an Epic or a Task now (PFI-168). */
+export type ChildCandidate = Schema<'ChildCandidate'>
+export type ChildCandidates = Schema<'ChildCandidates'>
+
+/** A Project's ticket template (PFI-150) and a label group (PFI-169). */
+export type TicketTemplate = Schema<'TicketTemplate'>
+export type TicketTemplateProblem = Schema<'TicketTemplateProblem'>
+export type LabelGroup = Schema<'LabelGroup'>
+export type LabelSelection = LabelGroup['selection']
 
 export type HierarchyKind = 'EPIC' | 'TASK' | 'SUBTASK'
 
@@ -467,6 +483,10 @@ export type Channel = {
   joined?: boolean
   /** Whether any member, not only a manager, may put people into the channel. */
   allowMemberInvites?: boolean
+  /** When the channel itself was archived (its Project or Team may make it read-only too). */
+  archivedAt?: string | null
+  /** Who archived it (a Workspace member's id). */
+  archivedBy?: string | null
   /** Conversation to open. Falls back to `id` when the server omits it. */
   conversationId: string
   unreadCount: number
@@ -533,6 +553,8 @@ export type Message = {
   createdAt: string
   editedAt: string | null
   replyCount: number
+  /** When the newest reply was written; null without replies. */
+  lastReplyAt?: string | null
   replyToId: string | null
   threadRootId: string | null
   reactions: Reaction[]
@@ -795,7 +817,10 @@ export type TicketDependencies = {
 }
 
 export type ViewFilter = {
+  /** Any of these labels (the older, flat condition). */
   labelIds: string[]
+  /** Grouped label conditions (PFI-169): any of a set's labels, or none of its group; every set has to hold. Absent in older Views. */
+  labelSets?: LabelSet[]
   assigneeIds: string[]
   unassigned: boolean
   priorities: string[]
@@ -816,9 +841,16 @@ export type ViewFilter = {
   estimate?: EstimateFilter | null
 }
 
+/**
+ * One grouped label condition. The ids are kept as they were chosen, so moving a label to another group later does not change
+ * what a saved View means; `includeNone` names the group whose "no value" choice is part of the set.
+ */
+export type LabelSet = { labelIds: string[]; includeNone?: string | null }
+
 export type EstimateFilter = { op: 'SET' | 'UNSET' | 'GTE' | 'LTE'; value?: string | null }
 
-export type ViewGroup = 'NONE' | 'STATUS' | 'CATEGORY' | 'PROJECT' | 'MILESTONE' | 'ASSIGNEE' | 'PRIORITY' | 'SPRINT'
+/** `LABEL_GROUP` groups by the Label group named in the definition's `labelGroupId` (Project Views only). */
+export type ViewGroup = 'NONE' | 'STATUS' | 'CATEGORY' | 'PROJECT' | 'MILESTONE' | 'ASSIGNEE' | 'PRIORITY' | 'SPRINT' | 'LABEL_GROUP'
 export type ViewSortField = 'RANK' | 'PRIORITY' | 'DUE_ON' | 'CREATED' | 'UPDATED' | 'TITLE' | 'ESTIMATE'
 export type ViewLayout = 'BOARD' | 'LIST' | 'TABLE'
 export type TableColumn = 'KEY' | 'TITLE' | 'STATE' | 'ASSIGNEE' | 'PRIORITY' | 'LABELS' | 'PROJECT' | 'CHANNEL' | 'SPRINT' | 'MILESTONE' | 'PARENT' | 'DUE_ON' | 'ESTIMATE'
@@ -838,6 +870,8 @@ export type ViewDefinition = {
   group: ViewGroup
   sort: { field: ViewSortField; dir: 'ASC' | 'DESC' }
   display: ViewDisplay
+  /** The Label group a `LABEL_GROUP` grouping is by. */
+  labelGroupId?: string | null
 }
 
 export type ViewTargetKind = 'PROJECT' | 'TEAM' | 'WORKSPACE'
@@ -853,6 +887,8 @@ export type ProjectView = {
   scope: 'PERSONAL' | 'PROJECT'
   ownerId: string
   definition: ViewDefinition
+  /** The Label group the stored View was grouped by, when it has been deleted: `definition` already shows the default grouping. */
+  missingLabelGroupId?: string | null
   version: number
   canEdit: boolean
   createdAt: string
@@ -1055,6 +1091,14 @@ export type StoredDraft = {
 
 // ---- Search ----------------------------------------------------------------------------------------
 
+export type SpaceLifecycle = Schema<'SpaceLifecycle'>
+export type SpaceLifecycleState = Schema<'SpaceLifecycleState'>
+export type SpaceLifecycleCommand = 'archive' | 'unarchive' | 'trash' | 'restore-from-trash'
+export type SpaceLifecycleExpected = NonNullable<Schema<'SpaceLifecycleRequest'>['expectedState']>
+export type TrashedSpace = Schema<'TrashedSpace'>
+export type ProjectJoinGuide = Schema<'ProjectJoinGuide'>
+export type JoinGuideContact = Schema<'JoinGuideContact'>
+
 export type SearchTab = 'all' | 'message' | 'ticket' | 'file' | 'space' | 'view' | 'person' | 'doc'
 export type SearchSegment = { text: string; hit: boolean }
 export type SearchResult = {
@@ -1064,6 +1108,8 @@ export type SearchResult = {
   subtitle: string | null
   snippet: SearchSegment[]
   createdAt: string | null
+  /** True for a hit inside an archived Project or channel (or the place itself); files carry no mark. */
+  archived?: boolean
   fields: Record<string, unknown>
 }
 export type SearchResponse = {
@@ -1641,6 +1687,24 @@ export type DocActivityItem = {
   detail: { commentId?: string; versionNo?: number } | null
 }
 export type DocFeedPage<T> = { items: T[]; nextCursor: string | null }
+
+/** What a visit can be of (PFI-149). */
+export type RecentVisitKind = 'TICKET' | 'DOC' | 'CONVERSATION' | 'PROJECT'
+/** One thing the person opened lately, as it is now: only what they may still open is listed. */
+export type RecentVisit = {
+  kind: RecentVisitKind
+  targetId: string
+  /** A Ticket: its key and title. A Doc, Project or channel: its name. A direct message: the other people (empty for one with nobody else). */
+  title: string
+  projectId: string | null
+  projectName: string | null
+  conversationKind: 'CHANNEL' | 'DM' | null
+  archived: boolean
+  lastVisitedAt: string
+}
+export type RecentVisitPage = { items: RecentVisit[]; nextCursor: string | null }
+export type RecentVisitRetention = 7 | 30 | 90
+export type RecentVisitSettings = { enabled: boolean; retentionDays: RecentVisitRetention; count: number; maxCount: number }
 export type DocHomeProject = {
   projectId: string
   name: string

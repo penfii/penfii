@@ -286,6 +286,7 @@ pub async fn run_due_notices(
         let Some(row) = sqlx::query(
             "SELECT sprint_id, project_id, scheduled_by FROM penfii.sprint_archive_schedules
              WHERE state = 'SCHEDULED' AND due_at <= now() AND sprint_id <> ALL($1)
+               AND project_id NOT IN (SELECT id FROM penfii.projects WHERE archived_at IS NOT NULL OR trashed_at IS NOT NULL)
              ORDER BY due_at, sprint_id
              FOR UPDATE SKIP LOCKED
              LIMIT 1",
@@ -331,6 +332,7 @@ pub async fn run_due_notices(
             if counts.archived > 0 {
                 notices.push(crate::ChangeNotice::Project {
                     project_id,
+                    change_seq: None,
                     write_id: None,
                 });
             }

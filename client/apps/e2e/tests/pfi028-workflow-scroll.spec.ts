@@ -4,7 +4,8 @@ import { accountA } from '../support/accounts'
 import { Api, logIn } from '../support/api'
 
 // PFI-028: the Workflow panel is taller than a window of 1366x768 (and of 1920x900) and scrolls inside itself. Its own scroll
-// used to be put back at the top by the panel's own scroll event, so the add-a-state area at the bottom could not be reached.
+// used to be put back at the top by the panel's own scroll event, so what is at the bottom could not be reached. Since PFI-126
+// the panel is a summary and its last item is the link into the editor.
 
 const SIZES = [
   { width: 1920, height: 900 },
@@ -14,16 +15,16 @@ const SIZES = [
 ] as const
 
 test.describe('PFI-028: the Workflow panel on a window shorter than it', () => {
-  for (const size of SIZES) test(`its bottom is reached by wheel, keyboard and a new state can be added, with the board behind left alone at ${size.width}x${size.height}`, async ({ page }) => {
+  for (const size of SIZES) test(`its bottom is reached by wheel and keyboard and the editor link is usable, with the board behind left alone at ${size.width}x${size.height}`, async ({ page }) => {
     await logIn(page, accountA.email)
     const api = new Api(page.request)
     const workspaceId = await api.workspaceId()
     const project = await api.createProject(workspaceId, `qa-pfi028-${randomUUID().slice(0, 6)}`)
     await api.createTicket(project.id, 'qa-pfi028 ticket')
-    // Many states: the default five and seven more.
+    // Many states: the default five and many more, so the summary is taller than the window at every size.
     const board = await api.board(project.id) as unknown as { workflowVersion: number; states: unknown[] }
     let version = board.workflowVersion
-    for (let n = 1; n <= 7; n += 1) {
+    for (let n = 1; n <= 24; n += 1) {
       const created = await page.request.post(`/v1/projects/${project.id}/workflow/states`, {
         headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
         data: { expectedWorkflowVersion: version, name: `qa-state-${n}`, category: 'IN_PROGRESS', position: 100 + n },
@@ -49,24 +50,18 @@ test.describe('PFI-028: the Workflow panel on a window shorter than it', () => {
     expect((await metrics()).bottom, 'the panel stays inside the window').toBeLessThanOrEqual(size.height)
     expect(await boardScroll(), 'the board behind did not move').toEqual(boardBefore)
 
-    // The add-a-state area is there, on screen, and works.
-    const name = panel.getByRole('textbox', { name: 'State name' })
-    await expect(name).toBeInViewport()
-    const label = `qa-added-${size.width}`
-    await name.fill(label)
-    const add = panel.getByRole('button', { name: 'Add', exact: true })
-    await expect(add).toBeInViewport()
-    await add.click()
-    await expect(panel.locator(`input[value="${label}"]`)).toHaveCount(1)
+    // The link into the editor is at the bottom, on screen.
+    const edit = panel.getByRole('link', { name: /Edit workflow/ })
+    await expect(edit).toBeInViewport()
 
-    // From the keyboard: Tab from the top reaches the state name and the browser scrolls it into view; Escape closes.
+    // From the keyboard: Tab from the top reaches the link and the browser scrolls it into view; Escape closes.
     await panel.evaluate((element) => { element.scrollTop = 0 })
     await panel.getByRole('heading', { name: 'Workflow' }).focus()
     let tabs = 0
-    for (; tabs < 80 && !(await name.evaluate((element) => element === document.activeElement)); tabs += 1) await page.keyboard.press('Tab')
-    expect(tabs, 'the state name is reached by Tab before the limit of 80 presses').toBeLessThan(80)
-    await expect(name).toBeFocused()
-    await expect(name).toBeInViewport()
+    for (; tabs < 80 && !(await edit.evaluate((element) => element === document.activeElement)); tabs += 1) await page.keyboard.press('Tab')
+    expect(tabs, 'the editor link is reached by Tab before the limit of 80 presses').toBeLessThan(80)
+    await expect(edit).toBeFocused()
+    await expect(edit).toBeInViewport()
     await page.keyboard.press('Escape')
     await expect(panel).toHaveCount(0)
   })

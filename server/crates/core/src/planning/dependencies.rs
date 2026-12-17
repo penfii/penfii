@@ -73,7 +73,8 @@ async fn dependencies_of(
     actor_id: Uuid,
     role: &str,
 ) -> Result<TicketDependencies, CoreError> {
-    let can_edit = crate::project_role::can_collaborate(role);
+    let can_edit = crate::project_role::can_collaborate(role)
+        && crate::project_role::project_takes_writes(&mut *conn, ticket.project_id).await?;
     let own_category: String =
         sqlx::query_scalar("SELECT category FROM penfii.workflow_statuses WHERE id=$1")
             .bind(ticket.status_id)
@@ -325,6 +326,20 @@ pub async fn add_dependency(
     let Some(predecessor_role) = predecessor_role else {
         return Err(CoreError::NotFound);
     };
+    if predecessor.project_id != successor.project_id {
+        // A link to a Ticket of an archived Project is a change to that Project's board too: refused.
+        let archived: bool =
+            sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id = $1")
+                .bind(predecessor.project_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if archived {
+            return Err(CoreError::conflict(
+                "project_archived",
+                "the other Ticket's Project is archived and takes no changes",
+            ));
+        }
+    }
     if related {
         let predecessor_editor = crate::project_role::can_collaborate(&predecessor_role);
         if !successor_editor && !predecessor_editor {

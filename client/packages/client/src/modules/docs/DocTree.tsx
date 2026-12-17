@@ -14,6 +14,8 @@ import { useMoveDoc, type MoveHow } from './useMoveDoc'
 import { useSession } from '../identity/useSession'
 import { CloseIcon } from '../../design/icons'
 import { FavoriteButton } from '../personal/SavedButtons'
+import { SidebarSection } from '../../shell/nav/SidebarSection'
+import { navFoldKey } from '../../shell/layoutPrefs'
 
 /**
  * Shortcuts to the starred pages of this tree, in the person's Saved order. Only pages this very tree
@@ -21,7 +23,7 @@ import { FavoriteButton } from '../personal/SavedButtons'
  * are named as the tree names them, so a move, a rename or a lost share changes both at once. A
  * shortcut opens the page the way its row does, so a page with unsaved edits still asks first.
  */
-function FavoriteDocs({ workspaceId, projectId, nodes, selectedId, onSelect }: { workspaceId: string; projectId: string | null; nodes: DocNode[]; selectedId: string | null; onSelect: (id: string) => void }) {
+function FavoriteDocs({ workspaceId, projectId, nodes, selectedId, onSelect, foldSection }: { workspaceId: string; projectId: string | null; nodes: DocNode[]; selectedId: string | null; onSelect: (id: string) => void; foldSection?: string }) {
   const { t } = useI18n()
   const favorites = useQuery({ ...queries.favorites(workspaceId), enabled: workspaceId.length > 0 })
   const byId = new Map(nodes.map((node) => [node.id, node]))
@@ -30,19 +32,36 @@ function FavoriteDocs({ workspaceId, projectId, nodes, selectedId, onSelect }: {
     .map((item) => byId.get(item.targetId))
     .filter((node): node is DocNode => node !== undefined)
   if (pages.length === 0) return null
+  const list = (
+    <ul>
+      {pages.map((node) => (
+        <li key={node.id} className={node.id === selectedId ? 'doc-favorite is-selected' : 'doc-favorite'}>
+          <button type="button" className="doc-favorite-open" aria-current={node.id === selectedId ? 'page' : undefined} title={node.title || t('docs.untitled')} onClick={() => onSelect(node.id)}>
+            <span className="nav-name">{node.title || t('docs.untitled')}</span>
+          </button>
+          <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={node.id} label={node.title || t('docs.untitled')} className="doc-tree-favorite" />
+        </li>
+      ))}
+    </ul>
+  )
+  // In a sidebar the shortcuts are a section like the others (PFI-155): its own header, folded as the person left it.
+  if (foldSection) {
+    const open = pages.find((node) => node.id === selectedId)
+    return (
+      <SidebarSection
+        foldKey={navFoldKey(workspaceId, foldSection)}
+        title={t('saved.tab.favorites')}
+        className="doc-favorites"
+        current={open ? <button type="button" className="doc-favorite-open tree-link" aria-current="page" title={open.title || t('docs.untitled')} onClick={() => onSelect(open.id)}><span className="nav-name">{open.title || t('docs.untitled')}</span></button> : undefined}
+      >
+        {list}
+      </SidebarSection>
+    )
+  }
   return (
     <section className="doc-favorites" aria-label={t('saved.tab.favorites')}>
       <h3 className="doc-favorites-head">{t('saved.tab.favorites')}</h3>
-      <ul>
-        {pages.map((node) => (
-          <li key={node.id} className={node.id === selectedId ? 'doc-favorite is-selected' : 'doc-favorite'}>
-            <button type="button" className="doc-favorite-open" aria-current={node.id === selectedId ? 'page' : undefined} onClick={() => onSelect(node.id)}>
-              {node.title || t('docs.untitled')}
-            </button>
-            <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={node.id} label={node.title || t('docs.untitled')} className="doc-tree-favorite" />
-          </li>
-        ))}
-      </ul>
+      {list}
     </section>
   )
 }
@@ -128,6 +147,7 @@ export function DocTree({
   onSelect,
   onDraft,
   onGone,
+  sidebar,
 }: {
   workspaceId: string
   projectId?: string | null
@@ -138,6 +158,12 @@ export function DocTree({
   onDraft?: (parentId: string | null) => void
   /** Called after a page the person is looking at was deleted. */
   onGone?: () => void
+  /**
+   * The tree as the sidebar shows it (PFI-155): its pages are a section with the shared header (fold, "+" to add a page, the page
+   * being looked at when the section is folded), the shortcuts are a section too, a "Doc home" row leads the list and the big "New doc"
+   * button is gone. `fold` names the section's fold state; `title` is its label; `homeCurrent` marks the Doc home row as the page the person is on. Without this the tree is the plain list.
+   */
+  sidebar?: { fold: string; title: string; homeCurrent: boolean }
 }) {
   const { t } = useI18n()
   const tree = useDocTree(workspaceId, projectId)
@@ -166,6 +192,7 @@ export function DocTree({
   const trail = useRef<{ ids: string[]; index: number }>({ ids: [], index: -1 })
   const [focusAfter, setFocusAfter] = useState<string | null>(null)
   const newRef = useRef<HTMLButtonElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const [moving, setMoving] = useState<DocNode | null>(null)
   const [dropOn, setDropOn] = useState<string | null>(null)
   // The Doc being dragged: while it is, the empty Projects it may go into are shown as drop targets.
@@ -287,7 +314,7 @@ export function DocTree({
       if (row) {
         setFocused(focusAfter)
         row.focus()
-      } else newRef.current?.focus()
+      } else (newRef.current ?? searchRef.current)?.focus()
       setFocusAfter(null)
     }, 50)
     return () => clearTimeout(timer)
@@ -313,8 +340,9 @@ export function DocTree({
     }
   }
 
-  if (tree.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (tree.isError) return <p className="board-error" role="alert">{t('docs.tree.loadError')}</p>
+  // In the sidebar the section says it itself (loading, or the failure with a retry), and the other sections keep working.
+  if (!sidebar && tree.isPending) return <p className="hint" role="status">{t('loading')}</p>
+  if (!sidebar && tree.isError) return <p className="board-error" role="alert">{t('docs.tree.loadError')}</p>
 
   /** The pages whose children are shown: all of them while searching a grouped list, else the ones that were opened. */
   const openIds = groups && searching ? expandAll(roots) : expanded
@@ -456,18 +484,16 @@ export function DocTree({
     })
   }
 
-  return (
-    <div className="doc-tree-wrap">
-      <button ref={newRef} type="button" className="nav-add" onClick={() => (onDraft ? onDraft(null) : setCreating({ parentId: null }))}>+ {t('docs.new')}</button>
-      <input className="doc-tree-search" value={query} aria-label={t('docs.tree.search')} placeholder={t('docs.tree.search')} onChange={(event) => setQuery(event.target.value)} />
-      {message ? <p className="board-error" role="alert">{message}</p> : null}
-      {hiddenOpen ? (
-        <p className="doc-tree-hidden" role="status">
-          {t('docs.new.hiddenBySearch', { title: hiddenOpen.title || t('docs.untitled') })}{' '}
-          <button type="button" className="link-button" onClick={() => setQuery('')}>{t('docs.new.showInList')}</button>
-        </p>
-      ) : null}
-      <FavoriteDocs workspaceId={workspaceId} projectId={projectId ?? null} nodes={nodes} selectedId={selectedId} onSelect={onSelect} />
+  const add = () => (onDraft ? onDraft(null) : setCreating({ parentId: null }))
+  const reload = () => void tree.refetch()
+  // The group headings carry the Projects' names, which come with the Space: until they are here the list is not shown, since a
+  // heading that first reads as an id and then as a name changes its height and moves every row under the pointer (a drag
+  // that began on a row would begin on the next one).
+  const loaded = tree.data !== undefined && !(groups && space.isPending)
+  const failed = tree.isError
+  const selectedNode = selectedId ? nodes.find((node) => node.id === selectedId) : undefined
+  const treeBody = (
+    <>
       {rows.length === 0 ? <p className="tree-empty">{t('docs.tree.empty')}</p> : null}
       {projectId ? null : <TreeHelp empty={nodes.length === 0} />}
       <nav aria-label={t('docs.tree.label')}>
@@ -580,6 +606,48 @@ export function DocTree({
         ) : null}
       </ul>
       </nav>
+    </>
+  )
+  const searchBox = <input ref={searchRef} className="doc-tree-search" value={query} aria-label={t('docs.tree.search')} placeholder={t('docs.tree.search')} onChange={(event) => setQuery(event.target.value)} />
+  const notices = (
+    <>
+      {message ? <p className="board-error" role="alert">{message}</p> : null}
+      {hiddenOpen ? (
+        <p className="doc-tree-hidden" role="status">
+          {t('docs.new.hiddenBySearch', { title: hiddenOpen.title || t('docs.untitled') })}{' '}
+          <button type="button" className="link-button" onClick={() => setQuery('')}>{t('docs.new.showInList')}</button>
+        </p>
+      ) : null}
+    </>
+  )
+  const homeRow = sidebar ? (
+    <button type="button" className="tree-link doc-tree-home" aria-current={sidebar.homeCurrent ? 'page' : undefined} onClick={() => onSelect(null)}>
+      <span className="nav-name">{t('shell.docs.home')}</span>
+    </button>
+  ) : null
+  // A Project's sidebar has one Docs section holding everything; the global one has the shortcuts as a section of their own.
+  const projectSection = Boolean(sidebar && projectId)
+  const favorites = <FavoriteDocs workspaceId={workspaceId} projectId={projectId ?? null} nodes={nodes} selectedId={selectedId} onSelect={onSelect} foldSection={sidebar && !projectSection ? `${sidebar.fold}:favorites` : undefined} />
+  const section = sidebar ? (
+    <SidebarSection
+      foldKey={navFoldKey(workspaceId, sidebar.fold)}
+      title={sidebar.title}
+      add={{ label: t('docs.new'), items: [{ id: 'new', label: t('docs.new'), run: add }] }}
+      current={selectedNode ? <button type="button" className="tree-link doc-tree-open-current" aria-current="page" title={selectedNode.title || t('docs.untitled')} onClick={() => onSelect(selectedNode.id)}><span className="nav-name">{selectedNode.title || t('docs.untitled')}</span></button> : undefined}
+      state={!loaded && !failed ? { kind: 'loading' } : !loaded ? { kind: 'error', message: t('docs.tree.loadError'), onRetry: reload } : undefined}
+    >
+      {projectSection ? <>{searchBox}{notices}{homeRow}{favorites}</> : null}
+      {treeBody}
+    </SidebarSection>
+  ) : null
+  return (
+    <div className="doc-tree-wrap">
+      {sidebar ? null : <button ref={newRef} type="button" className="nav-add" onClick={add}>+ {t('docs.new')}</button>}
+      {projectSection ? null : searchBox}
+      {projectSection ? null : notices}
+      {projectSection ? null : homeRow}
+      {projectSection ? null : favorites}
+      {section ?? treeBody}
       <NewDocDialog open={creating !== null} workspaceId={workspaceId} suggestedProjectId={startScope(projectId ?? null, nodes.find((node) => node.id === creating?.parentId)).projectId} place={{ projectId: creating?.parentId ? null : (projectId ?? null), underParent: Boolean(creating?.parentId) }} onCreate={addPage} onClose={() => setCreating(null)} />
       <DeleteDocDialog
         workspaceId={workspaceId}

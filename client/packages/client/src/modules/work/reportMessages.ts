@@ -1,4 +1,4 @@
-/* Texts of the Sprint report, Velocity and the Project status summary. */
+/* Texts of the Sprint report, Velocity and the Project status summary. A catalog part (`report`): loaded with the Planning page and the status summary, not with the first screen. */
 
 export const reportKo = {
   'report.title': '스프린트 리포트',

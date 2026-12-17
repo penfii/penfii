@@ -326,11 +326,15 @@ pub async fn post_webhook(
     if locked.revoked_at.is_some() || actor_disabled(&mut tx, locked.actor_id).await? {
         return Err(CoreError::Unauthenticated);
     }
-    if team_archived(&mut tx, locked.channel_id).await? {
-        return Err(CoreError::conflict(
-            "channel_read_only",
-            "the Team is archived, so its channels are read-only",
-        ));
+    // A channel in the trash (or in a Project that is) is not found: the sender is refused like one with a revoked
+    // webhook. An archived one is refused, and the webhook is kept: it works again when the channel does.
+    match crate::access::channel_write_state(&mut tx, locked.channel_id).await? {
+        Some(state) if !state.trashed => {
+            if let Some(by) = state.read_only_by {
+                return Err(crate::access::read_only_error(by));
+            }
+        }
+        _ => return Err(CoreError::Unauthenticated),
     }
     sqlx::query("SELECT id FROM penfii.conversations WHERE id = $1 FOR UPDATE")
         .bind(locked.channel_id)
@@ -808,20 +812,6 @@ async fn actor_disabled(conn: &mut PgConnection, actor_id: Uuid) -> Result<bool,
     .fetch_one(&mut *conn)
     .await?;
     Ok(disabled)
-}
-
-async fn team_archived(conn: &mut PgConnection, channel_id: Uuid) -> Result<bool, CoreError> {
-    let archived = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM penfii.channels ch
-            JOIN penfii.teams t ON t.id = ch.team_id
-            WHERE ch.id = $1 AND t.archived_at IS NOT NULL
-         )",
-    )
-    .bind(channel_id)
-    .fetch_one(&mut *conn)
-    .await?;
-    Ok(archived)
 }
 
 async fn command_exists(

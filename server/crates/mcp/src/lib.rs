@@ -14,13 +14,17 @@ pub mod catalog;
 pub mod content_input;
 mod coverage;
 mod domains;
+mod listen;
 #[cfg(test)]
 mod parity_table;
+mod resources;
 mod tools;
 pub mod web_only;
 
+pub use listen::{Frame, ListenStream, ListenTuning, ManualTicks, NoticeSteps, Tick};
+
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -67,6 +71,9 @@ pub struct McpContext {
     /// Post-commit effects: the realtime channel the web app listens on.
     pub changes: tokio::sync::broadcast::Sender<penfii_core::ChangeNotice>,
     pub services: Services,
+    /// The limits of `subscriptions/listen` streams, and the hooks tests use to control them.
+    pub listen: ListenTuning,
+    open: Mutex<listen::Open>,
     limiter: Mutex<RateLimiter>,
     catalog_version: std::sync::OnceLock<String>,
 }
@@ -113,6 +120,7 @@ impl McpContext {
         search: Option<SearchEngine>,
         changes: tokio::sync::broadcast::Sender<penfii_core::ChangeNotice>,
         services: Services,
+        listen: ListenTuning,
     ) -> Self {
         Self {
             pool,
@@ -120,6 +128,8 @@ impl McpContext {
             search,
             changes,
             services,
+            listen,
+            open: Mutex::new(listen::Open::default()),
             limiter: Mutex::new(RateLimiter::new(Instant::now())),
             catalog_version: std::sync::OnceLock::new(),
         }
@@ -178,6 +188,8 @@ pub struct Reply {
     pub challenge: Option<String>,
     /// Set when the request failed: where it stopped. `None` for an answer that succeeded.
     pub diag: Option<Diag>,
+    /// An answer that stays open: the SSE stream of `subscriptions/listen`. `body` is then `None`.
+    pub stream: Option<ListenStream>,
 }
 
 impl Reply {
@@ -187,10 +199,16 @@ impl Reply {
             body: Some(body),
             challenge: None,
             diag: None,
+            stream: None,
         }
     }
 
-    fn at(mut self, stage: &'static str, tool: Option<&'static str>, code: &str) -> Self {
+    pub(crate) fn at(
+        mut self,
+        stage: &'static str,
+        tool: Option<&'static str>,
+        code: &str,
+    ) -> Self {
         self.diag = Some(Diag {
             stage,
             tool,
@@ -199,7 +217,13 @@ impl Reply {
         self
     }
 
-    fn rpc_error(status: u16, id: &Value, code: i64, message: &str, data: Option<Value>) -> Self {
+    pub(crate) fn rpc_error(
+        status: u16,
+        id: &Value,
+        code: i64,
+        message: &str,
+        data: Option<Value>,
+    ) -> Self {
         let mut error = json!({"code": code, "message": message});
         if let Some(data) = data {
             error["data"] = data;
@@ -209,6 +233,7 @@ impl Reply {
             body: Some(json!({"jsonrpc": "2.0", "id": id, "error": error})),
             challenge: None,
             diag: None,
+            stream: None,
         }
         .at("protocol", None, &format!("rpc{code}"))
     }
@@ -269,7 +294,7 @@ fn catalog_version(ctx: &McpContext) -> &str {
 
 /// Handles one POST to `/mcp`. The caller has already authenticated the bearer token.
 pub async fn handle(
-    ctx: &McpContext,
+    ctx: &Arc<McpContext>,
     principal: &Principal,
     mirrored: &Mirrored,
     trace: &Trace,
@@ -306,6 +331,7 @@ pub async fn handle(
             body: None,
             challenge: None,
             diag: None,
+            stream: None,
         };
     }
 
@@ -355,7 +381,7 @@ pub async fn handle(
         "server/discover" => {
             let mut result = json!({
                 "supportedVersions": supported_versions(),
-                "capabilities": capabilities(),
+                "capabilities": capabilities(Era::Modern),
                 "_meta": {"io.modelcontextprotocol/serverInfo": server_info(),
                           "penfii/catalogVersion": catalog_version(ctx)},
                 "instructions": INSTRUCTIONS,
@@ -376,6 +402,16 @@ pub async fn handle(
             Reply::ok(json!({"jsonrpc": "2.0", "id": id_value, "result": result}))
         }
         "tools/call" => call_tool(ctx, principal, era, trace, &id_value, params).await,
+        "resources/list" => resources::rpc_list(ctx, principal, era, &id_value, params).await,
+        "resources/templates/list" => resources::rpc_templates(era, &id_value),
+        "resources/read" => {
+            resources::rpc_read(ctx, principal, era, trace, &id_value, params).await
+        }
+        // Subscriptions are a stream that the modern revision opens with one POST. The legacy era had
+        // `resources/subscribe` and a GET stream tied to a session; this server has neither.
+        "subscriptions/listen" if era == Era::Modern => {
+            listen::open(ctx, principal, trace, &id_value, params).await
+        }
         _ => Reply::rpc_error(
             if era == Era::Modern { 404 } else { 200 },
             &id_value,
@@ -392,10 +428,17 @@ fn complete(result: &mut Value, era: Era) {
     }
 }
 
-fn capabilities() -> Value {
-    // No listChanged promise: the list varies with the person's Workspace policies, not per
-    // connection.
-    json!({"tools": {"listChanged": false}})
+fn capabilities(era: Era) -> Value {
+    // No listChanged promise: the lists vary with the person's Workspace policies, not per connection.
+    // Resources can be subscribed to only in the modern era (`subscriptions/listen`); the legacy
+    // `resources/subscribe` needs a session this server does not keep.
+    match era {
+        Era::Modern => json!({
+            "tools": {"listChanged": false},
+            "resources": {"subscribe": true, "listChanged": false},
+        }),
+        Era::Legacy => json!({"tools": {"listChanged": false}, "resources": {}}),
+    }
 }
 
 fn check_headers(
@@ -418,6 +461,13 @@ fn check_headers(
             return Err("Header mismatch: Mcp-Name is missing or differs from the body".into());
         }
     }
+    if method == "resources/read" {
+        let body_uri = params.get("uri").and_then(Value::as_str);
+        let header_name = mirrored.name.as_deref().and_then(decode_header_value);
+        if body_uri.is_none() || header_name.as_deref() != body_uri {
+            return Err("Header mismatch: Mcp-Name is missing or differs from the body".into());
+        }
+    }
     Ok(())
 }
 
@@ -430,7 +480,7 @@ fn initialize(ctx: &McpContext, id: &Value, params: &Map<String, Value>) -> Repl
     };
     Reply::ok(json!({"jsonrpc": "2.0", "id": id, "result": {
         "protocolVersion": version,
-        "capabilities": capabilities(),
+        "capabilities": capabilities(Era::Legacy),
         "serverInfo": server_info(),
         "instructions": INSTRUCTIONS,
         "_meta": {"penfii/catalogVersion": catalog_version(ctx)},
@@ -612,24 +662,7 @@ async fn call_tool(
             let mut meta = json!({"penfii/requestId": request_id});
             if !failure.needed_scopes.is_empty() {
                 // ChatGPT shows its sign-in UI from this hint; the HTTP challenge covers the rest.
-                // A new consent replaces the grant, so the request names what the connection
-                // already has plus what it is missing. The missing ones come first: Claude Code
-                // cuts the scope list in the message it shows, and the model should still see
-                // which permission is needed.
-                let mut wanted: Vec<&str> =
-                    failure.needed_scopes.iter().map(String::as_str).collect();
-                for held in &principal.scopes {
-                    if !wanted.contains(&held.as_str()) {
-                        wanted.push(held);
-                    }
-                }
-                let challenge = ctx.oauth.insufficient_scope_challenge(
-                    &wanted.join(" "),
-                    &format!(
-                        "This tool needs more permission: {}",
-                        failure.needed_scopes.join(" ")
-                    ),
-                );
+                let challenge = scope_challenge(ctx, principal, &failure);
                 meta["mcp/www_authenticate"] = json!([challenge.clone()]);
                 reply_challenge = Some(challenge);
             }
@@ -702,6 +735,48 @@ async fn call_tool(
         reply.status = 403;
         reply.challenge = reply_challenge;
     }
+    reply
+}
+
+/// The `WWW-Authenticate` challenge for a call that needs scopes the connection lacks. A new consent replaces the
+/// grant, so the request names what the connection already has plus what it is missing. The missing ones come first:
+/// Claude Code cuts the scope list in the message it shows, and the model should still see which permission is needed.
+pub(crate) fn scope_challenge(
+    ctx: &McpContext,
+    principal: &Principal,
+    failure: &tools::Failure,
+) -> String {
+    let mut wanted: Vec<&str> = failure.needed_scopes.iter().map(String::as_str).collect();
+    for held in &principal.scopes {
+        if !wanted.contains(&held.as_str()) {
+            wanted.push(held);
+        }
+    }
+    ctx.oauth.insufficient_scope_challenge(
+        &wanted.join(" "),
+        &format!(
+            "This tool needs more permission: {}",
+            failure.needed_scopes.join(" ")
+        ),
+    )
+}
+
+/// A protocol-level answer to a request the connection lacks a scope for: `403` with the challenge.
+pub(crate) fn scope_denied(
+    ctx: &McpContext,
+    principal: &Principal,
+    id: &Value,
+    failure: &tools::Failure,
+) -> Reply {
+    let mut reply = Reply::rpc_error(
+        403,
+        id,
+        -32000,
+        &format!("{}: {}", failure.code, failure.message),
+        Some(json!({"code": failure.code, "scopes": failure.needed_scopes})),
+    )
+    .at("policy", None, "insufficient_scope");
+    reply.challenge = Some(scope_challenge(ctx, principal, failure));
     reply
 }
 

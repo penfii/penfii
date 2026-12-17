@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import type { BurndownPoint, EstimateUnit, ReportAmount, Sprint, SprintReport, VelocityEntry } from '@penfii/contracts'
 import { formatStamp } from '../../format'
-import { useI18n } from '../../i18n/I18nProvider'
+import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../queries'
+import { ChartScroll } from '../../ui/ChartScroll'
+import { useChartScale } from '../../ui/chartScale'
 import { useTicketPanel } from './panelParam'
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -23,26 +25,40 @@ function AmountNotes({ amount }: { amount: ReportAmount }) {
   return <dd className="report-notes">{notes.length > 0 ? notes.join(' · ') : t('report.note.none')}</dd>
 }
 
+// The chart's own sizes at the default text size; the text size multiplies them (the labels are rem), and the frame never shrinks the
+// drawing below that, so the text is never smaller than its size: the box around it scrolls instead (PFI-146).
 const WIDTH = 480
 const HEIGHT = 170
 const PAD = 30
 
+/** The numbers of a chart for a text size `s`, and the props of its `svg`. */
+function frame(s: number) {
+  const width = WIDTH * s
+  const height = HEIGHT * s
+  const pad = PAD * s
+  return { width, height, pad, svg: { className: 'report-chart', viewBox: `0 0 ${String(width)} ${String(height)}`, style: { minWidth: width } } }
+}
+
 /** A line over the points: inline SVG, with the same numbers in a table beside it. */
 function Line({ values, label }: { values: number[]; label: string }) {
+  const s = useChartScale()
+  const { width: WIDTH, height: HEIGHT, pad: PAD, svg } = frame(s)
   const top = Math.max(...values, 1)
   const x = (index: number) => PAD + ((WIDTH - 2 * PAD) * index) / Math.max(values.length - 1, 1)
   const y = (value: number) => HEIGHT - PAD - ((HEIGHT - 2 * PAD) * value) / top
   return (
-    <svg className="report-chart" viewBox={`0 0 ${String(WIDTH)} ${String(HEIGHT)}`} role="img" aria-label={label}>
-      <line x1={PAD} y1={HEIGHT - PAD} x2={WIDTH - PAD} y2={HEIGHT - PAD} className="axis" />
-      <line x1={PAD} y1={PAD} x2={PAD} y2={HEIGHT - PAD} className="axis" />
-      <text x={PAD - 4} y={PAD + 4} textAnchor="end" className="axis-label">{top}</text>
-      <text x={PAD - 4} y={HEIGHT - PAD + 4} textAnchor="end" className="axis-label">0</text>
-      <polyline className="series" fill="none" points={values.map((value, index) => `${String(x(index))},${String(y(value))}`).join(' ')} />
-      {values.map((value, index) => (
-        <circle key={index} className="dot" cx={x(index)} cy={y(value)} r={3} />
-      ))}
-    </svg>
+    <ChartScroll label={label}>
+      <svg {...svg} role="img" aria-label={label}>
+        <line x1={PAD} y1={HEIGHT - PAD} x2={WIDTH - PAD} y2={HEIGHT - PAD} className="axis" />
+        <line x1={PAD} y1={PAD} x2={PAD} y2={HEIGHT - PAD} className="axis" />
+        <text x={PAD - 4 * s} y={PAD + 4 * s} textAnchor="end" className="axis-label">{top}</text>
+        <text x={PAD - 4 * s} y={HEIGHT - PAD + 4 * s} textAnchor="end" className="axis-label">0</text>
+        <polyline className="series" fill="none" points={values.map((value, index) => `${String(x(index))},${String(y(value))}`).join(' ')} />
+        {values.map((value, index) => (
+          <circle key={index} className="dot" cx={x(index)} cy={y(value)} r={3 * s} />
+        ))}
+      </svg>
+    </ChartScroll>
   )
 }
 
@@ -234,28 +250,40 @@ export function SprintReportPanel({ sprint }: { sprint: Sprint }) {
   )
 }
 
+const BAR_NAME_CHARS = 12
+
 function VelocityBars({ entries, label }: { entries: VelocityEntry[]; label: string }) {
+  const s = useChartScale()
+  const { width: WIDTH, height: HEIGHT, pad: PAD, svg } = frame(s)
   const values = entries.map((entry) => Number(entry.completed?.value ?? '0'))
   const top = Math.max(...values, 1)
   const slot = (WIDTH - 2 * PAD) / Math.max(values.length, 1)
+  // A name cut for the axis is whole in the title of its bar and in the chart's own name (the children of an image are not read).
+  const names = entries.map((entry) => entry.sprint.name)
+  const named = names.some((name) => [...name].length > BAR_NAME_CHARS) ? `${label}: ${names.map((name, index) => `${name} ${String(values[index])}`).join(', ')}` : label
   return (
-    <svg className="report-chart" viewBox={`0 0 ${String(WIDTH)} ${String(HEIGHT)}`} role="img" aria-label={label}>
-      <line x1={PAD} y1={HEIGHT - PAD} x2={WIDTH - PAD} y2={HEIGHT - PAD} className="axis" />
-      <text x={PAD - 4} y={PAD + 4} textAnchor="end" className="axis-label">{top}</text>
-      <text x={PAD - 4} y={HEIGHT - PAD + 4} textAnchor="end" className="axis-label">0</text>
-      {values.map((value, index) => {
-        const height = ((HEIGHT - 2 * PAD) * value) / top
-        const center = PAD + slot * index + slot / 2
-        const name = entries[index].sprint.name
-        return (
-          <g key={entries[index].sprint.id}>
-            <rect className="bar" x={center - Math.min(slot * 0.7, 56) / 2} y={HEIGHT - PAD - height} width={Math.min(slot * 0.7, 56)} height={height} />
-            <text x={center} y={HEIGHT - PAD - height - 4} textAnchor="middle" className="axis-label">{value}</text>
-            <text x={center} y={HEIGHT - PAD + 12} textAnchor="middle" className="axis-label">{name.length > 12 ? `${name.slice(0, 11)}…` : name}</text>
-          </g>
-        )
-      })}
-    </svg>
+    <ChartScroll label={label}>
+      <svg {...svg} role="img" aria-label={named}>
+        <line x1={PAD} y1={HEIGHT - PAD} x2={WIDTH - PAD} y2={HEIGHT - PAD} className="axis" />
+        <text x={PAD - 4 * s} y={PAD + 4 * s} textAnchor="end" className="axis-label">{top}</text>
+        <text x={PAD - 4 * s} y={HEIGHT - PAD + 4 * s} textAnchor="end" className="axis-label">0</text>
+        {values.map((value, index) => {
+          const height = ((HEIGHT - 2 * PAD) * value) / top
+          const center = PAD + slot * index + slot / 2
+          const name = names[index]
+          const chars = [...name]
+          const barWidth = Math.min(slot * 0.7, 56 * s)
+          return (
+            <g key={entries[index].sprint.id}>
+              <title>{`${name}: ${String(value)}`}</title>
+              <rect className="bar" x={center - barWidth / 2} y={HEIGHT - PAD - height} width={barWidth} height={height} />
+              <text x={center} y={HEIGHT - PAD - height - 4 * s} textAnchor="middle" className="axis-label">{value}</text>
+              <text x={center} y={HEIGHT - PAD + 12 * s} textAnchor="middle" className="axis-label">{chars.length > BAR_NAME_CHARS ? `${chars.slice(0, BAR_NAME_CHARS - 1).join('')}…` : name}</text>
+            </g>
+          )
+        })}
+      </svg>
+    </ChartScroll>
   )
 }
 
@@ -341,7 +369,12 @@ export function VelocityPanel({ projectId }: { projectId: string }) {
 }
 
 /** The few numbers that tell where a Project stands, read live for the Tickets the person can see. */
-export function StatusSummary({ projectId }: { projectId: string }) {
+export function StatusSummary(props: Parameters<typeof StatusSummaryBody>[0]) {
+  // The texts are a catalog part (`report`): nothing is drawn until they are in.
+  return <CatalogPart name="report"><StatusSummaryBody {...props} /></CatalogPart>
+}
+
+function StatusSummaryBody({ projectId }: { projectId: string }) {
   const { t, locale } = useI18n()
   const summary = useQuery(queries.projectStatusSummary(projectId))
   if (summary.isPending) return <p className="hint" role="status">{t('loading')}</p>

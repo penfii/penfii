@@ -1,0 +1,985 @@
+//! Archive, unarchive, trash and restore of Projects and channels (PFI-156).
+//!
+//! A Project and a channel have the same two marks, independent of each other: `archived_at` (read-only, still in every
+//! link, out of the default lists) and `trashed_at` (hidden from everybody but the people who may restore it). A move to
+//! the trash does not touch `archived_at`, so a restore returns the Project or the channel to the state it had before
+//! (live or archived). Nothing below a Project is written by any of the four commands: what a channel, a Ticket or a
+//! Doc may do is worked out from the Project's state on every read, so putting the Project back leaves a channel or a
+//! Ticket that was archived or trashed by itself as it was. Members, roles, Team links, favorites, later, notification
+//! settings, webhooks and the switches of automation rules are not rows these commands write.
+//!
+//! Who may do what is not new: a Project's admin runs the Project and every channel in it; a channel's manager runs the
+//! channel; a Workspace owner or admin runs a public Workspace-wide channel (the people who may change a channel's
+//! settings today). A Workspace owner or admin is nothing to a Project they are not an admin of: the recovery that names
+//! an admin stays the way to reach one nobody runs.
+//!
+//! An archived Project takes no writes. That is enforced in the database (migration 0009, `penfii.require_project_writable`
+//! on the tables of a Project), which is the one check the web app, the API, MCP, Automation and webhooks all meet; a
+//! channel's own state is read with the channel (`access::ConvAccess::read_only_by`). A Project in the trash is read as
+//! not found by `project_role` and `penfii.in_share_scope`, so nothing inside it is readable by anyone.
+//!
+//! Every command answers the same way a repeated one does: a request that finds the state it asks for answers
+//! `409 …_already_…`/`…_not_…` and writes no event and no audit entry; a retry with the same idempotency key returns the
+//! first answer. Permanent deletion and automatic purge are not here: nothing in this module deletes a row.
+
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use penfii_contracts::{
+    SpaceLifecycle, SpaceLifecycleRequest, SpaceLifecycleState, SpaceTrash, TrashedSpace,
+};
+use serde_json::json;
+use sqlx::{PgConnection, PgPool, Row};
+use uuid::Uuid;
+
+use crate::access;
+use crate::admin;
+use crate::error::CoreError;
+use crate::events;
+use crate::platform::{self, ChangeNotice, ChangeOf};
+use crate::project_role;
+
+/// The four commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Archive,
+    Unarchive,
+    Trash,
+    Restore,
+}
+
+impl Action {
+    /// The word of the route (`/commands/{word}`) and of MCP's `action`.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "archive" => Some(Self::Archive),
+            "unarchive" => Some(Self::Unarchive),
+            "trash" => Some(Self::Trash),
+            "restore-from-trash" | "restore" => Some(Self::Restore),
+            _ => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Archive => "archive",
+            Self::Unarchive => "unarchive",
+            Self::Trash => "trash",
+            Self::Restore => "restore-from-trash",
+        }
+    }
+
+    /// The audit action and the event kind, for `project` or `channel`.
+    fn code(self, kind: Kind) -> &'static str {
+        match (kind, self) {
+            (Kind::Project, Self::Archive) => "project.archived",
+            (Kind::Project, Self::Unarchive) => "project.unarchived",
+            (Kind::Project, Self::Trash) => "project.trashed",
+            (Kind::Project, Self::Restore) => "project.restored",
+            (Kind::Channel, Self::Archive) => "channel.archived",
+            (Kind::Channel, Self::Unarchive) => "channel.unarchived",
+            (Kind::Channel, Self::Trash) => "channel.trashed",
+            (Kind::Channel, Self::Restore) => "channel.restored",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Project,
+    Channel,
+}
+
+impl Kind {
+    fn target(self) -> &'static str {
+        match self {
+            Self::Project => "PROJECT",
+            Self::Channel => "CHANNEL",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Project => "Project",
+            Self::Channel => "channel",
+        }
+    }
+}
+
+/// The state a Project or channel is in, in the words `expectedState` and the audit entries use.
+fn state_word(archived: bool, trashed: bool) -> &'static str {
+    if trashed {
+        "TRASHED"
+    } else if archived {
+        "ARCHIVED"
+    } else {
+        "ACTIVE"
+    }
+}
+
+/// What the row says before a command.
+struct Marks {
+    workspace_id: Uuid,
+    name: String,
+    visibility: Option<String>,
+    project_id: Option<Uuid>,
+    archived_at: Option<DateTime<Utc>>,
+    archived_by: Option<Uuid>,
+    trashed_at: Option<DateTime<Utc>>,
+    trashed_by: Option<Uuid>,
+}
+
+impl Marks {
+    fn state(&self) -> &'static str {
+        state_word(self.archived_at.is_some(), self.trashed_at.is_some())
+    }
+
+    fn lifecycle(&self, kind: Kind, id: Uuid) -> SpaceLifecycle {
+        SpaceLifecycle {
+            kind: kind.target().to_owned(),
+            id,
+            archived_at: self.archived_at,
+            archived_by: self.archived_by,
+            trashed_at: self.trashed_at,
+            trashed_by: self.trashed_by,
+        }
+    }
+}
+
+/// What the state a command finds makes of it: nothing to do, a refusal, or the new marks.
+fn transition(kind: Kind, action: Action, marks: &Marks) -> Result<(), CoreError> {
+    let (archived, trashed) = (marks.archived_at.is_some(), marks.trashed_at.is_some());
+    let project = kind == Kind::Project;
+    // The codes are `project_…` and `channel_…`; a fixed table keeps them `&'static str`.
+    let code = |project_code: &'static str, channel_code: &'static str| {
+        if project { project_code } else { channel_code }
+    };
+    match action {
+        Action::Archive | Action::Unarchive if trashed => Err(CoreError::conflict(
+            code("project_trashed", "channel_trashed"),
+            format!(
+                "the {} is in the trash; restore it before archiving or unarchiving it",
+                kind.noun()
+            ),
+        )),
+        Action::Archive if archived => Err(CoreError::conflict(
+            code("project_already_archived", "channel_already_archived"),
+            format!("the {} is already archived", kind.noun()),
+        )),
+        Action::Unarchive if !archived => Err(CoreError::conflict(
+            code("project_not_archived", "channel_not_archived"),
+            format!("the {} is not archived", kind.noun()),
+        )),
+        Action::Trash if trashed => Err(CoreError::conflict(
+            code("project_already_trashed", "channel_already_trashed"),
+            format!("the {} is already in the trash", kind.noun()),
+        )),
+        Action::Restore if !trashed => Err(CoreError::conflict(
+            code("project_not_trashed", "channel_not_trashed"),
+            format!("the {} is not in the trash", kind.noun()),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// How long a command asks for the exclusive lock of a Project's writes before it gives the attempt up.
+const WRITES_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Takes the exclusive lock of the Project's writers (`penfii.project_state_key`, taken shared by the write guard on every
+/// write to the Project's content), to the end of the transaction. Writers that are under way finish first; writers
+/// that start later see the new state. It asks again after a short pause instead of queuing, like the permission
+/// gate of an Automation step, so a writer is never queued behind this request.
+async fn lock_project_writes(conn: &mut PgConnection, project_id: Uuid) -> Result<(), CoreError> {
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(2);
+    loop {
+        let held: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(penfii.project_state_key($1))")
+                .bind(project_id)
+                .fetch_one(&mut *conn)
+                .await?;
+        if held {
+            return Ok(());
+        }
+        if started.elapsed() >= WRITES_LOCK_WAIT {
+            return Err(CoreError::DbUnavailable("project_writes_busy"));
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_millis(25));
+    }
+}
+
+/// A Project command. `idempotency_key` makes a retry return the first answer (after the permission checks, which run
+/// again). The notices go to the people whose lists and open pages change; publish them after this returns.
+pub async fn project_command(
+    pool: &PgPool,
+    actor: Uuid,
+    project_id: Uuid,
+    action: Action,
+    request: &SpaceLifecycleRequest,
+    idempotency_key: Option<&str>,
+) -> Result<(SpaceLifecycle, Vec<ChangeNotice>), CoreError> {
+    let mut tx = pool.begin().await?;
+    platform::permission_change_gate(&mut tx, ChangeOf::Project(project_id)).await?;
+    lock_project_writes(&mut tx, project_id).await?;
+    let marks = sqlx::query(
+        "SELECT workspace_id, name, archived_at, archived_by, trashed_at, trashed_by
+         FROM penfii.projects WHERE id = $1 FOR UPDATE",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .map(|row| -> Result<Marks, sqlx::Error> {
+        Ok(Marks {
+            workspace_id: row.try_get("workspace_id")?,
+            name: row.try_get("name")?,
+            visibility: None,
+            project_id: None,
+            archived_at: row.try_get("archived_at")?,
+            archived_by: row.try_get("archived_by")?,
+            trashed_at: row.try_get("trashed_at")?,
+            trashed_by: row.try_get("trashed_by")?,
+        })
+    })
+    .transpose()?
+    .ok_or(CoreError::NotFound)?;
+    // Project admins only, and a Project in the trash is known only to the people who may restore it. A Workspace
+    // owner or admin has no part in a Project they are not an admin of.
+    let (_, role) = project_role::project_role_in_trash(&mut tx, project_id, actor).await?;
+    match role.as_deref() {
+        Some(role) if project_role::can_manage(role) => {}
+        Some(_) if marks.trashed_at.is_none() => {
+            return Err(CoreError::forbidden("project admin required"));
+        }
+        _ => return Err(CoreError::NotFound),
+    }
+    let body =
+        json!({"id": project_id, "action": action.word(), "expectedState": request.expected_state});
+    if let Some(key) = idempotency_key
+        && let Some(first) = platform::replay::<SpaceLifecycle>(
+            &mut tx,
+            marks.workspace_id,
+            actor,
+            key,
+            "project.lifecycle",
+            &body,
+        )
+        .await?
+    {
+        tx.commit().await?;
+        return Ok((first, Vec::new()));
+    }
+    expect_state(request, &marks)?;
+    transition(Kind::Project, action, &marks)?;
+    let sql = match action {
+        Action::Archive => {
+            "UPDATE penfii.projects SET archived_at = now(), archived_by = $2 WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+        Action::Unarchive => {
+            "UPDATE penfii.projects SET archived_at = NULL, archived_by = NULL WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+        Action::Trash => {
+            "UPDATE penfii.projects SET trashed_at = now(), trashed_by = $2 WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+        Action::Restore => {
+            "UPDATE penfii.projects SET trashed_at = NULL, trashed_by = NULL WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+    };
+    let row = sqlx::query(sql)
+        .bind(project_id)
+        .bind(actor)
+        .fetch_one(&mut *tx)
+        .await?;
+    let before_state = marks.state();
+    let after = Marks {
+        archived_at: row.try_get("archived_at")?,
+        archived_by: row.try_get("archived_by")?,
+        trashed_at: row.try_get("trashed_at")?,
+        trashed_by: row.try_get("trashed_by")?,
+        ..marks
+    };
+    let result = after.lifecycle(Kind::Project, project_id);
+    record(
+        &mut tx,
+        Kind::Project,
+        action,
+        actor,
+        project_id,
+        &after,
+        before_state,
+    )
+    .await?;
+    let notices = project_notices(&mut tx, project_id, after.workspace_id, action).await?;
+    if let Some(key) = idempotency_key {
+        platform::finish(&mut tx, after.workspace_id, actor, key, 200, &result).await?;
+    }
+    tx.commit().await?;
+    Ok((result, notices))
+}
+
+/// The state a person saw when they opened a confirmation, against the state now: a command run on a changed state is
+/// refused with `409 state_changed`, so it never does something the person did not see.
+fn expect_state(request: &SpaceLifecycleRequest, marks: &Marks) -> Result<(), CoreError> {
+    match request.expected_state.as_deref() {
+        None => Ok(()),
+        Some(expected) if expected == marks.state() => Ok(()),
+        Some("ACTIVE" | "ARCHIVED" | "TRASHED") => Err(CoreError::conflict(
+            "state_changed",
+            "the state changed since it was read; read it again",
+        )),
+        Some(_) => Err(CoreError::validation(
+            "expectedState must be ACTIVE, ARCHIVED or TRASHED",
+        )),
+    }
+}
+
+/// The audit entry and the event of a command that changed something. The state before is given in words: the entry says
+/// what the actor changed from and to, without the name of a private channel (a private channel's name is never new
+/// information to the people who may read the audit log).
+async fn record(
+    conn: &mut PgConnection,
+    kind: Kind,
+    action: Action,
+    actor: Uuid,
+    id: Uuid,
+    after: &Marks,
+    before_state: &str,
+) -> Result<(), CoreError> {
+    let named = kind == Kind::Project || after.visibility.as_deref() != Some("PRIVATE");
+    let mut data = json!({
+        "from": before_state,
+        "to": after.state(),
+    });
+    if named {
+        data["name"] = json!(after.name);
+    }
+    if let Some(project) = after.project_id {
+        data["projectId"] = json!(project);
+    }
+    if let Some(visibility) = &after.visibility {
+        data["visibility"] = json!(visibility);
+    }
+    admin::audit(
+        conn,
+        after.workspace_id,
+        Some(actor),
+        action.code(kind),
+        kind.target(),
+        id,
+        data,
+    )
+    .await?;
+    events::emit_simple(
+        conn,
+        after.workspace_id,
+        kind.target(),
+        id,
+        action.code(kind),
+        Some(actor),
+        json!({"from": before_state, "to": after.state()}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Who has to look again after a Project command, as the notices every other change of what a person may open already
+/// uses: `Space` for the lists (every active member sees the Project in the list, with its mark), `Access` for the
+/// people of the Project and its channels (their open pages and sockets check again), `Project` for an open board.
+/// This is the one place a lifecycle write tells anybody; the per-user access version of PFI-137 is one more line here and
+/// in [`channel_notices`].
+async fn project_notices(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    workspace_id: Uuid,
+    action: Action,
+) -> Result<Vec<ChangeNotice>, CoreError> {
+    let everyone: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM penfii.workspace_members
+         WHERE workspace_id = $1 AND state = 'ACTIVE' ORDER BY user_id",
+    )
+    .bind(workspace_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut notices: Vec<ChangeNotice> = everyone
+        .iter()
+        .map(|user_id| ChangeNotice::Space { user_id: *user_id })
+        .collect();
+    if matches!(action, Action::Trash | Action::Restore) {
+        // The people of the Project, whether or not it is in the trash now, and the members of its channels.
+        let people: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT wm.user_id FROM penfii.workspace_members wm
+             WHERE wm.workspace_id = $1 AND wm.state = 'ACTIVE'
+               AND (penfii.has_project_role($2, wm.user_id)
+                    OR EXISTS (SELECT 1 FROM penfii.channel_members cm
+                               JOIN penfii.channels ch ON ch.id = cm.channel_id
+                               WHERE ch.project_id = $2 AND cm.user_id = wm.user_id))
+             ORDER BY wm.user_id",
+        )
+        .bind(workspace_id)
+        .bind(project_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        notices.extend(
+            people
+                .into_iter()
+                .map(|user_id| ChangeNotice::Access { user_id }),
+        );
+    }
+    notices.push(ChangeNotice::Project {
+        project_id,
+        change_seq: None,
+        write_id: None,
+    });
+    Ok(notices)
+}
+
+/// A channel command. The rules of who may run it are those of the channel's settings (`conversation::standing`).
+pub async fn channel_command(
+    pool: &PgPool,
+    actor: Uuid,
+    channel_id: Uuid,
+    action: Action,
+    request: &SpaceLifecycleRequest,
+    idempotency_key: Option<&str>,
+) -> Result<(SpaceLifecycle, Vec<ChangeNotice>), CoreError> {
+    let mut tx = pool.begin().await?;
+    platform::permission_change_gate(&mut tx, ChangeOf::Conversation(channel_id)).await?;
+    let marks = lock_channel(&mut tx, channel_id).await?;
+    let authority = channel_authority(&mut tx, actor, channel_id, &marks).await?;
+    authority.check(&marks)?;
+    let body =
+        json!({"id": channel_id, "action": action.word(), "expectedState": request.expected_state});
+    if let Some(key) = idempotency_key
+        && let Some(first) = platform::replay::<SpaceLifecycle>(
+            &mut tx,
+            marks.workspace_id,
+            actor,
+            key,
+            "channel.lifecycle",
+            &body,
+        )
+        .await?
+    {
+        tx.commit().await?;
+        return Ok((first, Vec::new()));
+    }
+    // A channel of a Project that is in the trash is not run on its own: restore the Project first.
+    if authority.project_trashed {
+        return Err(CoreError::conflict(
+            "project_trashed",
+            "the Project is in the trash; restore it first",
+        ));
+    }
+    expect_state(request, &marks)?;
+    transition(Kind::Channel, action, &marks)?;
+    let sql = match action {
+        Action::Archive => {
+            "UPDATE penfii.channels SET archived_at = now(), archived_by = $2 WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+        Action::Unarchive => {
+            "UPDATE penfii.channels SET archived_at = NULL, archived_by = NULL WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+        Action::Trash => {
+            "UPDATE penfii.channels SET trashed_at = now(), trashed_by = $2 WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+        Action::Restore => {
+            "UPDATE penfii.channels SET trashed_at = NULL, trashed_by = NULL WHERE id = $1
+             RETURNING archived_at, archived_by, trashed_at, trashed_by"
+        }
+    };
+    let row = sqlx::query(sql)
+        .bind(channel_id)
+        .bind(actor)
+        .fetch_one(&mut *tx)
+        .await?;
+    let before_state = marks.state();
+    let after = Marks {
+        archived_at: row.try_get("archived_at")?,
+        archived_by: row.try_get("archived_by")?,
+        trashed_at: row.try_get("trashed_at")?,
+        trashed_by: row.try_get("trashed_by")?,
+        ..marks
+    };
+    let result = after.lifecycle(Kind::Channel, channel_id);
+    record(
+        &mut tx,
+        Kind::Channel,
+        action,
+        actor,
+        channel_id,
+        &after,
+        before_state,
+    )
+    .await?;
+    let notices = channel_notices(&mut tx, channel_id, &after, action).await?;
+    if let Some(key) = idempotency_key {
+        platform::finish(&mut tx, after.workspace_id, actor, key, 200, &result).await?;
+    }
+    tx.commit().await?;
+    Ok((result, notices))
+}
+
+/// Locks the channel row and reads its marks; a channel that does not exist is not found.
+async fn lock_channel(conn: &mut PgConnection, channel_id: Uuid) -> Result<Marks, CoreError> {
+    read_channel(conn, channel_id, true).await
+}
+
+async fn read_channel(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    lock: bool,
+) -> Result<Marks, CoreError> {
+    let row = sqlx::query(&format!(
+        "SELECT c.workspace_id, ch.name, ch.visibility, ch.project_id,
+                ch.archived_at, ch.archived_by, ch.trashed_at, ch.trashed_by
+         FROM penfii.channels ch JOIN penfii.conversations c ON c.id = ch.id
+         WHERE ch.id = $1{}",
+        if lock { " FOR UPDATE OF ch" } else { "" }
+    ))
+    .bind(channel_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    Ok(Marks {
+        workspace_id: row.try_get("workspace_id")?,
+        name: row.try_get("name")?,
+        visibility: Some(row.try_get("visibility")?),
+        project_id: row.try_get("project_id")?,
+        archived_at: row.try_get("archived_at")?,
+        archived_by: row.try_get("archived_by")?,
+        trashed_at: row.try_get("trashed_at")?,
+        trashed_by: row.try_get("trashed_by")?,
+    })
+}
+
+/// What the person is to a channel, for the lifecycle commands and the trash lists.
+struct ChannelAuthority {
+    /// The person runs the channel: its manager, its Project's admin, or a Workspace owner or admin for a public
+    /// Workspace-wide channel.
+    runs: bool,
+    /// The person could read the channel if it were not in the trash.
+    could_read: bool,
+    project_trashed: bool,
+}
+
+impl ChannelAuthority {
+    /// Someone who does not run the channel and could not read it does not learn that it exists; a channel in the trash is
+    /// known only to the people who run it.
+    fn check(&self, marks: &Marks) -> Result<(), CoreError> {
+        if self.runs {
+            return Ok(());
+        }
+        if self.could_read && marks.trashed_at.is_none() {
+            Err(CoreError::forbidden("channel manager required"))
+        } else {
+            Err(CoreError::NotFound)
+        }
+    }
+}
+
+async fn channel_authority(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    channel_id: Uuid,
+    marks: &Marks,
+) -> Result<ChannelAuthority, CoreError> {
+    let workspace_role = access::require_member(conn, marks.workspace_id, actor).await?;
+    let (manager, could_read): (bool, bool) = sqlx::query_as(&format!(
+        "SELECT COALESCE({role} = 'MANAGER', false), COALESCE({access}, false)
+         FROM penfii.channels ch
+         LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
+         WHERE ch.id = $1",
+        role = access::CHANNEL_ROLE,
+        access = access::CHANNEL_ACCESS,
+    ))
+    .bind(channel_id)
+    .bind(actor)
+    .fetch_one(&mut *conn)
+    .await?;
+    let (project_admin, project_trashed) = match marks.project_id {
+        Some(project_id) => {
+            let trashed: bool = sqlx::query_scalar(
+                "SELECT trashed_at IS NOT NULL FROM penfii.projects WHERE id = $1",
+            )
+            .bind(project_id)
+            .fetch_one(&mut *conn)
+            .await?;
+            let (_, role) = project_role::project_role_in_trash(conn, project_id, actor).await?;
+            (
+                role.as_deref().is_some_and(project_role::can_manage),
+                trashed,
+            )
+        }
+        None => (false, false),
+    };
+    let workspace_admin = workspace_role == "OWNER" || workspace_role == "ADMIN";
+    let global_public = marks.project_id.is_none()
+        && marks.visibility.as_deref() != Some("PRIVATE")
+        && workspace_admin;
+    Ok(ChannelAuthority {
+        runs: manager || project_admin || global_public,
+        could_read,
+        project_trashed,
+    })
+}
+
+/// Who looks again after a channel command: the channel's people, or for a public channel everybody who sees it listed.
+async fn channel_notices(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    marks: &Marks,
+    action: Action,
+) -> Result<Vec<ChangeNotice>, CoreError> {
+    let private = marks.visibility.as_deref() == Some("PRIVATE");
+    let people: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT wm.user_id FROM penfii.workspace_members wm
+         WHERE wm.workspace_id = $1 AND wm.state = 'ACTIVE'
+           AND (EXISTS (SELECT 1 FROM penfii.channel_members cm
+                        WHERE cm.channel_id = $2 AND cm.user_id = wm.user_id)
+                OR ($3::uuid IS NOT NULL AND penfii.has_project_role($3, wm.user_id)
+                    AND (NOT $4 OR EXISTS (SELECT 1 FROM penfii.project_user_grants g
+                                           WHERE g.project_id = $3 AND g.user_id = wm.user_id
+                                             AND g.role IN ('ADMIN', 'OWNER'))))
+                OR (NOT $4 AND $3::uuid IS NULL))
+         ORDER BY wm.user_id",
+    )
+    .bind(marks.workspace_id)
+    .bind(channel_id)
+    .bind(marks.project_id)
+    .bind(private)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut notices = Vec::with_capacity(people.len() * 2);
+    for user_id in people {
+        notices.push(ChangeNotice::Space { user_id });
+        if matches!(action, Action::Trash | Action::Restore) {
+            notices.push(ChangeNotice::Access { user_id });
+        }
+    }
+    Ok(notices)
+}
+
+/// What a link to a Project shows: its state for a person who may open it, and the trash notice for a person who may
+/// restore it. Anyone else gets "not found", like for a Project that does not exist.
+pub async fn project_state(
+    pool: &PgPool,
+    actor: Uuid,
+    project_id: Uuid,
+) -> Result<SpaceLifecycleState, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let row = sqlx::query(
+        "SELECT p.name, p.ticket_prefix, p.archived_at, p.archived_by, p.trashed_at, p.trashed_by,
+                (SELECT u.display_name FROM penfii.users u WHERE u.id = p.trashed_by) AS trashed_by_name
+         FROM penfii.projects p WHERE p.id = $1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    let (_, role) = project_role::project_role_in_trash(&mut conn, project_id, actor).await?;
+    let trashed_at: Option<DateTime<Utc>> = row.try_get("trashed_at")?;
+    let archived_at: Option<DateTime<Utc>> = row.try_get("archived_at")?;
+    let can_manage = role.as_deref().is_some_and(project_role::can_manage);
+    if trashed_at.is_some() && !can_manage {
+        return Err(CoreError::NotFound);
+    }
+    let name: String = row.try_get("name")?;
+    let lifecycle = SpaceLifecycle {
+        kind: "PROJECT".into(),
+        id: project_id,
+        archived_at,
+        archived_by: row.try_get("archived_by")?,
+        trashed_at,
+        trashed_by: row.try_get("trashed_by")?,
+    };
+    let trashed = match (trashed_at, lifecycle.trashed_by) {
+        (Some(at), Some(by)) => Some(TrashedSpace {
+            kind: "PROJECT".into(),
+            id: project_id,
+            name: name.clone(),
+            ticket_prefix: Some(row.try_get("ticket_prefix")?),
+            visibility: None,
+            project_id: None,
+            project_name: None,
+            trashed_at: at,
+            trashed_by: by,
+            trashed_by_name: row
+                .try_get::<Option<String>, _>("trashed_by_name")?
+                .unwrap_or_default(),
+            restores_to: restores_to(archived_at.is_some()).into(),
+        }),
+        _ => None,
+    };
+    Ok(SpaceLifecycleState {
+        lifecycle,
+        name,
+        can_restore: trashed.is_some() && can_manage,
+        trashed,
+    })
+}
+
+fn restores_to(archived: bool) -> &'static str {
+    if archived { "ARCHIVED" } else { "ACTIVE" }
+}
+
+/// The same for a channel.
+pub async fn channel_state(
+    pool: &PgPool,
+    actor: Uuid,
+    channel_id: Uuid,
+) -> Result<SpaceLifecycleState, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let marks = read_channel(&mut conn, channel_id, false).await?;
+    let authority = channel_authority(&mut conn, actor, channel_id, &marks).await?;
+    // A channel of a Project in the trash is hidden with it. A link to it tells the people who may restore the Project that
+    // the Project is in the trash (the Project's own state, which they may read anyway); anyone else gets "not found",
+    // and nobody learns anything of the channel.
+    if authority.project_trashed {
+        let Some(project_id) = marks.project_id else {
+            return Err(CoreError::NotFound);
+        };
+        drop(conn);
+        return project_state(pool, actor, project_id).await;
+    }
+    // A channel in the trash is for the people who run it; otherwise whoever may read it sees its state.
+    if marks.trashed_at.is_some() || !authority.could_read {
+        authority.check(&marks)?;
+    }
+    let lifecycle = marks.lifecycle(Kind::Channel, channel_id);
+    let trashed = match (marks.trashed_at, marks.trashed_by) {
+        (Some(at), Some(by)) => Some(trashed_channel(&mut conn, channel_id, &marks, at, by).await?),
+        _ => None,
+    };
+    Ok(SpaceLifecycleState {
+        lifecycle,
+        name: marks.name.clone(),
+        can_restore: trashed.is_some() && authority.runs && !authority.project_trashed,
+        trashed,
+    })
+}
+
+async fn trashed_channel(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    marks: &Marks,
+    at: DateTime<Utc>,
+    by: Uuid,
+) -> Result<TrashedSpace, CoreError> {
+    let (by_name, project_name): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT (SELECT display_name FROM penfii.users WHERE id = $1),
+                (SELECT name FROM penfii.projects WHERE id = $2)",
+    )
+    .bind(by)
+    .bind(marks.project_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(TrashedSpace {
+        kind: "CHANNEL".into(),
+        id: channel_id,
+        name: marks.name.clone(),
+        ticket_prefix: None,
+        visibility: marks.visibility.clone(),
+        project_id: marks.project_id,
+        project_name,
+        trashed_at: at,
+        trashed_by: by,
+        trashed_by_name: by_name.unwrap_or_default(),
+        restores_to: restores_to(marks.archived_at.is_some()).into(),
+    })
+}
+
+/// The Workspace trash: the Projects and channels the person may restore, newest first. A Project is listed to its admins; a
+/// channel to the people who run it (its manager, its Project's admin, a Workspace owner or admin for a public
+/// Workspace-wide channel). A channel the person cannot run is not listed, whatever its name or visibility, and a channel of
+/// a Project that is itself in the trash is left out until the Project is restored.
+pub async fn space_trash(
+    pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
+) -> Result<SpaceTrash, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let workspace_role = access::require_member(&mut conn, workspace_id, actor).await?;
+    let workspace_admin = workspace_role == "OWNER" || workspace_role == "ADMIN";
+    let mut items: Vec<TrashedSpace> = Vec::new();
+    let projects = sqlx::query(
+        "SELECT p.id, p.name, p.ticket_prefix, p.archived_at, p.trashed_at, p.trashed_by,
+                (SELECT u.display_name FROM penfii.users u WHERE u.id = p.trashed_by) AS trashed_by_name
+         FROM penfii.projects p
+         WHERE p.workspace_id = $1 AND p.trashed_at IS NOT NULL
+         ORDER BY p.trashed_at DESC, p.id",
+    )
+    .bind(workspace_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in projects {
+        let id: Uuid = row.try_get("id")?;
+        let (_, role) = project_role::project_role_in_trash(&mut conn, id, actor).await?;
+        if !role.as_deref().is_some_and(project_role::can_manage) {
+            continue;
+        }
+        items.push(TrashedSpace {
+            kind: "PROJECT".into(),
+            id,
+            name: row.try_get("name")?,
+            ticket_prefix: Some(row.try_get("ticket_prefix")?),
+            visibility: None,
+            project_id: None,
+            project_name: None,
+            trashed_at: row.try_get("trashed_at")?,
+            trashed_by: row.try_get("trashed_by")?,
+            trashed_by_name: row
+                .try_get::<Option<String>, _>("trashed_by_name")?
+                .unwrap_or_default(),
+            restores_to: restores_to(
+                row.try_get::<Option<DateTime<Utc>>, _>("archived_at")?
+                    .is_some(),
+            )
+            .into(),
+        });
+    }
+    let channels = sqlx::query(&format!(
+        "SELECT ch.id, ch.name, ch.visibility, ch.project_id, ch.archived_at, ch.trashed_at, ch.trashed_by,
+                (SELECT u.display_name FROM penfii.users u WHERE u.id = ch.trashed_by) AS trashed_by_name,
+                (SELECT p.name FROM penfii.projects p WHERE p.id = ch.project_id) AS project_name,
+                COALESCE({role} = 'MANAGER', false) AS manager
+         FROM penfii.channels ch
+         JOIN penfii.conversations c ON c.id = ch.id
+         LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
+         WHERE c.workspace_id = $1 AND ch.trashed_at IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM penfii.projects p WHERE p.id = ch.project_id AND p.trashed_at IS NOT NULL)
+         ORDER BY ch.trashed_at DESC, ch.id",
+        role = access::CHANNEL_ROLE,
+    ))
+    .bind(workspace_id)
+    .bind(actor)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in channels {
+        let project_id: Option<Uuid> = row.try_get("project_id")?;
+        let visibility: String = row.try_get("visibility")?;
+        let manager: bool = row.try_get("manager")?;
+        let project_admin = match project_id {
+            Some(project_id) => {
+                let (_, role) =
+                    project_role::project_role_in_trash(&mut conn, project_id, actor).await?;
+                role.as_deref().is_some_and(project_role::can_manage)
+            }
+            None => false,
+        };
+        let global_public = project_id.is_none() && visibility != "PRIVATE" && workspace_admin;
+        if !(manager || project_admin || global_public) {
+            continue;
+        }
+        items.push(TrashedSpace {
+            kind: "CHANNEL".into(),
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            ticket_prefix: None,
+            visibility: Some(visibility),
+            project_id,
+            project_name: row.try_get("project_name")?,
+            trashed_at: row.try_get("trashed_at")?,
+            trashed_by: row.try_get("trashed_by")?,
+            trashed_by_name: row
+                .try_get::<Option<String>, _>("trashed_by_name")?
+                .unwrap_or_default(),
+            restores_to: restores_to(
+                row.try_get::<Option<DateTime<Utc>>, _>("archived_at")?
+                    .is_some(),
+            )
+            .into(),
+        });
+    }
+    items.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at).then(a.id.cmp(&b.id)));
+    Ok(SpaceTrash { items })
+}
+
+/// Whether the person has anything to restore or may restore something at all: the Workspace owners and admins, and
+/// whoever administers a Project or manages a channel, always see the trash menu.
+pub async fn can_open_trash(
+    pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let role = access::require_member(&mut conn, workspace_id, actor).await?;
+    if role == "OWNER" || role == "ADMIN" {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM penfii.projects p
+            WHERE p.workspace_id = $1 AND p.trashed_at IS NULL AND penfii.in_share_scope(p.id, NULL, $2)
+              AND EXISTS (SELECT 1 FROM penfii.project_user_grants g
+                          WHERE g.project_id = p.id AND g.user_id = $2 AND g.role IN ('ADMIN', 'OWNER')))
+         OR EXISTS (
+            SELECT 1 FROM penfii.channel_members cm
+            JOIN penfii.channels ch ON ch.id = cm.channel_id
+            JOIN penfii.conversations c ON c.id = ch.id
+            WHERE c.workspace_id = $1 AND cm.user_id = $2 AND cm.role = 'MANAGER')",
+    )
+    .bind(workspace_id)
+    .bind(actor)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// The way in for a Workspace member who sees a Project exists but cannot enter it (PFI-124): who to ask. It answers only
+/// someone who is an active member of the Workspace and has no role in the Project, for a Project that is not in the trash;
+/// for anything else it is "not found", so the page of a Project that is theirs, one in the trash or one that does not
+/// exist all look alike. The contacts are Workspace owners and admins, never the Project's own admins.
+pub async fn join_guide(
+    pool: &PgPool,
+    actor: Uuid,
+    project_id: Uuid,
+) -> Result<penfii_contracts::ProjectJoinGuide, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let row = sqlx::query(
+        "SELECT workspace_id, name, archived_at IS NOT NULL AS archived
+         FROM penfii.projects WHERE id = $1 AND trashed_at IS NULL",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    let workspace_id: Uuid = row.try_get("workspace_id")?;
+    access::require_member(&mut conn, workspace_id, actor).await?;
+    let (_, role) = project_role::project_role(&mut conn, project_id, actor).await?;
+    if role.is_some() {
+        return Err(CoreError::NotFound);
+    }
+    let contacts = sqlx::query(
+        "SELECT u.id, u.display_name, wm.role, u.avatar_object_key IS NOT NULL AS has_avatar
+         FROM penfii.workspace_members wm
+         JOIN penfii.users u ON u.id = wm.user_id AND u.disabled_at IS NULL
+         WHERE wm.workspace_id = $1 AND wm.state = 'ACTIVE' AND wm.role IN ('OWNER', 'ADMIN') AND wm.user_id <> $2
+         ORDER BY (wm.role = 'OWNER') DESC, u.display_name, u.id
+         LIMIT 3",
+    )
+    .bind(workspace_id)
+    .bind(actor)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = Vec::with_capacity(contacts.len());
+    for contact in contacts {
+        out.push(penfii_contracts::JoinGuideContact {
+            user_id: contact.try_get("id")?,
+            display_name: contact.try_get("display_name")?,
+            role: contact.try_get("role")?,
+            has_avatar: contact.try_get("has_avatar")?,
+        });
+    }
+    Ok(penfii_contracts::ProjectJoinGuide {
+        project_id,
+        name: row.try_get("name")?,
+        archived: row.try_get("archived")?,
+        contacts: out,
+    })
+}

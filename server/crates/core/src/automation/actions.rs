@@ -20,7 +20,7 @@ use crate::work::{self, TicketUpdate, TransitionRequest};
 /// How a step ended when it did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepFailure {
-    /// The run's resulting state: FAILED, BLOCKED_PERMISSION or BLOCKED_WORKFLOW.
+    /// The run's resulting state: FAILED, BLOCKED_PERMISSION, BLOCKED_WORKFLOW or CANCELED (the place closed).
     pub run_state: &'static str,
     pub code: String,
     /// A transient database condition: the run is queued again instead of failing.
@@ -97,6 +97,16 @@ pub fn classify(error: &CoreError) -> StepFailure {
             if code.starts_with("transition_") || WORKFLOW_CODES.contains(code) =>
         {
             ((*code).into(), "BLOCKED_WORKFLOW")
+        }
+        // The Project was archived or moved to the trash while the run was going: what is done stays, the rest does not
+        // run (not a failure of the rule, and not retried; it does not run later when the Project is back either).
+        CoreError::Conflict { code, .. }
+            if matches!(
+                *code,
+                "project_archived" | "project_trashed" | "channel_read_only"
+            ) =>
+        {
+            ((*code).into(), "CANCELED")
         }
         CoreError::Denied { code, .. } => ((*code).into(), "BLOCKED_PERMISSION"),
         CoreError::Rule { code, .. } | CoreError::Conflict { code, .. } => {

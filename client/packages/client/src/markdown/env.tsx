@@ -29,6 +29,8 @@ export type RichTextEnv = {
    * within the app as for any link.
    */
   openTicket?: (ticketId: string) => boolean
+  /** Where the reader is now (the router's place and the address bar's, as one opaque string), read when asked: a click on a chip that was still being read is kept for the place it was made at (PFI-141). */
+  place?: () => string
   /**
    * Tickets and Docs the writer can read now that match what follows `@` (bounded, no counts). Absent: `@` offers people
    * only.

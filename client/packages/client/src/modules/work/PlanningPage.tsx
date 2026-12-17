@@ -6,8 +6,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import type { EstimateUnit, Milestone, ProjectPlanning, Sprint, SprintArchiveChoice, SprintOutcome, SprintResult } from '@penfii/contracts'
 import { api } from '../../api'
-import { Badge, Button, Dialog, Tabs } from '../../design/ui'
-import { useI18n } from '../../i18n/I18nProvider'
+import { Badge, Button, Dialog, Field, Tabs } from '../../design/ui'
+import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { ListLayout } from './ListLayout'
@@ -25,6 +25,9 @@ import { shortLength, shortText } from '../markdown-editor/shortCount'
 import { browserZone, formatZoned, instantToLocalInput, localInputToInstant, timeZones } from './zonedTime'
 import { buildSections, defaultDefinition, emptyFilter, workTicketsFromBoard, type WorkTicket } from './viewModel'
 import { afterOwnWrite } from './ownWrites'
+import { CountedInput, focusFirstOver } from '../../ui/countedInput'
+import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
+import { useProjectBoard } from './useProjectBoard'
 
 type Mode = 'sprints' | 'milestones'
 type Failure = 'generic' | 'conflict' | 'state' | null
@@ -35,7 +38,12 @@ type Failure = 'generic' | 'conflict' | 'state' | null
  * participation instead, because the current assignments are gone by then. Closing never changes a
  * Ticket's State.
  */
-export function PlanningPage({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
+export function PlanningPage(props: Parameters<typeof PlanningPageBody>[0]) {
+  // The texts are a catalog part (`report`): nothing is drawn until they are in.
+  return <CatalogPart name="report"><PlanningPageBody {...props} /></CatalogPart>
+}
+
+function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<Mode>('sprints')
@@ -104,7 +112,7 @@ type Run = (action: () => Promise<unknown>) => Promise<boolean>
 
 /** The Project's Tickets as the rows List shows, loaded once for every list on the page. */
 function useProjectRows(projectId: string, workspaceId: string) {
-  const board = useQuery(queries.projectBoard(projectId))
+  const board = useProjectBoard(projectId)
   const space = useQuery(queries.space(workspaceId))
   const name = space.data?.projects.find((project) => project.id === projectId)?.name ?? ''
   const channels = new Map((space.data?.channels ?? []).filter((channel) => channel.projectId === projectId).map((channel) => [channel.id, channel.name]))
@@ -311,6 +319,7 @@ function labelSet(t: ReturnType<typeof useI18n>['t']) {
     priority: (value: string) => t(`work.priority.${value as 'LOW'}`),
     category: (value: 'NOT_STARTED' | 'IN_PROGRESS' | 'DONE' | 'CANCELED') => t(`work.category.${value}`),
     noMilestone: t('view.group.noMilestone'),
+    noLabel: t('view.group.noLabel'),
   }
 }
 
@@ -391,6 +400,7 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
 
   async function create(event: FormEvent) {
     event.preventDefault()
+    if (focusFirstOver(event.currentTarget)) return
     if (!ready || busy) return
     setBusy(true)
     const ok = await run(() => api.createSprint(projectId, { name: name.trim(), ...(shortText(goal) ? { goal: shortText(goal) } : {}), startsOn: starts, endsOn: ends, ...(zone.trim() ? { timeZone: zone.trim() } : {}), ...(unit ? { estimateUnit: unit } : {}) }, newIdempotencyKey()))
@@ -402,7 +412,7 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
     <Dialog open title={t('planning.sprint.new')} onClose={onDone} presentation="full">
       <ShortLeaveGuard active={!busy && (name.trim() !== '' || goal.trim() !== '')} />
       <form className="view-form planning-form" onSubmit={(event) => void create(event)}>
-        <input aria-label={t('planning.sprint.name')} placeholder={t('planning.sprint.name')} value={name} maxLength={80} autoFocus onChange={(event) => setName(event.target.value)} />
+        <CountedInput aria-label={t('planning.sprint.name')} placeholder={t('planning.sprint.name')} value={name} limit={SHORT_NAME_MAX} autoFocus onChange={(event) => setName(event.target.value)} />
         <ShortMarkdownField label={t('planning.sprint.goal')} placeholder={t('planning.sprint.goal')} value={goal} maxChars={SHORT_TEXT_MAX} onChange={setGoal} />
         <div className="planning-dates">
           <label>
@@ -643,6 +653,7 @@ function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; 
 
   async function create(event: FormEvent) {
     event.preventDefault()
+    if (focusFirstOver(event.currentTarget)) return
     if (!name.trim() || busy || shortLength(description) > SHORT_TEXT_MAX) return
     setBusy(true)
     const ok = await run(() => api.createMilestone(projectId, { name: name.trim(), ...(shortText(description) ? { description: shortText(description) } : {}), targetOn: target || null }, newIdempotencyKey()))
@@ -653,7 +664,7 @@ function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; 
     <Dialog open title={t('planning.milestone.new')} onClose={onDone}>
       <ShortLeaveGuard active={!busy && (name.trim() !== '' || description.trim() !== '')} />
       <form className="view-form planning-form" onSubmit={(event) => void create(event)}>
-        <label className="field"><span>{t('planning.milestone.name')}</span><input autoFocus aria-label={t('planning.milestone.name')} value={name} maxLength={80} onChange={(event) => setName(event.target.value)} /></label>
+        <Field label={t('planning.milestone.name')} limit={{ value: name, max: SHORT_NAME_MAX }}><input autoFocus value={name} onChange={(event) => setName(event.target.value)} /></Field>
         <div className="field">
           <span className="field-label">{t('planning.milestone.description')}</span>
           <ShortMarkdownField label={t('planning.milestone.description')} value={description} maxChars={SHORT_TEXT_MAX} onChange={setDescription} />

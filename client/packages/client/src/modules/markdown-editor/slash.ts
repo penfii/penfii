@@ -1,4 +1,5 @@
 import { clampTable, type FormatCommand, type MermaidExample } from './format'
+import { chordOf, shortcutText } from './shortcuts'
 
 /** What a slash entry does once chosen. `open` hands over to another menu or a picker; the others are formats. */
 export type SlashAction =
@@ -12,29 +13,45 @@ export type SlashItem = {
   action: SlashAction
   /** Text of the entry that depends on the argument typed after the name (`table 4x3`). */
   arg?: 'table' | 'language' | 'mermaid'
+  /**
+   * The Markdown the entry writes, shown beside its name (PFI-125). `{text}` and `{title}` stand for the placeholder words
+   * the editor puts in the text, which the caller writes in the writer's language. The entries that open a picker show the
+   * character that opens the same picker by typing (`@`, `:`); a file or a template has none. slash.test.ts checks every
+   * format entry against what `runFormat` really writes.
+   */
+  syntax?: string
 }
 
 export const SLASH_ITEMS: SlashItem[] = [
-  { id: 'h1', keywords: ['h1', 'heading1', 'title', '제목1', '제목', '큰제목'], action: { type: 'format', command: { kind: 'heading', level: 1 } } },
-  { id: 'h2', keywords: ['h2', 'heading2', 'heading', '제목2', '제목', '중제목'], action: { type: 'format', command: { kind: 'heading', level: 2 } } },
-  { id: 'h3', keywords: ['h3', 'heading3', '제목3', '제목', '작은제목'], action: { type: 'format', command: { kind: 'heading', level: 3 } } },
-  { id: 'bold', keywords: ['bold', 'strong', '굵게', '볼드'], action: { type: 'format', command: { kind: 'bold' } } },
-  { id: 'italic', keywords: ['italic', 'emphasis', '기울임', '이탤릭'], action: { type: 'format', command: { kind: 'italic' } } },
-  { id: 'strike', keywords: ['strike', 'strikethrough', '취소선'], action: { type: 'format', command: { kind: 'strike' } } },
-  { id: 'quote', keywords: ['quote', 'blockquote', '인용'], action: { type: 'format', command: { kind: 'quote' } } },
-  { id: 'bullet', keywords: ['bullet', 'list', 'ul', '글머리', '목록', '리스트'], action: { type: 'format', command: { kind: 'bullet' } } },
-  { id: 'ordered', keywords: ['numbered', 'ordered', 'ol', '번호', '번호목록'], action: { type: 'format', command: { kind: 'ordered' } } },
-  { id: 'task', keywords: ['task', 'todo', 'checklist', 'checkbox', '체크리스트', '할일', '체크'], action: { type: 'format', command: { kind: 'task' } } },
-  { id: 'code', keywords: ['code', '코드'], arg: 'language', action: { type: 'format', command: { kind: 'codeBlock' } } },
-  { id: 'inlineCode', keywords: ['inlinecode', 'monospace', '인라인코드'], action: { type: 'format', command: { kind: 'code' } } },
-  { id: 'table', keywords: ['table', 'grid', '표', '테이블'], arg: 'table', action: { type: 'format', command: { kind: 'table' } } },
-  { id: 'mermaid', keywords: ['mermaid', 'diagram', 'chart', '다이어그램', '머메이드', '도표'], arg: 'mermaid', action: { type: 'format', command: { kind: 'mermaid' } } },
-  { id: 'link', keywords: ['link', 'url', '링크', '주소'], action: { type: 'format', command: { kind: 'link' } } },
+  { id: 'h1', keywords: ['h1', 'heading1', 'title', '제목1', '제목', '큰제목'], action: { type: 'format', command: { kind: 'heading', level: 1 } }, syntax: '#' },
+  { id: 'h2', keywords: ['h2', 'heading2', 'heading', '제목2', '제목', '중제목'], action: { type: 'format', command: { kind: 'heading', level: 2 } }, syntax: '##' },
+  { id: 'h3', keywords: ['h3', 'heading3', '제목3', '제목', '작은제목'], action: { type: 'format', command: { kind: 'heading', level: 3 } }, syntax: '###' },
+  { id: 'bold', keywords: ['bold', 'strong', '굵게', '볼드'], action: { type: 'format', command: { kind: 'bold' } }, syntax: '**{text}**' },
+  { id: 'italic', keywords: ['italic', 'emphasis', '기울임', '이탤릭'], action: { type: 'format', command: { kind: 'italic' } }, syntax: '*{text}*' },
+  { id: 'strike', keywords: ['strike', 'strikethrough', '취소선'], action: { type: 'format', command: { kind: 'strike' } }, syntax: '~~{text}~~' },
+  { id: 'quote', keywords: ['quote', 'blockquote', '인용'], action: { type: 'format', command: { kind: 'quote' } }, syntax: '>' },
+  { id: 'bullet', keywords: ['bullet', 'list', 'ul', '글머리', '목록', '리스트'], action: { type: 'format', command: { kind: 'bullet' } }, syntax: '-' },
+  { id: 'ordered', keywords: ['numbered', 'ordered', 'ol', '번호', '번호목록'], action: { type: 'format', command: { kind: 'ordered' } }, syntax: '1.' },
+  { id: 'task', keywords: ['task', 'todo', 'checklist', 'checkbox', '체크리스트', '할일', '체크'], action: { type: 'format', command: { kind: 'task' } }, syntax: '- [ ]' },
+  { id: 'code', keywords: ['code', '코드'], arg: 'language', action: { type: 'format', command: { kind: 'codeBlock' } }, syntax: '```' },
+  { id: 'inlineCode', keywords: ['inlinecode', 'monospace', '인라인코드'], action: { type: 'format', command: { kind: 'code' } }, syntax: '`{text}`' },
+  { id: 'table', keywords: ['table', 'grid', '표', '테이블'], arg: 'table', action: { type: 'format', command: { kind: 'table' } }, syntax: '| --- |' },
+  { id: 'mermaid', keywords: ['mermaid', 'diagram', 'chart', '다이어그램', '머메이드', '도표'], arg: 'mermaid', action: { type: 'format', command: { kind: 'mermaid' } }, syntax: '```mermaid' },
+  { id: 'link', keywords: ['link', 'url', '링크', '주소'], action: { type: 'format', command: { kind: 'link' } }, syntax: '[{title}](URL)' },
   { id: 'file', keywords: ['file', 'attach', 'upload', 'image', '첨부', '파일', '이미지', '업로드'], action: { type: 'open', target: 'file' } },
-  { id: 'reference', keywords: ['reference', 'mention', 'ticket', 'doc', 'person', '참조', '멘션', '티켓', '문서', '사람'], action: { type: 'open', target: 'mention' } },
-  { id: 'emoji', keywords: ['emoji', 'smile', '이모지', '이모티콘'], action: { type: 'open', target: 'emoji' } },
+  { id: 'reference', keywords: ['reference', 'mention', 'ticket', 'doc', 'person', '참조', '멘션', '티켓', '문서', '사람'], action: { type: 'open', target: 'mention' }, syntax: '@' },
+  { id: 'emoji', keywords: ['emoji', 'smile', '이모지', '이모티콘'], action: { type: 'open', target: 'emoji' }, syntax: ':' },
   { id: 'template', keywords: ['template', '템플릿', '서식'], action: { type: 'open', target: 'template' } },
 ]
+
+/** What a slash entry shows beside its name: the Markdown it writes and the key chord that does the same, when it has them. */
+export function slashHint(item: SlashItem, words: { text: string; title: string }, mac?: boolean): { syntax?: string; shortcut?: string } {
+  const chord = item.action.type === 'format' ? chordOf(item.action.command) : undefined
+  return {
+    syntax: item.syntax?.replace('{text}', words.text).replace('{title}', words.title),
+    shortcut: chord ? shortcutText(chord, mac) : undefined,
+  }
+}
 
 const CHOSEONG = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'
 /** The initial consonants of a Korean text (`표` -> `ㅍ`), so `ㅍ` finds it before the syllable is finished. */

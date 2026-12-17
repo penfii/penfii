@@ -126,15 +126,19 @@ impl CoreError {
 ///   from the code, so it stays an internal error and is not an "unavailable" database), unique,
 ///   foreign key and check violations (the calling code decides what those mean), and syntax or
 ///   schema errors (our bug).
+/// - `ProjectNotWritable`: `PA409` (archived) or `PA410` (in the trash), raised by the write guard of a Project.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DbErrorClass {
     Unavailable(&'static str),
     UnstorableText,
+    /// `PA409` / `PA410`: the write guard of an archived or trashed Project (migration 0009,
+    /// `penfii.require_project_writable`). The one place that says a Project takes no writes; every writer meets it.
+    ProjectNotWritable(&'static str),
     Other,
 }
 
 pub(crate) fn classify(error: &sqlx::Error) -> DbErrorClass {
-    use DbErrorClass::{Other, Unavailable, UnstorableText};
+    use DbErrorClass::{Other, ProjectNotWritable, Unavailable, UnstorableText};
     match error {
         sqlx::Error::PoolTimedOut => Unavailable("pool_timeout"),
         sqlx::Error::PoolClosed => Unavailable("pool_closed"),
@@ -148,10 +152,25 @@ pub(crate) fn classify(error: &sqlx::Error) -> DbErrorClass {
             Some("57P01") => Unavailable("admin_shutdown"),
             Some("57P03") => Unavailable("cannot_connect_now"),
             Some("22021") => UnstorableText,
+            Some("PA409") => ProjectNotWritable("project_archived"),
+            Some("PA410") => ProjectNotWritable("project_trashed"),
             Some(code) if code.starts_with("08") => Unavailable("connection_exception"),
             _ => Other,
         },
         _ => Other,
+    }
+}
+
+impl CoreError {
+    /// The refusal of a write to a Project that is archived (`project_archived`) or in the trash (`project_trashed`): the
+    /// one wording of it, for the database guard and for the paths that refuse before they reach it.
+    pub fn project_not_writable(code: &'static str) -> Self {
+        match code {
+            "project_trashed" => {
+                Self::conflict(code, "the Project is in the trash and takes no changes")
+            }
+            _ => Self::conflict(code, "the Project is archived and takes no changes"),
+        }
     }
 }
 
@@ -164,6 +183,7 @@ impl From<sqlx::Error> for CoreError {
             DbErrorClass::UnstorableText => {
                 Self::Validation("text contains a character that cannot be stored".into())
             }
+            DbErrorClass::ProjectNotWritable(code) => Self::project_not_writable(code),
             DbErrorClass::Other => Self::Internal(error.to_string()),
         }
     }

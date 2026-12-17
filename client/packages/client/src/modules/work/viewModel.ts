@@ -6,10 +6,12 @@ import type {
   ProjectBoard,
   ProjectMember,
   ScopedTicket,
+  LabelGroup,
   Sprint,
   TableColumn,
   BoardTicket,
   TicketRef,
+  LabelSet,
   ViewDefinition,
   ViewFilter,
   ViewGroup,
@@ -18,6 +20,7 @@ import type {
   ViewTargetKind,
   WorkflowState,
 } from '@penfii/contracts'
+import { matchesLabels, normalizeLabelSets } from './labelFilter'
 import { estimateHundredths, estimateSortValue, isEstimateText, normalizeEstimateText } from './planValues'
 
 /*
@@ -78,6 +81,7 @@ export function groupsFor(target: ViewTargetKind, layout: ViewLayout): ViewGroup
 export function emptyFilter(): ViewFilter {
   return {
     labelIds: [],
+    labelSets: [],
     assigneeIds: [],
     unassigned: false,
     priorities: [],
@@ -104,9 +108,36 @@ export function defaultDefinition(target: ViewTargetKind = 'PROJECT'): ViewDefin
 }
 
 /** The same definition, adjusted so the layout can show it (for example a Board cannot group by Milestone). */
-export function fitLayout(definition: ViewDefinition, target: ViewTargetKind, layout: ViewLayout): ViewDefinition {
+export function fitLayout(definition: ViewDefinition, target: ViewTargetKind, layout: ViewLayout, labelGroups?: readonly LabelGroup[]): ViewDefinition {
   const groups = groupsFor(target, layout)
+  if (definition.group === 'LABEL_GROUP') {
+    // A Label group can be the grouping of a Project's Table, and of its Board only when it takes one label (columns cannot overlap).
+    const found = labelGroups?.find((group) => group.id === definition.labelGroupId)
+    const fits = target === 'PROJECT' && (labelGroups === undefined || (found !== undefined && (layout !== 'BOARD' || found.selection === 'SINGLE')))
+    return fits ? definition : { ...definition, group: groups[0] ?? 'STATUS', labelGroupId: null }
+  }
   return groups.includes(definition.group) ? definition : { ...definition, group: groups[0] ?? 'STATUS' }
+}
+
+/**
+ * The definition as it can be shown once the Project's Label groups are known: a grouping by a group that no longer exists goes back to
+ * `fallback`, and a "no value" choice of such a group is dropped, so the label conditions stay as plain label conditions (PFI-169).
+ */
+export function resolveLabelGroups(definition: ViewDefinition, labelGroups: readonly LabelGroup[] | undefined, fallback: ViewGroup): ViewDefinition {
+  if (!labelGroups) return definition
+  const known = new Set(labelGroups.map((group) => group.id))
+  let next = definition
+  const sets = definition.filter.labelSets ?? []
+  if (sets.some((set) => set.includeNone && !known.has(set.includeNone))) {
+    const kept = sets
+      .map((set) => (set.includeNone && !known.has(set.includeNone) ? { labelIds: set.labelIds } : set))
+      .filter((set) => set.labelIds.length > 0 || set.includeNone)
+    next = { ...next, filter: { ...next.filter, labelSets: kept } }
+  }
+  if (definition.group === 'LABEL_GROUP' && !(definition.labelGroupId && known.has(definition.labelGroupId))) {
+    next = { ...next, group: fallback, labelGroupId: null }
+  }
+  return next
 }
 
 const sorted = (items: string[]) => [...items].sort()
@@ -151,6 +182,7 @@ export function normalizeDefinition(definition: ViewDefinition): ViewDefinition 
   return {
     filter: {
       labelIds: sorted(filter.labelIds),
+      labelSets: normalizeLabelSets(filter.labelSets),
       assigneeIds: sorted(filter.assigneeIds),
       unassigned: filter.unassigned,
       priorities: sorted(filter.priorities),
@@ -167,6 +199,7 @@ export function normalizeDefinition(definition: ViewDefinition): ViewDefinition 
       estimate: normalizeEstimateFilter(filter.estimate),
     },
     group: definition.group,
+    labelGroupId: definition.group === 'LABEL_GROUP' ? (definition.labelGroupId ?? null) : null,
     sort: { field: definition.sort.field, dir: definition.sort.dir },
     // Density and columns are a person's own display (kept on this device); only Subtasks belongs to what a View shows.
     display: { subtasks: display.subtasks, compact: false, columns: [] },
@@ -181,6 +214,7 @@ export function sameDefinition(a: ViewDefinition, b: ViewDefinition): boolean {
 export function filterCount(filter: ViewFilter): number {
   return (
     (filter.labelIds.length > 0 ? 1 : 0) +
+    (filter.labelSets ?? []).filter((set) => set.labelIds.length > 0 || set.includeNone).length +
     (filter.assigneeIds.length > 0 || filter.unassigned ? 1 : 0) +
     (filter.priorities.length > 0 ? 1 : 0) +
     (filter.typeIds.length > 0 ? 1 : 0) +
@@ -198,9 +232,26 @@ export function filterCount(filter: ViewFilter): number {
 
 // ---- The unsaved draft lives in the URL, so a refresh and a shared link keep it. -------------
 
-const DRAFT_KEYS = ['d', 'q', 'label', 'assignee', 'unassigned', 'priority', 'type', 'kind', 'sprint', 'nosprint', 'milestone', 'blocked', 'group', 'sort', 'cat', 'channel', 'project', 'est', 'subtasks', 'compact', 'cols']
+const DRAFT_KEYS = ['d', 'q', 'label', 'assignee', 'unassigned', 'priority', 'type', 'kind', 'sprint', 'nosprint', 'milestone', 'blocked', 'group', 'sort', 'cat', 'channel', 'project', 'est', 'subtasks', 'compact', 'cols', 'lset', 'lgroup']
 
 const list = (value: string | null) => (value ? value.split(',').filter((item) => item !== '') : [])
+
+/** Grouped label conditions in the address: sets joined by `.`, ids by `,`, and `!<group>` for that group's "no value". */
+function labelSetsFromParam(param: string | null): LabelSet[] {
+  if (!param) return []
+  return param
+    .split('.')
+    .map((part) => {
+      const items = list(part)
+      const none = items.find((item) => item.startsWith('!'))?.slice(1)
+      return { labelIds: items.filter((item) => !item.startsWith('!')), ...(none ? { includeNone: none } : {}) }
+    })
+    .filter((set) => set.labelIds.length > 0 || set.includeNone)
+}
+
+function labelSetsToParam(sets: readonly LabelSet[]): string {
+  return sets.map((set) => [...set.labelIds, ...(set.includeNone ? [`!${set.includeNone}`] : [])].join(',')).join('.')
+}
 
 /**
  * The draft in the URL, or null when the URL carries none. `d=1` is how the page writes it; a link
@@ -212,10 +263,13 @@ export function definitionFromParams(params: URLSearchParams, fallbackGroup: Vie
   const group = params.get('group')
   const [field, dir] = (params.get('sort') ?? '').split(':')
   const blocked = params.get('blocked')
-  const allGroups: ViewGroup[] = ['NONE', 'STATUS', 'CATEGORY', 'PROJECT', 'MILESTONE', 'ASSIGNEE', 'PRIORITY', 'SPRINT']
+  const allGroups: ViewGroup[] = ['NONE', 'STATUS', 'CATEGORY', 'PROJECT', 'MILESTONE', 'ASSIGNEE', 'PRIORITY', 'SPRINT', 'LABEL_GROUP']
+  const labelGroupId = params.get('lgroup')
+  const chosenGroup = allGroups.find((item) => item === group && (item !== 'LABEL_GROUP' || labelGroupId)) ?? fallbackGroup
   return {
     filter: {
       labelIds: list(params.get('label')),
+      labelSets: labelSetsFromParam(params.get('lset')),
       assigneeIds: list(params.get('assignee')),
       unassigned: params.get('unassigned') === '1',
       priorities: list(params.get('priority')).filter((item) => PRIORITY_ORDER.includes(item)),
@@ -231,7 +285,8 @@ export function definitionFromParams(params: URLSearchParams, fallbackGroup: Vie
       projectIds: list(params.get('project')),
       estimate: estimateFromParam(params.get('est')),
     },
-    group: allGroups.find((item) => item === group) ?? fallbackGroup,
+    group: chosenGroup,
+    labelGroupId: chosenGroup === 'LABEL_GROUP' ? labelGroupId : null,
     sort: {
       field: SORT_FIELDS.find((item) => item === field) ?? 'RANK',
       dir: dir === 'DESC' ? 'DESC' : 'ASC',
@@ -249,10 +304,11 @@ export function paramsWithDraft(params: URLSearchParams, draft: ViewDefinition, 
   const next = new URLSearchParams(params)
   for (const key of DRAFT_KEYS) next.delete(key)
   if (sameDefinition(draft, base)) return next
-  const { filter, group, sort, display } = normalizeDefinition(draft)
+  const { filter, group, sort, display, labelGroupId } = normalizeDefinition(draft)
   next.set('d', '1')
   if (filter.text) next.set('q', filter.text)
   if (filter.labelIds.length) next.set('label', filter.labelIds.join(','))
+  if (filter.labelSets?.length) next.set('lset', labelSetsToParam(filter.labelSets))
   if (filter.assigneeIds.length) next.set('assignee', filter.assigneeIds.join(','))
   if (filter.unassigned) next.set('unassigned', '1')
   if (filter.priorities.length) next.set('priority', filter.priorities.join(','))
@@ -268,6 +324,7 @@ export function paramsWithDraft(params: URLSearchParams, draft: ViewDefinition, 
   if (filter.estimate) next.set('est', estimateToParam(filter.estimate))
   // The group is always written so a draft does not depend on the default of the place it is read in.
   next.set('group', group)
+  if (group === 'LABEL_GROUP' && labelGroupId) next.set('lgroup', labelGroupId)
   if (sort.field !== 'RANK' || sort.dir !== 'ASC') next.set('sort', `${sort.field}:${sort.dir}`)
   if (!display.subtasks) next.set('subtasks', '0')
   return next
@@ -294,7 +351,7 @@ export function matches(ticket: BoardTicket, filter: ViewFilter, categoryOf?: Ca
   if (channels.length > 0 && !(ticket.channelId && channels.includes(ticket.channelId))) return false
   const projects = filter.projectIds ?? []
   if (projects.length > 0 && !projects.includes(ticket.projectId)) return false
-  if (filter.labelIds.length > 0 && !ticket.labels.some((label) => filter.labelIds.includes(label.id))) return false
+  if (!matchesLabels(ticket.labels, filter)) return false
   if (filter.assigneeIds.length > 0 || filter.unassigned) {
     const byPerson = ticket.assigneeId !== null && filter.assigneeIds.includes(ticket.assigneeId)
     const byNone = filter.unassigned && ticket.assigneeId === null
@@ -388,7 +445,18 @@ export type ColumnModel = {
   total: number
 }
 
-export type GroupLabels = { unassigned: string; noPriority: string; backlog: string; priority: (value: string) => string }
+export type GroupLabels = { unassigned: string; noPriority: string; backlog: string; priority: (value: string) => string; noLabel: string }
+
+/** The Label group a View is grouped by, with the labels in it (by name): a column or section for each, and one for the Tickets with none. */
+export type LabelGroupContext = { group: LabelGroup; labels: readonly { id: string; name: string }[] }
+
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
+
+/** Where a Ticket sits in a Label group grouping: under each of its labels of the group, or under none. */
+function inLabelGroup(ticket: BoardTicket, group: LabelGroup, labelId: string | null): boolean {
+  const own = ticket.labels.filter((label) => label.groupId === group.id)
+  return labelId === null ? own.length === 0 : own.some((label) => label.id === labelId)
+}
 
 const flatRows = (tickets: BoardTicket[]): ColumnRow[] => tickets.map((ticket) => ({ kind: 'ticket', ticket, nested: false }))
 
@@ -472,12 +540,13 @@ function stateColumn(column: BoardColumn, tickets: BoardTicket[], rows: ColumnRo
 }
 
 /** The columns a View shows, in order. */
-export function buildColumns(board: ProjectBoard, definition: ViewDefinition, sprints: Sprint[], members: ProjectMember[], labels: GroupLabels): ColumnModel[] {
+export function buildColumns(board: ProjectBoard, definition: ViewDefinition, sprints: Sprint[], members: ProjectMember[], labels: GroupLabels, labelGroup?: LabelGroupContext): ColumnModel[] {
   const categories = new Map(board.states.map((state) => [state.id, state.category]))
   const categoryOf: CategoryOf = (ticket) => categories.get(ticket.statusId)
   const shown = (ticket: BoardTicket) => definition.display.subtasks || ticket.hierarchyKind !== 'SUBTASK'
   const visible = (tickets: BoardTicket[]) => sortTickets(tickets.filter((ticket) => shown(ticket) && matches(ticket, definition.filter, categoryOf)), definition.sort)
-  if (definition.group === 'STATUS') {
+  const byLabelGroup = definition.group === 'LABEL_GROUP' && labelGroup !== undefined
+  if (definition.group === 'STATUS' || (definition.group === 'LABEL_GROUP' && !byLabelGroup)) {
     if (!isHierarchical(definition)) return board.columns.map((column) => stateColumn(column, visible(column.tickets), null))
     const every = new Map(board.columns.flatMap((column) => column.tickets).map((ticket) => [ticket.id, ticket]))
     const names = new Map(board.states.map((state) => [state.id, state.name]))
@@ -499,6 +568,13 @@ export function buildColumns(board: ProjectBoard, definition: ViewDefinition, sp
     total: tickets.length,
     ...extra,
   })
+  if (byLabelGroup) {
+    const { group, labels: inGroup } = labelGroup
+    return [
+      ...[...inGroup].sort(byName).map((label) => make(`label:${label.id}`, label.name, all.filter((ticket) => inLabelGroup(ticket, group, label.id)))),
+      make('label:none', labels.noLabel, all.filter((ticket) => inLabelGroup(ticket, group, null))),
+    ]
+  }
   if (definition.group === 'PRIORITY') {
     return [
       ...PRIORITY_ORDER.map((priority) => make(`priority:${priority}`, labels.priority(priority), all.filter((ticket) => ticket.priority === priority))),
@@ -570,7 +646,7 @@ export function nestsChildren(definition: ViewDefinition): boolean {
 export function buildSections(
   tickets: WorkTicket[],
   definition: ViewDefinition,
-  context: { states?: WorkflowState[]; sprints?: Sprint[]; members?: ProjectMember[]; labels: SectionLabels },
+  context: { states?: WorkflowState[]; sprints?: Sprint[]; members?: ProjectMember[]; labels: SectionLabels; labelGroup?: LabelGroupContext },
 ): Section[] {
   const visible = sortTickets(
     tickets.filter((ticket) => (definition.display.subtasks || ticket.hierarchyKind !== 'SUBTASK') && matches(ticket, definition.filter)),
@@ -610,6 +686,15 @@ export function buildSections(
           .sort((a, b) => a[1].name.localeCompare(b[1].name))
           .map(([id, item]) => make(`milestone:${id}`, item.name, visible.filter((ticket) => ticket.milestones.some((m) => m.id === id)), wide ? item.projectName : undefined)),
         make('milestone:none', context.labels.noMilestone, visible.filter((ticket) => ticket.milestones.length === 0)),
+      ])
+    }
+    case 'LABEL_GROUP': {
+      const { labelGroup } = context
+      // Without the group (still loading, or gone) the Tickets stay in one list rather than disappear.
+      if (!labelGroup) return [make('all', '', visible)]
+      return keep([
+        ...[...labelGroup.labels].sort(byName).map((label) => make(`label:${label.id}`, label.name, visible.filter((ticket) => inLabelGroup(ticket, labelGroup.group, label.id)))),
+        make('label:none', context.labels.noLabel, visible.filter((ticket) => inLabelGroup(ticket, labelGroup.group, null))),
       ])
     }
     case 'PRIORITY':

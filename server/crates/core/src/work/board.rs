@@ -5,7 +5,7 @@ use penfii_contracts::{
     WorkflowState,
 };
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -205,13 +205,15 @@ async fn load(
             .bind(project_id)
             .fetch_one(&mut *tx)
             .await?;
+    // An archived Project is read-only for everyone: the Board says so, whatever the person's role is.
+    let writable = crate::project_role::project_takes_writes(&mut tx, project_id).await?;
     tx.commit().await?;
     Ok(FullBoard {
         project_id,
         workflow_version,
         estimate_unit,
-        can_edit: can_collaborate(&role),
-        can_manage_workflow: can_manage(&role),
+        can_edit: writable && can_collaborate(&role),
+        can_manage_workflow: writable && can_manage(&role),
         states,
         columns,
     })
@@ -261,6 +263,62 @@ pub async fn ticket_change_visible(
     }
 }
 
+/// The Project a Ticket is in, when `actor` may read it: the Project role and the Ticket's channel gate, as
+/// `get_ticket` checks them. `live_only` leaves a trashed or purged Ticket out (what a read answers); without it
+/// the Ticket's own state does not matter (what a notice about it may be told to, as `ticket_change_visible`).
+/// `None` is "not visible": no such Ticket, no role, or a channel the person cannot read.
+async fn readable_home(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+    actor_id: Uuid,
+    live_only: bool,
+) -> Result<Option<Uuid>, CoreError> {
+    let sql = if live_only {
+        "SELECT project_id, channel_id FROM penfii.tickets WHERE id=$1 AND trashed_at IS NULL AND purged_at IS NULL"
+    } else {
+        "SELECT project_id, channel_id FROM penfii.tickets WHERE id=$1"
+    };
+    let row: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(sql)
+        .bind(ticket_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((home, channel_id)) = row else {
+        return Ok(None);
+    };
+    match require_project_role(conn, home, actor_id, false).await {
+        Ok(_) => {}
+        Err(CoreError::NotFound | CoreError::Forbidden(_)) => return Ok(None),
+        Err(other) => return Err(other),
+    }
+    Ok(channel_allowed(conn, channel_id, actor_id)
+        .await?
+        .then_some(home))
+}
+
+/// The Project of a live Ticket that `actor` may read (`NotFound` otherwise): the check `get_ticket` makes, without
+/// loading the Ticket.
+pub async fn ticket_readable(
+    pool: &PgPool,
+    actor_id: Uuid,
+    ticket_id: Uuid,
+) -> Result<Uuid, CoreError> {
+    let mut conn = pool.acquire().await?;
+    readable_home(&mut conn, ticket_id, actor_id, true)
+        .await?
+        .ok_or(CoreError::NotFound)
+}
+
+/// Whether a change of one Ticket may be told to `actor` (see `readable_home`), whatever the Ticket's state:
+/// a trashed Ticket is still announced to who could see it. The Project the Ticket is in now, or `None`.
+pub async fn ticket_announceable(
+    pool: &PgPool,
+    actor_id: Uuid,
+    ticket_id: Uuid,
+) -> Result<Option<Uuid>, CoreError> {
+    let mut conn = pool.acquire().await?;
+    readable_home(&mut conn, ticket_id, actor_id, false).await
+}
+
 /// Whether `actor` still takes part in the Project (`NotFound` otherwise), for a notice about the Project as a
 /// whole. Reads one or two rows.
 pub async fn project_readable(
@@ -280,7 +338,7 @@ pub async fn project_labels(
 ) -> Result<Vec<TicketLabel>, CoreError> {
     let mut tx = pool.begin().await?;
     let _ = require_project_role(&mut tx, project_id, actor_id, false).await?;
-    let rows = sqlx::query("SELECT id,name,color FROM penfii.labels WHERE project_id=$1 AND retired_at IS NULL ORDER BY name,id")
+    let rows = sqlx::query("SELECT id,name,color,group_id FROM penfii.labels WHERE project_id=$1 AND retired_at IS NULL ORDER BY name,id")
         .bind(project_id)
         .fetch_all(&mut *tx)
         .await?;
@@ -291,6 +349,7 @@ pub async fn project_labels(
                 id: row.try_get("id")?,
                 name: row.try_get("name")?,
                 color: row.try_get("color")?,
+                group_id: row.try_get("group_id")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -346,7 +405,18 @@ pub async fn create_project_label_keyed(
         id: row.try_get("id")?,
         name: row.try_get("name")?,
         color: row.try_get("color")?,
+        group_id: None,
     };
+    crate::admin::audit(
+        &mut tx,
+        workspace,
+        Some(actor_id),
+        "label.created",
+        "PROJECT",
+        project_id,
+        serde_json::json!({"labelId": label.id}),
+    )
+    .await?;
     if let Some(key) = idempotency_key {
         crate::platform::finish(&mut tx, workspace, actor_id, key, 201, &label).await?;
     }

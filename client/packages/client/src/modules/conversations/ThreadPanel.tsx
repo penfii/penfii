@@ -2,6 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import type { Message } from '@penfii/contracts'
 import { isApiError, isNotFound, newIdempotencyKey } from '@penfii/api-client'
 import { Link } from 'react-router'
+import { Avatar } from '../../design/ui'
 import { useLeaveOverlay } from '../../shell/overlayTrail'
 import { api } from '../../api'
 import { WatchButton } from '../attention/WatchButton'
@@ -29,9 +30,12 @@ import {
 import { useAutoRead } from './useAutoRead'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
-import { centerMessage, revealMessage, useFollowScroll } from './scroll'
+import { FLASH_MS, centerMessage, focusRow, revealMessage, useFollowScroll, useKeepPlace } from './scroll'
+import { useChatDensity } from './chatPreferences'
 import { useVisibleSeqs } from './useVisibleSeqs'
-import { CloseIcon } from '../../design/icons'
+import { CloseIcon, ThreadIcon } from '../../design/icons'
+import { IntegrationAvatar } from '../people/AuthorCard'
+import { reactionCount } from './reactions'
 
 export type ThreadHandle = {
   upsert: (message: Message) => void
@@ -55,6 +59,9 @@ export function ThreadPanel({
   onComment,
   onClearComment,
   targetMessageId = null,
+  place = null,
+  originInView = true,
+  onShowOrigin,
 }: {
   ref?: Ref<ThreadHandle>
   workspaceId: string
@@ -75,6 +82,12 @@ export function ThreadPanel({
   onClearComment: () => void
   /** A message to open in place; used when it is one of this thread's replies. */
   targetMessageId?: string | null
+  /** Where the thread is: `#channel`, or the people of a DM. */
+  place?: string | null
+  /** The thread's first message is on screen in the conversation beside it: the way to it is not offered then. */
+  originInView?: boolean
+  /** Bring the first message into view in the conversation (and mark it for a moment); the thread stays open. */
+  onShowOrigin?: () => void
 }) {
   const { locale, t } = useI18n()
   const leave = useLeaveOverlay()
@@ -96,6 +109,9 @@ export function ThreadPanel({
   const follow = useFollowScroll(scrollRoot, messages.length, rootId)
   const followRef = useRef(follow)
   followRef.current = follow
+  useKeepPlace(scrollRoot, useChatDensity()[0])
+  // The one reply the Tab key stops at (PFI-159): the one that last had the focus, else the newest.
+  const [rovingId, setRovingId] = useState<string | null>(null)
   const messagesRef = useRef(messages)
   messagesRef.current = messages
   // Opened at a reply: only the replies around it are loaded, and more are read as the reader scrolls.
@@ -113,6 +129,7 @@ export function ThreadPanel({
     if (centerMessage(scrollRoot, id)) {
       revealPending.current = null
       followRef.current.settle()
+      focusRow(scrollRoot, id)
     }
   }, [messages, scrollRoot])
 
@@ -314,7 +331,7 @@ export function ThreadPanel({
       const node = scrollRoot.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
       if (!(node instanceof HTMLElement)) continue
       node.classList.add('flash')
-      window.setTimeout(() => node.classList.remove('flash'), 1400)
+      window.setTimeout(() => node.classList.remove('flash'), FLASH_MS)
     }
   }
   let previousDay = ''
@@ -323,14 +340,52 @@ export function ThreadPanel({
     ? names[origin.authorId] || origin.authorDisplayName || origin.authorId
     : ''
 
+  // A link into a thread whose first message was deleted opens the thread and marks the place of the "Deleted message" (19-F).
+  const originDeleted = Boolean(origin?.deleted)
+  const markedDeletedOrigin = useRef<string | null>(null)
+  useEffect(() => {
+    if (loading || !originDeleted || !targetMessageId || !scrollRoot) return
+    const key = `${rootId}:${targetMessageId}`
+    if (markedDeletedOrigin.current === key) return
+    markedDeletedOrigin.current = key
+    revealMessage(scrollRoot, rootId)
+  }, [loading, originDeleted, rootId, scrollRoot, targetMessageId])
+  // Escape with the focus nowhere (the reader clicked text that takes no focus) closes the thread too; with it somewhere,
+  // the panel's own handler (below) decides, so a menu, dialog or text box elsewhere keeps its Escape.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (document.activeElement && document.activeElement !== document.body) return
+      if (document.querySelector('dialog[open], [role="dialog"], [role="menu"]')) return
+      event.preventDefault()
+      leave(closeTo)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [leave, closeTo])
+  const rowStop = rovingId !== null && comments.some((message) => message.id === rovingId) ? rovingId : comments[comments.length - 1]?.id
+  const originReactions = (origin?.reactions ?? []).filter((reaction) => reactionCount(reaction) > 0)
+
   return (
-    <section className="transcript thread-panel">
+    <section
+      className="transcript thread-panel"
+      onKeyDown={(event) => {
+        // Escape closes the thread, unless something inside has just used it: a menu, a dialog, a text box (a reply being written is not dropped by a stray key).
+        if (event.key !== 'Escape' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.target instanceof Element && event.target.closest('dialog, [role="menu"], [role="dialog"], textarea, input, select, [contenteditable="true"]')) return
+        event.preventDefault()
+        leave(closeTo)
+      }}
+    >
       <header className="transcript-head">
         <div className="head-cluster">
-          <h2>{t('thread.title')}</h2>
-          <WatchButton kind="THREAD" targetId={rootId} />
+          <div className="thread-heading">
+            <h2>{t('thread.title')}</h2>
+            {place ? <p className="thread-place" title={place}>{place}</p> : null}
+          </div>
           {unread ? <span className="unread-flag">{t('conversation.unread')}</span> : null}
         </div>
+        <WatchButton kind="THREAD" targetId={rootId} />
         <Link
           className="icon-button thread-close"
           to={closeTo}
@@ -344,19 +399,48 @@ export function ThreadPanel({
       </header>
       <div className="scroller" ref={setScrollRoot}>
         {origin ? (
-          <article className="comment-origin" data-message-id={origin.id}>
-            <header className="message-meta">
-              <AuthorCard workspaceId={workspaceId} userId={origin.authorId} name={originName} authorKind={origin.authorKind} />
-              <span aria-hidden="true">·</span>
-              <time dateTime={origin.createdAt} title={formatStamp(origin.createdAt, locale)}>
-                {displayedMinute(origin.createdAt, locale) ?? origin.createdAt}
-              </time>
-            </header>
-            <MessageBody message={origin} names={names} />
+          <article className="comment-origin" data-message-id={origin.id} aria-label={origin.deleted ? t('message.deleted') : t('message.rowLabel', { name: originName, time: formatStamp(origin.createdAt, locale) })}>
+            {origin.deleted ? (
+              // The first message was deleted: the thread and its replies stay, and so does the box for a new reply (decision D-6).
+              <p className="deleted" data-message-state="deleted">{t('message.deleted')}</p>
+            ) : (
+              <div className="comment-origin-row">
+                {origin.authorKind === 'INTEGRATION' ? <IntegrationAvatar /> : <Avatar name={originName} />}
+                <div className="comment-origin-main">
+                  <header className="message-meta">
+                    <AuthorCard workspaceId={workspaceId} userId={origin.authorId} name={originName} authorKind={origin.authorKind} />
+                    <span aria-hidden="true">·</span>
+                    <time dateTime={origin.createdAt} title={formatStamp(origin.createdAt, locale)}>
+                      {displayedMinute(origin.createdAt, locale) ?? origin.createdAt}
+                    </time>
+                  </header>
+                  <MessageBody message={origin} names={names} />
+                  {originReactions.length > 0 ? (
+                    <div className="reaction-pills" aria-label={t('reactions.toggle')}>
+                      {originReactions.map((reaction) => <span key={reaction.emoji} className="reaction-chip">{reaction.emoji} {reactionCount(reaction)}</span>)}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            )}
+            {!originInView && onShowOrigin ? (
+              <button type="button" className="origin-link" onClick={onShowOrigin}>{t('thread.showOrigin')}</button>
+            ) : null}
           </article>
         ) : null}
-        <p className="comment-count">{t('message.replies', { count: String(commentCount) })}</p>
+        {commentCount > 0 || comments.length > 0 ? (
+          <div className="reply-divider" role="separator" aria-label={t('message.replies', { count: String(commentCount) })}>
+            <span>{t('message.replies', { count: String(commentCount) })}</span>
+          </div>
+        ) : null}
         {loading ? <p>{t('loading')}</p> : null}
+        {!loading && !error && comments.length === 0 ? (
+          <div className="thread-empty">
+            <ThreadIcon />
+            <p className="thread-empty-title">{t('thread.empty.title')}</p>
+            <p className="hint">{t('thread.empty.hint')}</p>
+          </div>
+        ) : null}
         {hasOlder && !loading ? <PageSentinel key={`older-${comments[0]?.id ?? ''}`} root={scrollRoot} onReach={reachOlder} /> : null}
         {comments.map((message, index) => {
           const day = dayLabel(message.createdAt, locale)
@@ -370,7 +454,7 @@ export function ThreadPanel({
           const replies = comments.filter((item) => !item.deleted && item.replyToId === message.id).map((item) => item.id)
           return (
             <div key={message.id}>
-              {separator ? <div className="day-sep">{day}</div> : null}
+              {separator ? <div className="day-sep"><span>{day}</span></div> : null}
               <MessageRow
                 message={message}
                 compact={grouped}
@@ -390,6 +474,8 @@ export function ThreadPanel({
                 onComment={() => onComment(message.id)}
                 commentActive={commentOnId === message.id}
                 targeted={message.id === targetId}
+                tabbable={message.id === rowStop}
+                onFocusRow={() => setRovingId(message.id)}
               />
             </div>
           )
@@ -399,7 +485,7 @@ export function ThreadPanel({
       </div>
       {follow.pending > 0 ? (
         <button type="button" className="jump-latest" onClick={follow.jump}>
-          {t('timeline.newMessages', { count: String(follow.pending) })}
+          {t('thread.newReplies', { count: String(follow.pending) })}
         </button>
       ) : null}
       {commentOnId ? (

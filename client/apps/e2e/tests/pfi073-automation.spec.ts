@@ -257,17 +257,8 @@ test('Copy, Move and Mirror events run scoped automation with hidden requester d
   const sourceWatchers = await call<{ watchers: Array<{ userId: string }> }>(auto.request, 'GET', `/v1/tickets/${source.id}/watchers`)
   expect(sourceWatchers.watchers.map((watcher) => watcher.userId)).not.toContain(requesterId)
 
-  const settingsPath = `/v1/workspaces/${auto.workspace}/ticket-field-settings`
-  const settings = await call<{ version: number; groups: Array<{ key: string; fields: Array<{ key: string; visible: boolean }> }> }>(auto.request, 'GET', settingsPath)
-  auto.defer(async () => {
-    const latest = await call<typeof settings>(auto.request, 'GET', settingsPath)
-    await call(auto.request, 'PUT', settingsPath, { expectedVersion: latest.version, groups: settings.groups.map((group) => ({ key: group.key, fields: group.fields.map(({ key, visible }) => ({ key, visible })) })) })
-  })
-  const groups = settings.groups.map((group) => ({
-    key: group.key,
-    fields: group.fields.map((field) => ({ key: field.key, visible: field.key === 'requester' ? false : field.visible })),
-  }))
-  await call(auto.request, 'PUT', settingsPath, { expectedVersion: settings.version, groups })
+  // Hidden by this test and shown again afterwards; the policy is the Workspace's, so nothing here assumes what another spec left.
+  auto.defer(await auto.api.setTicketFieldVisible(auto.workspace, 'requester', false))
   expect((await call<{ requesterId: string }>(auto.request, 'GET', `/v1/tickets/${source.id}`)).requesterId).toBe(requesterId)
 
   // Build and activate the Copy rule through the real editor UI.

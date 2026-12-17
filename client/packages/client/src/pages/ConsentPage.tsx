@@ -6,7 +6,7 @@ import { api } from '../api'
 import { canRestore, dropSelection, saveSelection, selectionFor } from '../app/consentSelection'
 import { takeReturn } from '../app/returnTo'
 import { Button } from '../design/ui'
-import { LocaleToggle, useI18n } from '../i18n/I18nProvider'
+import { LocaleToggle, useI18n, CatalogPart } from '../i18n/I18nProvider'
 import type { MessageKey } from '../i18n/messages'
 import { useReauth, useSession } from '../modules/identity'
 import { ConnectSteps } from '../modules/identity/ConnectSteps'
@@ -61,6 +61,11 @@ type Notice = 'restoredProvider' | 'restoredLogin' | 'reset'
  * the person selects Allow again.
  */
 export function ConsentPage() {
+  // The screen's texts are a catalog part (`consent`): nothing is drawn until they are in.
+  return <CatalogPart name="consent"><ConsentPageBody /></CatalogPart>
+}
+
+function ConsentPageBody() {
   const { t } = useI18n()
   const [params, setParams] = useSearchParams()
   const id = params.get('request') ?? ''

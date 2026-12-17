@@ -1,3 +1,4 @@
+import { useRecordVisit } from '../modules/recent/useRecordVisit'
 import { ChosenSelect } from '../design/ChosenSelect'
 import { MuteButton } from '../modules/attention/MuteButton'
 import { FavoriteButton } from '../modules/personal/SavedButtons'
@@ -14,6 +15,11 @@ import { queries } from '../queries'
 import { NotFoundState } from '../ui/NotFoundState'
 import { QueryError } from '../ui/QueryError'
 import { ConversationUnavailable } from '../modules/conversations/ConversationUnavailable'
+import { targetMessageOf } from '../modules/conversations/messageHref'
+import { ChannelLifecycleSection } from '../modules/spaces/ChannelLifecycleSection'
+import { ArchivedChip } from '../modules/spaces/ArchivedChip'
+import { SpaceUnavailable } from '../modules/spaces/SpaceUnavailable'
+import { channelReadOnlyBy } from '../modules/spaces/lifecycle'
 import { ConversationPane } from './ConversationPane'
 import { MemberStack } from '../modules/people/MemberStack'
 import { channelScopeLabel, visibilityLabel } from '../modules/spaces/visibilityLabel'
@@ -58,6 +64,8 @@ export function ConversationFrame() {
   // A conversation missing from the list is called unavailable only after the list was read again for it: a list read before
   // the person was put into the channel (or before a conversation was made) must not decide.
   const dmListed = space.data?.dms.some((item) => item.conversationId === conversationId)
+  // A conversation in my own list, shown: a visit to its channel or direct message (a thread counts for its channel) (PFI-149).
+  useRecordVisit(workspaceId ?? '', 'CONVERSATION', conversationId ?? '', Boolean(listed || dmListed))
   const missing = space.isSuccess && !listed && !dmListed
   const [confirmedMissing, setConfirmedMissing] = useState<string | null>(null)
   useEffect(() => {
@@ -74,8 +82,10 @@ export function ConversationFrame() {
     return () => {
       cancelled = true
     }
-  // `user.ready` can invalidate and cancel the confirmation read above. The replacement read updates this timestamp;
-  // run the unavailable check again if its promise was the one that got cancelled.
+  // Any invalidation of the channel list (`unread.changed`, `space.changed`, a reconnect's `user.ready`, a change made on
+  // this screen) can cancel the confirmation read above. The replacement read updates this timestamp; run the unavailable
+  // check again if its promise was the one that got cancelled. The first `user.ready` of a page load no longer does that
+  // (PFI-137: it reads again only when the access version moved), but the other causes remain, so this stays.
   }, [missing, workspaceId, conversationId, confirmedMissing, queryClient, space.dataUpdatedAt])
 
   if (!workspaceId || !conversationId) return <NotFoundState />
@@ -88,8 +98,13 @@ export function ConversationFrame() {
   const peerName = dm?.peers.map((peer) => peer.displayName).join(', ')
   // A conversation the person cannot read is not in their Space: say so, and where to go, instead of a page stuck on "loading".
   if (!channel && !dm && space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
-  if (missing && confirmedMissing === conversationId) return <ConversationUnavailable workspaceId={workspaceId} projectId={params.projectId} conversationId={conversationId} />
+  // A channel in the trash is found by nobody; the people who may restore it are told so (a DM answers "not found" and ends here).
+  if (missing && confirmedMissing === conversationId) {
+    return <SpaceUnavailable kind="CHANNEL" id={conversationId} workspaceId={workspaceId} fallback={<ConversationUnavailable workspaceId={workspaceId} projectId={params.projectId} conversationId={conversationId} forMessage={targetMessageOf(searchParams) !== null} />} />
+  }
   if (missing) return <p className="hint" role="status">{t('loading')}</p>
+  // A place that is archived (its own or its Project's) cannot be favorited: the server refuses it, so no star is offered.
+  const archivedPlace = (['CHANNEL', 'PROJECT'] as const).some((by) => by === (channel ? channelReadOnlyBy(channel, project, team) : null))
   const title = channel ? `# ${channel.name}` : peerName || (dm ? t('dm.short') : t('loading'))
   const scopeText = channel ? channelScopeLabel(t, channel.visibility, project?.name, team?.name) : null
   const namesProject = channel?.visibility === 'PUBLIC' && team && project
@@ -107,7 +122,7 @@ export function ConversationFrame() {
     <div className="conversation-frame">
       <header className="context-bar">
         <div>
-          <h1>{title}</h1>
+          <h1>{title}{archivedPlace ? <ArchivedChip /> : null}</h1>
           {subtitle ? <p>{subtitle}</p> : null}
         </div>
         {dm && !barEnd ? (
@@ -115,11 +130,11 @@ export function ConversationFrame() {
             <FavoriteButton workspaceId={workspaceId} kind="DM" targetId={dm.conversationId} />
           </div>
         ) : null}
-        {barEnd && (dm || channel) ? createPortal(<FavoriteButton workspaceId={workspaceId} kind={dm ? 'DM' : 'CHANNEL'} targetId={dm ? dm.conversationId : channel!.id} />, barEnd) : null}
+        {barEnd && (dm || (channel && !archivedPlace)) ? createPortal(<FavoriteButton workspaceId={workspaceId} kind={dm ? 'DM' : 'CHANNEL'} targetId={dm ? dm.conversationId : channel!.id} />, barEnd) : null}
         {channel ? (
           <div className="context-actions">
             <MemberStack members={members ?? []} />
-            {barEnd ? null : <FavoriteButton workspaceId={workspaceId} kind="CHANNEL" targetId={channel.id} />}
+            {barEnd || archivedPlace ? null : <FavoriteButton workspaceId={workspaceId} kind="CHANNEL" targetId={channel.id} />}
             <MuteButton channelId={channel.id} />
             {/* A member who does not run the channel's people still sees them here, and invites when the channel allows it. */}
             {channel.visibility === 'PRIVATE' && !canRunChannelPeople(channel, project) ? (
@@ -174,8 +189,8 @@ export function ConversationFrame() {
 function ChannelSettingsPanel({ workspaceId, channel, project, team, workspaceRole, peopleOpen, onPeopleOpenChange, onChanged, onClose }: {
   workspaceId: string
   channel: Channel
-  project: { id: string; name: string; canManage?: boolean } | undefined
-  team: { id: string; name: string } | undefined
+  project: { id: string; name: string; canManage?: boolean; archivedAt?: string | null } | undefined
+  team: { id: string; name: string; archivedAt?: string | null } | undefined
   workspaceRole: string | undefined
   peopleOpen: boolean
   onPeopleOpenChange: (open: boolean) => void
@@ -224,6 +239,7 @@ function ChannelSettingsPanel({ workspaceId, channel, project, team, workspaceRo
           {canManage ? <section><ChannelWebhooksButton channelId={channel.id} /></section> : null}
           {canVisibility ? <section><h3>{t('channel.visibility')}</h3><VisibilitySelect channelId={channel.id} visibility={channel.visibility} inProject={Boolean(channel.projectId)} publicLabel={channelScopeLabel(t, 'PUBLIC', project?.name, team?.name)} onChanged={onChanged} /></section> : null}
           {canPeople ? <section><h3>{t('channel.people')}</h3><ChannelPeopleButton workspaceId={workspaceId} channelId={channel.id} canAdd={canInviteToChannel(channel, project)} canSetRoles={canSetChannelRoles(channel, project)} canRemove={canRunChannelPeople(channel, project)} canSetInvites={canRunChannelPeople(channel, project)} allowMemberInvites={channel.allowMemberInvites} open={peopleOpen} onOpenChange={onPeopleOpenChange} /></section> : null}
+          {canManage ? <section><ChannelLifecycleSection workspaceId={workspaceId} channel={channel} readOnlyBy={channelReadOnlyBy(channel, project, team)} onChanged={onChanged} /></section> : null}
           {!canManage && !canVisibility && !canPeople ? <p className="hint">{t('channel.settingsReadOnly')}</p> : null}
         </div>
       </aside>

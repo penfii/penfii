@@ -51,6 +51,8 @@ export const markdownEditorKo = {
   'mdEditor.slash.mermaid': 'Mermaid ({example})',
   'mdEditor.slash.empty': '맞는 명령이 없습니다. 입력한 / 는 그대로 남습니다.',
   'mdEditor.slash.label': '명령',
+  'mdEditor.slash.hintText': '텍스트',
+  'mdEditor.slash.hintTitle': '제목',
   'mdEditor.ph.bold': '굵은 글씨',
   'mdEditor.ph.italic': '기울인 글씨',
   'mdEditor.ph.strike': '취소선 글씨',

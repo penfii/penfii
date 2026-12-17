@@ -56,8 +56,8 @@
 
 
 .mobile-shortcuts { flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); padding: var(--space-4) var(--space-4) 0; }
-.mobile-shortcuts a { display: flex; align-items: center; justify-content: center; min-height: 56px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elevated); color: var(--text); font-size: .85rem; font-weight: 650; text-align: center; text-decoration: none; }
-.mobile-shortcuts a:active { background: var(--accent-soft); }
+.mobile-shortcuts a, .mobile-shortcuts button { display: flex; align-items: center; justify-content: center; min-height: 56px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elevated); color: var(--text); font-size: .85rem; font-weight: 650; text-align: center; text-decoration: none; }
+.mobile-shortcuts a:active, .mobile-shortcuts button:active { background: var(--accent-soft); }
 
 .mobile-list { padding: var(--space-4); background: var(--bg); min-height: 100%; }
 .mobile-list h2 { margin: 0 0 var(--space-3); font-size: 1.25rem; }
@@ -249,10 +249,11 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 }
 
 /* Editing a document on a phone: one row (save state, Finish editing, Save) that stays at the top while the page scrolls. */
-.mobile-shell .doc-topbar.is-editing { flex-wrap: nowrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); min-height: 0; }
+.mobile-shell .doc-topbar.is-editing { flex-wrap: wrap; gap: var(--space-1) var(--space-2); padding: var(--space-2) var(--space-3); min-height: 0; }
 .mobile-shell .doc-topbar.is-editing .doc-crumb { display: none; }
-.mobile-shell .doc-topbar.is-editing .doc-status { flex: 1 1 auto; min-width: 0; margin-left: 0; white-space: normal; line-height: 1.25; font-size: .78rem; }
-.mobile-shell .doc-topbar.is-editing .doc-actions { flex: 0 0 auto; flex-wrap: nowrap; }
+/* The save state has its own line under the buttons (PFI-143): beside them it was squeezed to four lines at 320 px. */
+.mobile-shell .doc-topbar.is-editing .doc-status { flex: 1 0 100%; order: 3; min-width: 0; margin-left: 0; white-space: normal; line-height: 1.25; font-size: .78rem; }
+.mobile-shell .doc-topbar.is-editing .doc-actions { flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-end; }
 
 /* Administration on a phone: the pushed bar already names the page and the Settings root lists its siblings, so the strip, the page title and its lead give their room to the content. */
 .mobile-shell .workspace-admin > .admin-subnav, .mobile-shell .workspace-admin > .field-hint { display: none; }
@@ -276,4 +277,7 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 @media (max-height: 480px) {
   .mobile-shell .conversation-frame > .context-bar { padding-block: 0; }
   .mobile-shell .conversation-frame > .context-bar :is(button, .icon-button) { min-width: 28px; min-height: 28px; height: 28px; }
+  /* Five shortcuts in two rows would leave the list no room to read (PFI-115, PFI-148): one row that scrolls sideways, each as wide as its words. */
+  .mobile-shortcuts { display: flex; overflow-x: auto; padding-top: var(--space-2); }
+  .mobile-shortcuts a, .mobile-shortcuts button { flex: 0 0 auto; min-height: 36px; padding-inline: var(--space-3); white-space: nowrap; }
 }

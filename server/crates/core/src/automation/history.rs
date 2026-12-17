@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use penfii_contracts::{
-    AutomationExampleEvent, AutomationPreview, AutomationPreviewAction, AutomationRunDetail,
-    AutomationRunList, AutomationRunStep, AutomationRunSummary,
+    AutomationExampleEvent, AutomationPreview, AutomationPreviewAction, AutomationRecentProblems,
+    AutomationRunDetail, AutomationRunList, AutomationRunStep, AutomationRunSummary,
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
@@ -26,6 +26,87 @@ const RETRYABLE: &[&str] = &[
     "BLOCKED_WORKFLOW",
     "BLOCKED_MAPPING",
 ];
+
+/// The results that need action (PFI-128): the ones that can be run again, and a stop by the loop guard. The
+/// consecutive-failure counter that suspends a rule is a different contract and does not use this set.
+pub const PROBLEM_STATES: &[&str] = &[
+    "FAILED",
+    "PARTIAL",
+    "BLOCKED_PERMISSION",
+    "BLOCKED_WORKFLOW",
+    "BLOCKED_MAPPING",
+    "BLOCKED_LOOP",
+];
+
+/// The value of a run list's `state` filter that stands for every result in `PROBLEMS_STATES` ("failures and blocks").
+pub const PROBLEMS_FILTER: &str = "PROBLEMS";
+
+/// The window of "recent" in days: the run log's "last 7 days".
+pub const PROBLEM_WINDOW_DAYS: i32 = 7;
+
+/// The recent problems of each of `rule_ids`, from one query for all of them (no query per rule): the count in the
+/// window, when the latest ended, and the result of the latest finished run. It uses `automation_runs_rule_idx`
+/// (rule, created_at): the window is a range on it and the latest finished run is the first match backwards.
+/// Every id has an entry.
+pub async fn recent_problems(
+    conn: &mut sqlx::PgConnection,
+    rule_ids: &[Uuid],
+) -> Result<HashMap<Uuid, AutomationRecentProblems>, CoreError> {
+    let since = chrono::Utc::now() - chrono::Duration::days(i64::from(PROBLEM_WINDOW_DAYS));
+    let rows = sqlx::query(
+        "SELECT ids.id AS rule_id, p.count, p.latest_at, l.state AS last_state
+         FROM unnest($1::uuid[]) AS ids(id)
+         CROSS JOIN LATERAL (
+             SELECT count(*) AS count, max(finished_at) AS latest_at FROM penfii.automation_runs
+             WHERE rule_id = ids.id AND created_at >= $2 AND finished_at IS NOT NULL AND state = ANY($3)
+         ) p
+         LEFT JOIN LATERAL (
+             SELECT state FROM penfii.automation_runs
+             WHERE rule_id = ids.id AND finished_at IS NOT NULL ORDER BY created_at DESC LIMIT 1
+         ) l ON true",
+    )
+    .bind(rule_ids)
+    .bind(since)
+    .bind(PROBLEM_STATES.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = HashMap::new();
+    for row in &rows {
+        out.insert(
+            row.try_get::<Uuid, _>("rule_id")?,
+            AutomationRecentProblems {
+                count: row.try_get("count")?,
+                window_days: PROBLEM_WINDOW_DAYS,
+                since,
+                latest_at: row.try_get("latest_at")?,
+                last_finished_state: row.try_get("last_state")?,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// A rule with no run to speak of: the answer when a rule has no entry (it is never expected to).
+pub fn no_problems() -> AutomationRecentProblems {
+    AutomationRecentProblems {
+        count: 0,
+        window_days: PROBLEM_WINDOW_DAYS,
+        since: chrono::Utc::now() - chrono::Duration::days(i64::from(PROBLEM_WINDOW_DAYS)),
+        latest_at: None,
+        last_finished_state: None,
+    }
+}
+
+/// The states a run list's `state` filter stands for: one result, or all of the problems.
+fn states_of(filter: &RunFilter) -> Option<Vec<String>> {
+    filter.state.as_deref().map(|state| {
+        if state == PROBLEMS_FILTER {
+            PROBLEM_STATES.iter().map(|s| s.to_string()).collect()
+        } else {
+            vec![state.to_string()]
+        }
+    })
+}
 
 fn summary(row: &PgRow) -> Result<AutomationRunSummary, sqlx::Error> {
     Ok(AutomationRunSummary {
@@ -137,12 +218,12 @@ async fn runs_of(
     limit: i64,
 ) -> Result<AutomationRunList, CoreError> {
     let rows = sqlx::query(&format!(
-        "{RUN_SELECT} WHERE r.rule_id = ANY($1) AND ($2::text IS NULL OR r.state=$2)
+        "{RUN_SELECT} WHERE r.rule_id = ANY($1) AND ($2::text[] IS NULL OR r.state = ANY($2))
            AND ($3::timestamptz IS NULL OR r.created_at >= $3) AND ($4::timestamptz IS NULL OR r.created_at < $4)
          ORDER BY r.seq DESC LIMIT $5"
     ))
     .bind(rule_ids)
-    .bind(filter.state.as_deref())
+    .bind(states_of(filter))
     .bind(filter.from)
     .bind(filter.to)
     .bind(limit.clamp(1, 200))

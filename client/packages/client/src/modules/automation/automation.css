@@ -3,6 +3,10 @@
 @container (max-width: 40rem) { .automation-builder, .automation-list { padding: var(--space-4); } }
 .automation-builder-head, .automation-list-head, .automation-group-head, .automation-action-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .automation-list-head { justify-content: space-between; }
+.automation-description { grid-column: 1 / -1; }
+/* A long description shows two lines of the list row; the line breaks the writer made stay, and the whole text is on the rule's own screen (PFI-140). */
+.automation-rule-description { margin: 0; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.automation-description-input { field-sizing: content; min-height: 3lh; max-height: 12lh; resize: vertical; }
 .automation-filters, .automation-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
 .automation-facts { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0; }
 .automation-facts dt { color: var(--muted, inherit); }
@@ -33,3 +37,8 @@
 .automation-example-box > small + small { margin-top: var(--space-1); }
 /* The picker sits under the text (the v2 design): beside it, a long option name squeezes the text into a few characters on a phone. */
 .automation-markdown-field .automation-variable-field { grid-template-columns: minmax(0, 1fr); }
+
+/* PFI-128: the recent failures and blocks of a rule. An icon and a sentence say it; the colour only adds to them. */
+.automation-recent { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); margin: 0; font-size: 0.875rem; color: var(--text); }
+.automation-recent-icon { color: var(--danger); font-weight: 700; }
+.automation-recent a { text-decoration: underline; }

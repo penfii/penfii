@@ -490,7 +490,7 @@ fn ticket_channel_readable() -> String {
             JOIN penfii.workspace_members wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
             LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
             WHERE ch.id = t.channel_id AND COALESCE({}, false)))",
-        crate::access::CHANNEL_READABLE
+        crate::access::CHANNEL_ACCESS
     )
 }
 
@@ -940,6 +940,7 @@ pub async fn purge_expired(
         "SELECT id FROM penfii.tickets
          WHERE trashed_at IS NOT NULL AND purged_at IS NULL
            AND trashed_at < now() - make_interval(days => $1::int)
+           AND project_id NOT IN (SELECT id FROM penfii.projects WHERE archived_at IS NOT NULL OR trashed_at IS NOT NULL)
          ORDER BY CASE hierarchy_kind WHEN 'SUBTASK' THEN 0 WHEN 'TASK' THEN 1 ELSE 2 END, trashed_at, id
          LIMIT $2",
     )

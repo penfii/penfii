@@ -4,7 +4,7 @@ import { Dialog } from '../../design/ui'
 import { useElementWidth } from '../../design/useElementWidth'
 import { useI18n } from '../../i18n/I18nProvider'
 import { isWorkspaceManager } from '../../modules/spaces/capabilities'
-import { useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
+import { useManagesSpaces, useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
 import { RenderBoundary } from '../../ui/RenderBoundary'
 import '../settingsEntries'
 import { categoryForPath, parseSettingsPath, settingsCategories, type SettingsCategory } from './registry'
@@ -26,12 +26,13 @@ export function SettingsModal({ workspaceId }: { workspaceId: string }) {
   const navigate = useNavigate()
   const role = useWorkspaceRole(workspaceId)
   const isManager = isWorkspaceManager(role)
+  const managesSpaces = useManagesSpaces(workspaceId)
   const root = useRef<HTMLDivElement>(null)
   const width = useElementWidth(root)
   const stacked = width > 0 && width < STACK_BELOW_PX
   const [listOpen, setListOpen] = useState(false)
 
-  const categories = useMemo(() => settingsCategories({ workspaceId, isManager }), [workspaceId, isManager])
+  const categories = useMemo(() => settingsCategories({ workspaceId, isManager, managesSpaces }), [workspaceId, isManager, managesSpaces])
   const current = categoryForPath(categories, parseSettingsPath(location.pathname)?.path ?? '')
   const background = settingsBackgroundOf(location.state)
 

@@ -566,6 +566,7 @@
           "triggerKind",
           "draftRevision",
           "hasUnpublishedChanges",
+          "recentProblems",
           "updatedAt"
         ],
         "properties": {
@@ -654,9 +655,51 @@
           "hasUnpublishedChanges": {
             "type": "boolean"
           },
+          "recentProblems": {
+            "$ref": "#/components/schemas/AutomationRecentProblems"
+          },
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AutomationRecentProblems": {
+        "type": "object",
+        "description": "Runs of the last 7 days that ended in FAILED, PARTIAL, BLOCKED_PERMISSION, BLOCKED_WORKFLOW, BLOCKED_MAPPING or BLOCKED_LOOP (the run log's PROBLEMS result filter). Counts and times only.",
+        "required": [
+          "count",
+          "windowDays",
+          "since",
+          "latestAt",
+          "lastFinishedState"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "windowDays": {
+            "type": "integer"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The start of the window (inclusive); pass it as `from` to list exactly these runs."
+          },
+          "latestAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastFinishedState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The result of the rule's latest finished run; SUCCEEDED means it has recovered."
           }
         }
       },
@@ -1193,6 +1236,202 @@
               "string",
               "null"
             ]
+          },
+          "groupId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The label group the label is in; absent when it is in none."
+          }
+        }
+      },
+      "TicketTemplateProblem": {
+        "type": "object",
+        "required": [
+          "field",
+          "code"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "enum": [
+              "typeId",
+              "assigneeId",
+              "labelIds",
+              "estimate"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "type_unavailable",
+              "assignee_unavailable",
+              "labels_unavailable",
+              "label_group_single",
+              "estimate_unavailable"
+            ]
+          },
+          "labelIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "labels_unavailable: the labels that are retired. label_group_single: the labels of the group in the template."
+          },
+          "groupName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TicketTemplate": {
+        "type": "object",
+        "required": [
+          "id",
+          "projectId",
+          "name",
+          "summary",
+          "title",
+          "descriptionMd",
+          "labelIds",
+          "isDefault",
+          "version",
+          "createdBy",
+          "createdAt",
+          "updatedAt",
+          "unavailable"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "descriptionMd": {
+            "type": "string",
+            "description": "Markdown text (see docs/api.md#markdown); references the reader cannot read are hidden."
+          },
+          "typeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "priority": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH",
+              "URGENT",
+              null
+            ]
+          },
+          "assigneeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "labelIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "estimate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "createdBy": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TicketTemplateProblem"
+            },
+            "description": "The values this reader cannot apply to a new Ticket now, and why. Nothing private about other people is in it."
+          }
+        }
+      },
+      "LabelGroup": {
+        "type": "object",
+        "required": [
+          "id",
+          "projectId",
+          "name",
+          "selection",
+          "position",
+          "version"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "selection": {
+            "type": "string",
+            "enum": [
+              "MULTIPLE",
+              "SINGLE"
+            ]
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -1346,10 +1585,12 @@
             "type": "string"
           },
           "canEdit": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the person may create and edit Tickets here: an editor or admin of a Project that is not archived."
           },
           "canManageWorkflow": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the person may change the workflow: an admin of a Project that is not archived."
           },
           "states": {
             "type": "array",
@@ -1940,6 +2181,23 @@
           }
         }
       },
+      "Me": {
+        "description": "What `GET /v1/me` returns: the person (every field of `User`) and `accessVersion`, the version of what they may read. It is a digest of the access counters of every Workspace the person belongs to, opaque and only to be compared for equality. The user socket's `user.ready` frame carries the version at the time the socket opened (`accessVersion`); the same value means nothing that decides what the person may read or write changed between the two, so what a client read after this response is still right. A frame without it means the version could not be read: read what depends on access again.",
+        "allOf": [
+          { "$ref": "#/components/schemas/User" },
+          {
+            "type": "object",
+            "required": [
+              "accessVersion"
+            ],
+            "properties": {
+              "accessVersion": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
       "User": {
         "type": "object",
         "required": [
@@ -2282,6 +2540,14 @@
             ],
             "format": "date-time"
           },
+          "archivedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Who archived it (a Workspace member's id; read the name from the member list). Null when it is not archived."
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -2303,7 +2569,7 @@
           },
           "canEdit": {
             "type": "boolean",
-            "description": "Whether the person asking may create and edit Tickets in the Project (Project editor or admin). A viewer takes part and reads only."
+            "description": "Whether the person asking may create and edit Tickets in the Project (Project editor or admin of a Project that is not archived). A viewer takes part and reads only; nobody edits an archived Project."
           }
         }
       },
@@ -2363,6 +2629,14 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "archivedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Who archived it (a Workspace member's id; read the name from the member list). Null when it is not archived."
           },
           "role": {
             "type": [
@@ -2613,6 +2887,14 @@
             "format": "int64",
             "description": "Replies whose thread root is this message. Zero on replies themselves."
           },
+          "lastReplyAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the newest of those replies was written; null when there is none."
+          },
           "reactions": {
             "type": "array",
             "items": {
@@ -2645,6 +2927,46 @@
             "type": "string",
             "format": "date-time"
           }
+        }
+      },
+      "ChildCandidateParent": {
+        "type": "object",
+        "required": ["id", "key", "title"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "key": { "type": "string" },
+          "title": { "type": "string" }
+        }
+      },
+      "SprintChange": {
+        "type": "object",
+        "description": "The Sprint a Subtask is in now and the one it would be in under its new parent Task.",
+        "required": ["from", "to"],
+        "properties": {
+          "from": { "type": ["string", "null"] },
+          "to": { "type": ["string", "null"] }
+        }
+      },
+      "ChildCandidate": {
+        "type": "object",
+        "required": ["id", "key", "title", "hierarchyKind", "statusName", "statusCategory"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "key": { "type": "string" },
+          "title": { "type": "string" },
+          "hierarchyKind": { "type": "string", "enum": ["TASK", "SUBTASK"] },
+          "statusName": { "type": "string" },
+          "statusCategory": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "DONE", "CANCELED"] },
+          "currentParent": { "$ref": "#/components/schemas/ChildCandidateParent" },
+          "sprintChange": { "$ref": "#/components/schemas/SprintChange" }
+        }
+      },
+      "ChildCandidates": {
+        "type": "object",
+        "required": ["items", "hasMore"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/ChildCandidate" } },
+          "hasMore": { "type": "boolean" }
         }
       },
       "ReferenceCandidates": {
@@ -4231,6 +4553,22 @@
           "ticketPrefix": {
             "type": "string"
           },
+          "archivedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set when the Project is archived; it is listed all the same, because nobody can unarchive it either."
+          },
+          "trashedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set when the Project is in the trash; it is listed all the same, because nobody can restore it either."
+          },
           "formerAdmins": {
             "type": "array",
             "items": {
@@ -4242,7 +4580,264 @@
           "id",
           "name",
           "ticketPrefix",
+          "archivedAt",
+          "trashedAt",
           "formerAdmins"
+        ]
+      },
+      "JoinGuideContact": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "OWNER",
+              "ADMIN"
+            ]
+          },
+          "hasAvatar": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "userId",
+          "displayName",
+          "role",
+          "hasAvatar"
+        ]
+      },
+      "ProjectJoinGuide": {
+        "type": "object",
+        "description": "What the screen of a Project the person cannot enter shows: its name, whether it is archived, and up to three Workspace owners and admins to ask. Nothing of the Project's own people, roles, counts or content.",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "contacts": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "$ref": "#/components/schemas/JoinGuideContact"
+            }
+          }
+        },
+        "required": [
+          "projectId",
+          "name",
+          "archived",
+          "contacts"
+        ]
+      },
+      "SpaceLifecycle": {
+        "type": "object",
+        "description": "The lifecycle state of a Project or a channel. The two marks are independent: archived, in the trash, both or neither; restoring from the trash returns it to what it was before.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "PROJECT",
+              "CHANNEL"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "archivedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "archivedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "trashedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "trashedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "archivedAt",
+          "archivedBy",
+          "trashedAt",
+          "trashedBy"
+        ]
+      },
+      "SpaceLifecycleRequest": {
+        "type": "object",
+        "properties": {
+          "expectedState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "ACTIVE",
+              "ARCHIVED",
+              "TRASHED",
+              null
+            ],
+            "description": "The state the caller saw when it asked. When it has changed since, the command is not run and answers 409 `state_changed`."
+          }
+        }
+      },
+      "TrashedSpace": {
+        "type": "object",
+        "description": "A Project or a channel in the trash, as the people who may restore it see it. The content is never shown.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "PROJECT",
+              "CHANNEL"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ticketPrefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "PUBLIC",
+              "PRIVATE",
+              null
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "projectName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trashedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "trashedBy": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "trashedByName": {
+            "type": "string"
+          },
+          "restoresTo": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "ARCHIVED"
+            ],
+            "description": "The state a restore returns it to."
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "ticketPrefix",
+          "visibility",
+          "projectId",
+          "projectName",
+          "trashedAt",
+          "trashedBy",
+          "trashedByName",
+          "restoresTo"
+        ]
+      },
+      "SpaceTrash": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrashedSpace"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "SpaceLifecycleState": {
+        "type": "object",
+        "description": "What a link to a Project or a channel shows: its lifecycle, and for the people who may restore it from the trash, the trash entry.",
+        "properties": {
+          "lifecycle": {
+            "$ref": "#/components/schemas/SpaceLifecycle"
+          },
+          "name": {
+            "type": "string"
+          },
+          "canRestore": {
+            "type": "boolean"
+          },
+          "trashed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrashedSpace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "lifecycle",
+          "name",
+          "canRestore",
+          "trashed"
         ]
       },
       "AdminRecovery": {
@@ -5441,11 +6036,11 @@
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
           "200": {
-            "description": "user",
+            "description": "the signed-in person, and the version of their access",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/User"
+                  "$ref": "#/components/schemas/Me"
                 }
               }
             }
@@ -9001,6 +9596,7 @@
           {
             "name": "state",
             "in": "query",
+            "description": "One result (for example FAILED), or PROBLEMS for every result that needs action: FAILED, PARTIAL, BLOCKED_PERMISSION, BLOCKED_WORKFLOW, BLOCKED_MAPPING, BLOCKED_LOOP.",
             "schema": {
               "type": "string"
             }
@@ -9066,6 +9662,7 @@
           {
             "name": "state",
             "in": "query",
+            "description": "One result (for example FAILED), or PROBLEMS for every result that needs action: FAILED, PARTIAL, BLOCKED_PERMISSION, BLOCKED_WORKFLOW, BLOCKED_MAPPING, BLOCKED_LOOP.",
             "schema": {
               "type": "string"
             }
@@ -10599,7 +11196,7 @@
     "/v1/ws/projects/{id}": {
       "get": {
         "operationId": "projectRealtime",
-        "description": "Cookie session. The client sends {v:1,type:hello,afterChangeSeq}; the server replays the Ticket changes after that position as project.ticket.change frames (ticketId, ticketRevisionNo, changeKind, changeSeq), then sends project.ready with headSeq, then live frames. project.resync_required means read the Project again (a change no Ticket record carries, such as a Sprint, Milestone, workflow or calendar change, or a socket that fell behind). A write that carried the header X-Penfii-Write-Id (the web client's random mark of one write: at most 64 letters, digits or dashes; anything else is ignored) has that mark as writeId on the project.ticket.change and project.resync_required frames of the change it caused, sent only to sockets opened with the session that made the request (its session cookie), so the tab that made the write and read again after the answer can tell its own echo. Every other socket, and every socket for a write without a mark or without a session, gets the frame without writeId, as it always was.",
+        "description": "Cookie session. The client sends {v:1,type:hello,afterChangeSeq}; the server replays the Ticket changes after that position as project.ticket.change frames (ticketId, ticketRevisionNo, changeKind, changeSeq), then sends project.ready with headSeq, then live frames. project.resync_required means read the Project again (a change no Ticket record carries, such as a Sprint, Milestone, workflow or calendar change, or a socket that fell behind). When the change took a number in the Project's feed but has no Ticket change to show it (a Mirror placement), the frame carries it as changeSeq so the client can move its position past it; every other project.resync_required has no changeSeq. A write that carried the header X-Penfii-Write-Id (the web client's random mark of one write: at most 64 letters, digits or dashes; anything else is ignored) has that mark as writeId on the project.ticket.change and project.resync_required frames of the change it caused, sent only to sockets opened with the session that made the request (its session cookie), so the tab that made the write and read again after the answer can tell its own echo. Every other socket, and every socket for a write without a mark or without a session, gets the frame without writeId, as it always was.",
         "parameters": [
           {
             "name": "id",
@@ -10700,6 +11297,666 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/projects/{id}/ticket-templates": {
+      "get": {
+        "operationId": "listTicketTemplates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The Project's templates in the order they were made, for a Project editor or admin. `unavailable` lists the values this reader cannot apply now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TicketTemplate"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "403": {
+            "description": "Not allowed"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTicketTemplate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "description": "1 to 80 characters after trimming; unique in the Project ignoring case."
+                  },
+                  "summary": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "One line saying what the template is for."
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "The title to start from (at most 300 characters); blank fills nothing."
+                  },
+                  "descriptionMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown). A template carries no files: a file link or an image becomes its label."
+                  },
+                  "typeId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "priority": {
+                    "type": "string",
+                    "enum": [
+                      "LOW",
+                      "MEDIUM",
+                      "HIGH",
+                      "URGENT"
+                    ]
+                  },
+                  "assigneeId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "labelIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "description": "At most one label of a single-choice group."
+                  },
+                  "estimate": {
+                    "type": "string",
+                    "description": "A decimal string in the Project's estimate unit; only a Task takes it."
+                  },
+                  "isDefault": {
+                    "type": "boolean",
+                    "description": "Make this the Project's default template: the create form applies it on opening. At most one; setting it clears the previous one."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "201": {
+            "description": "Created template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketTemplate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid value (label group, type, assignee, estimate, text)"
+          },
+          "403": {
+            "description": "Only a Project admin writes templates"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "ticket_template_name_taken"
+          },
+          "422": {
+            "description": "ticket_template_limit (50 per Project), reference_forbidden, label_group_single"
+          }
+        }
+      }
+    },
+    "/v1/ticket-templates/{id}": {
+      "get": {
+        "operationId": "getTicketTemplate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketTemplate"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateTicketTemplate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "description": "1 to 80 characters after trimming; unique in the Project ignoring case."
+                  },
+                  "summary": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "One line saying what the template is for."
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "The title to start from (at most 300 characters); blank fills nothing."
+                  },
+                  "descriptionMd": {
+                    "type": "string",
+                    "description": "Markdown text, kept exactly as sent (see docs/api.md#markdown). A template carries no files: a file link or an image becomes its label."
+                  },
+                  "typeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "priority": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "LOW",
+                      "MEDIUM",
+                      "HIGH",
+                      "URGENT",
+                      null
+                    ]
+                  },
+                  "assigneeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "labelIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "description": "At most one label of a single-choice group."
+                  },
+                  "estimate": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "A decimal string in the Project's estimate unit; only a Task takes it."
+                  },
+                  "isDefault": {
+                    "type": "boolean",
+                    "description": "Make this the Project's default template: the create form applies it on opening. At most one; setting it clears the previous one."
+                  },
+                  "expectedVersion": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Updated template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketTemplate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Only a Project admin writes templates"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "version_conflict (currentVersion) or ticket_template_name_taken"
+          },
+          "422": {
+            "description": "reference_forbidden, restricted_token_invalid, label_group_single"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTicketTemplate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "expectedVersion",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "204": {
+            "description": "Deleted; the Tickets made from it are not touched"
+          },
+          "403": {
+            "description": "Only a Project admin writes templates"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "version_conflict"
+          }
+        }
+      }
+    },
+    "/v1/projects/{id}/label-groups": {
+      "get": {
+        "operationId": "listLabelGroups",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The Project's label groups in their order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LabelGroup"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createLabelGroup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 50
+                  },
+                  "selection": {
+                    "type": "string",
+                    "enum": [
+                      "MULTIPLE",
+                      "SINGLE"
+                    ],
+                    "description": "Default MULTIPLE."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "201": {
+            "description": "Created label group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name or selection"
+          },
+          "403": {
+            "description": "Project editor required"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "label_group_name_taken"
+          },
+          "422": {
+            "description": "label_group_limit (50 per Project)"
+          }
+        }
+      }
+    },
+    "/v1/label-groups/{id}": {
+      "patch": {
+        "operationId": "updateLabelGroup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 50
+                  },
+                  "selection": {
+                    "type": "string",
+                    "enum": [
+                      "MULTIPLE",
+                      "SINGLE"
+                    ]
+                  },
+                  "position": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0,
+                    "description": "The place in the Project's group order, counted from 0."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "Updated label group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid value"
+          },
+          "403": {
+            "description": "Project editor required"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "version_conflict, label_group_name_taken, or label_group_conflict: changing to SINGLE would leave Tickets with two labels of the group. The body lists `conflicts` ({ticketId,key,title,labelIds}) of the Tickets the caller may open and edit, and `blocked`: true when others remain that they may not. Nothing is changed."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteLabelGroup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "expectedVersion",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "204": {
+            "description": "Deleted; its labels are in no group, and no label or Ticket changes"
+          },
+          "403": {
+            "description": "Project editor required"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "version_conflict"
+          }
+        }
+      }
+    },
+    "/v1/labels/{id}/commands/move": {
+      "post": {
+        "operationId": "moveLabel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "groupId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "groupId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "The label in its new group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketLabel"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Project editor required"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "label_group_conflict, see updateLabelGroup"
           }
         }
       }
@@ -11825,6 +13082,43 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tickets/{id}/child-candidates": {
+      "get": {
+        "operationId": "ticketChildCandidates",
+        "summary": "Tickets that can be added as children of an Epic or a Task now",
+        "description": "Existing live Tickets of the Project that the caller may edit and that this Epic (Tasks) or Task (Subtasks of the same channel) can take: not archived or trashed, not the Ticket itself and not already a child. A Ticket whose current parent the caller cannot open is not offered. Needs edit rights on the parent; adding one is `PATCH /v1/tickets/{id}` with `parentId`, which checks the same rules again.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Part of a key or title (at most 100 characters). Without it the most recently updated come first.",
+            "schema": { "type": "string", "maxLength": 100 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 20, "default": 20 }
+          }
+        ],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "200": {
+            "description": "Candidates, `hasMore` when another exists",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChildCandidates" }
               }
             }
           }
@@ -13957,6 +15251,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The place is archived and the person can read it: project_archived (a Project) or channel_read_only with reason project, team or channel (a channel). A place the person cannot see, or one in the trash, stays 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -14705,6 +16009,15 @@
             "description": "IANA zone for before:/after:"
           },
           {
+            "name": "includeArchived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Also find what is in archived Projects and channels (read-only places that stay readable) and those places themselves. Default false. Things in the trash are never found. Never widens what the person may read."
+          },
+          {
             "name": "types",
             "in": "query",
             "required": false,
@@ -14726,8 +16039,12 @@
                       "type": "array",
                       "items": {
                         "type": "object",
-                        "required": ["snippet"],
+                        "required": ["snippet", "archived"],
                         "properties": {
+                          "archived": {
+                            "type": "boolean",
+                            "description": "True for a hit inside an archived Project or channel (the place itself, its Tickets, pages, views and messages); such hits are returned only with includeArchived=true. Files carry no mark."
+                          },
                           "snippet": {
                             "type": "array",
                             "description": "Plain-text excerpt segments derived from Markdown, with search matches marked.",
@@ -16722,7 +18039,7 @@
     "/v1/ws/user": {
       "get": {
         "operationId": "userSocket",
-        "summary": "WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes, {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one), and {type:'unread.changed'} (at most about once a second) when a message came to a conversation whose unread messages the caller counts; the frame names no conversation; The client then reads the Inbox or the Space through the API.",
+        "summary": "WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes, {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one), and {type:'unread.changed'} (at most about once a second) when a message came to a conversation whose unread messages the caller counts; the frame names no conversation; The client then reads the Inbox or the Space through the API. The first frame is {type:'user.ready', accessVersion}: `accessVersion` is the version of the caller's access that `GET /v1/me` also returns (schema `Me`), read after the socket was subscribed. A client that holds the version from `/v1/me` and gets the same one needs no catch-up read of what depends on access; a different version, or none, means it was out of date or could not be read. A change to who may read or write ends this socket (the client reconnects and compares again).",
         "parameters": [],
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
@@ -21544,8 +22861,8 @@
     },
     "/mcp": {
       "post": {
-        "summary": "MCP Streamable HTTP endpoint (one JSON-RPC message per POST, JSON replies)",
-        "description": "Authorization: Bearer <MCP access token> (header only; a Penfii session cookie is never accepted here and an MCP token is never accepted on /v1). Serves protocol 2026-07-28 (per-request _meta, MCP-Protocol-Version / Mcp-Method / Mcp-Name headers, server/discover) and the 2025-11-25 era (initialize, ping) from one operation catalog. No cookie, no CSRF header. Origin and Host are checked. 401 carries WWW-Authenticate with resource_metadata; a missing scope is 403 insufficient_scope. Only while MCP is enabled (PENFII_MCP_ENABLED).",
+        "summary": "MCP Streamable HTTP endpoint (one JSON-RPC message per POST; JSON replies, or an event stream for subscriptions/listen)",
+        "description": "Authorization: Bearer <MCP access token> (header only; a Penfii session cookie is never accepted here and an MCP token is never accepted on /v1). Serves protocol 2026-07-28 (per-request _meta, MCP-Protocol-Version / Mcp-Method / Mcp-Name headers, server/discover) and the 2025-11-25 era (initialize, ping) from one operation catalog. No cookie, no CSRF header. Origin and Host are checked. 401 carries WWW-Authenticate with resource_metadata; a missing scope is 403 insufficient_scope. Resources (resources/list, resources/templates/list, resources/read) are served in both eras; subscriptions/listen (2026-07-28 only) answers with a text/event-stream that stays open: notifications/subscriptions/acknowledged, then notifications/resources/updated {uri} for each change, with SSE comment keep-alives; a graceful end is the JSON-RPC result of the request, closing the connection cancels it. Only while MCP is enabled (PENFII_MCP_ENABLED).",
         "requestBody": {
           "required": true,
           "content": {
@@ -21558,7 +22875,14 @@
         },
         "responses": {
           "200": {
-            "description": "JSON-RPC response"
+            "description": "JSON-RPC response; for subscriptions/listen a text/event-stream (Cache-Control: no-store, X-Accel-Buffering: no) that stays open",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "202": {
             "description": "notification accepted"
@@ -21576,7 +22900,7 @@
             "description": "MCP is not enabled, or unknown modern method (-32601)"
           },
           "429": {
-            "description": "rate limited"
+            "description": "rate limited, or too many open subscription streams for this grant"
           }
         }
       },
@@ -22556,7 +23880,7 @@
     "/v1/workspaces/{id}/projects-without-admin": {
       "get": {
         "operationId": "listProjectsWithoutAdmin",
-        "summary": "Projects (not archived) that have no active admin by any source: nobody who is an active member with an enabled account holds the admin role directly, through a Team or through a Group. Names only, never content. Workspace owner or admin only.",
+        "summary": "Projects (archived and trashed ones too, marked) that have no active admin by any source: nobody who is an active member with an enabled account holds the admin role directly, through a Team or through a Group. Names only, never content. Workspace owner or admin only.",
         "parameters": [
           {
             "name": "id",
@@ -22770,7 +24094,7 @@
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "projectId", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }, { "name": "kind", "in": "query", "required": false, "schema": { "type": "string", "enum": ["VIEWED", "EDITED", "COMMENTED"] } }, { "name": "cursor", "in": "query", "required": false, "schema": { "type": "string" } }, { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 50 } }],
         "responses": {
           "503": { "$ref": "#/components/responses/DbUnavailable" },
-          "200": { "description": "items and nextCursor", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
+          "200": { "description": "items, nextCursor and recording (whether the caller's openings are being recorded now)", "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } } },
           "401": { "description": "unauthenticated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         },
@@ -22789,6 +24113,699 @@
           "404": { "description": "Not available (no access, deleted, or unknown). Existence is not revealed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         },
         "security": [{ "sessionCookie": [] }]
+      }
+    },
+    "/v1/recent-visits": {
+      "post": {
+        "operationId": "recordRecentVisit",
+        "summary": "Notes that the caller opened a Ticket, Doc, conversation or Project (the web app sends it when the screen is really shown; a search result, a preview or a prefetch is not an opening). Their own history only: the latest time and a count are kept and a repeat within a minute is ignored. With recording stopped, nothing is written and the answer is the same. The target is not touched.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "targetId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "TICKET",
+                      "DOC",
+                      "CONVERSATION",
+                      "PROJECT"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "204": {
+            "description": "done"
+          },
+          "400": {
+            "description": "Unknown kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/recent-visits": {
+      "get": {
+        "operationId": "listRecentVisits",
+        "summary": "The caller's own recent visits in the Workspace, newest first, one row per target. Only what the caller may open now is listed (a revoked, trashed or removed target is absent and its row is kept), within the retention they chose. Cursor paged (nextCursor), 50 at most.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TICKET",
+                "DOC",
+                "CONVERSATION",
+                "PROJECT"
+              ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "items and nextCursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "targetId",
+                          "title",
+                          "archived",
+                          "lastVisitedAt"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "TICKET",
+                              "DOC",
+                              "CONVERSATION",
+                              "PROJECT"
+                            ]
+                          },
+                          "targetId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "title": {
+                            "type": "string",
+                            "description": "A Ticket: its key and title. A Doc, Project or channel: its name. A direct message: the other people."
+                          },
+                          "projectId": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid"
+                          },
+                          "projectName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The Project a Ticket, Doc or channel belongs to; none for a Doc in no Project, a channel of none or a direct message."
+                          },
+                          "conversationKind": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "CHANNEL",
+                              "DM",
+                              null
+                            ]
+                          },
+                          "archived": {
+                            "type": "boolean",
+                            "description": "Archived: still opened, read only."
+                          },
+                          "lastVisitedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown kind or invalid cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "clearRecentVisits",
+        "summary": "Removes every one of the caller's own recent visits in the Workspace, of every kind (the Doc home's clear removes Docs only). Nothing else changes.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "how many rows were removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "removed"
+                  ],
+                  "properties": {
+                    "removed": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/recent-visits/{kind}/{target_id}": {
+      "delete": {
+        "operationId": "removeRecentVisit",
+        "summary": "Removes the caller's own record of one visit. Nothing else changes; a record that is not there is not an error.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TICKET",
+                "DOC",
+                "CONVERSATION",
+                "PROJECT"
+              ]
+            }
+          },
+          {
+            "name": "target_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "204": {
+            "description": "done"
+          },
+          "400": {
+            "description": "Unknown kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/recent-visits/settings": {
+      "get": {
+        "operationId": "getRecentVisitSettings",
+        "summary": "The caller's own choice for this Workspace: whether visits are recorded and for how long they are kept (7, 30 or 90 days; 90 by default), with how many visits the list holds now (at most maxCount; the oldest go first).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "the settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "retentionDays",
+                    "count",
+                    "maxCount"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Whether new openings are recorded."
+                    },
+                    "retentionDays": {
+                      "type": "integer",
+                      "enum": [
+                        7,
+                        30,
+                        90
+                      ]
+                    },
+                    "count": {
+                      "type": "integer",
+                      "description": "The visits the list shows now: within the retention and still openable by the caller."
+                    },
+                    "maxCount": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setRecentVisitSettings",
+        "summary": "Changes the choice; send either field or both. Turning recording off keeps what is there. A shorter retention removes the visits older than it at once and for good: `removed` counts the rows (the web app asks first, using the retention preview). A longer one does not bring back what was removed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "retentionDays": {
+                    "type": "integer",
+                    "enum": [
+                      7,
+                      30,
+                      90
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "the settings after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "retentionDays",
+                    "count",
+                    "maxCount",
+                    "removed"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Whether new openings are recorded."
+                    },
+                    "retentionDays": {
+                      "type": "integer",
+                      "enum": [
+                        7,
+                        30,
+                        90
+                      ]
+                    },
+                    "count": {
+                      "type": "integer",
+                      "description": "The visits the list shows now: within the retention and still openable by the caller."
+                    },
+                    "maxCount": {
+                      "type": "integer"
+                    },
+                    "removed": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "retentionDays is not 7, 30 or 90",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/recent-visits/retention-preview": {
+      "get": {
+        "operationId": "previewRecentVisitRetention",
+        "summary": "How many of the caller's visits a retention of `days` would remove now, counted as the caller sees them. Nothing is changed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "enum": [
+                7,
+                30,
+                90
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          },
+          "200": {
+            "description": "the count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "count"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "days is not 7, 30 or 90",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
       }
     },
     "/v1/docs/{id}/view": {
@@ -23487,6 +25504,462 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/projects/{id}/commands/{command}": {
+      "post": {
+        "operationId": "projectLifecycleCommand",
+        "summary": "Archive, unarchive, move to the trash or restore from the trash a Project: `archive`, `unarchive`, `trash` or `restore-from-trash`. Project admin only (a Workspace owner or admin has no part in a Project they do not administer; naming an admin for one nobody runs is the recovery). Archived: read-only, out of the default lists, every link still opens, nothing below it is changed. In the trash: hidden from everybody but the people who may restore it; a restore returns it to the state it had (live or archived). A request that finds the state it asks for answers 409 and leaves no event or audit entry; a retry with the same `Idempotency-Key` returns the first answer. Permanent deletion is not offered.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Client"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "With a key, a retry of the same request returns the first answer and runs nothing again; the same key with a different request is refused (409 idempotency_conflict).",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "command",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "archive",
+                "unarchive",
+                "trash",
+                "restore-from-trash"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpaceLifecycleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The state after the command (or the first answer, for a retry)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceLifecycle"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not project (the Project is known to the person)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such Project, or one the person may not see (a Project in the trash is known only to the people who may restore it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`project_already_archived`, `project_not_archived`, `project_already_trashed`, `project_not_trashed`, `project_trashed` (archive or unarchive of one in the trash), `state_changed` (the state is not the `expectedState`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/channels/{id}/commands/{command}": {
+      "post": {
+        "operationId": "channelLifecycleCommand",
+        "summary": "Archive, unarchive, move to the trash or restore from the trash a channel: `archive`, `unarchive`, `trash` or `restore-from-trash`. Whoever may change the channel's settings: its manager, its Project's admin, a Workspace owner or admin for a public Workspace-wide channel. Archived: read-only, out of the default lists, every link still opens, nothing below it is changed. In the trash: hidden from everybody but the people who may restore it; a restore returns it to the state it had (live or archived). A request that finds the state it asks for answers 409 and leaves no event or audit entry; a retry with the same `Idempotency-Key` returns the first answer. Permanent deletion is not offered.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Client"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "With a key, a retry of the same request returns the first answer and runs nothing again; the same key with a different request is refused (409 idempotency_conflict).",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "command",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "archive",
+                "unarchive",
+                "trash",
+                "restore-from-trash"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpaceLifecycleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The state after the command (or the first answer, for a retry)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceLifecycle"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not whoever (the channel is known to the person)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such channel, or one the person may not see (a channel in the trash is known only to the people who may restore it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`channel_already_archived`, `channel_not_archived`, `channel_already_trashed`, `channel_not_trashed`, `channel_trashed` (archive or unarchive of one in the trash), `state_changed` (the state is not the `expectedState`), `project_trashed` (a channel of a Project in the trash)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/projects/{id}/join-guide": {
+      "get": {
+        "operationId": "getProjectJoinGuide",
+        "summary": "Who to ask about taking part in a Project the person cannot enter: up to three Workspace owners and admins (the owner first, then by name; active members with an enabled account, not the person). Answers an active Workspace member who has no role in the Project, for a Project that is not in the trash; for anyone else, a Project in the trash and one that does not exist it is the same 404. Never the Project's own admins, people, roles or counts.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The guide",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectJoinGuide"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/projects/{id}/lifecycle": {
+      "get": {
+        "operationId": "getProjectLifecycle",
+        "summary": "What a link to a Project shows: its lifecycle (archived, in the trash), and for the people who may restore it from the trash its trash entry. Anyone who may not see it, or may not restore it from the trash, gets 404 like for one that does not exist.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceLifecycleState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/channels/{id}/lifecycle": {
+      "get": {
+        "operationId": "getChannelLifecycle",
+        "summary": "What a link to a channel shows: its lifecycle (archived, in the trash), and for the people who may restore it from the trash its trash entry. For a channel of a Project in the trash, the people who may restore the Project get the state of the Project (`lifecycle.kind` is PROJECT) and nothing of the channel. Anyone who may not see it, or may not restore it from the trash, gets 404 like for one that does not exist.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceLifecycleState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/space-trash": {
+      "get": {
+        "operationId": "listSpaceTrash",
+        "summary": "The Projects and channels the person may restore from the trash, newest first. A Project is listed to its admins; a channel to the people who run it (its manager, its Project's admin, a Workspace owner or admin for a public Workspace-wide channel). Others are never listed, whatever their name or visibility. Names, who moved them and when, and the state a restore returns them to; never the content.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Trash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceTrash"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not a member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DbUnavailable"
           }
         },
         "security": [

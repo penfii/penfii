@@ -13,7 +13,9 @@ import { invalidateNoted, ownEcho } from './ownWrites'
  *  - when the server cannot say what happened (a Sprint, Milestone or workflow change, a position it does not know,
  *    too far behind, a socket that lagged) it sends `project.resync_required`, and the client reads everything of the
  *    Project again (`refreshProject`).
- * A change record exists only for Ticket changes; the changes it cannot carry are announced as `resync_required`.
+ * A change record exists only for Ticket changes; the changes it cannot carry are announced as `resync_required`. A change
+ * that does take a number but has no Ticket change to show (a Mirror placement) is announced as `resync_required` too,
+ * with its `changeSeq`, so the client's position follows it.
  * A frame whose number is more than one past the last held (`lastSeq`) means something between was not delivered: the
  * Project is read as a whole again. (A hole can also come from a Ticket this person may not see, which the server
  * leaves out; that costs one extra read, never a wrong screen.)
@@ -111,6 +113,11 @@ export function handleProjectFrame(queryClient: QueryClient, projectId: string, 
     state.pending.set(`${change.ticketId}:${change.kind ?? ''}`, change)
     if (!state.flushTimer) state.flushTimer = window.setTimeout(() => flushChanges(queryClient, projectId, state), BATCH_MS)
   } else if (frame.type === 'project.resync_required') {
+    // A change that took a number in the Project's feed without a Ticket change to carry it (a Mirror placement) names the
+    // number here. The Project is read as a whole below, which holds everything up to it, so the position moves past it and
+    // the next Ticket change (the next number) is no hole. The server never invents a number: a frame without one (a Sprint,
+    // a workflow change) leaves the position alone.
+    if (seq !== null && seq > state.lastSeq) state.lastSeq = seq
     const before = new Set(state.pending.values())
     const own = ownEcho(frame.writeId, (skip) => {
       // The echo of this tab's own write (a Sprint, Milestone, workflow or calendar change): what this tab read again

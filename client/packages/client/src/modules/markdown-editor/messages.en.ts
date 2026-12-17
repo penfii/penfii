@@ -53,6 +53,8 @@ export const markdownEditorEn: Record<keyof typeof markdownEditorKo, string> = {
   'mdEditor.slash.mermaid': 'Mermaid ({example})',
   'mdEditor.slash.empty': 'No matching command. The / you typed stays as it is.',
   'mdEditor.slash.label': 'Commands',
+  'mdEditor.slash.hintText': 'text',
+  'mdEditor.slash.hintTitle': 'title',
   'mdEditor.ph.bold': 'bold text',
   'mdEditor.ph.italic': 'italic text',
   'mdEditor.ph.strike': 'struck text',

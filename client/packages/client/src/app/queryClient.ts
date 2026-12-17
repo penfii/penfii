@@ -1,5 +1,6 @@
 import { QueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
+import { trackFetchStarts } from '../modules/attention/accessCatchUp'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -13,3 +14,6 @@ export const queryClient = new QueryClient({
     mutations: { retry: false, networkMode: 'always' },
   },
 })
+
+// When each read starts is noted from the first one (PFI-137: an answer is compared with the access version by when it was sent).
+trackFetchStarts(queryClient.getQueryCache())

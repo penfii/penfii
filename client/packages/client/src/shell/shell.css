@@ -150,8 +150,14 @@
   padding: var(--space-2);
   border-right: 1px solid var(--border);
   background: var(--bg-muted);
-  overflow: visible;
+  /* PFI-147: the rail keeps its 76px. When the labels grow with the text size and the items are taller than the window, the rail
+     scrolls on its own (menus are fixed panels, so none is clipped) and its last item and the profile stay reachable. */
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
+@media (min-width: 961px) { .rail > * { flex: none; } }
 
 .rail-link, .rail-button {
   display: flex;
@@ -166,6 +172,12 @@
   text-decoration: none;
   font-size: 0.68rem;
   padding: 0.45rem 0.15rem;
+  /* PFI-147: a label wraps at word breaks and, inside a word longer than the rail, between characters: never cut, never over its neighbour. */
+  min-width: 0;
+  box-sizing: border-box;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .rail-link[aria-current="page"], .rail-link.active {
@@ -492,6 +504,14 @@ button.tree-link { border: 0; background: transparent; }
   padding: 0.55rem 0.4rem;
 }
 .palette-list button:hover, .palette-list button[aria-selected="true"] { background: var(--bg-muted); }
+.palette-group { list-style: none; }
+.palette-group > ul { margin: 0; padding: 0; list-style: none; display: grid; }
+.palette-group-title { padding: .5rem .4rem .15rem; font-size: .75rem; font-weight: 600; color: var(--text-muted); }
+.palette-state { padding: .55rem .4rem; list-style: none; }
+.palette-skeleton { display: grid; gap: .4rem; padding: .55rem .4rem; list-style: none; }
+.palette-skeleton span { display: block; height: .9rem; border-radius: var(--radius-sm); background: var(--bg-muted); }
+.palette-skeleton span:last-child { width: 60%; }
+.rail-quick { font-family: inherit; cursor: pointer; }
 .directory { display: grid; gap: var(--space-3); }
 .directory-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .directory-person { display: flex; align-items: stretch; gap: var(--space-2); }
@@ -730,6 +750,9 @@ button.tree-link { border: 0; background: transparent; }
 
 /* Project header (frame 2.1): white, a title row with the members, settings and the primary action, then the tabs. */
 .project-page { background: var(--bg); }
+/* A screen that brings its own page wrapper (Docs) scrolls with the Project page, which is the scroller: a second scroll box that
+   never scrolls would keep the editor's sticky tool bar and its notices from sticking. */
+.project-page > .page-scroll { overflow: visible; }
 .project-page > .project-header { padding: 0; gap: 0; background: var(--bg-elevated); border-bottom: 1px solid var(--border); align-items: stretch; flex-direction: column; }
 .project-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-height: 72px; padding: var(--space-3) var(--space-6); flex-wrap: wrap; }
 .project-title-left, .project-title-right { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
@@ -996,13 +1019,13 @@ h1 > .pop { display: inline-block; max-width: 100%; }
   border: 0;
 }
 
-/* CA-05, L2: a channel row is one line. The Project after the name gives way first, then the name, each with an ellipsis;
-   the unread count keeps its size at the end of the link, so the gear next to it never covers it. Where a pointer can
-   hover, the gear and the row menu show on hover and on keyboard focus in the row only, and leave the room to the name. */
-.tree-link.channel-row { flex-wrap: nowrap; white-space: nowrap; min-width: 0; gap: 0.3rem; }
+/* A channel row: the name (with the Project after it) wraps to at most two lines and is then cut with an ellipsis (PFI-147, PFI-155; it was one
+   line, CA-05 L2); the whole is the title and the link's name. The unread count keeps its size at the end of the link, so the gear next to it
+   never covers it. Where a pointer can hover, the gear and the row menu show on hover and on keyboard focus in the row only, and leave the room
+   to the name. */
+.tree-link.channel-row { flex-wrap: nowrap; min-width: 0; gap: 0.3rem; }
 .channel-row .hash { flex: none; }
-.channel-row .tree-name { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
-.channel-row .tree-context { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.channel-row .tree-name { flex: 1 1 auto; min-width: 2.5em; }
 .channel-row .unread-count { flex: none; margin-left: auto; }
 @media (hover: hover) and (pointer: fine) {
   /* Collapsed, not removed: a control that gets the focus back (Escape from its menu) can still take it, and then shows. */
@@ -1013,7 +1036,7 @@ h1 > .pop { display: inline-block; max-width: 100%; }
   }
   .workspace-nav li:has(> .channel-settings-trigger, > .row-menu) { position: relative; }
 }
-.conv-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-copy strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; }
 
 /* A ticket result's state (PFI-108, design 12/13): name and place on the left, the state as its own metadata on the right, and
    on its own line when the row is narrow. The chip keeps the board's tokens and carries the name (never colour alone); a done or

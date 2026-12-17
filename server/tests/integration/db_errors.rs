@@ -348,3 +348,63 @@ async fn a_cancelled_statement_is_a_plain_500_not_db_unavailable(pool: PgPool) {
     );
     holder.rollback().await.unwrap();
 }
+
+async fn backend(conn: &mut sqlx::PgConnection) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(conn)
+        .await
+        .expect("pid")
+}
+
+/// A connection that comes back to the pool inside a transaction SQLx does not know of (what a `begin()`
+/// cancelled between sending `BEGIN` and reading its answer leaves behind) is closed, so the next caller
+/// does not write inside a transaction that nobody commits. A connection that comes back clean is kept.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_connection_that_comes_back_inside_a_transaction_is_closed_not_lent_again(pool: PgPool) {
+    let app = penfii_core::pool_options(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("pool");
+    let mut clean = app.acquire().await.expect("acquire");
+    let kept = backend(&mut clean).await;
+    drop(clean);
+    let mut again = app.acquire().await.expect("acquire");
+    assert_eq!(
+        backend(&mut again).await,
+        kept,
+        "a clean connection is lent again"
+    );
+    drop(again);
+    // A `Transaction` dropped without a commit is rolled back on its way back, and the connection kept.
+    let mut tx = app.begin().await.expect("begin");
+    assert_eq!(backend(&mut tx).await, kept);
+    drop(tx);
+    let mut again = app.acquire().await.expect("acquire");
+    assert_eq!(
+        backend(&mut again).await,
+        kept,
+        "a rolled-back connection is lent again"
+    );
+
+    // The server is now in a transaction; SQLx's own count of open transactions is still zero.
+    sqlx::query("BEGIN")
+        .execute(&mut *again)
+        .await
+        .expect("begin");
+    drop(again);
+
+    let mut next = app.acquire().await.expect("acquire");
+    assert_ne!(
+        backend(&mut next).await,
+        kept,
+        "the connection left in a transaction was closed"
+    );
+    // A savepoint is refused outside a transaction block (25P01), and taken inside one.
+    let savepoint = sqlx::query("SAVEPOINT probe").execute(&mut *next).await;
+    assert!(
+        savepoint.is_err(),
+        "the connection lent now is not inside a transaction"
+    );
+    drop(next);
+    app.close().await;
+}

@@ -3,10 +3,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
+import { REPLY_FOCUS_STATE } from '../modules/conversations/messageHref'
 import { api } from '../api'
 import { useI18n } from '../i18n/I18nProvider'
 import { queryKeys } from '../queryKeys'
-import { isArchivedTeam } from '../modules/spaces/teamState'
+import { ChannelReadOnlyBar } from '../modules/spaces/ArchivedBanner'
+import { canChangeChannel } from '../modules/spaces/capabilities'
+import { channelReadOnlyBy } from '../modules/spaces/lifecycle'
+import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
+import type { DmPrefill } from '../modules/spaces/JoinGuide'
 import { queries } from '../queries'
 import type { DisplayNames } from '../markdown/env'
 import { isBlankMarkdown, markdownBytes } from '../modules/conversations/chatMarkdown'
@@ -63,6 +68,25 @@ export function ConversationPane({
     void navigate({ pathname: location.pathname, search: withoutTargetMessage(location.search), hash: location.hash }, { replace: true })
   }
   const frame = useRef<HTMLDivElement>(null)
+  // The first message of the open thread is on screen in the conversation beside it (the panel offers the way to it when it is not).
+  const [originInView, setOriginInView] = useState(true)
+  // The thread was opened by "Reply in thread": the reply box takes the focus. Opened by a reply count, a link or an address, it does not.
+  const focusReply = (location.state as Record<string, unknown> | null)?.[REPLY_FOCUS_STATE] === true
+  // Where the focus goes back to when the thread closes: the control that opened it (PFI-160).
+  const threadOpener = useRef<HTMLElement | null>(null)
+  const openThreadId = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const before = openThreadId.current
+    openThreadId.current = threadRootId
+    if (threadRootId && before === null) {
+      const active = document.activeElement
+      threadOpener.current = active instanceof HTMLElement && active !== document.body && frame.current?.contains(active) ? active : null
+    } else if (!threadRootId && before !== null) {
+      const back = threadOpener.current
+      threadOpener.current = null
+      if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }))
+    }
+  }, [threadRootId])
   // While the person sets the thread's width the conversation stays scrolled to its right end, so the handle stays under the
   // pointer (or in view, from the keyboard). Otherwise the sideways scroll is theirs and is left alone, so
   // only the width they asked for (not a later one from a window resize) moves the scroll.
@@ -95,9 +119,14 @@ export function ConversationPane({
   const mentionScope: MentionScope | null = channel ? { kind: 'channel', channelId: channel.id } : dm ? { kind: 'dm', peers: dm.peers } : null
   const searchMentions = useMentionSearch(workspaceId, mentionScope, currentUserId)
   const mustJoin = channel ? shouldOfferJoin(channel) : false
-  // A Team's channels are read-only while the Team is archived (derived by the server from the Team).
-  const readOnly = Boolean(channel?.teamId && isArchivedTeam(space.data?.teams.find((item) => item.id === channel.teamId)))
-  const readOnlyBar = <div className="read-only-note" role="status">{t('teams.channelReadOnly')}</div>
+  // A channel is read-only while its Project or Team is archived or it is archived itself (derived by the server; the first to lift is named).
+  const channelProject = space.data?.projects.find((item) => item.id === channel?.projectId)
+  const readOnlyBy = channelReadOnlyBy(channel, channelProject, space.data?.teams.find((item) => item.id === channel?.teamId))
+  const readOnly = readOnlyBy !== null
+  const workspaceRole = useWorkspaceRole(workspaceId)
+  const readOnlyBar = channel && readOnlyBy
+    ? <ChannelReadOnlyBar workspaceId={workspaceId} channel={{ id: channel.id, name: channel.name, archivedAt: channel.archivedAt, archivedBy: channel.archivedBy }} by={readOnlyBy} canChange={canChangeChannel(channel, workspaceRole, channelProject)} />
+    : null
   const channelRole = channel?.role ?? null
   const [joinFailed, setJoinFailed] = useState(false)
   async function join() {
@@ -136,6 +165,15 @@ export function ConversationPane({
     setCommentOnId(null)
     setNotFound(false)
   }, [conversationId])
+
+  // A DM opened from the access guide (PFI-124) brings a sentence for the composer, written for the person and never sent by itself.
+  // It is put in once (the address's state is then cleared) and only when the box is empty.
+  const prefill = (location.state as DmPrefill | null)?.prefill
+  useEffect(() => {
+    if (!prefill) return
+    setChannelDoc((current) => (current.trim() === '' ? prefill : current))
+    void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null })
+  }, [prefill]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setThreadDoc('')
@@ -211,7 +249,7 @@ export function ConversationPane({
     })
   }
 
-  if (notFound) return <ConversationUnavailable workspaceId={workspaceId} projectId={projectId} conversationId={conversationId} />
+  if (notFound) return <ConversationUnavailable workspaceId={workspaceId} projectId={projectId} conversationId={conversationId} forMessage={targetMessageId !== null} />
 
   return (
     <MentionSearchContext.Provider value={searchMentions ?? null}>
@@ -253,6 +291,8 @@ export function ConversationPane({
             onNotFound={() => setNotFound(true)}
             targetMessageId={targetMessageId}
             onLeaveTarget={leaveTarget}
+            watchMessageId={threadRootId}
+            onWatchedInView={setOriginInView}
           />
           {serverInfo.isError ? <p className="form-error">{t('error.generic')}</p> : null}
           {readOnly || mustJoin ? null : <DraftNoticeBar notice={channelNotice} onDismiss={() => setChannelNotice(null)} />}
@@ -298,6 +338,11 @@ export function ConversationPane({
                   onComment={setCommentOnId}
                   onClearComment={() => setCommentOnId(null)}
                   targetMessageId={targetMessageId}
+                  place={channel ? `#${channel.name}` : dm ? heading : null}
+                  originInView={originInView}
+                  onShowOrigin={() => {
+                    if (!timelineRef.current?.reveal(threadRootId)) void navigate({ pathname: location.pathname, search: `?${TARGET_MESSAGE_PARAM}=${encodeURIComponent(threadRootId)}` })
+                  }}
                 />
                 {readOnly || mustJoin ? null : <DraftNoticeBar notice={threadNotice} onDismiss={() => setThreadNotice(null)} />}
                 {readOnly ? readOnlyBar : mustJoin ? joinBar : (
@@ -313,7 +358,7 @@ export function ConversationPane({
                     label={t('thread.compose')}
                     placeholder={t('thread.compose')}
                     sendLabel={t('thread.send')}
-                    focusToken={threadRootId}
+                    focusToken={focusReply ? threadRootId : null}
                     searchMentions={searchMentions}
                     names={names}
                     context="thread"

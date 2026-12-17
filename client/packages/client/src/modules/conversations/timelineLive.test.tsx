@@ -8,6 +8,7 @@ import { LOCALE_STORAGE_KEY } from '../../i18n/messages'
 import { ApiError } from '@penfii/api-client'
 import { ConversationLiveProvider } from './live'
 import { Timeline } from './Timeline'
+import { NoticeHost } from '../../design/notices'
 
 const api = vi.hoisted(() => ({
   getConversation: vi.fn(),
@@ -55,6 +56,11 @@ class FakeObserver {
   }
   disconnect() {
     FakeObserver.all = FakeObserver.all.filter((observer) => observer !== this)
+  }
+  /** Delivers one batch of records for the observer of the element `selector` names (several frames' records, oldest first). */
+  static batch(selector: string, entries: Array<{ isIntersecting: boolean; boundingClientRect: { bottom: number }; rootBounds: { top: number } }>) {
+    const observer = FakeObserver.all.find((item) => item.target?.matches(selector))
+    observer?.callback(entries as unknown as IntersectionObserverEntry[], observer as unknown as IntersectionObserver)
   }
   /** Scrolls the top sentinel into view. */
   static reachTop() {
@@ -124,6 +130,7 @@ function mount(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[`/w/ws/c/${conversationId}`]}>
         <I18nProvider>
+          <NoticeHost />
           <ConversationLiveProvider conversationId={conversationId}>
             <Timeline
               workspaceId="ws"
@@ -268,6 +275,22 @@ describe('conversation realtime cursor', () => {
     expect(FakeSocket.sockets).toHaveLength(1)
   })
 
+  it('says where the first unread message is from the latest record of a batch the page delivered late', async () => {
+    api.getConversation.mockResolvedValue(conversation('c1', 40))
+    api.listMessages.mockResolvedValue([message('m1', 1, 'hello', { authorId: 'u2', authorDisplayName: 'Bo' })])
+    mount('c1')
+    await screen.findByText('hello')
+    await waitFor(() => expect(document.querySelector('.unread-line')).not.toBeNull())
+    const above = { isIntersecting: false, boundingClientRect: { bottom: 10 }, rootBounds: { top: 50 } }
+    const inView = { isIntersecting: true, boundingClientRect: { bottom: 80 }, rootBounds: { top: 50 } }
+    // The line was in view when the page last looked, and was above the list when the first record was made: not above now.
+    act(() => FakeObserver.batch('.unread-line', [above, inView]))
+    expect(screen.queryByRole('button', { name: /first unread/i })).toBeNull()
+    // And the other way round: in view first, above at the end.
+    act(() => FakeObserver.batch('.unread-line', [inView, above]))
+    expect(await screen.findByRole('button', { name: /first unread/i })).toBeTruthy()
+  })
+
   it('reconnects from the cursor the live frames advanced', async () => {
     api.getConversation.mockResolvedValue(conversation('c1', 40))
     api.listMessages.mockResolvedValue([message('m1', 1, 'hello')])
@@ -345,13 +368,13 @@ describe('conversation realtime cursor', () => {
     expect(leave).toHaveBeenCalledTimes(1)
   })
 
-  it('says a message cannot be opened and shows the latest messages instead', async () => {
+  it('says a message was not found, in a notice, and shows the latest messages instead', async () => {
     api.getConversation.mockResolvedValue(conversation('c1', 10))
     api.locateMessage.mockRejectedValue(new ApiError(404, 'not_found', 'not found'))
     api.listMessages.mockResolvedValue([message('m9', 9, 'latest')])
     mount('c1', { targetMessageId: 'gone' })
     expect(await screen.findByText('latest')).toBeTruthy()
-    expect(screen.getByRole('status').textContent).toContain('can’t be opened')
+    expect(await screen.findByText('Message not found')).toBeTruthy()
     expect(document.querySelector('.message-target')).toBeNull()
   })
 })

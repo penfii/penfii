@@ -1,5 +1,5 @@
 import type { TableColumn, ViewSortField, WorkflowState } from '@penfii/contracts'
-import { LabelChip } from './LabelChip'
+import { TicketLabelChips } from './LabelChip'
 import { Avatar } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { StateMenu } from './StateMenu'
@@ -82,9 +82,7 @@ export function TableLayout({
       case 'PRIORITY':
         return isPriority(ticket.priority) ? <span className={`priority-chip priority-${ticket.priority.toLowerCase()}`}>{t(`work.priority.${ticket.priority}`)}</span> : null
       case 'LABELS':
-        return ticket.labels.map((label) => (
-          <LabelChip key={label.id} label={label} />
-        ))
+        return <TicketLabelChips projectId={ticket.projectId} labels={ticket.labels} />
       case 'PROJECT':
         return ticket.projectName
       case 'CHANNEL':

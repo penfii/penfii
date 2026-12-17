@@ -464,10 +464,9 @@ async fn mcp_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ctx = &*ctx;
     // The id the server made for this request; the layer that makes it is outside every route.
     let request_id = request_id.map_or_else(Uuid::new_v4, |Extension(id)| id.0);
-    if !origin_allowed(ctx, &headers) || !host_allowed(ctx, &headers) {
+    if !origin_allowed(&ctx, &headers) || !host_allowed(&ctx, &headers) {
         return failed(
             StatusCode::FORBIDDEN.into_response(),
             Stage::Transport,
@@ -484,14 +483,14 @@ async fn mcp_post(
         })
         .map(|(_, token)| token.trim().to_string());
     let Some(token) = bearer else {
-        return failed(unauthorized(ctx, None), Stage::Auth, "missing_token");
+        return failed(unauthorized(&ctx, None), Stage::Auth, "missing_token");
     };
     let principal = match oauth::server::authenticate_bearer(&state.pool, &ctx.oauth, &token).await
     {
         Ok(Some(principal)) => principal,
         Ok(None) => {
             return failed(
-                unauthorized(ctx, Some("invalid_token")),
+                unauthorized(&ctx, Some("invalid_token")),
                 Stage::Auth,
                 "invalid_token",
             );
@@ -542,7 +541,10 @@ async fn mcp_post(
     let trace = penfii_mcp::Trace {
         request_id: request_id.to_string(),
     };
-    let reply = penfii_mcp::handle(ctx, &principal, &mirrored, &trace, value).await;
+    let reply = penfii_mcp::handle(&ctx, &principal, &mirrored, &trace, value).await;
+    if let Some(stream) = reply.stream {
+        return event_stream(stream);
+    }
     let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK);
     let mut body = reply.body;
     // A protocol error carries the id in its `data`, as a tool result carries it in `_meta`.
@@ -579,6 +581,33 @@ async fn mcp_post(
             code: diag.code,
         });
     }
+    no_store(response)
+}
+
+/// The answer to `subscriptions/listen`: a Server-Sent Events stream that stays open. It is never cached or
+/// buffered on the way (`X-Accel-Buffering` for nginx-style proxies), has no event ids (a stream is not
+/// resumable) and ends when the client closes the connection or the stream's task ends it.
+fn event_stream(stream: penfii_mcp::ListenStream) -> Response {
+    let body = axum::body::Body::from_stream(futures_util::stream::unfold(
+        stream,
+        |mut stream| async move {
+            let frame = stream.next().await?;
+            Some((
+                Ok::<Bytes, std::convert::Infallible>(Bytes::from(frame.to_sse())),
+                stream,
+            ))
+        },
+    ));
+    let mut response = Response::new(body);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
     no_store(response)
 }
 

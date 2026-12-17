@@ -1366,8 +1366,8 @@ async fn protocol_eras_and_headers(pool: PgPool) {
     let unknown = mcp(
         &env.app,
         Some(&access),
-        &[("mcp-protocol-version", "2026-07-28"), ("mcp-method", "resources/list")],
-        json!({"jsonrpc": "2.0", "id": 1, "method": "resources/list", "params": {"_meta": modern_meta()}}),
+        &[("mcp-protocol-version", "2026-07-28"), ("mcp-method", "prompts/list")],
+        json!({"jsonrpc": "2.0", "id": 1, "method": "prompts/list", "params": {"_meta": modern_meta()}}),
     )
     .await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);

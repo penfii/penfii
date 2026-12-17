@@ -193,6 +193,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             pool.clone(),
             objects.clone(),
         ));
+        workers.push(penfii_core::recent::spawn_sweeper(pool.clone()));
         if let Some(engine) = &search {
             workers.push(penfii_core::search::spawn_maintenance(engine.clone()));
         }
@@ -225,6 +226,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(config) = &oauth {
         tracing::info!(resource = %config.resource(), "MCP enabled");
     }
+    // Open MCP subscription streams never end by themselves: this tells them to finish (with the answer the
+    // protocol gives a graceful end) when the process stops, before the HTTP server waits for them.
+    let (end_streams, streams_end) = tokio::sync::watch::channel(false);
     let app = penfii_http_api::router_from(penfii_http_api::RouterConfig {
         objects,
         search,
@@ -238,6 +242,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         diag: penfii_http_api::Diag::from_env(),
         health: Some(health),
         webhook_kek,
+        mcp_listen: penfii_http_api::mcp_listen_tuning(streams_end),
         ..penfii_http_api::RouterConfig::new(pool.clone(), limits, cookie_secure)
     });
     let listener = tokio::net::TcpListener::bind(&bind).await?;
@@ -267,12 +272,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         () = wait_for_stop_signal() => {
             tracing::info!("shutting down: stopping HTTP");
-            stop_http_server(&stop_http, &mut server).await?;
+            stop_http_server(&stop_http, &end_streams, &mut server).await?;
             None
         }
         reason = penfii_core::lifecycle::fatal() => {
             tracing::error!(%reason, "a background worker failed: shutting down so that the process is started again");
-            stop_http_server(&stop_http, &mut server).await?;
+            stop_http_server(&stop_http, &end_streams, &mut server).await?;
             Some(reason)
         }
     };
@@ -295,8 +300,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// after that is closed.
 async fn stop_http_server(
     stop_http: &tokio::sync::Notify,
+    end_streams: &tokio::sync::watch::Sender<bool>,
     server: &mut tokio::task::JoinHandle<Result<(), std::io::Error>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    end_streams.send_replace(true);
     stop_http.notify_one();
     match tokio::time::timeout(HTTP_DRAIN, &mut *server).await {
         Ok(result) => result??,

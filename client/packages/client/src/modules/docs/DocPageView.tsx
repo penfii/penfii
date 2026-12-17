@@ -37,7 +37,7 @@ import { markdownHeadings, parseRefs } from '../../markdown/excerpt'
 import type { HeadingEntry } from '../../markdown/plugins'
 import { useDocLive } from './docLive'
 import { DocConflict } from './DocConflict'
-import { hasMarkers, type MergeLabels } from '../markdown-editor/mergeText'
+import { hasMarkers, markedParts, type MergeLabels } from '../markdown-editor/mergeText'
 import { carryRestricted, reapplyKeepingRestricted } from '../markdown-editor/restrictedMerge'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { quoted, useRevealTarget } from './revealTarget'
@@ -60,6 +60,18 @@ type Editing = {
   restoredFrom: number | null
   /** Where the writing starts: the place that was being read (CC-12). */
   caret?: { offset: number; y: number }
+}
+
+/** Stands for the time while the "Saved · {time}" sentence is cut around it (PFI-143). */
+const SAVED_AT_MARK = '\u0001'
+
+/**
+ * "Saved · 12:57 AM" with the time kept in one piece: when the status has to wrap (a narrow bar, a large text size) it breaks
+ * after the dot and never inside the time. The words are the same sentence, so what a screen reader says does not change.
+ */
+function SavedAt({ text, time }: { text: string; time: string }) {
+  const [before = '', after = ''] = text.split(SAVED_AT_MARK)
+  return <>{before}<span className="doc-status-time">{time}</span>{after}</>
 }
 
 type Problem = 'conflict' | 'markers' | 'invalid' | 'error' | null
@@ -476,11 +488,27 @@ export function DocPageView({
     // Lines still marked from an earlier re-apply keep Save refused too.
     setMarkers(merged.conflicts > 0 ? labels : markers && hasMarkers(merged.text, markers) ? markers : null)
     const notes = [
-      merged.conflicts > 0 ? t('docs.conflict.marked', { count: String(merged.conflicts) }) : '',
       merged.dropped > 0 ? t('docs.conflict.refsDropped', { count: String(merged.dropped) }) : '',
       titleClash ? t('docs.conflict.titleKept', { name: savedByName, theirs: latest.title }) : '',
     ].filter(Boolean)
     setNotice(notes.length > 0 ? notes.join(' ') : null)
+    // The caret goes to the first marked part (the new editor opens there, with the focus); the bar under the tools says how many.
+    if (merged.conflicts > 0) say(t('docs.conflict.reapplied', { count: String(merged.conflicts) }))
+  }
+
+  /** What a screen reader is told once (not each time a count changes): it clears itself, so the same words can be said again. */
+  const [announcement, setAnnouncement] = useState('')
+  const sayTimer = useRef<number | undefined>(undefined)
+  function say(text: string) {
+    window.clearTimeout(sayTimer.current)
+    setAnnouncement(text)
+    sayTimer.current = window.setTimeout(() => setAnnouncement(''), 6000)
+  }
+  useEffect(() => () => window.clearTimeout(sayTimer.current), [])
+  /** The writing; the last marked part settled by the person's own edit is said once. */
+  function changeDraft(text: string) {
+    if (markers && markedParts(draft, markers).count > 0 && markedParts(text, markers).count === 0) say(t('docs.conflict.allSettled'))
+    setDraft(text)
   }
 
   /** Overwrite, asked and confirmed: what the other person saved is kept as a Version before my draft replaces it. */
@@ -617,7 +645,7 @@ export function DocPageView({
         {editing ? (
           <>
             <span id="doc-edit-status" role={problem !== null && problem !== 'markers' ? 'alert' : 'status'} className={['doc-status', titleDraft.trim() && problem === null ? '' : 'is-warning'].filter(Boolean).join(' ')}>
-              {!titleDraft.trim() ? t('docs.save.needsTitle') : saving ? t('docs.edit.savingStatus') : problem !== null && problem !== 'markers' ? t('docs.edit.failedStatus') : dirty ? t('docs.edit.unsaved') : t('docs.edit.savedAt', { time: formatMessageTime(data.updatedAt, locale) })}
+              {!titleDraft.trim() ? t('docs.save.needsTitle') : saving ? t('docs.edit.savingStatus') : problem !== null && problem !== 'markers' ? t('docs.edit.failedStatus') : dirty ? t('docs.edit.unsaved') : <SavedAt text={t('docs.edit.savedAt', { time: SAVED_AT_MARK })} time={formatMessageTime(data.updatedAt, locale)} />}
             </span>
             <span className="doc-actions">
               <Button variant="ghost" onClick={finish} disabled={saving}>{t('docs.edit.finish')}</Button>
@@ -728,6 +756,7 @@ export function DocPageView({
         </div>
       ) : null}
       {notice ? <p className="doc-banner" role="status">{notice}</p> : null}
+      <div className="visually-hidden" role="status" data-doc-announce>{announcement}</div>
       {!editing && canEdit && localDraft ? (
         <div className="doc-banner is-warning" role="status" data-draft-tick={draftTick}>
           <p>{t(localDraft.baseRevision === data.revisionNo ? 'docs.edit.draftKept' : 'docs.edit.draftKeptStale', { time: formatMessageTime(new Date(localDraft.savedAt).toISOString(), locale) })}</p>
@@ -752,7 +781,8 @@ export function DocPageView({
             docId={docId}
             workspaceId={workspaceId}
             value={draft}
-            onChange={setDraft}
+            onChange={changeDraft}
+            marks={markers}
             invalidateOffers={problem === 'conflict'}
             autoFocus={editing.title.trim().length > 0}
             // Writing goes on while a save is on its way: what was sent becomes the saved state, later typing stays unsaved (M39).

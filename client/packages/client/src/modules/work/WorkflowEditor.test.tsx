@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type WorkflowDefinition } from '@penfii/api-client'
 
 const api = vi.hoisted(() => ({
+  getSpace: vi.fn(), getProjectBoard: vi.fn(), updateWorkflowState: vi.fn(), createWorkflowState: vi.fn(), deleteWorkflowState: vi.fn(), listAutomationRules: vi.fn(), getAutomationRule: vi.fn(),
   getProjectWorkflow: vi.fn(), saveWorkflowDraft: vi.fn(), deleteWorkflowDraft: vi.fn(), validateWorkflow: vi.fn(), applyWorkflow: vi.fn(), getProjectMembers: vi.fn(), getProjectTicketTypes: vi.fn(), getProjectLabels: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
@@ -22,15 +23,23 @@ const report = (over: Record<string, unknown> = {}) => ({ version: 3, valid: tru
 function mount() {
   return renderWithProviders(<WorkflowEditor workspaceId="w" projectId="p" />, { route: '/w/w/projects/p/workflow', path: '/w/:workspaceId/projects/:projectId/workflow' })
 }
+/** The editor opens on States; most of these tests are about the draft, which lives on Transitions and Mode and rules. */
+async function mountTransitions() {
+  const view = mount()
+  fireEvent.click(await screen.findByRole('tab', { name: 'Transitions' }))
+  return view
+}
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement
 
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  api.getSpace.mockResolvedValue({ teams: [], channels: [], dms: [], projects: [{ id: 'p', name: 'Alpha', canManage: true }] })
   api.getProjectWorkflow.mockResolvedValue(definition())
   api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'Mina' }])
   api.getProjectTicketTypes.mockResolvedValue([{ id: 'ty1', name: 'FEATURE' }, { id: 'ty2', name: 'BUG' }])
   api.getProjectLabels.mockResolvedValue([])
+  api.getProjectBoard.mockResolvedValue({ canManageWorkflow: true, workflowVersion: 3, states: [], columns: [{ stateIds: ['todo'], ticketCount: 0 }, { stateIds: ['doing'], ticketCount: 4 }, { stateIds: ['done'], ticketCount: 0 }] })
   api.saveWorkflowDraft.mockResolvedValue({ baseVersion: 3, updatedAt: 'now' })
   api.deleteWorkflowDraft.mockResolvedValue(undefined)
 })
@@ -41,7 +50,7 @@ afterEach(() => {
 
 describe('the Workflow editor', () => {
   it('lists the transitions and edits one into the draft, which can be saved against the version it started from', async () => {
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit: Start' }))
     fireEvent.click(screen.getByLabelText('The assignee'))
     expect(button('Validate and apply').disabled).toBe(false)
@@ -56,7 +65,7 @@ describe('the Workflow editor', () => {
   it('applies only after the warnings are acknowledged, sending the edited version and the codes', async () => {
     api.validateWorkflow.mockResolvedValue(report({ warnings: [{ code: 'restriction_added', message: 'x', details: { states: [{ id: 'todo', name: 'Todo', tickets: 4 }] } }] }))
     api.applyWorkflow.mockResolvedValue(definition({ version: 4 }))
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Add transition' }))
     fireEvent.click(button('Validate and apply'))
     const dialog = await screen.findByRole('dialog')
@@ -77,7 +86,7 @@ describe('the Workflow editor', () => {
 
   it('does not let an invalid definition be applied and names the transition at fault', async () => {
     api.validateWorkflow.mockResolvedValue(report({ valid: false, errors: [{ code: 'duplicate_name', message: 'dup', transitionIndex: 0, ruleIndex: null }] }))
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Add transition' }))
     fireEvent.click(button('Validate and apply'))
     const dialog = await screen.findByRole('dialog')
@@ -93,7 +102,7 @@ describe('the Workflow editor', () => {
     api.validateWorkflow.mockResolvedValue(report())
     const latest = definition({ version: 5, transitions: [{ id: 't1', name: 'Start', fromStatusId: 'todo', toStatusId: 'doing', typeIds: null, hierarchyKinds: null, rules: [] }, { id: 't9', name: 'Ship', fromStatusId: 'doing', toStatusId: 'done', typeIds: null, hierarchyKinds: null, rules: [] }] })
     api.applyWorkflow.mockRejectedValueOnce(new ApiError(409, 'workflow_version_conflict', 'conflict', { currentVersion: 5, current: latest })).mockResolvedValueOnce(definition({ version: 6 }))
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Add transition' }))
     fireEvent.click(button('Validate and apply'))
     fireEvent.click(await screen.findByRole('button', { name: 'Apply' }))
@@ -113,7 +122,7 @@ describe('the Workflow editor', () => {
     api.validateWorkflow.mockResolvedValue(report())
     const latest = definition({ version: 5, transitions: [] })
     api.applyWorkflow.mockRejectedValueOnce(new ApiError(409, 'workflow_version_conflict', 'conflict', { currentVersion: 5, current: latest }))
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Add transition' }))
     fireEvent.click(button('Validate and apply'))
     fireEvent.click(await screen.findByRole('button', { name: 'Apply' }))
@@ -130,7 +139,7 @@ describe('the Workflow editor', () => {
   it('starts from the saved draft and says so', async () => {
     const stored = definition()
     api.getProjectWorkflow.mockResolvedValue({ ...stored, draft: { baseVersion: 3, updatedAt: 'x', body: { mode: 'CONTROLLED', transitions: [] } } })
-    mount()
+    await mountTransitions()
     expect(await screen.findByText('Your saved draft was loaded.')).toBeTruthy()
     fireEvent.click(screen.getByRole('tab', { name: 'Mode and rules' }))
     expect((screen.getByLabelText(/Controlled/) as HTMLInputElement).checked).toBe(true)
@@ -138,7 +147,7 @@ describe('the Workflow editor', () => {
 
   it('is read-only for someone who cannot manage the workflow', async () => {
     api.getProjectWorkflow.mockResolvedValue(definition({ canManage: false }))
-    mount()
+    await mountTransitions()
     expect(await screen.findByText('Start')).toBeTruthy()
     expect(screen.getByText(/Project admins edit transitions/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Add transition' })).toBeNull()
@@ -147,10 +156,10 @@ describe('the Workflow editor', () => {
 
   it('draws each transition as an arrow with its name and titles a read-only view as such', async () => {
     api.getProjectWorkflow.mockResolvedValue(definition({ canManage: false }))
-    const { container } = mount()
-    expect(await screen.findByRole('heading', { name: 'Workflow transitions' })).toBeTruthy()
+    const { container } = await mountTransitions()
+    expect(await screen.findByRole('heading', { name: 'View workflow' })).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Edit workflow' })).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: 'Graph' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Graph' }))
     const line = container.querySelector('line[marker-end]')
     expect(line?.getAttribute('marker-end')).toBe('url(#wfe-arrow)')
     expect(container.querySelector('.wfe-edge-label')?.textContent).toBe('Start')
@@ -159,9 +168,27 @@ describe('the Workflow editor', () => {
     expect(Number(line?.getAttribute('x2'))).toBeLessThan(327 - 70)
   })
 
+  it('PFI-146: draws the graph twice as large at a root font size of 200 % and never shrinks it below that', async () => {
+    api.getProjectWorkflow.mockResolvedValue(definition({ canManage: false }))
+    document.documentElement.style.fontSize = '32px'
+    try {
+      const { container } = await mountTransitions()
+      expect(await screen.findByRole('heading', { name: 'View workflow' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Graph' }))
+      const svg = container.querySelector<SVGElement>('svg.wfe-graph')!
+      const [, , width] = svg.getAttribute('viewBox')!.split(' ').map(Number)
+      // Boxes are 300 wide (150 at the default size), the drawing keeps its size in pixels, and the box around it scrolls.
+      expect(container.querySelector('rect.wfe-node')?.getAttribute('width')).toBe('300')
+      expect(svg.style.minWidth).toBe(`max(40rem, ${String(width)}px)`)
+      expect(svg.parentElement?.classList.contains('wfe-graph-wrap')).toBe(true)
+    } finally {
+      document.documentElement.style.fontSize = ''
+    }
+  })
+
   it('does not let All be unchecked before the ticket types are known, which would select none', async () => {
     api.getProjectTicketTypes.mockReturnValue(new Promise(() => undefined))
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit: Start' }))
     const all = within(screen.getByRole('group', { name: 'Ticket types' })).getByLabelText<HTMLInputElement>('All')
     await waitFor(() => expect(api.getProjectTicketTypes).toHaveBeenCalled())
@@ -170,7 +197,7 @@ describe('the Workflow editor', () => {
   })
 
   it('limits a transition to chosen ticket types and writes field conditions the server accepts', async () => {
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit: Start' }))
     const typeGroup = screen.getByRole('group', { name: 'Ticket types' })
     const all = within(typeGroup).getByLabelText<HTMLInputElement>('All')
@@ -191,7 +218,7 @@ describe('the Workflow editor', () => {
   })
 
   it('writes a priority "is one of" condition as a list', async () => {
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit: Start' }))
     fireEvent.click(screen.getByRole('button', { name: 'Add a field condition' }))
     fireEvent.change(screen.getByLabelText('Add a field condition', { selector: 'select' }), { target: { value: 'priority' } })
@@ -212,7 +239,7 @@ describe('strict mode without a way out (PR-16, M43)', () => {
       impact: { added: 0, removed: 0, changed: 0, states: [{ id: 'todo', name: 'Todo', tickets: 0, pathsOutBefore: 1, pathsOutAfter: 1 }, { id: 'doing', name: 'Doing', tickets: 0, pathsOutBefore: 0, pathsOutAfter: 0 }, { id: 'done', name: 'Done', tickets: 2, pathsOutBefore: 0, pathsOutAfter: 0 }] },
     }))
     api.applyWorkflow.mockResolvedValue(definition({ version: 4, mode: 'CONTROLLED' }))
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('tab', { name: 'Mode and rules' }))
     fireEvent.click(screen.getByRole('radio', { name: /^Controlled/ }))
     fireEvent.click(button('Validate and apply'))
@@ -241,7 +268,7 @@ describe('strict mode without a way out (PR-16, M43)', () => {
     api.getProjectWorkflow.mockResolvedValue(definition({ mode: 'CONTROLLED', transitions: [] }))
     const impact = (tickets: number) => ({ added: 0, removed: 0, changed: 0, states: [{ id: 'todo', name: 'Todo', tickets: 0, pathsOutBefore: 0, pathsOutAfter: 0 }, { id: 'doing', name: 'Doing', tickets, pathsOutBefore: 0, pathsOutAfter: 0 }, { id: 'done', name: 'Done', tickets: 0, pathsOutBefore: 0, pathsOutAfter: 0 }] })
     api.validateWorkflow.mockResolvedValueOnce(report({ impact: impact(3) })).mockResolvedValueOnce(report({ impact: impact(3) })).mockResolvedValueOnce(report({ impact: impact(3) }))
-    mount()
+    await mountTransitions()
     fireEvent.click(await screen.findByRole('button', { name: 'Add transition' }))
     fireEvent.click(button('Validate and apply'))
     const dialog = await screen.findByRole('dialog')
@@ -259,5 +286,130 @@ describe('strict mode without a way out (PR-16, M43)', () => {
     fireEvent.click(within(finals).getByRole('button', { name: 'Add a way back' }))
     await waitFor(() => expect(api.validateWorkflow).toHaveBeenCalledTimes(3))
     expect(api.validateWorkflow.mock.calls[2]![1].transitions.map((x: { name: string }) => x.name)).toEqual(['Todo → Doing', 'Doing → Done', 'Done → Todo'])
+  })
+})
+
+describe('the States tab (PFI-126)', () => {
+  it('opens on States, says that state changes are immediate, and names the draft scope', async () => {
+    mount()
+    expect(await screen.findByRole('tab', { name: 'States', selected: true })).toBeTruthy()
+    expect(screen.getByText(/State changes take effect as soon as you save them/)).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^Select state / }).map((item) => item.textContent)).toEqual([
+      expect.stringContaining('Todo'), expect.stringContaining('Doing'), expect.stringContaining('Done'),
+    ])
+    // The draft's buttons belong to transitions, the mode and rules.
+    expect(screen.queryByRole('button', { name: 'Validate and apply' })).toBeNull()
+  })
+
+  it('renames a state with one command checked against the workflow version, and carries the draft over to the new version', async () => {
+    api.updateWorkflowState.mockResolvedValue({ version: 4 })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    const name = screen.getByRole('textbox', { name: 'Name of Todo' }) as HTMLInputElement
+    fireEvent.change(name, { target: { value: 'Backlog' } })
+    api.getProjectWorkflow.mockResolvedValue(definition({ version: 4 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.updateWorkflowState).toHaveBeenCalledWith('p', 'todo', { expectedWorkflowVersion: 3, name: 'Backlog' }))
+    // The draft that is saved next is based on the version the state change produced.
+    fireEvent.click(screen.getByRole('tab', { name: 'Transitions' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add transition' }))
+    fireEvent.click(button('Save draft'))
+    await waitFor(() => expect(api.saveWorkflowDraft).toHaveBeenCalled())
+    expect(api.saveWorkflowDraft.mock.calls[0]![1]).toBe(4)
+  })
+
+  it('keeps what was typed and says so when another admin changed the workflow first', async () => {
+    api.updateWorkflowState.mockRejectedValue(new ApiError(409, 'workflow_version_conflict', 'stale'))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name of Todo' }), { target: { value: 'Backlog' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect((screen.getByRole('textbox', { name: 'Name of Todo' }) as HTMLInputElement).value).toBe('Backlog')
+  })
+
+  it('disables the meaning of a state that has tickets and says why, and blocks its deletion with the count', async () => {
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Doing' }))
+    expect((screen.getByRole('combobox', { name: 'Meaning of Doing' }) as HTMLSelectElement).disabled).toBe(true)
+    expect(screen.getByText('It has 4 ticket(s), so its meaning cannot change.')).toBeTruthy()
+    expect(screen.getByText(/4 ticket\(s\) remain, including archived and trashed ones/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Delete Doing' }) as HTMLButtonElement).disabled).toBe(true)
+    // The search takes a state itself (the Board and its saved Views only take a State category), so the link names the State.
+    const link = screen.getByRole('link', { name: 'View tickets in this state' })
+    expect(link.getAttribute('href')).toMatch(/^\/w\/[^/]+\/search\?tab=ticket&state=[^&]+$/)
+    expect(link.getAttribute('href')).toContain(`state=doing`)
+  })
+
+  it('blocks deleting the start state and the last Done state', async () => {
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    expect(screen.getByText(/The start state cannot be deleted/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Select state Done' }))
+    expect(screen.getByText('The last Done state cannot be deleted.')).toBeTruthy()
+  })
+
+  it('shows a read-only list to someone who cannot manage it, without edit controls', async () => {
+    api.getProjectWorkflow.mockResolvedValue(definition({ canManage: false }))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    expect((screen.getByRole('textbox', { name: 'Name of Todo' }) as HTMLInputElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete Todo' })).toBeNull()
+    expect(screen.queryByRole('form')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'View workflow' })).toBeTruthy()
+  })
+
+  it('is read-only in an archived Project and says that the Project is archived, not that only admins edit (PFI-156)', async () => {
+    api.getSpace.mockResolvedValue({ teams: [], channels: [], dms: [], projects: [{ id: 'p', name: 'Alpha', archivedAt: '2026-12-01T00:00:00Z', canManage: true }] })
+    api.getProjectWorkflow.mockResolvedValue(definition({ canManage: false }))
+    mount()
+    expect(await screen.findByText(/This Project is archived, so its workflow can be read here but not changed/)).toBeTruthy()
+    expect(screen.queryByText(/Project admins edit transitions/)).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    expect((screen.getByRole('textbox', { name: 'Name of Todo' }) as HTMLInputElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Add state/i })).toBeNull()
+  })
+
+  it('locks editing when the Project is archived while the page is open, without sending anything more', async () => {
+    api.updateWorkflowState.mockRejectedValue(new ApiError(409, 'project_archived', 'archived'))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name of Todo' }), { target: { value: 'Backlog' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText(/You can no longer edit this workflow/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(api.updateWorkflowState).toHaveBeenCalledTimes(1)
+  })
+
+  it('locks editing when the right is gone, without sending anything more', async () => {
+    api.updateWorkflowState.mockRejectedValue(new ApiError(403, 'forbidden', 'no'))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Todo' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name of Todo' }), { target: { value: 'Backlog' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText(/You can no longer edit this workflow/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(api.updateWorkflowState).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers to remove draft transitions that point at a deleted state', async () => {
+    api.getProjectWorkflow.mockResolvedValue({ ...definition(), draft: { baseVersion: 3, updatedAt: 'x', body: { mode: 'FLEXIBLE', transitions: [{ name: 'Gone', fromStatusId: 'ghost', toStatusId: 'doing', typeIds: null, hierarchyKinds: null, rules: [] }] } } })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove those 1 transition(s) from the draft' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove those 1 transition(s) from the draft' })).toBeNull())
+  })
+
+  it('shows the list instead of the graph on a phone and says so', async () => {
+    const original = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: query.includes('640'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, onchange: null, dispatchEvent: () => false })) as typeof window.matchMedia
+    try {
+      await mountTransitions()
+      expect(await screen.findByText('On a narrow screen the list is shown instead of the graph.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Graph' })).toBeNull()
+    } finally {
+      window.matchMedia = original
+    }
   })
 })

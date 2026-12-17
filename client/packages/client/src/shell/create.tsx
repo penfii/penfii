@@ -24,6 +24,8 @@ import { InviteResult } from '../modules/admin/InviteResult'
 import { ShortMarkdownField } from '../modules/markdown-editor/ShortField'
 import { shortLength, shortText } from '../modules/markdown-editor/shortCount'
 import type { MarkdownEditorHandle } from '../modules/markdown-editor/types'
+import { focusFirstOver } from '../ui/countedInput'
+import { TICKET_PREFIX_MAX } from '../ui/fieldLimits'
 
 export type CreateKind = 'team' | 'project' | 'channel' | 'dm' | 'group' | 'invite' | 'task' | 'document'
 
@@ -323,17 +325,17 @@ function ProjectDialog({
     <form
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
+        if (focusFirstOver(event.currentTarget)) return
         if (prefix.usable) onSubmit(name.trim(), teamIds, prefix.value.trim().toUpperCase())
       }}
     >
       <Field label={t('workspaces.name')} need="required">
         <input required value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
-      <Field label={t('work.prefix.label')} hint={prefix.hint} need={prefix.need}>
+      <Field label={t('work.prefix.label')} hint={prefix.hint} need={prefix.need} limit={{ value: prefix.value, max: TICKET_PREFIX_MAX }}>
         <input
           required
           value={prefix.value}
-          maxLength={10}
           autoCapitalize="characters"
           aria-invalid={prefix.touched && !prefix.usable}
           onChange={(event) => prefix.edit(event.target.value)}
@@ -423,11 +425,10 @@ function ChannelDialog({
         })
       }}
     >
-      <Field label={t('channel.name')}>
+      <Field label={t('channel.name')} limit={{ value: name, max: CHANNEL_NAME_MAX }}>
         <input
           ref={nameRef}
           value={name}
-          maxLength={CHANNEL_NAME_MAX}
           aria-invalid={nameError ? true : undefined}
           aria-describedby={nameError ? errorId : undefined}
           onChange={(event) => {

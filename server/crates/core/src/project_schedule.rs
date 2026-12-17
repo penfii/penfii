@@ -129,6 +129,7 @@ pub async fn schedule(
     };
     let mut tx = pool.begin().await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
+    let writable = crate::project_role::project_takes_writes(&mut tx, project_id).await?;
     let calendar = calendar::load(&mut tx, project_id).await?;
     let visible = load_visible(&mut tx, actor_id, project_id).await?;
     let page: Vec<&Facts> = visible
@@ -218,7 +219,7 @@ pub async fn schedule(
             version: c.version,
             time_zone: c.time_zone,
         }),
-        can_edit: crate::project_role::can_collaborate(&role),
+        can_edit: writable && crate::project_role::can_collaborate(&role),
         items,
         edges,
         next_cursor,

@@ -1,4 +1,5 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useRecordVisit } from '../recent/useRecordVisit'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
@@ -8,6 +9,7 @@ import { ResizeHandle, type PaneControls } from '../../shell/ResizeHandle'
 import { formatStamp } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
+import { isArchived } from '../spaces/lifecycle'
 import { ActivityTab } from './ActivityTab'
 import { useTicketScroll } from './useTicketScroll'
 import { ConflictBanner } from './ConflictBanner'
@@ -62,12 +64,24 @@ const NARROW_PANEL = 600
 const CommentList = lazy(() => import('./CommentsTab').then((module) => ({ default: module.CommentList })))
 const CommentComposer = lazy(() => import('./CommentsTab').then((module) => ({ default: module.CommentComposer })))
 
-/** True while the element is narrower than `limit`; a DOM without ResizeObserver counts as wide. */
-function useNarrowWidth(ref: React.RefObject<HTMLElement | null>, limit: number): boolean {
-  const [narrow, setNarrow] = useState(false)
-  useEffect(() => {
+/**
+ * True while the element is narrower than `limit`, a DOM without ResizeObserver counts as wide. `null` only until the
+ * first layout effect has measured it, which is before anything is painted: what depends on the width is not shown (so
+ * none of its queries starts) until the width is known. Starting wide and folding a moment later, when the observer first
+ * reported, mounted Watch, Later and Pin twice, once in each arrangement, and the first requests were cancelled by the
+ * swap (PFI-144).
+ */
+function useNarrowWidth(ref: React.RefObject<HTMLElement | null>, limit: number): boolean | null {
+  const [narrow, setNarrow] = useState<boolean | null>(null)
+  useLayoutEffect(() => {
     const element = ref.current
-    if (!element || typeof ResizeObserver === 'undefined') return
+    if (!element || typeof ResizeObserver === 'undefined') {
+      setNarrow(false)
+      return
+    }
+    // The observer reports the content box; this is the same width, read now.
+    const style = getComputedStyle(element)
+    setNarrow(element.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) < limit)
     const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < limit))
     observer.observe(element)
     return () => observer.disconnect()
@@ -95,6 +109,8 @@ export function TicketPanel({ ticketId, onClose, onOpenTicket, pane }: { ticketI
   const ticketQuery = useQuery(queries.ticket(ticketId))
   const session = useSession()
   const projectId = ticketQuery.data?.projectId ?? ''
+  // Opening the panel on a Ticket I can read is a visit (PFI-149); a failed read is not.
+  useRecordVisit(ticketQuery.data?.workspaceId ?? '', 'TICKET', ticketId, ticketQuery.isSuccess)
   const { board, context: projectContext } = useProjectContext(projectId)
   const enabled = projectId.length > 0
 
@@ -255,7 +271,7 @@ function TicketHead({ ticket, ctx, workspaceId, busy, stateName, titleHidden, to
         <div className="ticket-head-tools">
           {mobile ? null : <OpenInProject ticket={ticket} workspaceId={workspaceId} />}
           {mobile ? null : <SiblingNav ticket={ticket} ctx={ctx} onOpen={onOpenTicket} />}
-          {narrow && !mobile ? (
+          {narrow === null ? null : narrow && !mobile ? (
             <>
               <span className="ticket-saved"><WatchButton kind="TICKET" targetId={ticket.id} /></span>
               <TicketActionsMenu workspaceId={workspaceId} ticketId={ticket.id} projectId={ticket.projectId} actions={transferActions} />
@@ -337,6 +353,8 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const attachments = useQuery(queries.ticketAttachments(ticket.id)).data
   const attachmentCount = attachments?.length
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
+  // Everything in an archived Project is read-only, comments included: the note says why, and no comment box invites a write that is refused.
+  const projectArchived = isArchived(space.data?.projects.find((project) => project.id === ticket.projectId))
   const parentTicket = useQuery({
     ...queries.ticket(ticket.parentId ?? ''),
     enabled: ticket.parentId !== null,
@@ -399,7 +417,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
       <div className="ticket-scroll">
       <div className="ticket-body" ref={rootRef} tabIndex={-1}>
       <div className="ticket-title-block">
-      {ticket.archivedAt ? <p className="board-note" role="note">{t('archive.banner')}</p> : !canEdit ? <p className="board-note" role="note">{t('work.panel.readOnly')}</p> : null}
+      {ticket.archivedAt ? <p className="board-note" role="note">{t('archive.banner')}</p> : projectArchived ? <p className="board-note" role="note">{t('life.banner.project')}</p> : !canEdit ? <p className="board-note" role="note">{t('work.panel.readOnly')}</p> : null}
       {!canEdit ? <TicketUnsent ticketId={ticket.id} /> : null}
       <ParentArchivedNote ticket={ticket} parent={parentTicket.data} canManage={ctx.board.canManageWorkflow} onOpenTicket={onOpenTicket} />
       {ticket.hierarchyKind !== 'SUBTASK' && ctx.board.states.find((state) => state.id === ticket.statusId)?.category === 'DONE' ? <OpenChildrenNote summary={ticket.childSummary} /> : null}
@@ -520,7 +538,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
           {scroll.scrolled ? <button type="button" className="to-top" onClick={scroll.toTop}>↑ {t('work.panel.toTop')}</button> : null}
         </div>
       ) : null}
-      {tab === 'comments' && !ticket.archivedAt ? <Suspense fallback={null}><CommentComposer ticketId={ticket.id} workspaceId={ticket.workspaceId} /></Suspense> : null}
+      {tab === 'comments' && !ticket.archivedAt && !projectArchived ? <Suspense fallback={null}><CommentComposer ticketId={ticket.id} workspaceId={ticket.workspaceId} /></Suspense> : null}
     </>
   )
 }

@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import type { Channel, EstimateFilter, HierarchyKind, ProjectMember, ProjectPlanning, ScopeProject, TicketLabel, TicketType, ViewFilter, WorkflowState } from '@penfii/contracts'
+import type { Channel, EstimateFilter, HierarchyKind, LabelGroup, ProjectMember, ProjectPlanning, ScopeProject, TicketLabel, TicketType, ViewFilter, WorkflowState } from '@penfii/contracts'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
+import { labelChecked, noValueChecked, toggleLabel, toggleNoValue } from './labelFilter'
 import { isEstimateText, normalizeEstimateText } from './planValues'
 import { PRIORITIES } from './ticketModel'
 import { CATEGORIES, emptyFilter, filterCount } from './viewModel'
@@ -64,6 +65,42 @@ function EstimateCriterion({ value, wide, onChange }: { value: EstimateFilter | 
   )
 }
 
+/**
+ * The labels, split by Label group (PFI-169). Inside a group the chosen labels are alternatives and "No value" means none of its labels;
+ * the groups all have to match, and the labels of no group are one more alternative list. Without groups it is the plain list.
+ */
+function LabelCriteria({ filter, labels, labelGroups, onChange }: { filter: ViewFilter; labels: TicketLabel[]; labelGroups: LabelGroup[]; onChange: (filter: ViewFilter) => void }) {
+  const { t } = useI18n()
+  const known = new Set(labelGroups.map((group) => group.id))
+  const sections = [
+    ...[...labelGroups].sort((a, b) => a.position - b.position).map((group) => ({ group, items: labels.filter((label) => label.groupId === group.id) })),
+    { group: null, items: labels.filter((label) => !label.groupId || !known.has(label.groupId)) },
+  ].filter((section) => section.group !== null || section.items.length > 0)
+  if (labelGroups.length === 0) {
+    return (
+      <Group title={t('view.filter.labels')} empty={labels.length === 0}>
+        {labels.map((label) => (
+          <Choice key={label.id} checked={labelChecked(filter, label.id)} onChange={() => onChange(toggleLabel(filter, label, labels))}>{label.name}</Choice>
+        ))}
+      </Group>
+    )
+  }
+  return (
+    <Group title={t('view.filter.labels')} empty={labels.length === 0 && labelGroups.length === 0}>
+      <small className="hint">{t('labelGroups.filter.hint')}</small>
+      {sections.map(({ group, items }) => (
+        <fieldset key={group?.id ?? 'none'} className="filter-labelgroup" data-label-group={group?.id ?? 'none'}>
+          <legend>{group ? group.name : t('labelGroups.none')}</legend>
+          {items.map((label) => (
+            <Choice key={label.id} checked={labelChecked(filter, label.id)} onChange={() => onChange(toggleLabel(filter, label, labels))}>{label.name}</Choice>
+          ))}
+          {group ? <Choice checked={noValueChecked(filter, group.id)} onChange={() => onChange(toggleNoValue(filter, group.id, labels))}>{t('labelGroups.filter.noValue')}</Choice> : null}
+        </fieldset>
+      ))}
+    </Group>
+  )
+}
+
 function Group({ title, empty, children }: { title: string; empty?: boolean; children: React.ReactNode }) {
   const { t } = useI18n()
   return (
@@ -82,6 +119,7 @@ function Group({ title, empty, children }: { title: string; empty?: boolean; chi
 export function FilterPanel({
   filter,
   labels,
+  labelGroups = [],
   members,
   types,
   planning,
@@ -91,6 +129,7 @@ export function FilterPanel({
 }: {
   filter: ViewFilter
   labels: TicketLabel[]
+  labelGroups?: LabelGroup[]
   members: ProjectMember[]
   types: TicketType[]
   planning: ProjectPlanning | undefined
@@ -126,11 +165,7 @@ export function FilterPanel({
               <Choice key={channel.id} checked={filter.channelIds.includes(channel.id)} onChange={() => set({ channelIds: toggle(filter.channelIds, channel.id) })}>{`# ${channel.name}`}</Choice>
             ))}
           </Group>
-          <Group title={t('view.filter.labels')} empty={labels.length === 0}>
-            {labels.map((label) => (
-              <Choice key={label.id} checked={filter.labelIds.includes(label.id)} onChange={() => set({ labelIds: toggle(filter.labelIds, label.id) })}>{label.name}</Choice>
-            ))}
-          </Group>
+          <LabelCriteria filter={filter} labels={labels} labelGroups={labelGroups} onChange={onChange} />
         </>
       )}
       <Group title={t('view.filter.assignee')}>

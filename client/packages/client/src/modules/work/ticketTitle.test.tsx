@@ -125,6 +125,33 @@ describe('ticket title saves', () => {
     expect(field.value).toBe(SAVED)
   })
 
+  it('counts the title as the server does, never cuts it, and sends nothing while it is over (PFI-139)', async () => {
+    const onSave = vi.fn(async () => true)
+    const field = mount({ onSave })
+    expect(field.getAttribute('maxlength')).toBeNull()
+    // 300 emoji are 600 UTF-16 units and 300 scalars: kept whole and sent.
+    edit(field, '👍'.repeat(300))
+    expect(field.value).toBe('👍'.repeat(300))
+    expect(field.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.getByText('300 of 300 characters · 0 left')).toBeTruthy()
+    // One over: kept as typed, marked in words, and neither Enter, Save nor leaving sends it.
+    edit(field, `${'👍'.repeat(300)}!`)
+    expect(field.value).toBe(`${'👍'.repeat(300)}!`)
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByText(/301 of 300 characters · 1 over the limit/)).toBeTruthy()
+    fireEvent.keyDown(field, { key: 'Enter' })
+    press(screen.getByRole('button', { name: 'Save title' }))
+    act(() => screen.getByRole('button', { name: 'outside' }).focus())
+    await act(async () => undefined)
+    expect(onSave).not.toHaveBeenCalled()
+    // The line stays after focus has left, so the unsaved long title is not silent.
+    expect(screen.getByText(/301 of 300 characters/)).toBeTruthy()
+    edit(field, ` ${'👍'.repeat(300)} `)
+    act(() => screen.getByRole('button', { name: 'outside' }).focus())
+    await act(async () => undefined)
+    expect(onSave).toHaveBeenCalledTimes(1)
+  })
+
   it('turns pasted line breaks into spaces', () => {
     const field = mount({ onSave: vi.fn(async () => true) })
     edit(field, 'one\ntwo\r\nthree')

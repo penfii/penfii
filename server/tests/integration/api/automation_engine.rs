@@ -4459,6 +4459,132 @@ async fn a_reader_added_between_the_check_and_the_write_never_gets_the_text(pool
     assert_eq!(posted(world.pool.clone()).await, 1);
 }
 
+/// The Tickets a schedule targets are the first ones, in creation order, that match the filter, up to the cap, however
+/// the candidates are read (PFI-136 reads several at a time and must give what a one-by-one read gives).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_schedule_targets_the_first_matching_tickets_in_creation_order_up_to_the_cap(
+    pool: PgPool,
+) {
+    use penfii_core::automation::schedule;
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Order").await;
+    let mut matching = Vec::new();
+    for n in 0..140 {
+        let even = n % 3 != 1;
+        let (id, _) = ticket_in(
+            world,
+            &project,
+            &format!("{} {n}", if even { "pick" } else { "skip" }),
+        )
+        .await;
+        if even {
+            matching.push(id);
+        }
+    }
+    assert!(
+        matching.len() > schedule::MAX_TARGETS + 20,
+        "{}",
+        matching.len()
+    );
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "SCHEDULE", "every": {"kind": "DAILY"}, "time": "00:00",
+                "targetFilter": {"field": "title", "operator": "startsWith", "value": "pick"}},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text": "x {{ticket.key}}"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []},
+            "settings": {"timeZone": "UTC"}
+        }),
+    )
+    .await;
+    schedule::run_due(&world.pool, Some(world.workspace_id))
+        .await
+        .unwrap();
+    rewind(world, rule, 1).await;
+    let queued = schedule::run_due(&world.pool, Some(world.workspace_id))
+        .await
+        .unwrap();
+    assert_eq!(queued, schedule::MAX_TARGETS);
+    let mut targeted: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT target_ticket_id FROM penfii.automation_runs WHERE rule_id=$1 AND state='QUEUED'",
+    )
+    .bind(rule)
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    let mut expected = matching[..schedule::MAX_TARGETS].to_vec();
+    targeted.sort();
+    expected.sort();
+    assert_eq!(
+        targeted, expected,
+        "the first 50 matching Tickets, not any other 50"
+    );
+}
+
+/// The pass that picks the targets of a schedule stops at the cap while it has read the next candidates: none of those
+/// reads may be cut off half-way. A read cancelled after its `BEGIN` was sent leaves its connection inside an open
+/// transaction; the runs queued and the day looked at, written on that connection by the next caller, were then
+/// uncommitted and invisible to every other connection (the failure of the test above on a slow machine, PFI-136).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_schedule_pass_that_stops_at_the_cap_leaves_no_connection_in_a_transaction(pool: PgPool) {
+    use penfii_core::automation::schedule;
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Cap").await;
+    for n in 0..60 {
+        ticket_in(world, &project, &format!("pick {n}")).await;
+    }
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "SCHEDULE", "every": {"kind": "DAILY"}, "time": "00:00",
+                "targetFilter": {"field": "title", "operator": "startsWith", "value": "pick"}},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text": "x {{ticket.key}}"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []},
+            "settings": {"timeZone": "UTC"}
+        }),
+    )
+    .await;
+    schedule::run_due(&world.pool, Some(world.workspace_id))
+        .await
+        .unwrap();
+    // The same pass again and again, each one reading past the 50th target. What it queues is written through the pool and
+    // must be seen by every connection of it: a connection that was left inside a transaction keeps its writes to itself.
+    for pass in 0..25 {
+        sqlx::query("DELETE FROM penfii.automation_runs WHERE rule_id=$1")
+            .bind(rule)
+            .execute(&world.pool)
+            .await
+            .unwrap();
+        rewind(world, rule, 1).await;
+        let queued = schedule::run_due(&world.pool, Some(world.workspace_id))
+            .await
+            .unwrap();
+        assert_eq!(queued, schedule::MAX_TARGETS, "pass {pass}");
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(world.pool.acquire().await.unwrap());
+        }
+        for connection in &mut held {
+            let seen: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM penfii.automation_runs WHERE rule_id=$1 AND state='QUEUED'",
+            )
+            .bind(rule)
+            .fetch_one(&mut **connection)
+            .await
+            .unwrap();
+            assert_eq!(
+                seen,
+                schedule::MAX_TARGETS as i64,
+                "pass {pass}: a connection of the pool does not see the runs that were queued"
+            );
+        }
+    }
+}
+
 /// Cost of choosing the targets of a scheduled rule (`--ignored`, prints): a Project with 600 live tickets, a rule whose
 /// filter matches none of them (all 500 candidates are read, one by one) and a rule whose filter matches all (the pass
 /// stops at the 50th target).
@@ -4511,4 +4637,213 @@ async fn schedule_target_selection_cost(pool: PgPool) {
             .await
             .unwrap();
     }
+}
+
+/// Queues a finished (or, for `QUEUED` and `RUNNING`, unfinished) run of `rule` that began `age` ago.
+async fn run_aged(world: &World, rule: Uuid, state: &str, age: &str) {
+    sqlx::query(
+        "INSERT INTO penfii.automation_runs(id,workspace_id,rule_id,version_id,approval_id,trigger_kind,dedupe_key,state,created_at,finished_at)
+         SELECT gen_random_uuid(), workspace_id, id, active_version_id, approval_id, 'MANUAL', 'aged-' || gen_random_uuid(), $2,
+                now() - $3::interval, CASE WHEN $2 IN ('QUEUED','RUNNING') THEN NULL ELSE now() - $3::interval END
+         FROM penfii.automation_rules WHERE id=$1",
+    )
+    .bind(rule)
+    .bind(state)
+    .bind(age)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+}
+
+async fn problems_of(world: &World, rule: Uuid) -> penfii_contracts::AutomationRecentProblems {
+    rules::list_rules(
+        &world.pool,
+        world.owner_id,
+        world.workspace_id,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .find(|r| r.id == rule)
+    .unwrap()
+    .recent_problems
+}
+
+/// PFI-128: the list says how many runs of the last 7 days ended in a result that needs action, in one query for the
+/// whole list, with the same definition the run log's `PROBLEMS` filter uses.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_rule_list_counts_the_failures_and_blocks_of_the_last_seven_days(pool: PgPool) {
+    use penfii_core::automation::history::{self, RunFilter};
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Recent").await;
+    let mixed = active_rule(world, &project, comment_rule(&project, json!({}))).await;
+    let blocked = active_rule(world, &project, comment_rule(&project, json!({}))).await;
+    let quiet = active_rule(world, &project, comment_rule(&project, json!({}))).await;
+    // Every kind that counts, inside the window; one at each side of its edge; every kind that does not count.
+    for state in [
+        "FAILED",
+        "PARTIAL",
+        "BLOCKED_PERMISSION",
+        "BLOCKED_WORKFLOW",
+        "BLOCKED_MAPPING",
+        "BLOCKED_LOOP",
+    ] {
+        run_aged(world, mixed, state, "2 hours").await;
+    }
+    run_aged(world, mixed, "FAILED", "6 days 23 hours 59 minutes").await;
+    run_aged(world, mixed, "FAILED", "7 days 1 minute").await;
+    run_aged(world, mixed, "BLOCKED_PERMISSION", "30 days").await;
+    for state in ["NO_MATCH", "SKIPPED", "CANCELED", "QUEUED", "RUNNING"] {
+        run_aged(world, mixed, state, "1 hour").await;
+    }
+    run_aged(world, mixed, "SUCCEEDED", "1 minute").await;
+    for _ in 0..3 {
+        run_aged(world, blocked, "BLOCKED_PERMISSION", "1 day").await;
+    }
+
+    let seen = problems_of(world, mixed).await;
+    assert_eq!(
+        (seen.count, seen.window_days),
+        (7, 7),
+        "six kinds and the one just inside the window"
+    );
+    assert_eq!(
+        seen.last_finished_state.as_deref(),
+        Some("SUCCEEDED"),
+        "the latest finished run succeeded: the rule has recovered"
+    );
+    assert!(seen.latest_at.is_some());
+    let seen = problems_of(world, blocked).await;
+    assert_eq!(seen.count, 3);
+    assert_eq!(
+        seen.last_finished_state.as_deref(),
+        Some("BLOCKED_PERMISSION")
+    );
+    let seen = problems_of(world, quiet).await;
+    assert_eq!(
+        (seen.count, seen.latest_at, seen.last_finished_state),
+        (0, None, None)
+    );
+
+    // A suspended rule keeps its state and its count; the detail carries the same numbers.
+    sqlx::query("UPDATE penfii.automation_rules SET state='SUSPENDED', suspended_reason='REPEATED_FAILURES' WHERE id=$1")
+        .bind(blocked)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let listed = rules::list_rules(
+        &world.pool,
+        world.owner_id,
+        world.workspace_id,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let row = listed.iter().find(|r| r.id == blocked).unwrap();
+    assert_eq!(
+        (row.state.as_str(), row.recent_problems.count),
+        ("SUSPENDED", 3)
+    );
+    let detail = rules::get_rule(&world.pool, world.owner_id, blocked)
+        .await
+        .unwrap();
+    assert_eq!(detail.summary.recent_problems.count, 3);
+
+    // The run log lists exactly those runs: `PROBLEMS` from the window's start, and one result alone still works.
+    let window = history::list_runs(
+        &world.pool,
+        world.owner_id,
+        mixed,
+        &RunFilter {
+            state: Some("PROBLEMS".into()),
+            from: Some(problems_of(world, mixed).await.since),
+            to: None,
+        },
+        200,
+    )
+    .await
+    .unwrap();
+    assert_eq!(window.runs.len(), 7);
+    assert!(
+        window
+            .runs
+            .iter()
+            .all(|r| history::PROBLEM_STATES.contains(&r.state.as_str()))
+    );
+    let failed = history::list_runs(
+        &world.pool,
+        world.owner_id,
+        mixed,
+        &RunFilter {
+            state: Some("FAILED".into()),
+            ..RunFilter::default()
+        },
+        200,
+    )
+    .await
+    .unwrap();
+    assert_eq!(failed.runs.len(), 3);
+    let all = history::list_workspace_runs(
+        &world.pool,
+        world.owner_id,
+        world.workspace_id,
+        None,
+        &RunFilter {
+            state: Some("PROBLEMS".into()),
+            ..RunFilter::default()
+        },
+        200,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        all.runs.len(),
+        9 + 3,
+        "the runs outside the window are in the log, not in the count"
+    );
+
+    // Who may not manage rules sees neither the rules nor their counts, nor the runs (web and API share these calls).
+    let (member, member_cookie) = invite_member(world, world.workspace_id, "MEMBER").await;
+    let none = rules::list_rules(&world.pool, member, world.workspace_id, None, None, None)
+        .await
+        .unwrap();
+    assert!(none.is_empty());
+    let (status, body) = get_as(
+        world,
+        &member_cookie,
+        &format!("/v1/workspaces/{}/automation/rules", world.workspace_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rules"].as_array().map(Vec::len), Some(0), "{body}");
+    let (status, _) = get_as(
+        world,
+        &member_cookie,
+        &format!("/v1/automation/rules/{mixed}/runs?state=PROBLEMS"),
+    )
+    .await;
+    assert!(
+        status == StatusCode::NOT_FOUND || status == StatusCode::FORBIDDEN,
+        "{status}"
+    );
+    let (status, body) = get_as(
+        world,
+        &world.owner_cookie,
+        &format!("/v1/workspaces/{}/automation/rules", world.workspace_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == mixed.to_string())
+        .unwrap();
+    assert_eq!(row["recentProblems"]["count"], 7);
+    assert_eq!(row["recentProblems"]["lastFinishedState"], "SUCCEEDED");
 }

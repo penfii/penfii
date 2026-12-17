@@ -3,6 +3,9 @@ import type { FavoriteItem, Project } from '@penfii/contracts'
 /** A Project the person takes part in. Everyone in the Workspace finds a Project; only its participants open it. */
 export const takesPart = (project: Project): boolean => project.participating !== false
 
+/** An archived Project leaves the active lists (the sidebar, "My projects", the switcher); "All projects" shows it on request. */
+const isLive = (project: Project): boolean => !project.archivedAt
+
 export type MyProjects = {
   /** Participating Projects the person starred, in the order of their favorites. */
   favorites: Project[]
@@ -16,7 +19,7 @@ export type MyProjects = {
  * never joined) is not "mine", so it does not appear here; it stays in Saved.
  */
 export function myProjects(projects: Project[], favorites: FavoriteItem[]): MyProjects {
-  const mine = projects.filter(takesPart)
+  const mine = projects.filter((project) => takesPart(project) && isLive(project))
   const byId = new Map(mine.map((project) => [project.id, project]))
   const starred = favorites
     .filter((item) => item.kind === 'PROJECT')
@@ -44,9 +47,10 @@ export function matchesProject(project: Project, query: string): boolean {
   return project.name.toLowerCase().includes(text) || (project.ticketPrefix ?? '').toLowerCase().includes(text)
 }
 
-/** The Projects the "all Projects" view shows: filtered by participation and by the text, by name. */
-export function browseProjects(projects: Project[], join: JoinFilter, query: string): Project[] {
+/** The Projects the "all Projects" view shows: filtered by participation and by the text, by name; archived ones only when asked for. */
+export function browseProjects(projects: Project[], join: JoinFilter, query: string, showArchived = false): Project[] {
   return projects
+    .filter((project) => showArchived || isLive(project))
     .filter((project) => (join === 'in' ? takesPart(project) : join === 'out' ? !takesPart(project) : true))
     .filter((project) => matchesProject(project, query))
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -67,7 +71,7 @@ export function switcherSections(projects: Project[], favorites: FavoriteItem[],
   const mine = myProjects(projects, favorites)
   const shown = (list: Project[]) => list.filter((project) => matchesProject(project, query))
   const taken = new Set(mine.favorites.map((project) => project.id))
-  const byId = new Map(projects.filter(takesPart).map((project) => [project.id, project]))
+  const byId = new Map(projects.filter((project) => takesPart(project) && isLive(project)).map((project) => [project.id, project]))
   const recent: Project[] = []
   for (const id of recentIds) {
     const project = byId.get(id)

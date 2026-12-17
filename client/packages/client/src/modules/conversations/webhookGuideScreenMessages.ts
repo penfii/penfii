@@ -36,7 +36,7 @@ export const webhookGuideScreenKo = {
   'channel.webhooks.guide.err.400.action': '같은 요청을 다시 보내지 말고 본문을 고치세요. 저장된 것은 없습니다.',
   'channel.webhooks.guide.err.401.meaning': 'unauthenticated: 알 수 없거나 교체·폐기된 비밀, 틀린 서명, 5분을 넘은 timestamp, 작성자 비활성. 이유는 구분해 알려주지 않습니다.',
   'channel.webhooks.guide.err.401.action': '재시도하지 마세요. 설정을 확인하고 필요하면 채널 관리자에게 새 비밀을 요청하세요.',
-  'channel.webhooks.guide.err.409.meaning': 'idempotency_conflict: 같은 전달 id를 다른 본문(또는 다른 format)에 썼습니다. channel_read_only: 팀이 보관되어 채널을 읽기 전용입니다.',
+  'channel.webhooks.guide.err.409.meaning': 'idempotency_conflict: 같은 전달 id를 다른 본문(또는 다른 format)에 썼습니다. channel_read_only: 프로젝트·팀·채널이 보관되어 채널이 읽기 전용입니다.',
   'channel.webhooks.guide.err.409.action': '충돌이면 새 메시지에는 새 전달 id를, 재시도에는 처음과 같은 본문을 쓰세요. 읽기 전용은 복원될 때까지 재시도해도 소용없습니다.',
   'channel.webhooks.guide.err.422.meaning': '웹훅이 보낼 수 없는 Markdown입니다: reference_forbidden(티켓·문서·레코드 링크), file_unusable(파일 링크: 게시물에는 첨부가 없음), reference_invalid(형식이 틀린 penfii: 링크), restricted_token_invalid(penfii:restricted 자리표시자).',
   'channel.webhooks.guide.err.422.action': '같은 요청을 다시 보내지 마세요. 링크를 빼거나 일반 텍스트로 보내세요. 저장된 것은 없습니다.',

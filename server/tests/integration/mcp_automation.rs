@@ -365,6 +365,11 @@ async fn enabling_a_disabled_rule_through_the_tool_is_the_web_route(pool: PgPool
         ] {
             value.as_object_mut().unwrap().remove(key);
         }
+        // The start of the 7-day window is the moment the answer was made.
+        value["recentProblems"]
+            .as_object_mut()
+            .unwrap()
+            .remove("since");
     }
     assert_eq!(a, b);
     assert_eq!(http.body["approval"]["kind"], tool["approval"]["kind"]);

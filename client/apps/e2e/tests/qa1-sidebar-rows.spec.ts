@@ -4,12 +4,12 @@ import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 
-// CA-05, L2: a channel row in the side list is one line, its unread count is never under the gear, and where a pointer can
-// hover the gear shows on hover and on keyboard focus only.
+// CA-05, L2 (PFI-147, PFI-155): a channel row in the side list wraps its name to at most two lines and then cuts it, its unread
+// count is never under the gear, and where a pointer can hover the gear shows on hover and on keyboard focus only.
 
 const baseURL = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8080'
 
-test('a long channel name stays on one line, the count stays clear of the gear, and the gear waits for hover or focus', async ({ page, request }) => {
+test('a long channel name wraps to two lines at most, the count stays clear of the gear, and the gear waits for hover or focus', async ({ page, request }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   const owner = await apiAs(request, accountA.email)
   const workspace = await owner.workspaceId()
@@ -39,9 +39,10 @@ test('a long channel name stays on one line, the count stays clear of the gear, 
   const gear = row.getByRole('button', { name: 'Channel settings' })
   const badge = link.locator('.unread-count')
   await expect(badge).toHaveText('3')
-  // One line, cut with an ellipsis; the whole name is the title.
+  // Two lines at most, then cut with an ellipsis; the whole name is the title.
   const box = await link.boundingBox()
-  expect(box?.height ?? 0).toBeLessThan(40)
+  expect(box?.height ?? 0).toBeLessThan(70)
+  expect(box?.height ?? 0).toBeGreaterThan(40)
   await expect(link).toHaveAttribute('title', `#${name}`)
   // Not hovered: no gear taking the room. Hovered: the gear, and the count still clear of it.
   await page.mouse.move(0, 0)

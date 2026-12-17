@@ -59,7 +59,7 @@ export function ShareScopePicker({
   const { t } = useI18n()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   // A page is shared into a Project only by its participants; the one it is already shared with stays listed.
-  const projects = (space.data?.projects ?? []).filter((item) => item.participating !== false || item.id === value.projectId)
+  const projects = (space.data?.projects ?? []).filter((item) => (item.participating !== false && !item.archivedAt) || item.id === value.projectId)
   const project = projects.find((item) => item.id === value.projectId)
   const teams = activeTeams(space.data?.teams ?? []).filter((team) => project?.teamIds.includes(team.id))
   const pick = (visibility: DocVisibility) => {

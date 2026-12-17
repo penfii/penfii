@@ -23,6 +23,7 @@ const GROUPS: &[&str] = &[
     "ASSIGNEE",
     "PRIORITY",
     "SPRINT",
+    "LABEL_GROUP",
 ];
 
 const SORTS: &[&str] = &[
@@ -58,6 +59,10 @@ const TABLE_COLUMNS: &[&str] = &[
 pub struct ViewFilter {
     #[serde(default)]
     pub label_ids: Vec<Uuid>,
+    /// Grouped label conditions (PFI-169), all of which must hold, and with `label_ids` too. Absent in
+    /// older Views, which keep their flat "any of these labels" meaning.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub label_sets: Vec<LabelSet>,
     #[serde(default)]
     pub assignee_ids: Vec<Uuid>,
     #[serde(default)]
@@ -91,6 +96,18 @@ pub struct ViewFilter {
     /// Projects).
     #[serde(default)]
     pub estimate: Option<EstimateFilter>,
+}
+
+/// One condition on labels: a Ticket matches when it has any of `label_ids`, or, with `include_none`, has no
+/// label of that Label group. The ids are kept as they were chosen, so moving a label to another group later
+/// does not change what a saved View means; `include_none` only names the group the "no value" choice is about.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LabelSet {
+    #[serde(default)]
+    pub label_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_none: Option<Uuid>,
 }
 
 /// `op` is `SET` (has an estimate), `UNSET`, `GTE` or `LTE` (with a decimal `value`).
@@ -159,6 +176,9 @@ pub struct ViewDefinition {
     pub sort: ViewSort,
     #[serde(default)]
     pub display: ViewDisplay,
+    /// The Label group a `LABEL_GROUP` grouping is by (Project Views only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_group_id: Option<Uuid>,
 }
 
 fn default_group() -> String {
@@ -172,6 +192,7 @@ impl Default for ViewDefinition {
             group: default_group(),
             sort: ViewSort::default(),
             display: ViewDisplay::default(),
+            label_group_id: None,
         }
     }
 }
@@ -221,6 +242,7 @@ async fn validate_definition(
     target: ViewTarget,
     layout: &str,
     raw: Value,
+    stored: bool,
 ) -> Result<Value, CoreError> {
     if !LAYOUTS.contains(&layout) {
         return Err(CoreError::validation("invalid layout"));
@@ -235,6 +257,7 @@ async fn validate_definition(
     let filter = &mut definition.filter;
     for (label, len) in [
         ("labelIds", filter.label_ids.len()),
+        ("labelSets", filter.label_sets.len()),
         ("assigneeIds", filter.assignee_ids.len()),
         ("priorities", filter.priorities.len()),
         ("typeIds", filter.type_ids.len()),
@@ -302,8 +325,27 @@ async fn validate_definition(
             "filter text is limited to 100 characters",
         ));
     }
+    for set in filter.label_sets.iter_mut() {
+        if set.label_ids.len() > LIST_MAX {
+            return Err(CoreError::validation(format!(
+                "a label set accepts at most {LIST_MAX} labels"
+            )));
+        }
+        let mut seen = HashSet::new();
+        set.label_ids.retain(|id| seen.insert(*id));
+        if set.label_ids.is_empty() && set.include_none.is_none() {
+            return Err(CoreError::validation(
+                "a label set needs a label or the no-value choice",
+            ));
+        }
+    }
     if !GROUPS.contains(&definition.group.as_str()) {
         return Err(CoreError::validation("invalid group"));
+    }
+    if (definition.group == "LABEL_GROUP") != definition.label_group_id.is_some() {
+        return Err(CoreError::validation(
+            "labelGroupId goes with the LABEL_GROUP grouping, and only with it",
+        ));
     }
     if !SORTS.contains(&definition.sort.field.as_str())
         || !matches!(definition.sort.dir.as_str(), "ASC" | "DESC")
@@ -332,6 +374,43 @@ async fn validate_definition(
                     "a Project View cannot group by Project",
                 ));
             }
+            let set_labels: Vec<Uuid> = filter
+                .label_sets
+                .iter()
+                .flat_map(|set| set.label_ids.iter().copied())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let set_groups: Vec<Uuid> = filter
+                .label_sets
+                .iter()
+                .filter_map(|set| set.include_none)
+                .chain(definition.label_group_id)
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            // A View that is only renamed keeps what it stored, even if a label group has been deleted since:
+            // the web app shows the default grouping for it and drops the "no value" choice of the missing group.
+            if !count_in(conn, "SELECT count(*) FROM penfii.labels WHERE id=ANY($1) AND project_id=$2 AND retired_at IS NULL", &set_labels, project).await?
+                || (!stored && !count_in(conn, "SELECT count(*) FROM penfii.label_groups WHERE id=ANY($1) AND project_id=$2", &set_groups, project).await?)
+            {
+                return Err(CoreError::validation(
+                    "the filter or the grouping refers to a label or label group outside this project",
+                ));
+            }
+            if let (Some(group), "BOARD") = (definition.label_group_id, layout) {
+                let single: Option<bool> = sqlx::query_scalar(
+                    "SELECT selection = 'SINGLE' FROM penfii.label_groups WHERE id=$1",
+                )
+                .bind(group)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if single == Some(false) {
+                    return Err(CoreError::validation(
+                        "a Board groups only by a label group that takes one label; use the Table for the others",
+                    ));
+                }
+            }
             let ok = count_in(conn, "SELECT count(*) FROM penfii.labels WHERE id=ANY($1) AND project_id=$2 AND retired_at IS NULL", &filter.label_ids, project).await?
                 && count_in(conn, "SELECT count(*) FROM penfii.ticket_types WHERE id=ANY($1) AND project_id=$2 AND retired_at IS NULL", &filter.type_ids, project).await?
                 && count_in(conn, "SELECT count(*) FROM penfii.sprints WHERE id=ANY($1) AND project_id=$2", &filter.sprint_ids, project).await?
@@ -346,6 +425,8 @@ async fn validate_definition(
         }
         ViewTarget::Team { .. } | ViewTarget::Workspace(_) => {
             if !(filter.label_ids.is_empty()
+                && filter.label_sets.is_empty()
+                && definition.label_group_id.is_none()
                 && filter.type_ids.is_empty()
                 && filter.sprint_ids.is_empty()
                 && !filter.no_sprint
@@ -403,6 +484,7 @@ fn view_from(
         scope,
         owner_id,
         definition: row.try_get("definition")?,
+        missing_label_group_id: None,
         version: row.try_get("version")?,
         can_edit,
         created_at: row.try_get("created_at")?,
@@ -491,10 +573,109 @@ pub async fn list_views(
             .await?
         }
     };
-    tx.commit().await?;
-    rows.iter()
+    let mut views = rows
+        .iter()
         .map(|row| view_from(row, actor_id, admin))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    settle_label_groups(&mut tx, &mut views).await?;
+    tx.commit().await?;
+    Ok(views)
+}
+
+/// What a View that names a deleted Label group means, in one place for every client (PFI-169): the grouping falls
+/// back to the default one, and a "no value" choice of a missing group is dropped (a set left with no label goes
+/// with it), so its labels stay as plain label conditions. Returns the group the grouping was by, when it is gone.
+fn fall_back_label_groups(definition: &mut Value, existing: &HashSet<Uuid>) -> Option<Uuid> {
+    let id_of = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .and_then(|text| Uuid::parse_str(text).ok())
+    };
+    let mut gone = None;
+    if definition.get("group").and_then(Value::as_str) == Some("LABEL_GROUP")
+        && let Some(id) = id_of(definition.get("labelGroupId")).filter(|id| !existing.contains(id))
+    {
+        gone = Some(id);
+        definition["group"] = json!(default_group());
+        if let Some(map) = definition.as_object_mut() {
+            map.remove("labelGroupId");
+        }
+    }
+    if let Some(sets) = definition
+        .get_mut("filter")
+        .and_then(|filter| filter.get_mut("labelSets"))
+        .and_then(Value::as_array_mut)
+    {
+        sets.retain_mut(|set| {
+            let missing = id_of(set.get("includeNone")).is_some_and(|id| !existing.contains(&id));
+            if !missing {
+                return true;
+            }
+            if let Some(map) = set.as_object_mut() {
+                map.remove("includeNone");
+            }
+            set.get("labelIds")
+                .and_then(Value::as_array)
+                .is_some_and(|ids| !ids.is_empty())
+        });
+        if sets.is_empty()
+            && let Some(map) = definition.get_mut("filter").and_then(Value::as_object_mut)
+        {
+            map.remove("labelSets");
+        }
+    }
+    gone
+}
+
+/// The Label groups, of those the definitions name, that still exist.
+async fn existing_label_groups<'a>(
+    conn: &mut PgConnection,
+    definitions: impl IntoIterator<Item = &'a Value>,
+) -> Result<HashSet<Uuid>, CoreError> {
+    let mut named: HashSet<Uuid> = HashSet::new();
+    for definition in definitions {
+        collect_label_groups(definition, &mut named);
+    }
+    if named.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids: Vec<Uuid> = named.into_iter().collect();
+    let found: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM penfii.label_groups WHERE id=ANY($1)")
+            .bind(&ids)
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(found.into_iter().collect())
+}
+
+/// Applies [`fall_back_label_groups`] to the Views that were read, with one look at which groups still exist.
+async fn settle_label_groups(
+    conn: &mut PgConnection,
+    views: &mut [ProjectView],
+) -> Result<(), CoreError> {
+    let existing = existing_label_groups(conn, views.iter().map(|view| &view.definition)).await?;
+    for view in views.iter_mut() {
+        view.missing_label_group_id = fall_back_label_groups(&mut view.definition, &existing);
+    }
+    Ok(())
+}
+
+fn collect_label_groups(definition: &Value, into: &mut HashSet<Uuid>) {
+    let parse = |value: &Value| value.as_str().and_then(|text| Uuid::parse_str(text).ok());
+    if let Some(id) = definition.get("labelGroupId").and_then(parse) {
+        into.insert(id);
+    }
+    for set in definition
+        .get("filter")
+        .and_then(|filter| filter.get("labelSets"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = set.get("includeNone").and_then(parse) {
+            into.insert(id);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -536,7 +717,8 @@ pub async fn create_view(
         tx.commit().await?;
         return Ok(done);
     }
-    let definition = validate_definition(&mut tx, workspace, target, layout, definition).await?;
+    let definition =
+        validate_definition(&mut tx, workspace, target, layout, definition, false).await?;
     let id = Uuid::new_v4();
     let (project, team) = match target {
         ViewTarget::Project(p) => (Some(p), None),
@@ -656,11 +838,18 @@ pub async fn update_view(
         Some(layout) => layout,
         None => row.try_get("layout")?,
     };
+    let stored = definition.is_none();
     let definition = match definition {
         Some(raw) => raw,
         None => row.try_get("definition")?,
     };
-    let definition = validate_definition(&mut tx, workspace, target, &layout, definition).await?;
+    let mut definition =
+        validate_definition(&mut tx, workspace, target, &layout, definition, stored).await?;
+    if stored {
+        // A View that is only renamed is written back the way it is read.
+        let existing = existing_label_groups(&mut tx, [&definition]).await?;
+        fall_back_label_groups(&mut definition, &existing);
+    }
     let updated = sqlx::query(
         "UPDATE penfii.project_views SET name=$2,layout=$3,definition=$4,definition_schema_version=2,version=version+1,updated_at=now() WHERE id=$1",
     )

@@ -43,9 +43,8 @@ export const workflowKo = {
   'workflow.column.wipReadOnlyNone': 'WIP 한도 없음 (관리자만 변경)',
   'workflow.column.edit': '워크플로에서 이 상태 편집',
   'workflow.column.view': '워크플로에서 이 상태 보기',
-  'workflow.column.editHint': '메뉴를 닫고 워크플로에서 이 상태를 표시',
+  'workflow.column.editHint': '워크플로 편집기에서 이 상태를 선택합니다',
   'workflow.scroll.back': '도구 모음 왼쪽으로 스크롤',
   'workflow.scroll.forward': '도구 모음 오른쪽으로 스크롤',
-  'workflow.settings.lead': '상태와 순서, 새 티켓의 시작 상태를 정합니다. 업무 화면의 “워크플로”에서도 같은 패널을 엽니다.',
-  'workflow.settings.open': '워크플로 열기',
+  'workflow.settings.lead': '상태와 순서, 새 티켓의 시작 상태를 정합니다. 같은 편집기에서 전환과 규칙도 바꿉니다.',
 } as const

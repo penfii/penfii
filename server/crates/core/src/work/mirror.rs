@@ -304,7 +304,8 @@ async fn record(
         facts,
     } = moment;
     let command_id = Uuid::new_v4();
-    super::project_change(conn, placement_project, ticket.id, ticket.revision_no, kind).await?;
+    let change_seq =
+        super::project_change(conn, placement_project, ticket.id, ticket.revision_no, kind).await?;
     events::emit(
         conn,
         NewEvent {
@@ -326,6 +327,7 @@ async fn record(
     .await?;
     Ok(ChangeNotice::Project {
         project_id: placement_project,
+        change_seq: Some(change_seq),
         write_id: None,
     })
 }

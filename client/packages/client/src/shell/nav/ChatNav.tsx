@@ -1,7 +1,7 @@
 import { createContext,useContext,useEffect,useLayoutEffect,useRef,useState,type KeyboardEvent as ReactKeyboardEvent,type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { Channel,Dm,Space } from '@penfii/contracts'
-import { NavLink, useNavigate } from 'react-router'
+import { NavLink, useNavigate, useParams } from 'react-router'
 import { Avatar,Button,Dialog,useDismiss } from '../../design/ui'
 import {
 createSection,
@@ -20,6 +20,8 @@ type ChatSections,
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import { canCreateChannel, canManageChannelSettings } from '../../modules/spaces/capabilities'
+import { isArchivedChannel } from '../../modules/spaces/lifecycle'
+import { ArchivedChannelsGroup } from './ArchivedChannelsGroup'
 import { useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
 import { useCreate } from '../create'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -27,6 +29,8 @@ import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { FavoriteMenuItem } from '../../modules/personal/SavedButtons'
 import { floatingMenuPosition } from '../../design/floatingPosition'
+import { chatFoldKey } from '../layoutPrefs'
+import { SidebarSection, type SectionAdd, type SidebarSectionState } from './SidebarSection'
 
 function historyDms(space: Space | undefined): Dm[] {
   return (space?.dms ?? []).filter((dm) => dm.lastMessageSeq == null || dm.lastMessageSeq > 0)
@@ -48,6 +52,10 @@ function useDrag(): { current: DragKind | null } {
   return shared ?? own
 }
 
+/**
+ * A group of the global chat list: the shared sidebar section (PFI-155) with the chat's drag and drop on its header. Folds are kept under
+ * the chat's own keys, as before, so a group someone folded stays folded.
+ */
 function Fold({
   id,
   title,
@@ -57,6 +65,9 @@ function Fold({
   draggable = false,
   onHeaderDragOver,
   onHeaderDrop,
+  add,
+  current,
+  state,
   children,
 }: {
   id: string
@@ -67,91 +78,44 @@ function Fold({
   draggable?: boolean
   onHeaderDragOver?: () => void
   onHeaderDrop?: () => void
+  add?: SectionAdd
+  current?: ReactNode
+  state?: SidebarSectionState
   children: ReactNode
 }) {
   const drag = useDrag()
-  const key = `penfii.chat.fold.${id}`
-  const [open, setOpen] = useState(() => localStorage.getItem(key) !== '0')
-  const [peek, setPeek] = useState(false)
-  const peekTimer = useRef<number | null>(null)
-  const shown = open || peek
-  // A group opened by hovering closes again when the drag ends, wherever it ended.
-  useEffect(() => {
-    if (!peek) return undefined
-    const done = () => {
-      if (peekTimer.current != null) window.clearTimeout(peekTimer.current)
-      peekTimer.current = null
-      setPeek(false)
-    }
-    document.addEventListener('dragend', done)
-    document.addEventListener('drop', done)
-    return () => {
-      document.removeEventListener('dragend', done)
-      document.removeEventListener('drop', done)
-    }
-  }, [peek])
-  function armPeek() {
-    if (open || peekTimer.current != null) return
-    peekTimer.current = window.setTimeout(() => setPeek(true), 600)
-  }
-  function clearPeek() {
-    if (peekTimer.current != null) window.clearTimeout(peekTimer.current)
-    peekTimer.current = null
-    setPeek(false)
-  }
   return (
-    <section
-      className={dropOn ? 'tree-block drop-on' : 'tree-block'}
-      onDragLeave={(event) => {
-        // Browsers often leave relatedTarget empty during a drag, so judge by where the pointer is.
-        const box = event.currentTarget.getBoundingClientRect()
-        const inside = event.clientX > box.left && event.clientX < box.right && event.clientY > box.top && event.clientY < box.bottom
-        if (!inside) clearPeek()
+    <SidebarSection
+      foldKey={chatFoldKey(id)}
+      title={title}
+      badge={badge}
+      menu={menu}
+      add={add}
+      current={current}
+      state={state}
+      dropOn={dropOn}
+      draggable={draggable}
+      onHeaderDragStart={(event) => {
+        if (!draggable) return
+        drag.current = { kind: 'section', id }
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', id)
+      }}
+      onHeaderDragOver={(event) => {
+        if (!drag.current) return
+        if (drag.current.kind === 'section' && !draggable) return
+        event.preventDefault()
+        if (drag.current.kind === 'conversation') onHeaderDragOver?.()
+      }}
+      onHeaderDrop={(event) => {
+        if (!drag.current) return
+        if (drag.current.kind === 'section' && !draggable) return
+        event.preventDefault()
+        onHeaderDrop?.()
       }}
     >
-      <div className="tree-fold-row">
-        <button
-          type="button"
-          className="tree-fold"
-          draggable={draggable}
-          aria-expanded={shown}
-          onClick={() => {
-            const next = !open
-            localStorage.setItem(key, next ? '1' : '0')
-            setOpen(next)
-            setPeek(false)
-          }}
-          onDragStart={(event) => {
-            if (!draggable) return
-            drag.current = { kind: 'section', id }
-            event.dataTransfer.effectAllowed = 'move'
-            event.dataTransfer.setData('text/plain', id)
-          }}
-          onDragOver={(event) => {
-            if (!drag.current) return
-            if (drag.current.kind === 'section' && !draggable) return
-            event.preventDefault()
-            if (drag.current.kind === 'conversation') {
-              onHeaderDragOver?.()
-              armPeek()
-            }
-          }}
-          onDrop={(event) => {
-            if (!drag.current) return
-            if (drag.current.kind === 'section' && !draggable) return
-            event.preventDefault()
-            clearPeek()
-            onHeaderDrop?.()
-          }}
-        >
-          <span aria-hidden="true">{shown ? '▾' : '▸'}</span>
-          <h3>{title}</h3>
-          {!shown && badge > 0 ? <span className="unread-count">{badge}</span> : null}
-        </button>
-        {menu}
-      </div>
-      {shown ? children : null}
-    </section>
+      {children}
+    </SidebarSection>
   )
 }
 
@@ -167,11 +131,15 @@ export function ChatNav(props: { workspaceId: string; space: Space | undefined }
 function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space | undefined }) {
   const { t, locale } = useI18n()
   const drag = useDrag()
+  const { conversationId: openId } = useParams()
   const workspaceRole = useWorkspaceRole(workspaceId)
-  const channels = (space?.channels ?? []).filter((channel) => !channel.projectId)
+  // Archived channels (their own, or through their Project) leave the active lists and gather in a group of their own below.
+  const allChannels = space?.channels ?? []
+  const archivedChannels = allChannels.filter((channel) => isArchivedChannel(channel, space?.projects ?? []))
+  const channels = allChannels.filter((channel) => !channel.projectId && !isArchivedChannel(channel, space?.projects ?? []))
   // A Project's channels are the same conversations the Project screen shows; Chat lists them too,
   // under the Project they belong to, so no chat history is reachable from only one of the two.
-  const projectChannels = (space?.channels ?? []).filter((channel) => channel.projectId)
+  const projectChannels = allChannels.filter((channel) => channel.projectId && !isArchivedChannel(channel, space?.projects ?? []))
   const projectName = (id: string | null) => space?.projects.find((project) => project.id === id)?.name ?? ''
   const dms = historyDms(space)
   const [layout, setLayout] = useState<ChatSections>(() => loadSections(workspaceId))
@@ -183,7 +151,8 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
   const [renaming, setRenaming] = useState<string | null>(null)
   const [renameText, setRenameText] = useState('')
   const [removing, setRemoving] = useState<ChatSection | null>(null)
-  const liveIds = useMemoIds(channels, projectChannels, dms)
+  // An archived channel keeps its place in a person's own section (it is shown again when it is unarchived).
+  const liveIds = useMemoIds(channels, [...projectChannels, ...archivedChannels], dms)
   useEffect(() => {
     setLayout(pruneSections(loadSections(workspaceId), liveIds))
   }, [workspaceId, liveIds])
@@ -201,6 +170,21 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
     document.addEventListener('dragend', clear)
     return () => document.removeEventListener('dragend', clear)
   }, [])
+  const open = useCreate()
+  const channelAdd: SectionAdd = {
+    label: t('shell.chat.addChannel'),
+    items: [
+      ...(canCreateChannel(workspaceRole) ? [{ id: 'channel', label: t('shell.chat.newChannel'), run: () => open('channel') }] : []),
+      { id: 'section', label: t('shell.chat.newSection'), run: () => { setNaming(true); setDraftName('') } },
+    ],
+  }
+  const dmAdd: SectionAdd = {
+    label: t('shell.chat.addDm'),
+    items: [
+      { id: 'dm', label: t('shell.chat.newDm'), run: () => open('dm') },
+      { id: 'group', label: t('shell.chat.newGroup'), run: () => open('group') },
+    ],
+  }
   const taken = placedIds(layout)
   const freeChannels = channels.filter((channel) => !taken.has(channel.conversationId))
   const freeProjects = projectChannels.filter((channel) => !taken.has(channel.conversationId))
@@ -217,9 +201,17 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
     setDropIndex(null)
     drag.current = null
   }
+  // A folded group keeps one row, the conversation the person is in, under its header (PFI-155).
+  const channelRow = (channel: Channel, context?: string) => (
+    <ChannelLink workspaceId={workspaceId} channel={channel} context={context} canManageSettings={canManageChannelSettings(channel, workspaceRole, space?.projects.find((item) => item.id === channel.projectId))} />
+  )
+  const dmRow = (dm: Dm) => <DmLink workspaceId={workspaceId} dm={dm} locale={locale} fallback={t('dm.short')} />
+  const openChannelIn = (list: Channel[], context?: (channel: Channel) => string | undefined) => {
+    const channel = list.find((item) => item.conversationId === openId)
+    return channel ? channelRow(channel, context?.(channel)) : undefined
+  }
   return (
     <>
-      <NewConversationMenu workspaceId={workspaceId} onNewSection={() => { setNaming(true); setDraftName('') }} />
       {naming ? (
         <form
           className="section-name"
@@ -264,6 +256,10 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
               }
               if (drag.current?.kind === 'conversation') place(drag.current.id, section.id)
             }}
+            current={(() => {
+              const row = rows.find((item) => (item.kind === 'channel' ? item.channel.conversationId : item.dm.conversationId) === openId)
+              return row ? (row.kind === 'channel' ? channelRow(row.channel, row.channel.projectId ? projectName(row.channel.projectId) : undefined) : dmRow(row.dm)) : undefined
+            })()}
             menu={<SectionMenu onRename={() => { setRenaming(section.id); setRenameText(section.name) }} onDelete={() => setRemoving(section)} />}
           >
             {renaming === section.id ? (
@@ -302,7 +298,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
           </Fold>
         )
       })}
-      <Fold id={`${workspaceId}:channels`} title={t('shell.chat.channels')} badge={freeChannels.reduce((sum, channel) => sum + channel.unreadCount, 0)}>
+      <Fold id={`${workspaceId}:channels`} title={t('shell.chat.channels')} add={channelAdd} current={openChannelIn(freeChannels)} badge={freeChannels.reduce((sum, channel) => sum + channel.unreadCount, 0)}>
         {freeChannels.length === 0 ? <p className="tree-empty">{t('tree.emptyChannels')}</p> : null}
         <ChannelList
           channels={freeChannels}
@@ -317,7 +313,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
         />
       </Fold>
       {freeProjects.length > 0 ? (
-        <Fold id={`${workspaceId}:projects`} title={t('shell.chat.projectChannels')} badge={freeProjects.reduce((sum, channel) => sum + channel.unreadCount, 0)}>
+        <Fold id={`${workspaceId}:projects`} title={t('shell.chat.projectChannels')} current={openChannelIn(freeProjects, (channel) => projectName(channel.projectId))} badge={freeProjects.reduce((sum, channel) => sum + channel.unreadCount, 0)}>
           <ChannelList
             channels={freeProjects}
             expanded={expandedLists.projects === true}
@@ -331,7 +327,14 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
           />
         </Fold>
       ) : null}
-      <Fold id={`${workspaceId}:dms`} title={t('shell.chat.dms')} badge={freeDms.reduce((sum, dm) => sum + dm.unreadCount, 0)}>
+      <ArchivedChannelsGroup
+        workspaceId={workspaceId}
+        place="chat"
+        channels={archivedChannels}
+        contextOf={(channel) => (channel.projectId ? projectName(channel.projectId) : undefined)}
+        canManageSettings={(channel) => canManageChannelSettings(channel, workspaceRole, space?.projects.find((item) => item.id === channel.projectId))}
+      />
+      <Fold id={`${workspaceId}:dms`} title={t('shell.chat.dms')} add={dmAdd} current={(() => { const dm = freeDms.find((item) => item.conversationId === openId); return dm ? dmRow(dm) : undefined })()} badge={freeDms.reduce((sum, dm) => sum + dm.unreadCount, 0)}>
         {freeDms.length === 0 ? <p className="tree-empty">{t('tree.emptyDms')}</p> : null}
         <ul className="conv-list">
           {freeDms.map((dm) => (
@@ -607,63 +610,16 @@ function SectionMenu({ onRename, onDelete }: { onRename: () => void; onDelete: (
   )
 }
 
-function NewConversationMenu({ workspaceId, onNewSection }: { workspaceId: string; onNewSection: () => void }) {
-  const { t } = useI18n()
-  const workspaceRole = useWorkspaceRole(workspaceId)
-  const open = useCreate()
-  const [menu, setMenu] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  useDismiss(menu, () => setMenu(false), ref)
-  useEffect(() => {
-    if (!menu) return
-    function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') setMenu(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [menu])
-  const items = [
-    ['dm', t('shell.chat.newDm')],
-    ['group', t('shell.chat.newGroup')],
-    ...(canCreateChannel(workspaceRole) ? ([['channel', t('shell.chat.newChannel')]] as const) : []),
-  ] as const
-  return (
-    <div className="popover" ref={ref}>
-      <button type="button" className="nav-add" aria-expanded={menu} onClick={() => setMenu((current) => !current)}>
-        + {t('shell.chat.new')}
-      </button>
-      {menu ? (
-        <div className="menu-panel left" role="menu">
-          {items.map(([kind, label]) => (
-            <button
-              key={kind}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenu(false)
-                open(kind)
-              }}
-            >
-              {label}
-            </button>
-          ))}
-          <button type="button" role="menuitem" onClick={() => { setMenu(false); onNewSection() }}>{t('shell.chat.newSection')}</button>
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
 export function ChannelLink({ workspaceId, channel, to, context, canManageSettings = false }: { workspaceId: string; channel: Channel; to?: string; context?: string; canManageSettings?: boolean }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const destination = to ?? `/w/${workspaceId}/c/${channel.conversationId}`
   return (
     <>
-      {/* One line (CA-05, L2): the name and the Project are cut with an ellipsis, the Project first; the whole is the title. */}
+      {/* Two lines at most (PFI-147), then an ellipsis; the whole name and the Project are the title. */}
       <NavLink className="tree-link channel-row" to={destination} title={context && context !== channel.name ? `#${channel.name} · ${context}` : `#${channel.name}`}>
-        <span className="hash">#</span> <span className="tree-name">{channel.name}</span>
-        {context && context !== channel.name ? <small className="tree-context"> · {context}</small> : null}
+        <span className="hash">#</span>
+        <span className="tree-name nav-name">{channel.name}{context && context !== channel.name ? <small className="tree-context"> · {context}</small> : null}</span>
         {channel.unreadCount > 0 ? <span className="unread-count">{channel.unreadCount}</span> : null}
       </NavLink>
       {canManageSettings ? <button type="button" className="channel-settings-trigger" aria-label={t('channel.settings')} title={t('channel.settings')} onClick={() => { void navigate(`${destination}?settings=1`) }}>⚙</button> : null}

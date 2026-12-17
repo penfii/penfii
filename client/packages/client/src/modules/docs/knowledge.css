@@ -128,11 +128,20 @@
 .doc-crumb-home { flex: none; }
 .doc-crumb b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .doc-topbar > .doc-status { margin-left: auto; }
+/* PFI-143: the time is never broken; the status wraps after the dot. */
+.doc-status-time { white-space: nowrap; }
 /* CC-17: on a narrow or zoomed screen the crumb keeps room to be read (14rem at least) and the actions go to a second
    line, at the right, instead of cutting the crumb to "문 / 서" and "신규 입사…". */
 .doc-topbar { flex-wrap: wrap; row-gap: 6px; padding-block: 8px; }
 .doc-topbar > .doc-crumb { flex: 1 1 14rem; }
 .doc-topbar > .doc-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+/* PFI-143: while a page is edited, a bar too narrow for its save state on the same line (a narrow window, a large text size, a
+   zoomed page: the measure is the bar's own width in rem, so it grows with the text size) puts the state on a line of its own
+   under the path and the buttons, over the whole width, so it is two lines at most and never cut. */
+.doc-topbar { container-type: inline-size; container-name: doc-topbar; }
+@container doc-topbar (max-width: 40rem) {
+  .doc-topbar.is-editing > .doc-status { order: 3; flex: 1 0 100%; margin-left: 0; }
+}
 .doc-actions { gap: 10px; }
 .doc-actions .btn, .doc-actions button { min-height: 36px; border-radius: 10px; }
 .doc-actions .btn { padding-block: 0; }

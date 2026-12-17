@@ -1,9 +1,16 @@
+import { useRecordVisit } from '../modules/recent/useRecordVisit'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { QueryError } from '../ui/QueryError'
 import { DocsScreen } from '../modules/docs/DocsScreen'
 import { Link, NavLink, Navigate, useParams, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { EmptyState } from '../design/ui'
+import { ProjectArchivedBanner } from '../modules/spaces/ArchivedBanner'
+import { ArchivedChip } from '../modules/spaces/ArchivedChip'
+import { JoinGuideBody, joinGuideIsGone, useJoinGuide } from '../modules/spaces/JoinGuide'
+import { isArchived } from '../modules/spaces/lifecycle'
+import { SpaceUnavailable } from '../modules/spaces/SpaceUnavailable'
+import { useProjectBoard } from '../modules/work/useProjectBoard'
 import { useI18n } from '../i18n/I18nProvider'
 import { previewSlots } from '../preview/slots'
 import { queries } from '../queries'
@@ -41,30 +48,39 @@ export function ProjectChannelPage() {
   const { workspaceId = '', projectId = '' } = useParams()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const project = space.data?.projects.find((item) => item.id === projectId)
-  if (project?.participating === false) return <NotParticipating workspaceId={workspaceId} name={project.name} teamIds={project.teamIds} />
+  if (project?.participating === false) return <NotParticipating workspaceId={workspaceId} projectId={projectId} name={project.name} teamIds={project.teamIds} archived={isArchived(project)} />
   return <ConversationFrame />
 }
 
 /**
  * A Project is found by everyone in the Workspace but opened only by its participants: say so, with nothing to create.
  * When one of my Teams is linked to it, that Team has no role there (a role would let me in): say which (PR-01). Who the
- * admins are is not given to a non-participant, so the page does not name them.
+ * Project's own admins are is not given to a non-participant; what is given is who to ask in the Workspace (its owners and
+ * admins, PFI-124) and a message to them that is written for the person and never sent by itself.
  */
-function NotParticipating({ name, workspaceId, teamIds = [] }: { name?: string; workspaceId: string; teamIds?: string[] }) {
+function NotParticipating({ name, workspaceId, projectId, teamIds = [], archived = false }: { name?: string; workspaceId: string; projectId: string; teamIds?: string[]; archived?: boolean }) {
   const { t } = useI18n()
   const session = useSession()
   const people = useQuery({ ...queries.people(workspaceId), enabled: workspaceId.length > 0 && teamIds.length > 0 })
+  const guide = useJoinGuide(projectId)
   const mine = (people.data ?? []).find((person) => person.userId === session.data?.id)?.teams ?? []
   const linked = mine.filter((team) => teamIds.includes(team.id)).map((team) => team.name)
   const body = linked.length > 0 ? t('projects.notParticipating.teamWithoutRole', { teams: linked.join(', ') }) : t('projects.notParticipating.body')
+  // The guide is for a Project that exists and is not in the trash; for anything else it is the usual "not found" (no contact, no hint).
+  if (joinGuideIsGone(guide.error)) return <EmptyState title={t('notFound')} body={t('projects.emptyBody')} />
   return (
     <div className="page-scroll">
       <header className="page-intro">
-        <h1>{name ?? ''}</h1>
+        <h1>{name ?? ''}{archived || guide.data?.archived ? <ArchivedChip /> : null}</h1>
       </header>
-      <EmptyState title={t('projects.notParticipating.title')} body={body}>
-        <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.backToAll')}</Link>
-      </EmptyState>
+      <section className="empty-state life-guide-screen">
+        <h2>{t('projects.notParticipating.title')}</h2>
+        <p>{body}</p>
+        <JoinGuideBody workspaceId={workspaceId} projectId={projectId} projectName={name ?? guide.data?.name ?? ''} />
+        <div className="empty-actions">
+          <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.backToAll')}</Link>
+        </div>
+      </section>
     </div>
   )
 }
@@ -86,7 +102,7 @@ const PROJECT_TABS = [
 function ProjectHeaderActions({ workspaceId, projectId, children }: { workspaceId: string; projectId: string; children: ReactNode }) {
   const { t } = useI18n()
   const members = useQuery(queries.projectMembers(projectId))
-  const board = useQuery(queries.projectBoard(projectId))
+  const board = useProjectBoard(projectId)
   const { openCreate } = useTicketPanel()
   return (
     <div className="project-title-right">
@@ -113,24 +129,28 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
     tabs.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [view])
   useRecordProjectVisit(workspaceId, projectId, apiProject !== undefined && apiProject.participating !== false)
+  // The server's history of what I opened (PFI-149): any tab of a Project I take part in, never the access notice.
+  useRecordVisit(workspaceId, 'PROJECT', projectId, apiProject !== undefined && apiProject.participating !== false)
   // A failed read of the Space is not "still loading".
   if (space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
   if (space.isSuccess && !apiProject) {
-    return <EmptyState title={t('notFound')} body={t('projects.emptyBody')} />
+    // A Project in the trash is found by nobody; the people who may restore it are told so, and may.
+    return <SpaceUnavailable kind="PROJECT" id={projectId} workspaceId={workspaceId} fallback={<EmptyState title={t('notFound')} body={t('projects.emptyBody')} />} />
   }
   // Until the Space says whether the person takes part, nothing of the inside is asked for.
   if (!apiProject) return <div className="page-scroll"><p className="hint">{t('loading')}</p></div>
-  if (apiProject?.participating === false) return <NotParticipating workspaceId={workspaceId} name={name} teamIds={apiProject.teamIds} />
+  if (apiProject?.participating === false) return <NotParticipating workspaceId={workspaceId} projectId={projectId} name={name} teamIds={apiProject.teamIds} archived={isArchived(apiProject)} />
+  const archived = isArchived(apiProject)
   return (
     <div className={view === 'work' ? 'page-scroll board-page project-page' : 'page-scroll project-page'}>
       <header className="page-intro project-header">
         <div className="project-title-row">
           <div className="project-title-left">
-            <h1><ProjectTitle workspaceId={workspaceId} projectId={projectId} name={name ?? t('loading')} section={view} projects={space.data?.projects ?? []} /></h1>
+            <h1><ProjectTitle workspaceId={workspaceId} projectId={projectId} name={name ?? t('loading')} section={view} projects={space.data?.projects ?? []} />{archived ? <ArchivedChip /> : null}</h1>
           </div>
           {apiProject ? (
             <ProjectHeaderActions workspaceId={workspaceId} projectId={projectId}>
-              <FavoriteButton workspaceId={workspaceId} kind="PROJECT" targetId={projectId} label={name} />
+              {archived ? null : <FavoriteButton workspaceId={workspaceId} kind="PROJECT" targetId={projectId} label={name} />}
               <WatchButton kind="PROJECT" targetId={projectId} className="btn watch-chip" />
             </ProjectHeaderActions>
           ) : null}
@@ -141,6 +161,7 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
           ))}
         </nav>
       </header>
+      {archived && view !== 'settings' ? <ProjectArchivedBanner workspaceId={workspaceId} project={{ id: projectId, name: name ?? '', archivedAt: apiProject.archivedAt, archivedBy: apiProject.archivedBy }} canManage={apiProject.canManage === true} /> : null}
       {view === 'overview' ? <Overview workspaceId={workspaceId} projectId={projectId} name={name ?? ''} /> : null}
       {view === 'work' ? <Work target={{ kind: 'PROJECT', workspaceId, projectId }} /> : null}
       {view === 'planning' ? <PlanningPage workspaceId={workspaceId} projectId={projectId} /> : null}

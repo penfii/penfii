@@ -141,6 +141,7 @@ async fn apply_workflow(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id,
+        change_seq: None,
         write_id: None,
     }]);
     Ok(Json(applied).into_response())
@@ -167,6 +168,7 @@ async fn create_workflow_state(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id,
+        change_seq: None,
         write_id: None,
     }]);
     Ok((
@@ -199,6 +201,7 @@ async fn update_workflow_state(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id,
+        change_seq: None,
         write_id: None,
     }]);
     Ok(Json(json!({"version":version,"state":state_row})).into_response())
@@ -226,6 +229,7 @@ async fn delete_workflow_state(
     .await?;
     state.publish([ChangeNotice::Project {
         project_id,
+        change_seq: None,
         write_id: None,
     }]);
     Ok(Json(json!({"version":version})).into_response())

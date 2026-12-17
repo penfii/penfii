@@ -608,75 +608,29 @@ describe('Workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Workflow' }))
   }
 
-  it('lets anyone read the States in Workflow order but gives no controls to a non-admin', async () => {
+  it('summarizes the Workflow for anyone: the States in order, with no controls, and a link to the editor (PFI-126)', async () => {
     api.getProjectBoard.mockResolvedValue(board(false))
+    api.getProjectWorkflow.mockResolvedValue({ projectId: 'p', version: 4, mode: 'CONTROLLED', canManage: false, draft: null, states: fixtureStates, transitions: [{ id: 'a' }] })
     mount(BOARD_PATH)
     await openSettings()
-    const list = screen.getByRole('list', { name: 'Workflow' })
+    const list = screen.getByRole('list', { name: 'States' })
     expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual([expect.stringContaining('Todo'), expect.stringContaining('In Progress'), expect.stringContaining('Done')])
-    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.queryByRole('button', { name: /^Delete/ })).toBeNull()
-    expect(screen.getByRole('note').textContent).toContain('Project admins')
+    expect(await screen.findByText(/1 transition\(s\)/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /View workflow/ }).getAttribute('href')).toBe('/w/w/projects/p/workflow')
   })
 
-  it('adds a State at the end with the workflow version', async () => {
-    api.getProjectBoard.mockResolvedValue(board(true))
-    api.createWorkflowState.mockResolvedValue({ version: 5, state: fixtureStates[1] })
-    mount(BOARD_PATH)
-    await openSettings()
-    fireEvent.change(screen.getByLabelText('State name'), { target: { value: 'Review' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
-    await waitFor(() => expect(api.createWorkflowState).toHaveBeenCalledWith('p', { expectedWorkflowVersion: 4, name: 'Review', category: 'IN_PROGRESS', position: 3 }))
-  })
-
-  it('renames a State and explains why a State with tickets cannot be deleted', async () => {
-    api.getProjectBoard.mockResolvedValue(board(true))
-    api.updateWorkflowState.mockResolvedValue({ version: 5, state: fixtureStates[1] })
-    api.deleteWorkflowState.mockRejectedValue(Object.assign(new Error('in use'), { code: 'state_in_use', details: { tickets: 3 } }))
-    mount(BOARD_PATH)
-    await openSettings()
-    fireEvent.change(screen.getByLabelText('Name of In Progress'), { target: { value: 'Doing' } })
-    fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0])
-    await waitFor(() => expect(api.updateWorkflowState).toHaveBeenCalledWith('p', 's-doing', { expectedWorkflowVersion: 4, name: 'Doing' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete Done' }))
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete' })).getByRole('button', { name: 'Delete' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('3 ticket')
-    expect(api.deleteWorkflowState).toHaveBeenCalledWith('p', 's-done', 4)
-  })
-
-  it('says in the delete confirmation how many transitions go with the State', async () => {
-    api.getProjectBoard.mockResolvedValue(board(true))
-    api.getProjectWorkflow.mockResolvedValue({ projectId: 'p', version: 4, mode: 'FLEXIBLE', canManage: true, draft: null, states: fixtureStates, transitions: [
-      { id: 'a', name: 'Finish', fromStatusId: 's-doing', toStatusId: 's-done', typeIds: null, hierarchyKinds: null, rules: [] },
-      { id: 'b', name: 'Reopen', fromStatusId: 's-done', toStatusId: 's-todo', typeIds: null, hierarchyKinds: null, rules: [] },
-      { id: 'c', name: 'Start', fromStatusId: 's-todo', toStatusId: 's-doing', typeIds: null, hierarchyKinds: null, rules: [] }] })
-    mount(BOARD_PATH)
-    await openSettings()
-    await waitFor(() => expect(api.getProjectWorkflow).toHaveBeenCalled())
-    fireEvent.click(screen.getByRole('button', { name: 'Delete Done' }))
-    expect((await screen.findByRole('dialog', { name: 'Delete' })).textContent).toContain('2 transition(s) that start or end in it are deleted too.')
-  })
-
-  it('keeps an unsaved rename when the popover closes by itself and brings it back; Cancel forgets it', async () => {
+  it('offers an admin "Edit workflow" in the summary and nothing to edit in place', async () => {
     api.getProjectBoard.mockResolvedValue(board(true))
     mount(BOARD_PATH)
     await openSettings()
-    fireEvent.change(screen.getByLabelText('Name of In Progress'), { target: { value: 'Doing (draft)' } })
-    // Another column's menu takes over: the Workflow closes, nothing is saved.
-    fireEvent.click(within(screen.getByRole('region', { name: 'Todo' })).getByRole('button', { name: 'Column menu for Todo' }))
+    expect(screen.getByRole('link', { name: /Edit workflow/ })).toBeTruthy()
     expect(screen.queryByLabelText('Name of In Progress')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Workflow' }))
-    expect((await screen.findByLabelText('Name of In Progress') as HTMLInputElement).value).toBe('Doing (draft)')
-    expect(screen.getByText('Your unsaved changes were brought back.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect((screen.getByLabelText('Name of In Progress') as HTMLInputElement).value).toBe('In Progress')
-    fireEvent.keyDown(document.body, { key: 'Escape' })
-    fireEvent.click(screen.getByRole('button', { name: 'Workflow' }))
-    expect((await screen.findByLabelText('Name of In Progress') as HTMLInputElement).value).toBe('In Progress')
     expect(api.updateWorkflowState).not.toHaveBeenCalled()
   })
 
-  it('gives a reader the same column menu, read-only, and shows the State in the Workflow without opening both', async () => {
+  it('gives a reader the same column menu, read-only, and a way into the editor on that State', async () => {
     const states = fixtureStates.map((state) => (state.id === 's-doing' ? { ...state, wipLimit: 3 } : state))
     const limited = { ...fixtureBoard([ticket({ id: 'a', title: 'One' })], true, states), canManageWorkflow: false, workflowVersion: 4 }
     api.getProjectBoard.mockResolvedValue(limited)
@@ -687,18 +641,7 @@ describe('Workflow', () => {
     const menu = await screen.findByRole('menu')
     expect(within(menu).getByText('WIP limit 3 (admins change it)')).toBeTruthy()
     expect(within(menu).queryByRole('menuitem', { name: /Set WIP limit/ })).toBeNull()
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /View this state in workflow/ }))
-    expect(screen.queryByRole('menu')).toBeNull()
-    const marked = await waitFor(() => {
-      const row = document.querySelector('.workflow-item.is-focus')
-      if (!row) throw new Error('not marked yet')
-      return row
-    })
-    expect(marked.textContent).toContain('In Progress')
-    // Escape closes the Workflow and gives focus back to the column's menu button.
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
-    expect(document.querySelector('.workflow-panel')).toBeNull()
-    expect(document.activeElement).toBe(trigger)
+    expect(within(menu).getByRole('menuitem', { name: /View this state in workflow/ })).toBeTruthy()
   })
 
   it('keeps a typed WIP limit when the menu is closed by a press outside, and forgets it on Cancel', async () => {

@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
-import { ShortMarkdownField, ShortMarkdownView, SHORT_COUNT_SAY_MS } from './ShortField'
+import { ShortMarkdownField, ShortMarkdownView } from './ShortField'
+import { SHORT_COUNT_SAY_MS } from './ShortCountLine'
 import { renderWithProviders } from '../../test/renderWithProviders'
 
 beforeEach(() => localStorage.setItem('penfii.locale', 'en-US'))

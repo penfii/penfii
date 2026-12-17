@@ -13,14 +13,30 @@
 #   docker/release/smoke.sh down    DIR    stop; with PURGE=1 also delete THIS project's volumes
 #
 # Settings (environment): SMOKE_PROJECT (Compose project, default penfii-smoke), SMOKE_PORT (default 18081, on
-# 127.0.0.1), SMOKE_SUBNET (frontend network range, default 172.29.251.0/24). The owner is smoke-owner@example.test; the
-# password is generated into DIR/.env-secrets. Test values only: nothing here is for a real installation.
+# 127.0.0.1), SMOKE_SUBNET (frontend network range, default 172.29.251.0/24), SMOKE_DATA_SUBNET (data network range,
+# default 172.29.253.0/26; `env` writes it to DIR/smoke-networks.yaml, which every later command adds to the Compose
+# files), and for `rehearse` SMOKE_REHEARSAL_PROJECT (default <project>-rehearsal), SMOKE_REHEARSAL_PORT (18082),
+# SMOKE_REHEARSAL_SUBNET (frontend, 172.29.252.0/24), SMOKE_REHEARSAL_DATA_SUBNET (data, 172.29.253.64/26) and
+# SMOKE_REHEARSAL_EDGE_SUBNET (the rehearsal's published-port network, 172.29.253.128/26). Left to
+# Docker, each network without a range takes a whole /16 of the daemon's pools (about 30 in all) and a few stacks next
+# to each other end in "all predefined address pools have been fully subnetted". The defaults all lie in 172.29.0.0/16,
+# apart from the install's own default (172.29.240.0/24) and from the E2E launcher's pools (172.30.0.0/16 and
+# 172.28.0.0/16, client/apps/e2e/networks.sh), so every smoke stack uses that one /16 of the pools and nothing else.
+# The owner is smoke-owner@example.test; the password is generated into DIR/.env-secrets. Test values only: nothing
+# here is for a real installation.
 set -euo pipefail
-[ "$#" -eq 2 ] || { sed -n '2,19p' "$0"; exit 2; }
+[ "$#" -eq 2 ] || { sed -n '2,26p' "$0"; exit 2; }
 CMD="$1"; DIR="$(cd "$2" && pwd)"
-P="${SMOKE_PROJECT:-penfii-smoke}"; PORT="${SMOKE_PORT:-18081}"; SUBNET="${SMOKE_SUBNET:-172.29.251.0/24}"
+P="${SMOKE_PROJECT:-penfii-smoke}"; PORT="${SMOKE_PORT:-18081}"; SUBNET="${SMOKE_SUBNET:-172.29.251.0/24}"; DATA_SUBNET="${SMOKE_DATA_SUBNET:-172.29.253.0/26}"
 URL="http://127.0.0.1:$PORT"
-dc() { docker compose -p "$P" --env-file "$DIR/.env" -f "$DIR/compose.yaml" "$@"; }
+NETWORKS="$DIR/smoke-networks.yaml"
+# The data network's range is not a setting of the install's compose.yaml (its default is left to Docker, as it is for a
+# customer), so the smoke stack adds it in a second file that `env` wrote.
+dc() {
+  local -a files=(-f "$DIR/compose.yaml")
+  [ ! -f "$NETWORKS" ] || files+=(-f "$NETWORKS")
+  docker compose -p "$P" --env-file "$DIR/.env" "${files[@]}" "$@"
+}
 die() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 rnd() { python3 -I -c 'import secrets,string;print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(24)))'; }
@@ -44,13 +60,9 @@ login() {
   api POST /v1/session/login "$(python3 -I -c 'import json,sys;print(json.dumps({"email":sys.argv[1],"password":sys.argv[2]}))' "$OWNER" "$(cat "$DIR/.env-secrets")")" >/dev/null
 }
 
-source_services() {
-  local ids
-  ids="$(dc ps -a -q)"
-  [ -n "$ids" ] || die "source stack is missing"
-  # shellcheck disable=SC2086
-  docker inspect --format '{{.Id}} {{.State.StartedAt}} {{json .Mounts}}' $ids | sort
-}
+# source_services and explain_source_change: what the rehearsal compares and prints when the source changed.
+# shellcheck source=docker/release/smoke-diagnose.sh
+source "$(dirname "${BASH_SOURCE[0]}")/smoke-diagnose.sh"
 
 check_online_backup() {
   local work="$1" online="$1/online" rc=0
@@ -96,7 +108,7 @@ retire_rehearsal_upload() {
 
 rehearse() (
   umask 077
-  local work copy backup script before marker
+  local work copy backup script before after window marker
   work="$(mktemp -d)"
   backup="$work/backup"
   copy="$work/install"
@@ -106,6 +118,8 @@ rehearse() (
   export REHEARSAL_PROJECT="${SMOKE_REHEARSAL_PROJECT:-$P-rehearsal}"
   export REHEARSAL_PORT="${SMOKE_REHEARSAL_PORT:-18082}"
   export REHEARSAL_SUBNET="${SMOKE_REHEARSAL_SUBNET:-172.29.252.0/24}"
+  export REHEARSAL_DATA_SUBNET="${SMOKE_REHEARSAL_DATA_SUBNET:-172.29.253.64/26}"
+  export REHEARSAL_EDGE_SUBNET="${SMOKE_REHEARSAL_EDGE_SUBNET:-172.29.253.128/26}"
   marker="${REHEARSAL_PROJECT}_rehearsal-marker"
   cleanup_rehearsal() {
     local rc=$?
@@ -134,6 +148,7 @@ rehearse() (
   [ "$(stat -c %a "$backup")" = 700 ] || die "backup directory permissions"
   [ -z "$(find "$backup" -type f ! -perm 600 -print)" ] || die "backup file permissions"
 
+  window="$(date +%s)"
   before="$(source_services)"
   check_online_backup "$work"
 
@@ -157,7 +172,11 @@ rehearse() (
     scripts/restore-rehearsal.sh down "$backup"
   )
   [ -z "$(docker volume ls -q --filter "name=^${REHEARSAL_PROJECT}_")" ] || die "rehearsal volumes remain"
-  [ "$(source_services)" = "$before" ] || die "source containers or mounts changed during the rehearsal"
+  after="$(source_services)"
+  if [ "$after" != "$before" ]; then
+    explain_source_change "$before" "$after" "$window"
+    die "source containers or mounts changed during the rehearsal"
+  fi
   [ "$(curl -fsS -o /dev/null -w '%{http_code}' "$URL/readyz")" = 200 ] || die "source is no longer ready"
   ok "ZIP backup, isolated restore, non-root setup, verification and cleanup; source services unchanged"
 )
@@ -175,8 +194,9 @@ case "$CMD" in
     sed -i "s/^PENFII_S3_ACCESS_KEY=CHANGE_ME/PENFII_S3_ACCESS_KEY=root$(rnd)/; s/^PENFII_S3_APP_ACCESS_KEY=CHANGE_ME/PENFII_S3_APP_ACCESS_KEY=app$(rnd)/" "$DIR/.env"
     sed -i "s#^PENFII_HTTP_PORT=.*#PENFII_HTTP_PORT=$PORT#; s#^PENFII_PUBLIC_URL=.*#PENFII_PUBLIC_URL=$URL#" "$DIR/.env"
     printf '\nPENFII_FRONTEND_SUBNET=%s\n' "$SUBNET" >> "$DIR/.env"
+    printf 'networks:\n  data:\n    ipam:\n      config:\n        - subnet: %s\n' "$DATA_SUBNET" > "$NETWORKS"
     ! grep -q '^[^#]*CHANGE_ME' "$DIR/.env" || die "a CHANGE_ME is left in .env"
-    ok ".env written (project $P, $URL, subnet $SUBNET)";;
+    ok ".env written (project $P, $URL, frontend subnet $SUBNET, data subnet $DATA_SUBNET)";;
   up)
     [ "${NO_PULL:-0}" = 1 ] || dc pull --quiet
     dc up -d --wait --wait-timeout 300
@@ -231,5 +251,5 @@ case "$CMD" in
     rehearse;;
   down)
     if [ "${PURGE:-0}" = 1 ]; then dc down -v; else dc down; fi; ok "down${PURGE:+ (volumes of $P deleted)}";;
-  *) sed -n '2,19p' "$0"; exit 2;;
+  *) sed -n '2,26p' "$0"; exit 2;;
 esac

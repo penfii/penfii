@@ -137,7 +137,7 @@ for (const size of SIZES) {
     const rootRow = column.locator('.message', { hasText: `first message ${tag}` })
     await rootRow.scrollIntoViewIfNeeded()
     await rootRow.hover()
-    await rootRow.getByRole('link', { name: 'Thread' }).click()
+    await rootRow.getByRole('link', { name: 'Reply in thread' }).click()
     const thread = page.locator('.thread-panel')
     await expect(thread.locator('.message').last()).toBeVisible()
     await messageMenu(page, thread, 'last')
@@ -156,10 +156,12 @@ for (const size of SIZES) {
     await expectReachable(page.getByRole('menu').getByRole('menuitem'))
     await page.keyboard.press('Escape')
 
-    // The list's own menus: "New conversation" and each section's ⋯, the last one scrolled to the window's foot.
-    await page.getByRole('button', { name: 'New conversation' }).click()
-    await expectReachable(page.getByRole('menu').getByRole('menuitem'))
-    await page.keyboard.press('Escape')
+    // The list's own menus: the "+" of the Channels and of the Direct messages header, and each section's ⋯, the last one scrolled to the window's foot.
+    for (const name of ['Add a channel or section', 'Add a direct message']) {
+      await page.getByRole('button', { name }).click()
+      await expectReachable(page.getByRole('menu').getByRole('menuitem'))
+      await page.keyboard.press('Escape')
+    }
     const sections = page.getByRole('button', { name: 'Section menu' })
     for (let index = 0; index < await sections.count(); index += 1) {
       const toggle = sections.nth(index)

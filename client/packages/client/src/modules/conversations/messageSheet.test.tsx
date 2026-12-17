@@ -63,7 +63,7 @@ describe('a message on a phone', () => {
     hold(view.container.querySelector('article') as Element, 'touch')
     const sheet = screen.getByRole('dialog', { name: 'Message actions' })
     expect(within(sheet).getAllByRole('menuitem').length).toBeGreaterThan(3)
-    expect(within(sheet).getByRole('menuitem', { name: 'Copy' })).toBeTruthy()
+    expect(within(sheet).getByRole('menuitem', { name: 'Copy text' })).toBeTruthy()
     expect(within(sheet).getByRole('menuitem', { name: 'Edit' })).toBeTruthy()
     expect(sheet.querySelectorAll('.reaction-bar button').length).toBeGreaterThan(0)
   })

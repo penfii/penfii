@@ -1,0 +1,86 @@
+/* Archive, trash and restore of Projects and channels (PFI-156) and the access guide (PFI-124). */
+.life-card .life-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3) 0; border-top: 1px solid var(--border); }
+.life-card .life-row:first-of-type { border-top: 0; }
+.life-card .life-row > div { flex: 1 1 18rem; min-width: 0; }
+.life-card .life-row p { margin: var(--space-1) 0 0; }
+.life-card .life-where { margin-top: var(--space-2); }
+.life-confirm { display: grid; gap: var(--space-3); }
+.life-impact { list-style: disc; margin: 0; padding-inline-start: var(--space-5); display: grid; gap: var(--space-2); }
+.life-impact li::marker { color: var(--accent-strong); }
+.life-impact li { display: grid; gap: 2px; }
+.life-impact small, .life-confirm-note { color: var(--text-secondary); margin: 0; }
+.life-confirm-actions { margin-top: var(--space-2); }
+.life-confirm-actions .btn { min-height: 44px; }
+@media (max-width: 640px) {
+  .life-confirm-actions { flex-direction: column-reverse; }
+  .life-confirm-actions .btn { width: 100%; }
+  .life-card .life-row .btn { min-height: 44px; }
+}
+
+/* The banner of an archived Project or channel: always the same place, and always with the word "Archived". */
+.life-banner { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3) var(--space-4); margin: 0 0 var(--space-3); border: 1px solid var(--warning-border); border-radius: var(--radius-md); background: var(--accent-soft); color: var(--text); }
+.life-banner-text { display: grid; gap: 2px; flex: 1 1 16rem; min-width: 0; }
+.life-banner-text strong { font-size: .95rem; }
+.life-banner-text span { color: var(--text-secondary); font-size: .85rem; }
+.life-banner .btn { min-height: 44px; }
+.life-banner.is-channel { margin: var(--space-2) var(--chat-side, 0) var(--space-3) var(--chat-side, 0); }
+.life-chip { display: inline-flex; align-items: center; margin-inline-start: var(--space-2); padding: 0 var(--space-2); border-radius: 999px; background: var(--bg-muted); color: var(--text-secondary); font-size: .72rem; font-weight: 600; line-height: 1.6; white-space: nowrap; vertical-align: middle; }
+.project-pad > .life-banner, .project-page > .life-banner { margin-inline: var(--space-4); }
+.life-settings-note { display: grid; gap: var(--space-2); }
+.life-settings-note ul { margin: 0; padding-inline-start: var(--space-5); }
+
+/* The lists of a Project: an archived one carries the word, and the sidebar's group of archived channels starts closed. */
+.life-tag { margin-inline-start: var(--space-2); }
+
+/* The trash of Projects and channels. */
+.life-trash > :not(.page-intro) { margin-inline: var(--space-4); }
+.life-trash > .board-note { margin-top: var(--space-3); }
+.life-trash .list-tools input[type="search"] { flex: 2 1 14rem; width: auto; min-width: 0; }
+.life-trash .list-tools select { flex: 0 1 12rem; width: auto; }
+.life-trash .list-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: var(--space-3) var(--space-4); }
+.life-trash-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-2); border-radius: var(--radius-md); background: var(--bg-muted); }
+.life-trash-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.life-trash-row { display: grid; grid-template-columns: auto minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-3); border-bottom: 1px solid var(--border); }
+.life-trash-row.is-selected { background: var(--accent-soft); }
+.life-trash-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.life-trash-name small, .life-trash-meta small { color: var(--text-secondary); }
+.life-trash-meta { display: grid; gap: 2px; }
+.life-trash-row .btn { min-height: 36px; }
+@media (max-width: 960px) {
+  .life-trash-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .life-trash-kind { display: none; }
+  .life-trash-meta { grid-column: 2 / 4; }
+}
+@media (max-width: 640px) {
+  .life-trash .list-tools input[type="search"], .life-trash .list-tools select, .life-trash .list-tools > .btn { flex: 1 1 100%; }
+  .life-trash-row { grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border); border-radius: var(--radius-md); margin-bottom: var(--space-2); background: var(--bg-elevated); }
+  .life-trash-row > input[type='checkbox'] { display: none; }
+  .life-trash-row.is-selecting > input[type='checkbox'] { display: block; }
+  .life-trash-meta { grid-column: auto; }
+  .life-trash-row .btn { min-height: 44px; width: 100%; }
+}
+
+/* A link to something in the trash, for the people who may restore it, and the guide of a Project the person cannot enter. */
+.life-link-state { display: grid; gap: var(--space-3); }
+.life-guide-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.life-guide-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-2) 0; }
+.life-guide-person { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.life-guide-person small { display: block; color: var(--text-secondary); }
+.life-guide-row .btn, .life-guide .btn { min-height: 44px; }
+.life-guide h3 { margin: var(--space-3) 0 var(--space-1); font-size: .9rem; }
+.life-guide-popover { position: absolute; z-index: 30; right: 0; margin-top: var(--space-1); width: min(24rem, 92vw); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-elevated); box-shadow: var(--shadow-md); }
+@media (max-width: 640px) {
+  .life-guide-popover { position: fixed; inset: auto 0 0 0; width: auto; margin: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; max-height: 80dvh; overflow: auto; }
+}
+
+/* "All projects": a row that needs a way in carries its button beside the link. */
+.project-row-slot { display: flex; align-items: center; gap: var(--space-2); }
+.project-row-slot .result-hit { flex: 1 1 auto; min-width: 0; }
+.life-guide-anchor { position: relative; flex: none; }
+.life-guide-screen { display: grid; gap: var(--space-3); justify-items: start; text-align: start; }
+.life-guide-screen .life-guide { width: min(32rem, 100%); }
+.project-browse-tools .life-trash-link { margin-inline-start: auto; }
+.life-row-details { margin-top: var(--space-2); }
+.life-row-details > summary { cursor: pointer; font-size: .9rem; color: var(--text-secondary); min-height: 44px; display: flex; align-items: center; }
+.life-row-details[open] > .btn, .life-row-details > .btn { margin-top: var(--space-2); }
+.life-row-details > p { margin: var(--space-2) 0; }

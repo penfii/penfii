@@ -30,7 +30,7 @@ import { renderWithProviders } from '../../test/renderWithProviders'
 
 const summary = (over: Record<string, unknown> = {}) => ({
   id: 'r1', workspaceId: 'w', scopeKind: 'PROJECT', projectId: 'p1', name: 'Escalate', description: null, ownerUserId: 'u', ownerName: 'Owner',
-  state: 'DRAFT', suspendedReason: null, activeVersionNo: null, triggerKind: 'EVENT', draftRevision: 1, hasUnpublishedChanges: false, updatedAt: '2026-12-09T00:00:00Z', ...over,
+  state: 'DRAFT', suspendedReason: null, activeVersionNo: null, triggerKind: 'EVENT', draftRevision: 1, hasUnpublishedChanges: false, recentProblems: { count: 0, windowDays: 7, since: '2026-12-02T00:00:00Z', latestAt: null, lastFinishedState: null }, updatedAt: '2026-12-09T00:00:00Z', ...over,
 })
 const detail = (over: Record<string, unknown> = {}) => ({
   ...summary(over),
@@ -78,6 +78,34 @@ describe('Automation rule list', () => {
     expect(await screen.findByText('Escalate')).toBeTruthy()
     expect(screen.getAllByText('Suspended').some((el) => el.classList.contains('badge'))).toBe(true)
     expect(screen.getByText(/the approver lost the authority/)).toBeTruthy()
+  })
+
+  it('says in words how many runs of the last 7 days failed or were blocked, and links to exactly those runs (PFI-128)', async () => {
+    const problems = (count: number, last: string | null) => ({ count, windowDays: 7, since: '2026-12-02T00:00:00Z', latestAt: count ? '2026-12-09T00:00:00Z' : null, lastFinishedState: last })
+    api.listAutomationRules.mockResolvedValue({ rules: [
+      summary({ id: 'r1', name: 'Blocked rule', state: 'SUSPENDED', suspendedReason: 'REPEATED_FAILURES', recentProblems: problems(3, 'BLOCKED_PERMISSION') }),
+      summary({ id: 'r2', name: 'Recovered rule', recentProblems: problems(2, 'SUCCEEDED') }),
+      summary({ id: 'r3', name: 'Quiet rule', recentProblems: problems(0, 'SUCCEEDED') }),
+    ] })
+    renderAt('/w/w/automation')
+    expect(await screen.findByText('Last 7 days: 3 failure(s) or block(s)')).toBeTruthy()
+    // Said in words, so it does not depend on colour; the icon is only decoration.
+    expect(screen.getByText('Last 7 days: 2 failure(s) or block(s) · last run succeeded')).toBeTruthy()
+    expect(screen.queryByText(/Last 7 days: 0/)).toBeNull()
+    expect(screen.getAllByText(/last run succeeded/)).toHaveLength(1)
+    expect(document.querySelectorAll('.automation-recent')).toHaveLength(2)
+    expect(document.querySelector('.automation-recent-icon')?.getAttribute('aria-hidden')).toBe('true')
+    // The link is named for its rule and opens that rule's history filtered to failures and blocks of the last 7 days.
+    const link = screen.getByRole('link', { name: 'Run history of Blocked rule' })
+    expect(link.getAttribute('href')).toBe('/w/w/automation/r1?tab=history&result=PROBLEMS&period=7d')
+    expect(link.textContent).toBe('Run history')
+  })
+
+  it('shows a long description as a block of its own that the list cuts to two lines (PFI-140)', async () => {
+    api.listAutomationRules.mockResolvedValue({ rules: [summary({ description: 'one\ntwo\nthree\nfour' })] })
+    renderAt('/w/w/automation')
+    const text = await screen.findByText((_, element) => element?.classList.contains('automation-rule-description') === true)
+    expect(text.textContent).toBe('one\ntwo\nthree\nfour')
   })
 })
 
@@ -132,6 +160,53 @@ describe('Rule Builder', () => {
     // Nothing is unsaved now: pressing it again sends nothing.
     fireEvent.click(save)
     expect(api.updateAutomationRule).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens a long, many-line description whole, counts it as the server does and never cuts it (PFI-140)', async () => {
+    const long = `${'가'.repeat(599)}\nsecond line\n${'👍'.repeat(40)}`
+    api.getAutomationRule.mockResolvedValue(detail({ description: long }))
+    api.updateAutomationRule.mockResolvedValue(detail({ description: long }))
+    renderAt('/w/w/automation/r1')
+    const box = (await screen.findByLabelText('Description (optional)')) as HTMLTextAreaElement
+    expect(box.tagName).toBe('TEXTAREA')
+    expect(box.value).toBe(long)
+    expect(box.getAttribute('maxlength')).toBeNull()
+    // 1,999 and 2,000 scalars (spaces around them are not counted) are fine; 2,001 is marked, kept and not sent.
+    fireEvent.change(box, { target: { value: ` ${'👍'.repeat(1999)} ` } })
+    expect(box.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.getByText('1999 of 2000 characters · 1 left')).toBeTruthy()
+    fireEvent.change(box, { target: { value: ` ${'👍'.repeat(2000)} ` } })
+    expect(box.getAttribute('aria-invalid')).toBeNull()
+    fireEvent.change(box, { target: { value: `${'👍'.repeat(1999)}\n👍` } })
+    expect(box.value).toBe(`${'👍'.repeat(1999)}\n👍`)
+    expect(box.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByText(/2001 of 2000 characters · 1 over the limit/)).toBeTruthy()
+    const save = screen.getByRole('button', { name: 'Save draft' })
+    fireEvent.click(save)
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(api.updateAutomationRule).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.change(box, { target: { value: long } })
+    fireEvent.click(save)
+    await waitFor(() => expect(api.updateAutomationRule).toHaveBeenCalledTimes(1))
+    expect(api.updateAutomationRule.mock.calls[0]![1]).toMatchObject({ description: long })
+  })
+
+  it('says the server\'s own 400 sentence under the description when a save is refused although the client let it through (PFI-140)', async () => {
+    api.getAutomationRule.mockResolvedValue(detail())
+    api.updateAutomationRule.mockRejectedValueOnce(new ApiError(400, 'validation_failed', 'description must be at most 2000 characters'))
+    renderAt('/w/w/automation/r1')
+    const box = await screen.findByLabelText('Description (optional)')
+    fireEvent.change(box, { target: { value: 'an older client let this through' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    const said = await screen.findByText('description must be at most 2000 characters')
+    expect(said.getAttribute('role')).toBe('alert')
+    expect(box.getAttribute('aria-describedby')).toContain(said.id)
+    expect(screen.queryByText('That did not work. Please try again.')).toBeNull()
+    // The person's text stays, and editing it clears the sentence.
+    expect((box as HTMLTextAreaElement).value).toBe('an older client let this through')
+    fireEvent.change(box, { target: { value: 'shorter' } })
+    expect(screen.queryByText('description must be at most 2000 characters')).toBeNull()
   })
 
   it('puts the focus in the first field of an action just added', async () => {

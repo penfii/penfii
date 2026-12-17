@@ -10,10 +10,16 @@ const space = {
 } as unknown as Space
 
 describe('the browser tab title (CA-04)', () => {
-  it('says the unread count, the place, the Workspace and the app', () => {
-    expect(documentTitle({ unread: 5, place: '#general', workspace: 'Acme', app: 'Penfii' })).toBe('(5) #general – Acme – Penfii')
-    expect(documentTitle({ unread: 0, place: 'Inbox', workspace: 'Acme', app: 'Penfii' })).toBe('Inbox – Acme – Penfii')
+  it('says the unread count, the Workspace first, the place and the app (PFI-154)', () => {
+    expect(documentTitle({ unread: 5, place: '#general', workspace: 'Acme', app: 'Penfii' })).toBe('(5) Acme – #general – Penfii')
+    expect(documentTitle({ unread: 0, place: 'Inbox', workspace: 'Acme', app: 'Penfii' })).toBe('Acme – Inbox – Penfii')
+    expect(documentTitle({ unread: 0, place: 'Inbox', workspace: null, app: 'Penfii' })).toBe('Inbox – Penfii')
     expect(documentTitle({ unread: 0, place: null, workspace: null, app: 'Penfii' })).toBe('Penfii')
+  })
+
+  it('does not say the app name twice when the Workspace has it', () => {
+    expect(documentTitle({ unread: 0, place: 'Home', workspace: 'Penfii', app: 'Penfii' })).toBe('Penfii – Home')
+    expect(documentTitle({ unread: 2, place: null, workspace: 'penfii', app: 'Penfii' })).toBe('(2) penfii')
   })
 
   it('names a channel or a DM from the address, in Chat and in a Project', () => {

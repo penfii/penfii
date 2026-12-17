@@ -216,6 +216,10 @@ scripts/restore-rehearsal.sh down    "$backup"
 - `REHEARSAL_PROJECT`, `REHEARSAL_PORT` and `REHEARSAL_SUBNET` select the project, loopback port and frontend
   range at restore time. The defaults are `penfii-rehearsal`, `18080` and `172.29.250.0/24`. Choose a range
   that does not overlap the source's `PENFII_FRONTEND_SUBNET` or other Docker networks.
+  The rehearsal's `data` and `rehearsal-edge` networks have no range, so Docker gives each of them a whole /16 of its
+  address pools. On a host where the pools are nearly used up ("all predefined address pools have been fully
+  subnetted"), set `REHEARSAL_DATA_SUBNET` and `REHEARSAL_EDGE_SUBNET` too, for example `172.29.251.0/26` and
+  `172.29.251.64/26`. No range may overlap another one or an existing Docker network.
 - `verify` checks `/readyz`, the restored database, and readability of every object referenced by the dump.
   It uses the object measurements from before core-api starts, so cleanup of old uploads cannot change the
   result. For a consistent backup it also compares every object's SHA-256. It rebuilds search, checks the resulting
@@ -327,6 +331,8 @@ explicit values stop core-api at startup. If unset, a smaller Core file limit lo
 effective default. Use [MCP transfer links or the web app](mcp-tools.md#files) for larger
 files.
 
+`/mcp` can answer with a **Server-Sent Events stream that stays open for up to an hour** (`subscriptions/listen`, see [Resources and live updates](mcp-tools.md#resources-and-live-updates)). The bundled web container passes it through unbuffered. Your own reverse proxy in front of it must not buffer or compress `/mcp` responses (nginx: `proxy_buffering off;` for `/mcp`, the server also sends `X-Accel-Buffering: no`; do not gzip `text/event-stream`) and must allow a response to stay open longer than the idle timeout it has for other paths (nginx `proxy_read_timeout`, a cloud load balancer's idle timeout: 60 seconds or more is enough because the server sends a keep-alive comment every 15 seconds). A proxy that buffers makes a client see no notice until the buffer fills; the client still works, by reading again.
+
 What the tools do, the scopes and what stays in the web app are in [MCP tools](mcp-tools.md). A connection that was approved before a new scope existed keeps working with what it had; a client that needs a new scope asks the person again. A Workspace owner or admin decides in the web app which risk classes (write, destructive, administrative) are allowed; the standard policy allows reading and writing only.
 
 ## Updating
@@ -345,6 +351,18 @@ docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.6.0 to v0.6.1
+
+v0.6.1 adds archiving and a trash for Projects and channels, Recent visits, ticket templates, label groups and MCP Resources (see the [changelog](../CHANGELOG.md#061)). The upgrade is an ordinary one: no setting is required and nothing is converted.
+
+1. **Back up first** with `scripts/backup.sh --pause` ([Backup](#backup)) and keep the backup until you have checked the result.
+2. **Bring the new version up** (`docker compose up -d --build` from a checkout of the release tag, or the ZIP's *Upgrade* steps). `db-setup` runs `admin-cli migrate`, which applies migrations `0009_after_v0_6_0.sql` (the archive and trash columns of Projects and channels and their write guard, the Recent visits store (the Doc home's "opened" list, `doc_views`, becomes `recent_visits`; existing rows are kept as Doc visits), ticket templates, label groups and the per-person access version) and `0010_share_scope_one_query.sql` (the access rule of 0009 rewritten as one query, so access-filtered lists stay fast).
+3. **The object store image** moves to `pgsty/silo:RELEASE.2026-12-16T00-00-00Z` with the same volume, bucket and app account; it is pulled on the first `up`. PostgreSQL stays `postgres:17.12-bookworm`.
+4. **Your own reverse proxy**, if you have one in front of the web container, must not buffer or compress `/mcp` (see [The MCP gateway](#the-mcp-gateway-optional)); the bundled web container no longer compresses it.
+5. **Check:** core-api answers `/readyz`; open a Project, a Doc and a channel; `docker compose logs db-setup` shows the migration applied.
+
+**Going back is a restore, never a downgrade.** There is no down migration: restore the backup taken before the upgrade (PostgreSQL **and** the file store) and start the v0.6.0 directory.
 
 ### From v0.5.4 to v0.6.0
 

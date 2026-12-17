@@ -6,13 +6,14 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { ResizeHandle, type PaneControls } from '../../shell/ResizeHandle'
 import { CloseIcon } from '../../design/icons'
+import { liveProjects } from '../spaces/lifecycle'
 
 /** A Ticket made from a Chat that belongs to no Project: the person chooses which Project it goes to. */
 export function ChooseProjectPanel({ onChoose, onClose, pane }: { onChoose: (projectId: string) => void; onClose: () => void; pane?: PaneControls }) {
   const { t } = useI18n()
   const { workspaceId = '' } = useParams()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
-  const projects = (space.data?.projects ?? []).filter((project) => project.participating !== false)
+  const projects = liveProjects(space.data?.projects ?? []).filter((project) => project.participating !== false)
   // A viewer takes part in a Project but may not create in it: it is shown with the reason and cannot be chosen, never refused after the choice.
   const creatable = projects.filter((project) => project.canEdit !== false)
   const [chosen, setChosen] = useState('')

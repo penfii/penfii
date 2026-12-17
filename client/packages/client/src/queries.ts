@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
-import type { ArchiveSort, LaterState, ProjectSchedule, ScopeLens, TrashSort, WatchTargetKind } from '@penfii/contracts'
+import type { ArchiveSort, LaterState, ProjectSchedule, RecentVisitKind, ScopeLens, TrashSort, WatchTargetKind } from '@penfii/contracts'
 import { withSignal } from '@penfii/api-client'
 import { api } from './api'
 import { queryKeys } from './queryKeys'
@@ -57,7 +57,14 @@ export const queries = {
   // Workspace
   workspaces: () => queryOptions({ queryKey: queryKeys.workspaces, queryFn: ({ signal }) => withSignal(signal, () => api.listWorkspaces()) }),
   workspaceCreation: () => queryOptions({ queryKey: queryKeys.workspaceCreation, queryFn: ({ signal }) => withSignal(signal, () => api.workspaceCreationOpen()) }),
-  space: (workspaceId: string) => queryOptions({ queryKey: queryKeys.space(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getSpace(workspaceId)) }),
+  // No abort signal: a place archived, trashed or restored makes the command's own refresh and the server's `space.changed` ask for the
+  // Space in the same moment, and the second invalidation would cancel the first read on the wire (WebKit: "Load request cancelled").
+  // A read that is superseded finishes and its answer is dropped.
+  space: (workspaceId: string) => queryOptions({ queryKey: queryKeys.space(workspaceId), queryFn: () => api.getSpace(workspaceId) }),
+  spaceTrash: (workspaceId: string) => queryOptions({ queryKey: queryKeys.spaceTrash(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.listSpaceTrash(workspaceId)), retry: false }),
+  projectLifecycle: (projectId: string) => queryOptions({ queryKey: queryKeys.projectLifecycle(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectLifecycle(projectId)), retry: false }),
+  channelLifecycle: (channelId: string) => queryOptions({ queryKey: queryKeys.channelLifecycle(channelId), queryFn: ({ signal }) => withSignal(signal, () => api.getChannelLifecycle(channelId)), retry: false }),
+  projectJoinGuide: (projectId: string) => queryOptions({ queryKey: queryKeys.projectJoinGuide(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectJoinGuide(projectId)), retry: false }),
   organization: (workspaceId: string, organizationId: string) =>
     queryOptions({ queryKey: queryKeys.organization(workspaceId, organizationId), queryFn: ({ signal }) => withSignal(signal, () => api.organizationDirectory(workspaceId, organizationId)) }),
   mcpPolicy: (workspaceId: string) => queryOptions({ queryKey: queryKeys.mcpPolicy(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.mcpPolicy(workspaceId)), retry: false }),
@@ -84,9 +91,12 @@ export const queries = {
 
   // Personal
   drafts: (workspaceId: string) => queryOptions({ queryKey: queryKeys.drafts(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getDrafts(workspaceId)) }),
-  favorites: (workspaceId: string) => queryOptions({ queryKey: queryKeys.favorites(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getFavorites(workspaceId)) }),
+  // No abort signal on the favorites and the saved-for-later list, for the reason given at `space`: a screen that mounts late (the
+  // side list's Docs, a moment after the first reads) reads them again, and the change batch of a Project that comes in the same
+  // moment marks them old once more; the second invalidation would cancel the read on the wire. The superseded read finishes.
+  favorites: (workspaceId: string) => queryOptions({ queryKey: queryKeys.favorites(workspaceId), queryFn: () => api.getFavorites(workspaceId) }),
   favoriteFolders: (workspaceId: string) => queryOptions({ queryKey: queryKeys.favoriteFolders(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getFavoriteFolders(workspaceId)) }),
-  later: (workspaceId: string, state: LaterState) => queryOptions({ queryKey: queryKeys.later(workspaceId, state), queryFn: ({ signal }) => withSignal(signal, () => api.getLater(workspaceId, state)) }),
+  later: (workspaceId: string, state: LaterState) => queryOptions({ queryKey: queryKeys.later(workspaceId, state), queryFn: () => api.getLater(workspaceId, state) }),
 
   // Work
   homeWork: (workspaceId: string) =>
@@ -98,12 +108,25 @@ export const queries = {
     }),
   projectBoard: (projectId: string) => queryOptions({ queryKey: queryKeys.projectBoard(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectBoard(projectId)) }),
   projectPlanning: (projectId: string) => queryOptions({ queryKey: queryKeys.projectPlanning(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectPlanning(projectId)) }),
+  ticketTemplates: (projectId: string) => queryOptions({ queryKey: queryKeys.ticketTemplates(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.listTicketTemplates(projectId)) }),
+  labelGroups: (projectId: string) => queryOptions({ queryKey: queryKeys.labelGroups(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.listLabelGroups(projectId)) }),
   projectLabels: (projectId: string) => queryOptions({ queryKey: queryKeys.projectLabels(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectLabels(projectId)) }),
   projectPrivateChannels: (projectId: string) => queryOptions({ queryKey: queryKeys.projectPrivateChannels(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.listProjectPrivateChannels(projectId)) }),
   channelMembers: (channelId: string) => queryOptions({ queryKey: queryKeys.channelMembers(channelId), queryFn: ({ signal }) => withSignal(signal, () => api.getChannelMembers(channelId)) }),
   projectMembers: (projectId: string) => queryOptions({ queryKey: queryKeys.projectMembers(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectMembers(projectId)) }),
   projectTypes: (projectId: string) => queryOptions({ queryKey: queryKeys.projectTypes(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectTicketTypes(projectId)) }),
   projectWorkflow: (projectId: string) => queryOptions({ queryKey: queryKeys.projectWorkflow(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectWorkflow(projectId)) }),
+  /** How many active or suspended automation rules of the Project mention one of these transitions (read only when a State is about to be deleted). */
+  workflowStateRules: (workspaceId: string, projectId: string, transitionIds: string[]) =>
+    queryOptions({
+      queryKey: queryKeys.workflowStateRules(workspaceId, projectId, transitionIds.join(',')),
+      queryFn: async ({ signal }) => {
+        const listed = await withSignal(signal, () => api.listAutomationRules(workspaceId, { projectId }))
+        const live = listed.rules.filter((rule) => rule.state === 'ACTIVE' || rule.state === 'SUSPENDED').slice(0, 50)
+        const details = await Promise.all(live.map((rule) => api.getAutomationRule(rule.id)))
+        return details.filter((detail) => transitionIds.some((id) => JSON.stringify(detail).includes(id))).length
+      },
+    }),
   projectPermissions: (projectId: string) => queryOptions({ queryKey: queryKeys.projectPermissions(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectPermissions(projectId)) }),
   projectTeamMembers: (projectId: string, teamId: string) => queryOptions({ queryKey: queryKeys.projectTeamMembers(projectId, teamId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectTeamMembers(projectId, teamId)) }),
   projectPins: (projectId: string) => queryOptions({ queryKey: queryKeys.projectPins(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectPins(projectId)) }),
@@ -132,6 +155,7 @@ export const queries = {
   sprintPreview: (sprintId: string) => queryOptions({ queryKey: queryKeys.sprintPreview(sprintId), queryFn: ({ signal }) => withSignal(signal, () => api.getSprintClosePreview(sprintId)) }),
   ticket: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticket(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicket(ticketId)) }),
   ticketChildren: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketChildren(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketChildren(ticketId)) }),
+  childCandidates: (ticketId: string, q: string) => queryOptions({ queryKey: queryKeys.childCandidates(ticketId, q), queryFn: ({ signal }) => withSignal(signal, () => api.getChildCandidates(ticketId, { q })), staleTime: 0, gcTime: 0 }),
   ticketComments: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketComments(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketComments(ticketId)) }),
   ticketAttachments: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketAttachments(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketAttachments(ticketId)) }),
   ticketDependencies: (ticketId: string) => queryOptions({ queryKey: queryKeys.ticketDependencies(ticketId), queryFn: ({ signal }) => withSignal(signal, () => api.getTicketDependencies(ticketId)) }),
@@ -151,6 +175,11 @@ export const queries = {
     queryOptions({ queryKey: queryKeys.docHome(workspaceId, projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocHome(workspaceId, projectId ?? undefined)) }),
   docRecent: (workspaceId: string, projectId?: string | null, limit = 8) =>
     queryOptions({ queryKey: [...queryKeys.docRecent(workspaceId, projectId), limit], queryFn: ({ signal }) => withSignal(signal, () => readFilled((cursor) => api.getDocRecent(workspaceId, { projectId: projectId ?? undefined, limit, cursor }))) }),
+  /** The first page of what I opened lately (PFI-149); `more` pages are read by cursor on the Recent visits page. */
+  recentVisits: (workspaceId: string, kind?: RecentVisitKind | null, limit = 50) =>
+    queryOptions({ queryKey: queryKeys.recentVisits(workspaceId, kind, limit), queryFn: ({ signal }) => withSignal(signal, () => api.getRecentVisits(workspaceId, { kind: kind ?? undefined, limit })) }),
+  recentVisitSettings: (workspaceId: string) =>
+    queryOptions({ queryKey: queryKeys.recentVisitSettings(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getRecentVisitSettings(workspaceId)) }),
   docActivity: (workspaceId: string, projectId?: string | null, limit = 8) =>
     queryOptions({ queryKey: [...queryKeys.docActivity(workspaceId, projectId), limit], queryFn: ({ signal }) => withSignal(signal, () => readFilled((cursor) => api.getDocActivity(workspaceId, { projectId: projectId ?? undefined, limit, cursor }))) }),
   docTemplate: (workspaceId: string, templateId: string) =>

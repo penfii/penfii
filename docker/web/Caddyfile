@@ -26,8 +26,10 @@
 
 :8080 {
 	# File bytes are streamed with Range. Compressing them would make a 206 body not match the
-	# ranges a video player seeks, so those paths are left as core-api sent them.
-	@pages not path /v1/files/* /v1/attachments/*
+	# ranges a video player seeks, so those paths are left as core-api sent them. /mcp can answer with a
+	# Server-Sent Events stream (subscriptions/listen): compressing it would hold a notice back until the
+	# encoder's buffer fills.
+	@pages not path /v1/files/* /v1/attachments/* /mcp
 	encode @pages zstd gzip
 
 	# Headers of every page response. The Content-Security-Policy is the one the web app is known to work

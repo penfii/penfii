@@ -94,8 +94,12 @@ test('axe finds nothing on the Docs tree, in the workspace and in a project, wit
     await page.goto(url)
     const tree = page.getByRole('navigation', { name: 'Document list' })
     await expect(tree.getByRole('link').first()).toBeVisible()
-    // Every level open: the nested lists and the expand buttons are what is measured.
-    for (const closed of await tree.getByRole('button', { name: /^Expand/ }).all()) await closed.click().catch(() => undefined)
+    // Every level open: the nested lists and the expand buttons are what is measured. A clicked Expand button becomes a Collapse
+    // button and may show Expand buttons of its own, so the set is read again after each click (a list taken once points past its
+    // end as soon as the Workspace holds more than a few nested pages, and the click waits for an element that is not there).
+    const closed = tree.getByRole('button', { name: /^Expand/ })
+    for (let step = 0; step < 200 && (await closed.count()) > 0; step += 1) await closed.first().click({ timeout: 5000 })
+    await expect(closed).toHaveCount(0)
     const found = await page.evaluate(async (ids) => (await (window as unknown as { axe: { run: (c: Document, o: object) => Promise<{ violations: Array<{ id: string; impact: string; nodes: Array<{ target: string[] }> }> }> } }).axe.run(document, { runOnly: ids })).violations.map((v) => `${v.id}(${v.impact}) ${v.nodes.slice(0, 3).map((n) => n.target.join(' ').slice(0, 50)).join(' | ')}`), rules)
     for (const f of found) out.push(`${name}: ${f}`)
   }

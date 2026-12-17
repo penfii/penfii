@@ -7,6 +7,8 @@ import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
 import { ChannelWebhooksButton } from '../conversations/ChannelWebhooks'
 import { ChannelMembersDialog } from '../spaces/ChannelMembersDialog'
+import { ChannelLifecycleSection } from '../spaces/ChannelLifecycleSection'
+import { isArchived } from '../spaces/lifecycle'
 
 /**
  * The private channels of a Project for its admin, read or not. The admin runs the people of each (who is
@@ -36,6 +38,9 @@ function ChannelRow({ workspaceId, projectId, channel }: { workspaceId: string; 
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
+  // The Project's admin runs a private channel they cannot read from this list: archive and trash are done here.
+  const space = useQuery(queries.space(workspaceId))
+  const projectArchived = isArchived(space.data?.projects.find((item) => item.id === projectId))
   return (
     <li className="admin-no-admin-row">
       <strong>{`# ${channel.name}`}</strong>{' '}
@@ -52,6 +57,16 @@ function ChannelRow({ workspaceId, projectId, channel }: { workspaceId: string; 
         {/* Seeing and revoking is for the admin; a posting credential is for someone who may post. */}
         <ChannelWebhooksButton channelId={channel.id} canIssue={channel.isMember} />
       </div>
+      <details className="life-row-details">
+        <summary>{t('life.channel.title')}</summary>
+        <ChannelLifecycleSection
+          workspaceId={workspaceId}
+          channel={{ id: channel.id, name: channel.name, projectId, archivedAt: channel.archived ? 'archived' : null }}
+          readOnlyBy={projectArchived ? 'PROJECT' : channel.archived ? 'CHANNEL' : null}
+          heading={false}
+          onChanged={() => void queryClient.invalidateQueries({ queryKey: queryKeys.projectPrivateChannels(projectId) })}
+        />
+      </details>
       <ChannelMembersDialog
         open={open}
         onClose={() => setOpen(false)}

@@ -11,6 +11,8 @@ import { queries } from '../../queries'
 import { PersonRow, useStartDm } from '../../search/DirectoryResults'
 import { favoriteTarget, resultHref, SEARCH_TABS } from './resultHref'
 import { FavoriteButton } from '../personal/SavedButtons'
+import { ArchivedChip } from '../spaces/ArchivedChip'
+import { isArchivedChannel } from '../spaces/lifecycle'
 import { hasToken, replaceToken, setKey, toggleToken, valueOf } from './searchQuery'
 import { IntegrationMark } from '../people/AuthorCard'
 
@@ -58,6 +60,8 @@ export function SearchPage() {
   const q = params.get('q') ?? ''
   const tab = (SEARCH_TABS.includes(params.get('tab') as SearchTab) ? params.get('tab') : 'all') as SearchTab
   const stateId = params.get('state') ?? ''
+  // Archived Projects and channels, and what is in them, are left out unless asked for; the choice stays in the address.
+  const includeArchived = params.get('archived') === '1'
   const [text, setText] = useState(q)
   useEffect(() => setText(q), [q])
   const zone = useMemo(() => {
@@ -84,8 +88,8 @@ export function SearchPage() {
 
   const ready = q.trim() !== '' || stateId !== ''
   const search = useInfiniteQuery({
-    queryKey: queryKeys.search(workspaceId, q, tab, stateId, zone),
-    queryFn: ({ pageParam }) => api.search(workspaceId, { q, kind: tab, stateIds: stateId || undefined, cursor: pageParam, limit: 20, tz: zone }),
+    queryKey: queryKeys.search(workspaceId, q, tab, stateId, zone, includeArchived ? 'archived' : 'live'),
+    queryFn: ({ pageParam }) => api.search(workspaceId, { q, kind: tab, stateIds: stateId || undefined, cursor: pageParam, limit: 20, tz: zone, includeArchived: includeArchived || undefined }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: ready && workspaceId.length > 0,
@@ -95,6 +99,25 @@ export function SearchPage() {
   const status = search.data?.pages[0]?.status
   const start = useStartDm(workspaceId)
   const error = search.error
+
+  /** What an archived place says beside a hit found only because archived places were asked for (a Project's, a channel's, or what is in one). */
+  function archivedPlace(result: SearchResult): string | null {
+    const projects = space.data?.projects ?? []
+    const channels = space.data?.channels ?? []
+    if (result.kind === 'space') {
+      if (result.fields.spaceKind === 'PROJECT') return projects.find((item) => item.id === result.id)?.archivedAt ? t('life.search.archivedProject') : null
+      if (result.fields.spaceKind === 'CHANNEL') {
+        const channel = channels.find((item) => item.id === result.id)
+        return channel && isArchivedChannel(channel, projects) ? t('life.search.archivedChannel') : null
+      }
+      return null
+    }
+    const projectId = typeof result.fields.projectId === 'string' ? result.fields.projectId : null
+    if (projectId && projects.find((item) => item.id === projectId)?.archivedAt) return t('life.search.archivedProject')
+    const conversationId = typeof result.fields.conversationId === 'string' ? result.fields.conversationId : null
+    const channel = conversationId ? channels.find((item) => item.conversationId === conversationId) : undefined
+    return channel && isArchivedChannel(channel, projects) ? t('life.search.archivedChannel') : null
+  }
 
   /** A Space hit says what it is: the Channel, the Project or the Team. */
   function kindLabel(result: SearchResult) {
@@ -160,7 +183,7 @@ export function SearchPage() {
             onChange={(event) => update({ q: setKey(q, 'project', event.target.value || null), state: null })}
           >
             <option value="">—</option>
-            {(space.data?.projects ?? []).map((item) => <option key={item.id} value={item.ticketPrefix ?? item.id}>{item.name}</option>)}
+            {(space.data?.projects ?? []).filter((item) => includeArchived || !item.archivedAt).map((item) => <option key={item.id} value={item.ticketPrefix ?? item.id}>{item.name}</option>)}
           </select>
         </label>
         {project && workflow.data ? (
@@ -182,6 +205,10 @@ export function SearchPage() {
             {t(label as 'search2.chip.assigneeMe')}
           </button>
         ))}
+        <label className="filter-choice">
+          <input type="checkbox" checked={includeArchived} onChange={(event) => update({ archived: event.target.checked ? '1' : null })} />
+          <span>{t('life.search.includeArchived')}</span>
+        </label>
       </div>
       {/after:|before:/.test(q) ? <p className="hint">{t('search2.dates', { zone })}</p> : null}
       {!ready ? <EmptyState title={t('nav.search')} body={t('search2.prompt')} /> : null}
@@ -242,6 +269,7 @@ export function SearchPage() {
               <small className="where-chip">{kindLabel(result)}</small> <strong>{result.title}</strong>
               {result.kind === 'message' && result.fields.authorKind === 'INTEGRATION' ? <> <IntegrationMark /></> : null}
               {result.subtitle ? <small className="hint"> · {result.subtitle}</small> : null}
+              {(archivedPlace(result) ?? result.archived) ? <ArchivedChip className="life-tag" label={archivedPlace(result) ?? undefined} /> : null}
             </>
           )
           // A ticket's row: the name and place on the left, the state as its own metadata on the right (wide) or on the next line (narrow).

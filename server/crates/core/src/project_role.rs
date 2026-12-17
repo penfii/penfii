@@ -50,15 +50,36 @@ pub(crate) async fn project_role(
     Ok((workspace_id, role))
 }
 
-/// [`project_role`] plus where the role comes from (`DIRECT`, `GROUP`, `TEAM`), for the asking person only.
+/// [`project_role`] plus where the role comes from (`DIRECT`, `GROUP`, `TEAM`), for the asking person only. A Project in
+/// the trash has no people: nobody holds a role in it here (the people who may restore it ask [`project_role_in_trash`]).
 pub(crate) async fn project_role_sources(
     conn: &mut PgConnection,
     project_id: Uuid,
     user_id: Uuid,
 ) -> Result<(Uuid, Option<String>, Vec<&'static str>), CoreError> {
+    project_role_sources_in(conn, project_id, user_id, false).await
+}
+
+/// The role the person holds in a Project whether or not it is in the trash. Only the lifecycle commands (restore, the
+/// trash lists, the notice a restorer sees at a link) use it: it opens nothing inside the Project.
+pub(crate) async fn project_role_in_trash(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Result<(Uuid, Option<String>), CoreError> {
+    let (workspace_id, role, _) = project_role_sources_in(conn, project_id, user_id, true).await?;
+    Ok((workspace_id, role))
+}
+
+async fn project_role_sources_in(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+    with_trashed: bool,
+) -> Result<(Uuid, Option<String>, Vec<&'static str>), CoreError> {
     // Each source yields its best rank, or NULL when the person has no role from it.
     let row = sqlx::query(&format!(
-        "SELECT p.workspace_id,
+        "SELECT p.workspace_id, p.trashed_at IS NOT NULL AS trashed,
           (SELECT {direct} FROM penfii.project_user_grants g
             WHERE g.project_id=p.id AND g.user_id=$2) AS direct_rank,
           (SELECT max({group})
@@ -87,6 +108,12 @@ pub(crate) async fn project_role_sources(
     let active: Option<bool> = row.try_get("active")?;
     if active != Some(true) {
         return Err(CoreError::NotFound);
+    }
+    if !with_trashed && row.try_get::<bool, _>("trashed")? {
+        // No role, for everybody: a Project in the trash has no people. Callers that need a role answer "not found" on
+        // `None` as they do for any outsider, and a list that goes over many Projects (favorites, links, references)
+        // leaves this one out instead of failing whole.
+        return Ok((workspace_id, None, Vec::new()));
     }
     let ranks = [
         (row.try_get::<Option<i32>, _>("direct_rank")?, "DIRECT"),
@@ -125,7 +152,7 @@ pub(crate) async fn channel_allowed(
          JOIN penfii.conversations c ON c.id = ch.id
          LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
          WHERE ch.id = $1 AND c.kind = 'CHANNEL'",
-        crate::access::CHANNEL_READABLE
+        crate::access::CHANNEL_ACCESS
     ))
     .bind(channel_id)
     .bind(user_id)
@@ -139,6 +166,21 @@ pub(crate) async fn channel_allowed(
 /// `Manage` includes `Collaborate`, which includes reading.
 pub(crate) fn can_collaborate(role: &str) -> bool {
     matches!(role, "EDITOR" | "ADMIN")
+}
+
+/// Whether the Project takes writes now: it is neither archived nor in the trash. The `can_edit` flags the API
+/// reports are false for a Project that does not (the database refuses the write anyway, see `space_lifecycle`).
+pub(crate) async fn project_takes_writes(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<bool, CoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT archived_at IS NULL AND trashed_at IS NULL FROM penfii.projects WHERE id=$1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .unwrap_or(false))
 }
 
 pub(crate) fn can_manage(role: &str) -> bool {

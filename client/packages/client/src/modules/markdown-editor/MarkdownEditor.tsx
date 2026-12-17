@@ -14,7 +14,7 @@ import { caretBox } from './caret'
 import { belowStickyTools, caretScrollDelta, fitHeight, keyboardIsUp, scrollParent } from './scroll'
 import { continueList, indentList } from './lists'
 import { placeMenu, type Placement } from './popover'
-import { slashRows, type SlashRow } from './slash'
+import { slashHint, slashRows, type SlashRow } from './slash'
 import { chordOf, matchShortcut, shortcutText } from './shortcuts'
 import { detectTrigger, type Trigger } from './triggers'
 import { dropFileLinks, escapeAddress, escapeWords, fileMarkdown, placeFile, referenceMarkdown } from './references'
@@ -67,7 +67,7 @@ const BUTTON_WIDTH = 34
 const TOUCH_BUTTON_WIDTH = 46
 const coarsePointer = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 
-type Row = { key: string; label: string; detail?: string; value: unknown; disabled?: boolean }
+type Row = { key: string; label: string; detail?: string; /** The Markdown a slash entry writes and its chord (PFI-125); kept out of the option's name and given as its description. */ hint?: { syntax?: string; shortcut?: string }; value: unknown; disabled?: boolean }
 /** `answers`: the list and question the rows belong to; rows of another question are only shown, never chosen by a key. */
 type Source = { status: 'loading' | 'ok' | 'error'; rows: Row[]; answers?: string }
 type MenuKind = '/' | '@' | ':' | 'template'
@@ -75,6 +75,23 @@ type MenuView = { kind: MenuKind; start: number; end: number; query: string }
 type Upload = { key: number; file: File; status: 'uploading' | 'failed'; progress: number; controller: AbortController; failure?: UploadFailureKind; text?: string }
 
 const SHORT_GROW = { maxHeight: '40dvh' }
+
+/** Where each line that is exactly one of `lines` starts. */
+function lineStarts(text: string, lines: readonly string[]): number[] {
+  const out: number[] = []
+  let at = 0
+  for (const line of text.split('\n')) {
+    if (lines.includes(line)) out.push(at)
+    at += line.length + 1
+  }
+  return out
+}
+
+/** The page is scrolled so the line at `offset` is a third down the window, clear of the editor's sticky tools. */
+function scrollCaretIntoView(el: HTMLTextAreaElement, offset: number) {
+  const caretTop = el.getBoundingClientRect().top + el.clientTop + caretBox(el, offset).top
+  scrollParent(el).scrollTop += caretTop - Math.max(Math.round(window.innerHeight / 3), belowStickyTools(el.closest('.md-editor')))
+}
 
 const defaultEmojiPicker: NonNullable<MarkdownEditorProps['renderEmojiPicker']> = (onPick, close) => <EmojiPicker onPick={(emoji) => { onPick(emoji); close() }} />
 
@@ -212,6 +229,28 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   // another word at the same place (pasted or typed over), is a new trigger and opens its menu.
   const dismissed = useRef<{ start: number; kind: Trigger['kind']; query: string } | null>(null)
   const composing = useRef(false)
+  // PFI-127: the space written after a chosen mention is a temporary one. `at` is its index and `base` the text right after
+  // it was written. The next typed text (settled once an input method has committed it) that starts with 님 or 께 takes it
+  // away, so the honorific sits on the mention; any other typing, a move of the caret or a click makes it an ordinary space.
+  const mentionGap = useRef<{ at: number; base: string } | null>(null)
+  const settleMentionGap = useCallback(() => {
+    const pending = mentionGap.current
+    const el = area.current
+    if (!pending || !el || composing.current) return
+    const { at, base } = pending
+    const value = el.value
+    if (value === base) {
+      if (el.selectionStart !== at + 1 || el.selectionEnd !== at + 1) mentionGap.current = null
+      return
+    }
+    mentionGap.current = null
+    const length = value.length - base.length
+    const caret = at + 1 + length
+    if (length <= 0 || el.selectionStart !== caret || el.selectionEnd !== caret) return
+    if (value.slice(0, at + 1) !== base.slice(0, at + 1) || value.slice(caret) !== base.slice(at + 1)) return
+    if (!/^[님께]/.test(value.slice(at + 1, caret))) return
+    applyState(el, { value: value.slice(0, at) + value.slice(at + 1), start: caret - 1, end: caret - 1 })
+  }, [])
   // After Escape the next Tab is the browser's, so a keyboard user can always leave the field (WCAG 2.1.2).
   const tabFree = useRef(false)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -272,6 +311,27 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       insertAt(text, el.selectionStart, el.selectionEnd)
     },
     getSelection: () => (area.current?.hidden ? { start: saved.current.start, end: saved.current.end } : { start: area.current?.selectionStart ?? 0, end: area.current?.selectionEnd ?? 0 }),
+    goToLine(lines, which) {
+      const el = area.current
+      if (!el) return 0
+      const starts = lineStarts(el.value, lines)
+      if (starts.length === 0) return 0
+      const at = el.hidden ? saved.current.start : el.selectionStart
+      // "Next": the first one that starts after the caret's line; the last one wraps to the first.
+      const lineEnd = el.value.indexOf('\n', at)
+      const target = which === 'next' ? (starts.find((start) => start > (lineEnd < 0 ? el.value.length : lineEnd)) ?? starts[0]!) : starts[0]!
+      if (el.hidden) {
+        // From Preview: back to Write, the caret there; the effect on the tab puts the page at it.
+        saved.current = { ...saved.current, start: target, end: target }
+        goTarget.current = target
+        showWrite.current()
+        return starts.length
+      }
+      el.setSelectionRange(target, target)
+      el.focus({ preventScroll: true })
+      scrollCaretIntoView(el, target)
+      return starts.length
+    },
   }), [insertAt])
 
   // A growing box follows its text, and its width (a wider window wraps fewer lines).
@@ -371,6 +431,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   // back to it; and whether Write was chosen by a click (the writing goes on) or by the arrows of the tab list (focus stays).
   const pageAt = useRef<{ parent: Element; top: number; caretY: number } | null>(null)
   const refocus = useRef(false)
+  const goTarget = useRef<number | null>(null)
+  const showWrite = useRef<() => void>(() => undefined)
+  showWrite.current = () => show('write', true)
   function show(next: 'write' | 'preview', byClick = false) {
     if (next === tab) return
     const el = area.current
@@ -403,6 +466,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     if (page) page.parent.scrollTop = page.top
     if (refocus.current) el.focus({ preventScroll: true })
     refocus.current = false
+    const target = goTarget.current
+    goTarget.current = null
+    if (target !== null) scrollCaretIntoView(el, target)
   }, [tab])
   // Preview may be drawn a moment later (a lazy renderer): the host places it once it has content.
   useEffect(() => {
@@ -517,7 +583,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   }, [menuKind, menuQuery, retryTick, mentions, emoji, templates])
 
   const rowsShown: Row[] = view?.kind === '/'
-    ? slash.map((row, index) => ({ key: `${row.item.id}-${index}`, label: slashLabel(row), value: row }))
+    ? slash.map((row, index) => ({ key: `${row.item.id}-${index}`, label: slashLabel(row), hint: slashHint(row.item, { text: t('mdEditor.slash.hintText'), title: t('mdEditor.slash.hintTitle') }), value: row }))
     : view ? source.rows : []
   viewRef.current = view
   shownLabels.current = view?.kind === '@' ? rowsShown.map((row) => row.label) : []
@@ -585,7 +651,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       const name = candidate.name ?? (candidate.kind === 'TICKET' ? undefined : candidate.label)
       const text = neutral && name && !isSkipped(el.value, current.start) ? neutral.replace(/^\[[^\]]*\]/, `[${namedLabel(candidate.kind, name)}]`) : neutral
       closeMenu()
-      if (text) insertAt(`${text} `, current.start, caret)
+      if (text) {
+        insertAt(`${text} `, current.start, caret)
+        const live = area.current
+        mentionGap.current = live ? { at: current.start + text.length, base: live.value } : null
+      }
       return
     }
     if (current.kind === ':') {
@@ -739,6 +809,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // Whatever an input method is composing, these keys are its own: no menu choice, no send, no cancel.
     if (isImeKey(event)) return
     const el = event.currentTarget
+    // Any key that is not a character (Backspace, arrows, Enter ...) or a chord ends the temporary space after a mention; a
+    // plain Backspace has then removed just that space, and the next one is the usual one.
+    if (mentionGap.current && (event.key.length > 1 || event.ctrlKey || event.metaKey || event.altKey) && !['Shift', 'Dead', 'Unidentified', 'Process'].includes(event.key)) mentionGap.current = null
     // ArrowUp in an empty box: the host may edit the person's last message (CC-27).
     if (!view && event.key === 'ArrowUp' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && el.value === '' && props.onEmptyArrowUp?.()) {
       event.preventDefault()
@@ -877,6 +950,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   }
 
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    mentionGap.current = null
     const el = event.currentTarget
     const raw = event.clipboardData.getData('text/plain')
     const pasted = [...event.clipboardData.files]
@@ -1127,7 +1201,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     <p className="md-notice" role="status">{t('mdEditor.conflict.markersLeft', { mine: shortConflict.labels.mine, theirs: shortConflict.labels.theirs })}</p>
   ) : null
   return (
-    <div className="md-editor" data-context={context} data-tab={tab} data-multiline={multiline || undefined} data-grow={grow ? true : undefined} data-compact={compact || undefined}>
+    <div className="md-editor" data-context={context} data-tab={tab} data-multiline={multiline || undefined} data-grow={grow ? true : undefined} data-compact={compact || undefined} data-stacked={(compact && props.stacked) || undefined}>
       <div className="md-top" hidden={!toolbarOpen}>
       <div className="md-head">
         <div className="md-tabs" role="tablist" aria-label={t('mdEditor.tabs')}>
@@ -1145,6 +1219,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             </button>
           ))}
         </div>
+        {props.sendHint ? <span className="md-send-hint keyboard-hint">{props.sendHint}</span> : null}
       </div>
       <div id={`${id}-toolbar`} ref={toolbarRef} className="md-toolbar" role="toolbar" aria-label={t('mdEditor.toolbar')} hidden={!toolbarOpen}
         onMouseDown={(event) => { if (event.target instanceof Element && event.target.closest('button')) event.preventDefault() }}>
@@ -1162,6 +1237,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         {emojiOpen && !compact ? emojiPicker : null}
       </div>
       {toolbarOpen ? staleNotice : null}
+      {props.stickyNotice}
       </div>
       {toolbarOpen ? null : staleNotice}
       <div className="visually-hidden" aria-live="polite">{menuNews}</div>
@@ -1184,14 +1260,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             aria-haspopup="listbox"
             aria-controls={menuOpen ? listId : undefined}
             aria-activedescendant={menuOpen && activeIndex >= 0 ? optionId(activeIndex) : undefined}
-            onChange={(event) => { setNotice(null); templateRange.current = null; startsTypedList(event.target); commit(event.target.value) }}
+            onChange={(event) => { setNotice(null); templateRange.current = null; startsTypedList(event.target); commit(event.target.value); if (mentionGap.current) window.setTimeout(settleMentionGap, 0) }}
             onInput={refresh}
             onKeyUp={(event) => { if (!isImeKey(event) && /^(Arrow|Home|End|Page)/.test(event.key)) refresh() }}
-            onClick={refresh}
-            onSelect={() => { const el = area.current; if (el) setSel({ start: el.selectionStart, end: el.selectionEnd }) }}
+            onClick={() => { mentionGap.current = null; refresh() }}
+            onSelect={() => { const el = area.current; if (el) { setSel({ start: el.selectionStart, end: el.selectionEnd }); if (mentionGap.current && el.value === mentionGap.current.base) settleMentionGap() } }}
             onCompositionStart={() => { composing.current = true }}
-            onCompositionEnd={() => { composing.current = false }}
-            onBlur={() => { if (!templateRange.current) setView(null) }}
+            onCompositionEnd={() => { composing.current = false; if (mentionGap.current) window.setTimeout(settleMentionGap, 0) }}
+            onBlur={() => { mentionGap.current = null; if (!templateRange.current) setView(null) }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             onDragOver={(event) => { if (dragHasFiles(event)) event.preventDefault() }}
@@ -1200,9 +1276,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           {menuOpen && view ? (
             <div ref={menuRef} className="md-menu" data-side={place?.side} style={place ? { left: place.left, top: place.top, bottom: 'auto', maxHeight: place.maxHeight } : undefined} id={listId} role="listbox" aria-label={t(view.kind === '/' ? 'mdEditor.slash.label' : view.kind === '@' ? 'mdEditor.menu.mention' : view.kind === ':' ? 'mdEditor.menu.emoji' : 'mdEditor.menu.template')} onMouseDown={(event) => event.preventDefault()}>
               {rowsShown.map((row, index) => (
-                <div key={row.key} id={optionId(index)} role="option" aria-selected={index === activeIndex} className="md-option" onMouseDown={() => choose(row)} onMouseMove={() => setSelected(index)}>
-                  <span>{row.label}</span>
+                <div key={row.key} id={optionId(index)} role="option" aria-selected={index === activeIndex} className="md-option" aria-labelledby={row.hint?.syntax || row.hint?.shortcut ? `${optionId(index)}-name` : undefined} aria-describedby={row.hint?.syntax || row.hint?.shortcut ? `${optionId(index)}-hint` : undefined} onMouseDown={() => choose(row)} onMouseMove={() => setSelected(index)}>
+                  <span id={`${optionId(index)}-name`} className="md-option-name">{row.label}</span>
                   {row.detail ? <span className="md-option-detail">{row.detail}</span> : null}
+                  {row.hint?.syntax || row.hint?.shortcut ? (
+                    <span id={`${optionId(index)}-hint`} className="md-option-hint">
+                      {row.hint.syntax ? <code>{row.hint.syntax}</code> : null}
+                      {row.hint.shortcut ? <kbd>{row.hint.shortcut}</kbd> : null}
+                    </span>
+                  ) : null}
                 </div>
               ))}
               {status === 'loading' ? <div className="md-menu-note" role="status">{t('mdEditor.menu.loading')}</div> : null}

@@ -37,7 +37,7 @@ export const webhookGuideScreenEn: Record<keyof typeof webhookGuideScreenKo, str
   'channel.webhooks.guide.err.400.action': 'Do not resend it unchanged; fix the body. Nothing was stored.',
   'channel.webhooks.guide.err.401.meaning': 'unauthenticated: an unknown, rotated or revoked secret, a wrong signature, a timestamp older than 5 minutes, or a disabled author. The reasons are not told apart.',
   'channel.webhooks.guide.err.401.action': 'Do not retry. Check the setup and ask the channel manager for a new secret if needed.',
-  'channel.webhooks.guide.err.409.meaning': 'idempotency_conflict: the delivery id was used with another body (or format). channel_read_only: the Team is archived, so the channel is read-only.',
+  'channel.webhooks.guide.err.409.meaning': 'idempotency_conflict: the delivery id was used with another body (or format). channel_read_only: the Project, Team or channel is archived, so the channel is read-only.',
   'channel.webhooks.guide.err.409.action': 'For a conflict, use a new delivery id for a new message and the first body for a retry. Read-only will not change by retrying until it is restored.',
   'channel.webhooks.guide.err.422.meaning': 'Markdown that a webhook may not send: reference_forbidden (a link to a Ticket, Doc or record), file_unusable (a link to a file: a post attaches none), reference_invalid (a malformed penfii: link) or restricted_token_invalid (a penfii:restricted placeholder).',
   'channel.webhooks.guide.err.422.action': 'Do not resend it unchanged. Remove the link, or send the text as plain text. Nothing was stored.',

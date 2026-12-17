@@ -180,6 +180,9 @@ pub async fn definition(
     let mut tx = pool.begin().await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let admin = crate::project_role::can_manage(&role);
+    // An archived Project takes no change of its workflow: the admin still reads the rules and the draft, but `can_manage`
+    // is false, as the Board's `canManageWorkflow` is.
+    let writable = crate::project_role::project_takes_writes(&mut tx, project_id).await?;
     let (version, mode) = workflow_row(&mut tx, project_id, false).await?;
     let states = active_states(&mut tx, project_id).await?;
     let mut transitions = load_transitions(&mut tx, project_id).await?;
@@ -200,7 +203,7 @@ pub async fn definition(
         mode,
         states,
         transitions,
-        can_manage: admin,
+        can_manage: admin && writable,
         draft,
     })
 }

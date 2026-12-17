@@ -4,8 +4,10 @@ import { parseAdminSection } from '../../modules/admin/adminSections'
 import { NotificationSettings } from '../../modules/attention/NotificationSettings'
 import { ConnectedApps } from '../../modules/identity'
 import { AccountScreen, AppearanceSettings } from '../../pages/AccountPage'
+import { RecentSettings } from '../../modules/recent/RecentSettings'
 import { ProfileSettings } from '../../pages/ProfileSettings'
 import { queries } from '../../queries'
+import { SpaceTrashScreen } from '../../modules/spaces/SpaceTrashScreen'
 import { CreateProvider } from '../create'
 import type { SettingsPageProps } from './registry'
 
@@ -21,6 +23,10 @@ export function AccountCategory() {
 
 export function NotificationsCategory() {
   return <div className="page-scroll settings-page"><NotificationSettings /></div>
+}
+
+export function RecentCategory({ workspaceId }: SettingsPageProps) {
+  return <RecentSettings workspaceId={workspaceId} />
 }
 
 export function AppearanceCategory() {
@@ -40,4 +46,8 @@ export function AdminCategory({ workspaceId, categoryId }: SettingsPageProps) {
       </div>
     </CreateProvider>
   )
+}
+
+export function SpaceTrashCategory({ workspaceId }: SettingsPageProps) {
+  return <SpaceTrashScreen workspaceId={workspaceId} />
 }

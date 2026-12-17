@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { PaneControls } from './ResizeHandle'
+import { onLayoutPrefsChanged } from './layoutPrefs'
 import { clampWidth, clearStoredWidth, dragSample, isSecondPress, readStoredWidth, writeStoredWidth } from './paneWidth'
 
 /** Every pane that uses this hook stores its width under this prefix (responsive contract §4); the shell's older keys stay. */
@@ -92,6 +93,13 @@ export function useResizableWidth({
     return () => window.removeEventListener('resize', apply)
   }, [shown])
   useEffect(() => () => activeDrag.current?.(), [])
+  // "Reset the layout" (settings, PFI-155) clears or restores the stored width: the pane takes it again at once.
+  useEffect(() => onLayoutPrefsChanged(() => {
+    activeDrag.current?.()
+    wish.current = Math.min(readStoredWidth(key, fallback, min), Math.max(max, min))
+    chosen.current = wish.current !== fallback
+    setWidth(shown(wish.current))
+  }), [key, fallback, min, max, shown])
 
   /** The person set `value`: it becomes the wish, and is shown as `display` (what the drag reached) or clamped. */
   const choose = (value: number, store: boolean, display = shown(value)) => {

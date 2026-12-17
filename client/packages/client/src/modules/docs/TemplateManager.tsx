@@ -3,13 +3,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
 import type { DocTemplate } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button, Dialog } from '../../design/ui'
+import { Button, Dialog, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { hasFreshQueryResult } from '../../queryRead'
 import { queryKeys } from '../../queryKeys'
 import { useSession } from '../identity/useSession'
 import { useWorkspaceRole } from '../spaces/useWorkspaceRole'
+import { focusFirstOver } from '../../ui/countedInput'
+import { TEMPLATE_NAME_MAX } from '../../ui/fieldLimits'
 
 // The editor and its Markdown parser load when a template is edited, not with the Doc home (bundle budget, M8).
 const DocEditor = lazy(() => import('./DocEditor'))
@@ -56,6 +58,7 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
     return () => { leaveRef.current = null }
   })
   const leaveBox = useRef<HTMLDivElement>(null)
+  const nameInput = useRef<HTMLInputElement>(null)
   useEffect(() => { if (leaving) leaveBox.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [leaving])
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.docTemplates(workspaceId) }),
@@ -64,6 +67,7 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
 
   async function save() {
     if (!loaded || busy || !currentName.trim()) return
+    if (focusFirstOver(nameInput.current?.form)) return
     setBusy(true)
     setFailure(null)
     try {
@@ -112,10 +116,9 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
         void save()
       }}
     >
-      <label className="field">
-        <span>{t('docs.template.name')}</span>
-        <input required maxLength={100} value={currentName} aria-invalid={!currentName.trim()} onChange={(event) => setName(event.target.value)} />
-      </label>
+      <Field label={t('docs.template.name')} limit={{ value: currentName, max: TEMPLATE_NAME_MAX }}>
+        <input ref={nameInput} required value={currentName} aria-invalid={!currentName.trim()} onChange={(event) => setName(event.target.value)} />
+      </Field>
       <Suspense fallback={<p className="hint">{t('docs.move.checking')}</p>}>
         <DocEditor
           workspaceId={workspaceId}

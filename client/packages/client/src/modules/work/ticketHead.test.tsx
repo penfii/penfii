@@ -111,6 +111,25 @@ describe('ticket panel header', () => {
     expect((await screen.findByText('Saved for later'))).toBeTruthy()
   })
 
+  it.each([[480, 'narrow'], [900, 'wide']])('asks for Watch, Later and the Pins once when a %ipx panel is opened and the observer reports late (%s)', async (width) => {
+    // A real observer reports a moment after the panel is mounted. The head must not start in the other arrangement and
+    // swap, which mounted the three queries twice and cancelled the first reads (PFI-144).
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) { window.setTimeout(() => this.callback([{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver), 20) }
+      unobserve() {}
+      disconnect() {}
+    })
+    mount()
+    await screen.findByRole('button', { name: width < 600 ? 'More actions' : 'Save for later' })
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 60)) })
+    expect(api.getSubscription).toHaveBeenCalledTimes(1)
+    expect(api.getLater).toHaveBeenCalledTimes(1)
+    expect(api.getProjectPins).toHaveBeenCalledTimes(1)
+    clientWidth.mockRestore()
+  })
+
   it('closes the menu on Escape without closing the ticket, and returns focus to the button', async () => {
     panelWidth(480)
     mount()
@@ -181,5 +200,22 @@ describe('what a ticket is about comes first (L24)', () => {
     expect(document.getElementById(due.getAttribute('aria-describedby')!)?.textContent).toMatch(/date/)
     fireEvent.click(more)
     expect(more.getAttribute('aria-expanded')).toBe('true')
+  })
+})
+
+describe('a Ticket of an archived Project', () => {
+  it('names the archive as the reason it is read-only and offers no comment box (PFI-156)', async () => {
+    api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [], archivedAt: '2026-12-17T06:00:00Z' }], channels: [], dms: [] })
+    api.getProjectBoard.mockResolvedValue({ ...fixtureBoard(tickets), canEdit: false })
+    mount()
+    expect(await screen.findByText('This Project is archived. It is read-only.')).toBeTruthy()
+    expect(screen.queryByText(/do not have permission to edit|cannot edit this project/i)).toBeNull()
+    await waitFor(() => expect(api.getTicketComments).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: 'Comment' })).toBeNull()
+  })
+
+  it('offers the comment box in a Project that is not archived', async () => {
+    mount()
+    expect(await screen.findByRole('button', { name: 'Comment' })).toBeTruthy()
   })
 })

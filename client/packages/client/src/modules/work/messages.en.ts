@@ -1,6 +1,4 @@
 import { planValuesEn } from './planValuesMessages.en'
-import { reportEn } from './reportMessages.en'
-import { timelineEn } from './timelineMessages.en'
 import { planningEn } from './planningMessages.en'
 import { archiveEn } from './archiveMessages.en'
 import { layoutEn } from './layoutMessages.en'
@@ -8,19 +6,19 @@ import { workflowEn } from './workflowMessages.en'
 import { transitionEn } from './transitionMessages.en'
 import { workflowEditorEn } from './workflowEditorMessages.en'
 import { transferEn } from './transferMessages.en'
+import { templateEn } from './templateMessages.en'
 import type { workKo } from './messages'
 
 export const workEn: Record<keyof typeof workKo, string> = {
   ...planningEn,
   ...planValuesEn,
-  ...reportEn,
-  ...timelineEn,
   ...layoutEn,
   ...archiveEn,
   ...workflowEn,
   ...transitionEn,
   ...workflowEditorEn,
   ...transferEn,
+  ...templateEn,
   'work.fullScreen': 'Full screen',
   'work.addTicket': 'Add ticket',
   'work.createTicket': 'Create ticket',
@@ -69,6 +67,7 @@ export const workEn: Record<keyof typeof workKo, string> = {
   'work.create.fromDoc.refused': 'The text from the Doc cannot go into this Project, so it was taken out. What you typed is kept; create again to make the Ticket without it.',
   'work.create.fromDoc.menu': 'Create ticket',
   'work.create.fromDoc.selection': 'Create ticket from selection',
+  'work.create.fromDoc.copy': 'Copy',
   'work.create.pickProject': 'Choose the Project for the Ticket',
   'work.create.pickProjectNone': 'There is no Project you can create a Ticket in.',
   'work.create.pickProjectNext': 'Continue',
@@ -217,6 +216,31 @@ export const workEn: Record<keyof typeof workKo, string> = {
   'work.children.progress': '{done}/{total} done',
   'work.children.canceled': '{count} canceled',
   'work.children.hiddenNote': 'Counts include only items you can see.',
+  'work.children.addExisting.EPIC': 'Add existing task',
+  'work.children.addExisting.TASK': 'Add existing subtask',
+  'work.children.existing.search': 'Find by key or title',
+  'work.children.existing.candidates': 'Tickets that can be added',
+  'work.children.existing.none.EPIC': 'No tasks can be added to this epic.',
+  'work.children.existing.none.TASK': 'No subtasks can be added to this task. Only subtasks of the same channel can be added.',
+  'work.children.existing.noMatch': 'No matching ticket.',
+  'work.children.existing.more': 'There are more. Narrow it by key or title.',
+  'work.children.existing.current': 'Now under: {key}',
+  'work.children.existing.searchError': 'Could not search tickets.',
+  'work.children.existing.retry': 'Try again',
+  'work.children.existing.back': 'Choose again',
+  'work.children.existing.confirm': 'Add',
+  'work.children.existing.move': 'Moves {key} from {from} to {to}.',
+  'work.children.existing.addTo.EPIC': 'Adds {key} to this epic as a task.',
+  'work.children.existing.addTo.TASK': 'Adds {key} to this task as a subtask.',
+  'work.children.existing.sprint': 'Sprint: {from} → {to}',
+  'work.children.existing.noSprint': 'none',
+  'work.children.existing.parentDone': 'An unfinished subtask is being added to a finished task.',
+  'work.children.existing.added.EPIC': 'Added {key} to this epic as a task.',
+  'work.children.existing.added.TASK': 'Added {key} to this task as a subtask.',
+  'work.children.existing.parentChanged': 'The parent changed in the meantime. The list was reloaded; please check again.',
+  'work.children.existing.unavailable': 'This ticket can no longer be added as a child.',
+  'work.children.existing.invalid': 'This ticket cannot be added as a child. Check that it is the right kind in the same project.',
+  'work.children.existing.error': 'Could not add it. Please try again in a moment.',
   'work.children.error': 'Could not load the child tickets.',
   'work.children.toggleDone': 'Mark {title} done',
   'work.children.createError': 'Could not create it. Your title is still here.',
