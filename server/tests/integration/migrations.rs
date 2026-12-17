@@ -58,7 +58,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("first run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii' AND tablename <> '_sqlx_migrations'",
@@ -76,7 +76,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("third run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.foundation_state WHERE key = 'kept'")
@@ -95,8 +95,8 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
 }
 
 /// `penfii.in_share_scope` filters every list by access, once per row. A SQL function that calls another SQL function plans
-/// that call again on every row (0009's version took 119 ms instead of 9 ms over 881 Projects), so its body is one query that
-/// calls no other function of the schema (0010).
+/// that call again on every row (a version that called `has_project_role` took 119 ms instead of 9 ms over 881 Projects), so
+/// its body is one query that calls no other function of the schema (0009).
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn in_share_scope_calls_no_other_function(pool: PgPool) {
     let _turn = crate::common::MIGRATING.acquire().await.unwrap();
@@ -132,7 +132,7 @@ async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     }
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
 }
 
@@ -426,7 +426,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("0002 over v0.1.0");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
     penfii_core::require_current_schema(&pool)
         .await
@@ -475,7 +475,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("second run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
 }
 
@@ -580,7 +580,7 @@ async fn the_split_0003_history_becomes_the_consolidated_0003(pool: PgPool) {
     let after = history(&pool).await;
     // The consolidated 0003 stands in for the five split files, and the build's own later
     // migrations (0004 onward) are applied after it.
-    assert_eq!(after.len(), 10);
+    assert_eq!(after.len(), 9);
     assert_eq!(after[3].0, 4);
     assert_eq!(after[3].1, "after v0 4 1");
     assert_eq!(after[4].0, 5);
@@ -629,7 +629,7 @@ async fn instances_that_start_together_consolidate_the_split_history_once(pool: 
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
 }
 
@@ -771,7 +771,7 @@ async fn the_split_0004_history_becomes_the_consolidated_0004_and_keeps_the_data
     assert!(!run.consolidated_split_0003);
     let after = history(&pool).await;
     // The consolidated 0004 stands in for the two split files; the later ones are applied after it.
-    assert_eq!(after.len(), 10);
+    assert_eq!(after.len(), 9);
     assert_eq!(after[4].0, 5);
     assert_eq!(after[..3], before[..3], "0001 to 0003 are untouched");
     assert_eq!(after[3].0, 4);
@@ -825,7 +825,7 @@ async fn instances_that_start_together_consolidate_the_split_0004_once(pool: PgP
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
 }
 
@@ -885,7 +885,7 @@ async fn a_v0_4_1_database_upgrades_through_the_consolidated_0004(pool: PgPool) 
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
     penfii_core::require_current_schema(&pool).await.unwrap();
     // Existing pages and sessions behave as they did: off and ordinary.
@@ -967,7 +967,7 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
     let after: Vec<(String, i64, Option<Uuid>)> =
         sqlx::query_as("SELECT kind, position, folder_id FROM penfii.favorites ORDER BY position")
@@ -1019,7 +1019,7 @@ async fn a_v0_5_1_database_takes_ticket_origins_without_guessing_any(pool: PgPoo
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
     assert!(exists(&pool, "penfii.ticket_origins").await);
     let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_origins")
@@ -1242,4 +1242,300 @@ async fn the_backreference_index_is_rebuilt_from_converted_legacy_documents_by_t
         .await
         .unwrap();
     assert_eq!(total, 6, "nothing else is indexed");
+}
+
+/// The migrations a development build between v0.6.0 and the v0.6.1 release recorded: this build's 0001 to 0008,
+/// then the two split files (fixtures, byte for byte as that build had them).
+fn split_0009_build() -> Migrator {
+    let file = |version: i64, description: &'static str, sql: &'static str| {
+        Migration::new(
+            version,
+            Cow::Borrowed(description),
+            MigrationType::Simple,
+            Cow::Borrowed(sql),
+            false,
+        )
+    };
+    let mut migrations: Vec<Migration> = v0_6_0_build().migrations.into_owned();
+    migrations.push(file(
+        9,
+        "after v0 6 0",
+        include_str!("fixtures/split_0009/0009_after_v0_6_0.sql"),
+    ));
+    migrations.push(file(
+        10,
+        "share scope one query",
+        include_str!("fixtures/split_0009/0010_share_scope_one_query.sql"),
+    ));
+    Migrator {
+        migrations: Cow::Owned(migrations),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// What v0.6.0 shipped: this build's 0001 to 0008.
+fn v0_6_0_build() -> Migrator {
+    let file = |version: i64, description: &'static str, sql: &'static str| {
+        Migration::new(
+            version,
+            Cow::Borrowed(description),
+            MigrationType::Simple,
+            Cow::Borrowed(sql),
+            false,
+        )
+    };
+    Migrator {
+        migrations: Cow::Owned(vec![
+            file(
+                1,
+                "initial",
+                include_str!("../../../database/migrations/0001_initial.sql"),
+            ),
+            file(
+                2,
+                "after v0 1 0",
+                include_str!("../../../database/migrations/0002_after_v0_1_0.sql"),
+            ),
+            file(
+                3,
+                "after v0 3 1",
+                include_str!("../../../database/migrations/0003_after_v0_3_1.sql"),
+            ),
+            file(
+                4,
+                "after v0 4 1",
+                include_str!("../../../database/migrations/0004_after_v0_4_1.sql"),
+            ),
+            file(
+                5,
+                "after v0 5 0",
+                include_str!("../../../database/migrations/0005_after_v0_5_0.sql"),
+            ),
+            file(
+                6,
+                "after v0 5 1",
+                include_str!("../../../database/migrations/0006_after_v0_5_1.sql"),
+            ),
+            file(
+                7,
+                "after v0 5 2",
+                include_str!("../../../database/migrations/0007_after_v0_5_2.sql"),
+            ),
+            file(
+                8,
+                "after v0 5 4",
+                include_str!("../../../database/migrations/0008_after_v0_5_4.sql"),
+            ),
+        ]),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// The checksum this build has for its 0009.
+fn consolidated_0009_checksum() -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha384::digest(
+        include_str!("../../../database/migrations/0009_after_v0_6_0.sql").as_bytes(),
+    )
+    .to_vec()
+}
+
+/// Every object of the `penfii` schema, one line each: columns, constraints, indexes, functions (whole
+/// definitions), triggers, views and the rights on tables. Two databases with the same lines have the same schema.
+async fn schema_lines(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT line FROM (
+             SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' '
+                    || coalesce(column_default, '') AS line
+               FROM information_schema.columns WHERE table_schema = 'penfii' AND table_name <> '_sqlx_migrations'
+             UNION ALL
+             SELECT 'constraint ' || conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid)
+               FROM pg_constraint WHERE connamespace = 'penfii'::regnamespace
+             UNION ALL
+             SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'penfii'
+             UNION ALL
+             SELECT 'function ' || pg_get_functiondef(oid)
+               FROM pg_proc WHERE pronamespace = 'penfii'::regnamespace AND prokind IN ('f', 'p')
+             UNION ALL
+             SELECT 'trigger ' || pg_get_triggerdef(t.oid)
+               FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+              WHERE c.relnamespace = 'penfii'::regnamespace AND NOT t.tgisinternal
+             UNION ALL
+             SELECT 'view ' || viewname || ' ' || definition FROM pg_views WHERE schemaname = 'penfii'
+             UNION ALL
+             SELECT 'rights ' || relname || ' ' || coalesce(relacl::text, '')
+               FROM pg_class WHERE relnamespace = 'penfii'::regnamespace AND relkind IN ('r', 'v', 'S')
+                 AND relname <> '_sqlx_migrations'
+         ) lines ORDER BY line",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A development database that applied the split 0009 and 0010 (with rows in what 0009 made): `admin-cli migrate`
+/// rewrites its history to the consolidated 0009 without running anything again, the rows stay, the schema is exactly
+/// the one a new installation gets, the build accepts the history, and a second run has nothing to do.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_split_0009_history_becomes_the_consolidated_0009_with_the_schema_of_a_new_installation(
+    pool: PgPool,
+) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    // A new installation, for comparison; then the schema goes, history and all.
+    apply_migrations(&pool).await.expect("new installation");
+    let fresh = schema_lines(&pool).await;
+    sqlx::query("DROP SCHEMA penfii CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    run_migrator(&pool, &split_0009_build(), "penfii")
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
+    let error = penfii_core::require_current_schema(&pool)
+        .await
+        .unwrap_err();
+    assert!(error.contains("split migrations 0009-0010"), "{error}");
+    // A row in a table 0009 made.
+    let (user, ws) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(&format!(
+        "INSERT INTO penfii.users (id, email, email_key, display_name) VALUES ('{user}', 'a@x.test', 'a@x.test', 'A');
+         INSERT INTO penfii.workspaces (id, name, time_zone) VALUES ('{ws}', 'Split', 'Asia/Seoul');
+         INSERT INTO penfii.recent_visit_settings (user_id, workspace_id) VALUES ('{user}', '{ws}');"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = history(&pool).await;
+
+    let run = apply_migrations(&pool).await.expect("consolidation");
+    assert!(run.consolidated_split_0009);
+    assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
+    let after = history(&pool).await;
+    // The consolidated 0009 stands in for the two split files.
+    assert_eq!(after.len(), 9);
+    assert_eq!(after[..8], before[..8], "0001 to 0008 are untouched");
+    assert_eq!(after[8].0, 9);
+    assert_eq!(after[8].1, "after v0 6 0");
+    assert_eq!(after[8].2, consolidated_0009_checksum());
+    penfii_core::require_current_schema(&pool)
+        .await
+        .expect("the build accepts the consolidated history");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.recent_visit_settings")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    assert_eq!(
+        schema_lines(&pool).await,
+        fresh,
+        "the split files made the schema of the consolidated 0009"
+    );
+
+    let again = apply_migrations(&pool).await.expect("second run");
+    assert!(!again.consolidated_split_0009);
+    assert_eq!(history(&pool).await, after);
+}
+
+/// A history with the split 0009 alone (a build before 0010), one whose 0010 has another checksum, and one whose
+/// `in_share_scope` still calls `has_project_role` are refused and left exactly as they were.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn an_incomplete_or_changed_split_0009_history_is_refused_untouched(pool: PgPool) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    let full = split_0009_build();
+    let partial = Migrator {
+        migrations: Cow::Owned(full.migrations[..9].to_vec()),
+        ..Migrator::DEFAULT
+    };
+    run_migrator(&pool, &partial, "penfii").await.unwrap();
+    let before = history(&pool).await;
+    let error = apply_migrations(&pool).await.expect_err("0010 is missing");
+    assert!(
+        error
+            .to_string()
+            .contains("not [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"),
+        "{error}"
+    );
+    assert_eq!(history(&pool).await, before);
+
+    // Completed, then 0010's checksum differs from the split build's.
+    run_migrator(&pool, &full, "penfii").await.unwrap();
+    sqlx::query("UPDATE penfii._sqlx_migrations SET checksum = '\\x00'::bytea WHERE version = 10")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = history(&pool).await;
+    let error = apply_migrations(&pool).await.expect_err("a changed file");
+    assert!(error.to_string().contains("migration 10"), "{error}");
+    assert_eq!(history(&pool).await, before);
+
+    // The checksums are right, but `in_share_scope` is 0009's calling version again.
+    sqlx::query("UPDATE penfii._sqlx_migrations SET checksum = decode($1, 'hex') WHERE version = 10")
+        .bind("52298e162ebe82a689b7410018655d20e16fcc68407b2e7b445991d8ad9a6bfbc9d7e7e78ea28c1619a311cfb80e9c2d")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION penfii.in_share_scope(p_project uuid, p_team uuid, p_user uuid) RETURNS boolean
+             LANGUAGE sql STABLE
+             AS $$ SELECT p_project IS NOT NULL AND penfii.has_project_role(p_project, p_user) $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = history(&pool).await;
+    let error = apply_migrations(&pool).await.expect_err("0010 undone");
+    assert!(error.to_string().contains("missing"), "{error}");
+    assert_eq!(history(&pool).await, before);
+}
+
+/// A v0.6.0 database (history 1 to 8) is upgraded by the consolidated 0009 alone: its Doc visits become Recent visits,
+/// the build accepts the history, and `in_share_scope` is the one query.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_v0_6_0_database_upgrades_through_the_consolidated_0009(pool: PgPool) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    run_migrator(&pool, &v0_6_0_build(), "penfii")
+        .await
+        .unwrap();
+    let (user, ws, page) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(&format!(
+        "INSERT INTO penfii.users (id, email, email_key, display_name) VALUES ('{user}', 'a@x.test', 'a@x.test', 'A');
+         INSERT INTO penfii.workspaces (id, name, time_zone) VALUES ('{ws}', 'Upgrade', 'Asia/Seoul');
+         INSERT INTO penfii.doc_pages (id, workspace_id, title, visibility, content_hash, content_md, created_by)
+             VALUES ('{page}', '{ws}', 'Plan', 'WORKSPACE', 'h', 'Plan', '{user}');
+         INSERT INTO penfii.doc_views (user_id, workspace_id, page_id, view_count) VALUES ('{user}', '{ws}', '{page}', 3);"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let run = apply_migrations(&pool).await.expect("upgrade");
+    assert!(
+        !run.consolidated_split_0003
+            && !run.consolidated_split_0004
+            && !run.consolidated_split_0009
+    );
+    assert_eq!(
+        recorded(&pool, "penfii").await,
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+    );
+    assert_eq!(history(&pool).await[8].2, consolidated_0009_checksum());
+    penfii_core::require_current_schema(&pool).await.unwrap();
+    let visits: Vec<(Uuid, String, i32)> =
+        sqlx::query_as("SELECT target_id, kind, visit_count FROM penfii.recent_visits")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(visits, vec![(page, "DOC".to_string(), 3)]);
+    let body: String = sqlx::query_scalar(
+        "SELECT prosrc FROM pg_proc WHERE oid = 'penfii.in_share_scope(uuid, uuid, uuid)'::regprocedure",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!body.contains("has_project_role"), "{body}");
 }

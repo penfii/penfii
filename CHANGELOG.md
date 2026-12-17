@@ -6,11 +6,10 @@ Projects and channels can be archived and moved to the trash, Quick jump and a R
 
 ### Upgrading from 0.6.0
 
-- **Back up first** with `scripts/backup.sh --pause`, and keep the backup until you have checked the result. `db-setup` runs `admin-cli migrate`, which applies migrations `0009_after_v0_6_0.sql` and `0010_share_scope_one_query.sql`. They:
+- **Back up first** with `scripts/backup.sh --pause`, and keep the backup until you have checked the result. `db-setup` runs `admin-cli migrate`, which applies migration `0009_after_v0_6_0.sql`. It:
   - add the archive and trash columns of Projects and channels, and their write guard;
   - turn the Doc home's "opened" list (`doc_views`) into the Recent visits store (`recent_visits`); existing rows are kept as Doc visits;
-  - add ticket templates, label groups and the per-person access version;
-  - write the access rule of Projects (`penfii.in_share_scope`) as one query, so that lists filtered by access stay as fast as in 0.6.0 (0010).
+  - add ticket templates, label groups and the per-person access version.
 - **Going back is a restore, never a downgrade.** There is no down migration: restore the pre-upgrade backup (PostgreSQL **and** the file store) and start the 0.6.0 directory.
 - **New object store image** `pgsty/silo:RELEASE.2026-12-16T00-00-00Z`. It uses the same volume, bucket and app account and is pulled on the first `up`. PostgreSQL stays `postgres:17.12-bookworm`.
 - **Settings:** no new setting is required.

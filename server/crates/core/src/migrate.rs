@@ -231,7 +231,7 @@ static MIGRATOR: Migrator = sqlx::migrate!("../../../database/migrations");
 /// start together deadlock. See `docs/development.md` ("Changing the schema") for what to do instead.
 ///
 /// Before that, a history recorded by a development build with files that this build has merged into
-/// one (the split 0003-0007, the split 0004-0005) is turned into the one file's row
+/// one (the split 0003-0007, the split 0004-0005, the split 0009-0010) is turned into the one file's row
 /// ([`consolidate_split`]); the result says which were.
 pub async fn apply_migrations(pool: &PgPool) -> Result<MigrationRun, sqlx::Error> {
     run(pool, &MIGRATOR, SCHEMA, true).await
@@ -263,6 +263,9 @@ pub struct MigrationRun {
     /// The history held the two split files 0004 (long sessions) and 0005 (doc full width), applied
     /// and unchanged, and now holds the consolidated `0004` instead (nothing was applied again).
     pub consolidated_split_0004: bool,
+    /// The history held the two split files 0009 (after v0.6.0) and 0010 (share scope one query), applied
+    /// and unchanged, and now holds the consolidated `0009` instead (nothing was applied again).
+    pub consolidated_split_0009: bool,
 }
 
 /// [`apply_migrations`] for any migrator and schema; the tests use it with their own. It never
@@ -335,7 +338,8 @@ async fn guarded_run(
              (see docs/development.md, \"Resetting a development database\")."
         )));
     }
-    let (mut consolidated_split_0003, mut consolidated_split_0004) = (false, false);
+    let (mut consolidated_split_0003, mut consolidated_split_0004, mut consolidated_split_0009) =
+        (false, false, false);
     if consolidate && history {
         // Under the migrator's own advisory lock (PostgreSQL advisory locks nest within a session, so
         // `run_direct` below takes it again and releases it once; the second release is ours). A second
@@ -346,6 +350,7 @@ async fn guarded_run(
             .map_err(|error| sqlx::Error::Migrate(Box::new(error)))?;
         consolidated_split_0003 = consolidate_split(conn, migrator, schema, &SPLIT_0003).await?;
         consolidated_split_0004 = consolidate_split(conn, migrator, schema, &SPLIT_0004).await?;
+        consolidated_split_0009 = consolidate_split(conn, migrator, schema, &SPLIT_0009).await?;
     }
     // `run_direct` is what `run` calls once it has a connection; `run` itself cannot be spawned onto
     // another task because of how `Acquire` is declared.
@@ -361,6 +366,7 @@ async fn guarded_run(
     Ok(MigrationRun {
         consolidated_split_0003,
         consolidated_split_0004,
+        consolidated_split_0009,
     })
 }
 
@@ -457,7 +463,41 @@ const SPLIT_0004: Split = Split {
                                                         ('doc_pages', 'full_width'))) = 4",
 };
 
-const SPLITS: &[&Split] = &[&SPLIT_0003, &SPLIT_0004];
+/// The two files of the development builds between v0.6.0 and the v0.6.1 release (never released):
+/// `0009_after_v0_6_0.sql` as it was then, whose `in_share_scope` called `has_project_role`, and
+/// `0010_share_scope_one_query.sql`, which replaced that function with the one query; now one
+/// `0009_after_v0_6_0.sql` that defines the one query from the start. Same schema, and 0010 changed no
+/// data. The entry can go once no such database is left.
+const SPLIT_0009: Split = Split {
+    range: "0009-0010",
+    consolidated: "0009",
+    version: 9,
+    files: &[
+        (
+            9,
+            "after v0 6 0",
+            "9dc874a63a7615c8938fcdb9ef89784fedb0b604344b75ce93d603d1fcdd98db364d0afef9b46aca602ecca07ed2e2dc",
+        ),
+        (
+            10,
+            "share scope one query",
+            "52298e162ebe82a689b7410018655d20e16fcc68407b2e7b445991d8ad9a6bfbc9d7e7e78ea28c1619a311cfb80e9c2d",
+        ),
+    ],
+    versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    // What 0009 made, and the `in_share_scope` of 0010 (one query that does not call `has_project_role`).
+    objects: "SELECT to_regprocedure($1 || '.has_project_role(uuid, uuid)') IS NOT NULL
+        AND to_regclass($1 || '.recent_visits') IS NOT NULL
+        AND to_regclass($1 || '.ticket_templates') IS NOT NULL
+        AND to_regclass($1 || '.label_groups') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = $1 AND table_name = 'projects' AND column_name = 'trashed_at')
+        AND EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = $1 AND p.proname = 'in_share_scope'
+                      AND p.prosrc NOT LIKE '%has_project_role%')",
+};
+
+const SPLITS: &[&Split] = &[&SPLIT_0003, &SPLIT_0004, &SPLIT_0009];
 
 /// Whether a recorded history is that split one, judged by checksums (never by version numbers alone:
 /// a later release may have its own 0004).

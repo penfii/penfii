@@ -260,6 +260,12 @@ async fn run_migrate() {
              consolidated 0004 (nothing was applied again)"
         );
     }
+    if run.consolidated_split_0009 {
+        println!(
+            "migration history: the pre-release split migrations 0009-0010 are now recorded as the \
+             consolidated 0009 (nothing was applied again)"
+        );
+    }
     penfii_core::protect_history(&pool)
         .await
         .unwrap_or_else(|error| fail(format!("migrate: {error}")));
