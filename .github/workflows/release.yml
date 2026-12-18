@@ -276,10 +276,13 @@ jobs:
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft >/tmp/draft 2>/dev/null; then
             [ "$(cat /tmp/draft)" = true ] || { echo "::error::Release $TAG is already published; not touching it"; exit 1; }
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md --title "Penfii ${TAG#v}"
+            # --tag again: an edit of a draft that leaves the tag out can turn it into an untagged draft (v0.6.0).
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --tag "$TAG" --notes-file release-notes.md --title "Penfii ${TAG#v}"
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release-assets/*
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Penfii ${TAG#v}" \
               --notes-file release-notes.md release-assets/*
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,assets --jq '{isDraft,tagName,assets:[.assets[].name]}'
+          linked=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          [ "$linked" = "$TAG" ] || { echo "::error::the draft names tag '$linked', not $TAG"; exit 1; }
