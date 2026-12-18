@@ -7,14 +7,25 @@ Projects and channels can be archived and moved to the trash, Quick jump and a R
 ### Upgrading from 0.6.0
 
 - **Back up first** with `scripts/backup.sh --pause`, and keep the backup until you have checked the result. `db-setup` runs `admin-cli migrate`, which applies migration `0009_after_v0_6_0.sql`. It:
-  - add the archive and trash columns of Projects and channels, and their write guard;
-  - turn the Doc home's "opened" list (`doc_views`) into the Recent visits store (`recent_visits`); existing rows are kept as Doc visits;
-  - add ticket templates, label groups and the per-person access version.
-- **Going back is a restore, never a downgrade.** There is no down migration: restore the pre-upgrade backup (PostgreSQL **and** the file store) and start the 0.6.0 directory.
+  - adds the archive and trash columns of Projects and channels, and their write guard;
+  - turns the Doc home's "opened" list (`doc_views`) into the Recent visits store (`recent_visits`); existing rows are kept as Doc visits;
+  - adds ticket templates, label groups and the per-person access version.
+- **Only from 0.6.0.** The upgrade was tested from v0.6.0. Coming from an older release, upgrade to v0.6.0 first (its section below) and check it.
+- **Going back is a restore, never a downgrade.** There is no down migration: restore the pre-upgrade backup (PostgreSQL **and** the file store) and start the 0.6.0 directory; what was written since is lost. The 0.6.0 images do not run on the upgraded database: their `db-setup` stops with "migration 9 was previously applied but is missing in the resolved migrations" and core-api is not started. A backup made after the upgrade restores only into 0.6.1.
+- **If you ran the default branch between 0.6.0 and 0.6.1** and it applied a migration `0010_share_scope_one_query.sql`, nothing more is needed: `admin-cli migrate` records that 0009 and 0010 as the release's one 0009, applies nothing again and says so.
 - **New object store image** `pgsty/silo:RELEASE.2026-12-16T00-00-00Z`. It uses the same volume, bucket and app account and is pulled on the first `up`. PostgreSQL stays `postgres:17.12-bookworm`.
 - **Settings:** no new setting is required.
 - **Reverse proxies:** the bundled web container no longer compresses `/mcp`. If you put your own proxy in front, do not buffer or compress `/mcp` either (see [Self-hosting](docs/self-hosting.md)).
 - **MCP clients:** the server now advertises the `resources` capability in both protocol eras (see *Changed*).
+- The procedure is in [Self-hosting](docs/self-hosting.md#from-v060-to-v061).
+
+### Supported platforms and known limitations
+
+- The images are `linux/amd64` only, for Docker with Compose v2; other platforms are not tested and not supported.
+- The web app is tested with Chromium, Firefox and WebKit (Playwright) on desktop and phone sizes. Safari on an iPhone or iPad, Korean input with a real input method, high-contrast mode and screen readers were not tested on devices for this release.
+- On a screen between 641 and 960 px wide (a tablet held upright, a narrow window), a thread opens under its channel with a message box of its own; on a phone it is a screen of its own.
+- `{"format": "richtext", ...}` MCP input is still accepted with a warning until v0.7 and will then be refused.
+- See [Known limitations](docs/known-limitations.md) for the full list, including what archived and trashed Projects and channels allow.
 
 ### Changed (API and MCP clients: read this)
 
@@ -125,10 +136,19 @@ Projects and channels can be archived and moved to the trash, Quick jump and a R
 - The findings that remain in the images, and the review of image signing, are in [Development](docs/development.md). In short: `postgres:17.12-bookworm` still carries Debian packages without a fix (Critical, *won't fix*) and three Highs that Debian has fixed but the official image does not carry yet (libpam, zlib, login and passwd); the web image keeps one `go-jose` High.
 - **An MCP subscription stream** no longer sends a notice after its grant was revoked, its token expired or the account was disabled; it ends instead (PFI-132).
 
+### Security notes
+
+- A pre-release scan of images built from this source (Grype 0.122.1, database of 2026-12-17, one database for all five images of the install `compose.yaml`; report-only policy `docker/scan-policy.toml`) found:
+  - **web, object store, OpenSearch:** no Critical, and no High with a fix. The web image keeps the `go-jose` High without a fix (in Caddy's ACME and JOSE code, which the bundled Caddyfile does not use). Compared with 0.6.0, the fixable Highs of the web image (`golang.org/x/net`, `klauspost/compress`) and of the object store (glibc) are gone.
+  - **core-api:** no finding with a fix. Two Criticals published after 0.6.0 (CVE-2026-151128, CVE-2026-151129) are in Debian's `perl-base`, which is part of every Debian base image and has no fix yet; core-api does not run Perl. Its Highs are Debian trixie packages marked *won't fix* or not fixed.
+  - **`postgres:17.12-bookworm`** (the official image, unchanged since 0.6.0): Debian packages without a fix (Critical: glibc, libxml2, SQLite and the same two Perl advisories) and three Highs that Debian has fixed but the official image does not carry yet (libpam CVE-2025-6020, zlib CVE-2026-85091, `login`/`passwd` CVE-2026-150246). PostgreSQL has no published port and is reachable only on the internal `data` network of the Compose file.
+- The Release carries the raw reports and the policy's judgement of the published images, scanned again with the database of the day they are published. No known advisory affects the Rust or npm dependencies (`cargo deny`, `npm audit`).
+
 ### Development
 
 - **Fixed network ranges** for the release smoke test and the restore rehearsal: the five Docker networks they create use small pinned ranges instead of a /16 each. The settings are `SMOKE_DATA_SUBNET`, `REHEARSAL_DATA_SUBNET` and `REHEARSAL_EDGE_SUBNET`; leaving them unset keeps the old behaviour (PFI-138).
 - **Release rehearsal diagnostics:** when the rehearsal finds that a source container changed, it prints which container, its state, its last log lines and the Docker events (PFI-163).
+- **The release workflow** names the tag again when it updates an existing draft, and fails when the draft is not linked to its tag.
 - **E2E isolation:** the E2E audit items A6, A10, A11, B3 and B11 make the data they change instead of using the shared accounts (PFI-142).
 - **Two tests that failed only sometimes** now control their order instead of relying on timing:
   - the bulk permission change test;

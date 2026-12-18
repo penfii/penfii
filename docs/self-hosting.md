@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.6.0, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.6.1, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -33,7 +33,7 @@ To **upgrade**, unpack the new ZIP into a new directory, copy your `.env` over, 
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.6.0      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.6.1      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -345,7 +345,7 @@ For a source install, take a consistent backup with `--pause`, then check out th
 
 ```sh
 git fetch --tags
-git checkout v0.6.0
+git checkout v0.6.1
 cd docker
 docker compose up -d --build
 ```
@@ -362,7 +362,9 @@ v0.6.1 adds archiving and a trash for Projects and channels, Recent visits, tick
 4. **Your own reverse proxy**, if you have one in front of the web container, must not buffer or compress `/mcp` (see [The MCP gateway](#the-mcp-gateway-optional)); the bundled web container no longer compresses it.
 5. **Check:** core-api answers `/readyz`; open a Project, a Doc and a channel; `docker compose logs db-setup` shows the migration applied.
 
-**Going back is a restore, never a downgrade.** There is no down migration: restore the backup taken before the upgrade (PostgreSQL **and** the file store) and start the v0.6.0 directory.
+**Going back is a restore, never a downgrade.** There is no down migration: restore the backup taken before the upgrade (PostgreSQL **and** the file store) and start the v0.6.0 directory. The v0.6.0 images do not run on the upgraded database: their `db-setup` stops with "migration 9 was previously applied but is missing in the resolved migrations", so core-api is not started; what was written since the backup is lost. A backup made after the upgrade restores only into v0.6.1.
+
+If you ran a commit of the default branch between v0.6.0 and v0.6.1 that had a migration `0010_share_scope_one_query.sql`, nothing more is needed: v0.6.1's `admin-cli migrate` records its 0009 and 0010 as the one 0009 of the release (it applies nothing again; the schema is the same) and says so in its output.
 
 ### From v0.5.4 to v0.6.0
 
