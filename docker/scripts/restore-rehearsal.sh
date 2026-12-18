@@ -8,7 +8,10 @@
 #
 # The legacy "restore-rehearsal.sh backup" command accepts the same options.
 # Put backups outside the install and any source checkout. The parent must exist.
-# SOURCE_PROJECT (penfii) and SOURCE_ENV (<install>/.env) select the source.
+# SOURCE_PROJECT (penfii) and SOURCE_ENV (<install>/.env) select the source. SOURCE_COMPOSE_FILES (default: none)
+# names the Compose files the source runs with besides compose.yaml, separated by ":", in the order of its -f options.
+# Without them Compose 2 sees a network the source created with another setting as changed, and its `run` stops the
+# source's containers and recreates that network.
 # REHEARSAL_PROJECT (penfii-rehearsal), REHEARSAL_PORT (18080) and
 # REHEARSAL_SUBNET (172.29.250.0/24) select the isolated project on restore. REHEARSAL_DATA_SUBNET and
 # REHEARSAL_EDGE_SUBNET (default: none, Docker picks a whole /16 of its pools for each) pin the rehearsal's `data` and
@@ -42,7 +45,15 @@ compose() (
   done
   docker compose "$@"
 )
-src() { compose -p "$SOURCE_PROJECT" -f "$INSTALL/compose.yaml" --env-file "$SOURCE_ENV" "$@"; }
+src() {
+  local -a files=(-f "$INSTALL/compose.yaml") extra=()
+  local file
+  if [ -n "${SOURCE_COMPOSE_FILES:-}" ]; then
+    IFS=: read -r -a extra <<< "$SOURCE_COMPOSE_FILES"
+    for file in "${extra[@]}"; do files+=(-f "$file"); done
+  fi
+  compose -p "$SOURCE_PROJECT" "${files[@]}" --env-file "$SOURCE_ENV" "$@"
+}
 rh() {
   compose -p "$REHEARSAL_PROJECT" -f "$state/compose.yaml" -f "$state/isolation.yaml" \
     --env-file "$dir/source.env" --env-file "$state/rehearsal.env" "$@"

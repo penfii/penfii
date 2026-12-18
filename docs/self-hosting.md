@@ -119,7 +119,9 @@ scripts/backup.sh --pause ~/penfii-backups/2026-12-07
   different bytes. If tar reports a change during the read, the manifest records `archive_changed_while_reading yes`.
 - `SOURCE_PROJECT` defaults to `penfii`. Set it if the source stack uses `docker compose -p`. `SOURCE_ENV`
   defaults to the install's `.env`. Set it to an absolute path when taking a backup of an existing stack
-  with tools from a newly unpacked ZIP.
+  with tools from a newly unpacked ZIP. `SOURCE_COMPOSE_FILES` (absolute paths separated by `:`) names the Compose
+  files the stack runs with besides `compose.yaml`, such as an override that changes a network: from `compose.yaml`
+  alone, Compose 2 sees such a network as changed, stops the stack and recreates the network.
 
 Use a new output directory outside the install or repository, with an existing parent. The caller writes the
 directory and files with modes 700 and 600. Each complete backup contains the PostgreSQL dump, the file store

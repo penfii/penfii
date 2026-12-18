@@ -15,7 +15,7 @@
 # Settings (environment): SMOKE_PROJECT (Compose project, default penfii-smoke), SMOKE_PORT (default 18081, on
 # 127.0.0.1), SMOKE_SUBNET (frontend network range, default 172.29.251.0/24), SMOKE_DATA_SUBNET (data network range,
 # default 172.29.253.0/26; `env` writes it to DIR/smoke-networks.yaml, which every later command adds to the Compose
-# files), and for `rehearse` SMOKE_REHEARSAL_PROJECT (default <project>-rehearsal), SMOKE_REHEARSAL_PORT (18082),
+# files, and `rehearse` gives to the backup tools as SOURCE_COMPOSE_FILES), and for `rehearse` SMOKE_REHEARSAL_PROJECT (default <project>-rehearsal), SMOKE_REHEARSAL_PORT (18082),
 # SMOKE_REHEARSAL_SUBNET (frontend, 172.29.252.0/24), SMOKE_REHEARSAL_DATA_SUBNET (data, 172.29.253.64/26) and
 # SMOKE_REHEARSAL_EDGE_SUBNET (the rehearsal's published-port network, 172.29.253.128/26). Left to
 # Docker, each network without a range takes a whole /16 of the daemon's pools (about 30 in all) and a few stacks next
@@ -115,6 +115,9 @@ rehearse() (
   script="$copy/scripts/restore-rehearsal.sh"
   export SOURCE_PROJECT="$P"
   export SOURCE_ENV="$DIR/.env"
+  # The backup tools read the source with the same Compose files: from compose.yaml alone, Compose 2 sees the pinned
+  # data network as changed, and its `run` stops the stack and recreates that network.
+  if [ -f "$NETWORKS" ]; then export SOURCE_COMPOSE_FILES="$NETWORKS"; fi
   export REHEARSAL_PROJECT="${SMOKE_REHEARSAL_PROJECT:-$P-rehearsal}"
   export REHEARSAL_PORT="${SMOKE_REHEARSAL_PORT:-18082}"
   export REHEARSAL_SUBNET="${SMOKE_REHEARSAL_SUBNET:-172.29.252.0/24}"

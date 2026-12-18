@@ -38,6 +38,21 @@ for args in missing empty; do
 done
 echo "ok: backup requires an explicit destination"
 
+# The source is read with every Compose file it runs with: from compose.yaml alone, Compose 2 sees a network created
+# with an override (the smoke's pinned data range) as changed, and `run` stops the source and recreates the network.
+(
+  compose() { printf '%s\n' "$@" > "$work/src-args"; }
+  INSTALL=/install SOURCE_PROJECT=source SOURCE_ENV=/install/.env
+  SOURCE_COMPOSE_FILES=/install/networks.yaml:/other/extra.yaml
+  src ps -q
+  printf '%s\n' -p source -f /install/compose.yaml -f /install/networks.yaml -f /other/extra.yaml \
+    --env-file /install/.env ps -q | diff - "$work/src-args"
+  SOURCE_COMPOSE_FILES=
+  src ps -q
+  printf '%s\n' -p source -f /install/compose.yaml --env-file /install/.env ps -q | diff - "$work/src-args"
+)
+echo "ok: the source is read with the Compose files it runs with"
+
 (
   docker() {
     case "$2" in

@@ -72,7 +72,8 @@ restored hashes against the recorded hashes. `restore` also runs `ANALYZE` on th
 different moments. The completion marker is authoritative. A completed best-effort backup writes
 `BEST-EFFORT.sha256` and returns 2. A completed consistent backup writes `SHA256SUMS` and returns 0.
 
-Set `SOURCE_PROJECT` if you started the source with a different Compose project name. The rehearsal uses its
+Set `SOURCE_PROJECT` if you started the source with a different Compose project name, and `SOURCE_COMPOSE_FILES`
+(absolute paths, separated by `:`) if you start it with more Compose files than `compose.yaml`. The rehearsal uses its
 own project and opens on `http://127.0.0.1:18080`. If you copy the install by hand, keep `minio/setup.sh` readable
 by the one-shot container (`chmod 644 minio/setup.sh` is sufficient) and keep `.env` private.
 The backup holds clear-text data and secrets. Encrypt it before copying it elsewhere and keep the key separate.
