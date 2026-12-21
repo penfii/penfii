@@ -28,7 +28,7 @@ sha2 = "0.10"
 sha1 = "0.10"
 aes-gcm = "0.10"
 hmac = "0.12"
-rand = "0.8"
+rand = "0.10"
 hex = "0.4"
 tower-http = { version = "0.6", features = ["catch-panic", "cors", "set-header", "trace"] }
 tower = { version = "0.5", features = ["util"] }
