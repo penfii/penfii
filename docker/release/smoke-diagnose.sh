@@ -12,8 +12,15 @@ source_services() {
   local ids
   ids="$(dc ps -a -q)"
   [ -n "$ids" ] || die "source stack is missing"
+  # Docker lists a container's mounts in no fixed order: the same two mounts came back the other way round within one
+  # minute (v0.7.0 publish run, minio-setup, PFI-163). They are compared as a set, sorted by destination.
   # shellcheck disable=SC2086
-  docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.Id}} {{.State.StartedAt}} {{json .Mounts}}' $ids | sort
+  docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.Id}} {{.State.StartedAt}} {{json .Mounts}}' $ids |
+    python3 -I -c 'import json, sys
+for line in sys.stdin:
+    svc, cid, started, mounts = line.rstrip("\n").split(" ", 3)
+    mounts = sorted(json.loads(mounts) or [], key=lambda m: json.dumps(m, sort_keys=True))
+    print(svc, cid, started, json.dumps(mounts, sort_keys=True))' | sort
 }
 
 # What a container looked like when it was compared, and why it may have changed.

@@ -288,7 +288,7 @@ echo "ok: the restore analyzes the database after the load and before the baseli
             *RestartCount*) echo '  state: status=running running=true restarting=false exit_code=0 oom_killed=true'
               echo '  restart_count=1 restart_policy=unless-stopped error=""';;
             *'Health.Log'*) echo '  health probe 04:16:00 exit=0 "ok"';;
-            *com.docker.compose.service*) printf 'core-api core-api-id %s [mounts]\nminio minio-id %s [mounts]\n' "$STARTED_CORE" "$STARTED_MINIO";;
+            *com.docker.compose.service*) printf 'core-api core-api-id %s %s\nminio minio-id %s %s\n' "$STARTED_CORE" "$MOUNTS_CORE" "$STARTED_MINIO" "$MOUNTS_MINIO";;
           esac
         fi;;
       logs) echo 'core-api: shutting down';;
@@ -296,8 +296,17 @@ echo "ok: the restore analyzes the database after the load and before the baseli
       info) echo 'memory=7000000000 cpus=2 docker=29.0.0';;
     esac
   }
+  bind='{"Destination":"/setup.sh","Mode":"ro","RW":false,"Source":"/install/minio/setup.sh","Type":"bind"}'
+  volume='{"Destination":"/data","Driver":"local","Name":"v1","RW":true,"Source":"/var/lib/docker/volumes/v1/_data","Type":"volume"}'
+  MOUNTS_CORE='[]' MOUNTS_MINIO="[$volume,$bind]"
   STARTED_CORE=t1 STARTED_MINIO=t1; before="$(source_services)"
   [ "$(source_services)" = "$before" ]
+  # Docker lists the mounts of a container in no fixed order: the same set the other way round is no change (PFI-163).
+  MOUNTS_MINIO="[$bind,$volume]"
+  [ "$(source_services)" = "$before" ] || { echo "error: the same mounts in another order counted as a change" >&2; exit 1; }
+  MOUNTS_MINIO="[$bind,${volume//v1/v2}]"
+  [ "$(source_services)" != "$before" ] || { echo "error: a different mount was not seen" >&2; exit 1; }
+  MOUNTS_MINIO="[$volume,$bind]"
   STARTED_CORE=t2; after="$(source_services)"
   [ "$after" != "$before" ]
   explain_source_change "$before" "$after" 1797400000 2>"$work/explain"
@@ -310,4 +319,4 @@ echo "ok: the restore analyzes the database after the load and before the baseli
   if grep -q 'exec_start' "$work/explain"; then echo "error: printed an exec event" >&2; exit 1; fi
   grep -q 'memory=7000000000' "$work/explain"
 )
-echo "ok: a changed source container is named with its state, log and events"
+echo "ok: a changed source container is named with its state, log and events, and mounts are compared as a set"
