@@ -20,7 +20,7 @@
     "@shikijs/themes": "4.6.1",
     "@tanstack/react-query": "5.108.8",
     "github-slugger": "2.0.0",
-    "mermaid": "12.4.1",
+    "mermaid": "13.0.0",
     "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1",
