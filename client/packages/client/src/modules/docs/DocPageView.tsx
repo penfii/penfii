@@ -10,7 +10,7 @@ import { Button, Dialog, EmptyState } from '../../design/ui'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { Sheet } from '../../design/Sheet'
 import { useAsideAsSheet, useAsideCollapsed } from './asidePreference'
-import { Link, useLocation } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { notify } from '../../design/notices'
 import { MoreIcon } from '../../design/icons'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -22,6 +22,7 @@ import { useSession } from '../identity/useSession'
 import { DocAccessDialog } from './DocAccessDialog'
 import { DocBackrefs } from './DocBackrefs'
 import { DocComments } from './DocComments'
+import { TrashBanner, usePurgeDoc, useRestoreDoc } from './DocTrash'
 import { DocSelectionTicket, useTicketFromDoc } from './ticketFromDoc'
 import { DocHistoryDialog } from './DocHistoryDialog'
 import { UnsavedBlocker } from '../../ui/UnsavedBlocker'
@@ -117,6 +118,10 @@ export function DocPageView({
   }, [gone, queryClient, workspaceId])
   // Other people's saved changes (and the loss of the page) reach this page while it is open, read or being edited.
   useDocLive(docId, workspaceId)
+  // A page in the trash is read-only here; restoring it or erasing it for good is asked for in its banner.
+  const navigate = useNavigate()
+  const restoreFlow = useRestoreDoc(workspaceId)
+  const purgeFlow = usePurgeDoc(workspaceId, () => void navigate(`/w/${workspaceId}/docs`))
   // PFI-085 #7: the page's place (its project and parent) when it was opened. A change that this tab did not make is
   // someone else's move, and the reader is told where the page is now.
   const place = page.data ? `${page.data.projectId ?? ''}/${page.data.parentId ?? ''}` : null
@@ -138,7 +143,8 @@ export function DocPageView({
   const placeTree = useQuery({ ...queries.docTree(workspaceId, null), enabled: movedByOther })
   const sharedWith = useScopeLabel(workspaceId, { visibility: page.data?.visibility ?? 'WORKSPACE', projectId: page.data?.scopeProjectId ?? null, teamId: page.data?.scopeTeamId ?? null })
   // Opening a page I can read is noted in my own history once per open (the page itself is not touched).
-  const opened = page.isSuccess
+  // A page in the trash is not noted: the server refuses it (and its incoming links) until it is restored.
+  const opened = page.isSuccess && !page.data.trash
   useEffect(() => {
     if (!opened) return
     void Promise.resolve().then(() => api.recordDocView(docId)).catch(() => undefined)
@@ -633,6 +639,7 @@ export function DocPageView({
   const user = session.data
   const localDraft = !editing ? (stored?.draft ?? null) : null
   const canEdit = data.rights.edit
+  const trash = data.trash
   const versionLine =
     data.latestVersionNo === null
       ? t('docs.version.none')
@@ -669,14 +676,14 @@ export function DocPageView({
             >
               {asideAsSheet || asideCollapsed ? t('docs.aside.show') : t('docs.aside.hide')}
             </Button>
-            <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={data.id} />
-            <Button variant="secondary" onClick={() => setAccessOpen(true)}>{t('docs.access.open')}</Button>
+            {trash ? null : <FavoriteButton workspaceId={workspaceId} kind="DOC" targetId={data.id} />}
+            {trash ? null : <Button variant="secondary" onClick={() => setAccessOpen(true)}>{t('docs.access.open')}</Button>}
             <Button variant="secondary" onClick={() => setHistoryOpen(true)}>{t('docs.history')}</Button>
             {canEdit ? (
               <Button variant="secondary" disabled={!data.hasUnversionedChanges || !data.title.trim() || versioning} onClick={() => void createVersion()}>{t('docs.version.create')}</Button>
             ) : null}
             {canEdit ? <Button onClick={() => void beginEdit()}>{t('docs.edit')}</Button> : null}
-            <Popover label={t('docs.more')} icon={<MoreIcon />} iconOnly align="end">
+            {trash ? null : <Popover label={t('docs.more')} icon={<MoreIcon />} iconOnly align="end">
               {(close) => (
                 <div className="menu-list">
                   <DocPlaceEntries workspaceId={workspaceId} page={data} close={close} onAction={setPlaceAction} />
@@ -685,7 +692,7 @@ export function DocPageView({
                   <DocDeleteEntry page={data} close={close} onAction={setPlaceAction} />
                 </div>
               )}
-            </Popover>
+            </Popover>}
           </span>
         )}
       </div>
@@ -767,7 +774,9 @@ export function DocPageView({
         </div>
       ) : null}
       {!data.title.trim() && !editing ? <p className="doc-banner is-warning" role="status">{t('docs.untitled.notice')}</p> : null}
-      {!canEdit ? <p className="doc-banner">{t('docs.readOnly')}</p> : null}
+      {trash ? (
+        <TrashBanner page={data} trash={trash} busy={restoreFlow.busy} onRestore={() => restoreFlow.restore({ id: data.id, title: data.title })} onPurge={() => purgeFlow.purge({ id: data.id, title: data.title })} />
+      ) : !canEdit ? <p className="doc-banner">{t('docs.readOnly')}</p> : null}
       {!editing && canEdit && !savedMd.trim() ? (
         <EmptyState title={t('docs.empty.title')} body={t('docs.empty.body')}>
           <Button onClick={() => void beginEdit()}>{t('docs.empty.start')}</Button>
@@ -796,7 +805,7 @@ export function DocPageView({
         <div className="doc-content" ref={contentRef} tabIndex={-1}><DocMarkdown workspaceId={workspaceId} source={savedMd} context="document" headingIdPrefix={headingPrefix} /></div>
       )}
       {editing ? null : <DocSelectionTicket containerRef={contentRef} onCreate={(text) => void makeTicket({ selection: text })} />}
-      {user ? (
+      {user && !trash ? (
         <DocComments workspaceId={workspaceId} docId={docId} userId={user.id} canManage={data.myRole === 'MANAGER'} refreshTick={0} targetCommentId={target?.comment ?? null} onMakeTicket={editing ? undefined : (comment) => makeTicket({ comment })} />
       ) : null}
       </div>
@@ -805,6 +814,8 @@ export function DocPageView({
         <DocAside items={headings} page={data} workspaceId={workspaceId} sharedWith={sharedWith} locale={locale} inSheet onNavigate={() => setAsideSheetOpen(false)} />
       </Sheet>
       </div>
+      {restoreFlow.dialogs}
+      {purgeFlow.dialogs}
       <DocAccessDialog open={accessOpen} page={data} workspaceId={workspaceId} onClose={() => setAccessOpen(false)} />
       <DocHistoryDialog
         open={historyOpen}
@@ -911,7 +922,7 @@ function DocAside({ items, page, workspaceId, sharedWith, locale, inSheet = fals
           </ul>
         </section>
       ) : null}
-      <DocBackrefs docId={page.id} workspaceId={workspaceId} />
+      {page.trash ? null : <DocBackrefs docId={page.id} workspaceId={workspaceId} />}
       <section>
         <h2>{t('docs.aside.info')}</h2>
         <dl className="doc-facts">

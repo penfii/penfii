@@ -4,6 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
 import type { ProjectView, TableColumn, ViewDefinition, ViewLayout, ViewTargetKind } from '@penfii/contracts'
 import { api } from '../../api'
+import { notify } from '../../design/notices'
+import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { useSession } from '../identity'
 import { queryKeys } from '../../queryKeys'
@@ -104,6 +106,7 @@ export function viewsQueryKey(target: WorkTarget): readonly unknown[] {
  * offers Board, List and Table; a Team or the Workspace offer List and Table.
  */
 export function useWorkView(target: WorkTarget, onMissing: () => void) {
+  const { t } = useI18n()
   const queryClient = useQueryClient()
   const [params, setParams] = useSearchParams()
   const kind: ViewTargetKind = target.kind
@@ -133,6 +136,20 @@ export function useWorkView(target: WorkTarget, onMissing: () => void) {
   // The person's own display of this View (layout, density, columns) is kept on this device and is never part of the View.
   const session = useSession()
   const userId = session.data?.id ?? 'anonymous'
+  const missingPlanningIds = active?.missingPlanningIds?.slice().sort().join(',')
+  const missingPlanningKey = missingPlanningIds && `penfii.work.view.planningGone.${userId}.${active?.id}.${missingPlanningIds}`
+  const notifiedPlanning = useRef(new Set<string>())
+  useEffect(() => {
+    if (!missingPlanningKey || notifiedPlanning.current.has(missingPlanningKey)) return
+    notifiedPlanning.current.add(missingPlanningKey)
+    try {
+      if (localStorage.getItem(missingPlanningKey)) return
+      localStorage.setItem(missingPlanningKey, '1')
+    } catch {
+      // The notice still shows once for this visit.
+    }
+    notify({ message: t('planning.delete.viewAdjusted') })
+  }, [missingPlanningKey, t])
   const storeKey = prefsKey(userId, key, active?.id ?? null)
   const [prefsTick, setPrefsTick] = useState(0)
   // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -4253,6 +4253,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sprints/{id}/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview the visible Ticket impact of deleting a planned or canceled Sprint */
+        get: operations["sprintDeletePreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sprints/{id}": {
         parameters: {
             query?: never;
@@ -4263,7 +4280,8 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete a planned or canceled Sprint and release linked Tickets */
+        delete: operations["deleteSprint"];
         options?: never;
         head?: never;
         patch: operations["updateSprint"];
@@ -4317,6 +4335,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/milestones/{id}/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview the visible Ticket impact of deleting a canceled Milestone */
+        get: operations["milestoneDeletePreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/milestones/{id}": {
         parameters: {
             query?: never;
@@ -4327,7 +4362,8 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete a canceled Milestone and release linked Tickets */
+        delete: operations["deleteMilestone"];
         options?: never;
         head?: never;
         patch: operations["updateMilestone"];
@@ -5206,16 +5242,118 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A Doc page with its saved content, revisionNo (the Save token), latestVersionNo and hasUnversionedChanges. Content is written by Save (PUT /content) and, for the co-editing socket, by materialization. */
+        /** A Doc page with its saved content, revisionNo (the Save token), latestVersionNo and hasUnversionedChanges. Content is written by Save (PUT /content) and, for the co-editing socket, by materialization. A page in the trash is answered, read-only (rights.edit is false), to a person who could read it, with a trash block: trashedAt, trashedBy, canRestore, canPurge, restoreBlocked, restorePages, restoreTo (where a restore would put it, null when that place no longer works) and needsPlace, purgeAt (always null). Anyone else gets 404. */
         get: operations["getDoc"];
         put?: never;
         post?: never;
-        /** Soft-delete the page and the pages below it that the caller may manage */
+        /** Move the page, and the pages below it that the caller may manage, to the trash. They keep their text, Versions, comments and files, are hidden from the tree, search and links, and stay there until a manager restores them (POST restore) or erases them (POST purge); there is no automatic cleanup. A page below it that the caller may not manage stays live and goes up one level. 409 doc_in_trash is the answer to any write to a page that is in the trash. */
         delete: operations["deleteDoc"];
         options?: never;
         head?: never;
         /** Rename (edit right, title must not be empty), set the Project (manage right) or set fullWidth, the page's layout (edit right). No revision precondition; fullWidth is a setting of the page and changes neither revisionNo nor the content. */
         patch: operations["updateDoc"];
+        trace?: never;
+    };
+    "/v1/docs/{id}/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the confirmation of the move to the trash shows: descendants (the pages below this one that go to the trash with it, the ones the caller manages) and movesUp (the pages below it the caller can read but may not manage; they stay and go up one level). Pages the caller cannot read are counted nowhere. Manage right required; nothing is changed. */
+        get: operations["previewDeleteDoc"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/docs/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The pages of the Workspace that are in the trash and that the caller may read, newest first: one row for each delete (the page that was deleted; pages that went with it are counted in pages). Each row says whether the caller may restore (canRestore) or erase (canPurge) it. Docs are never removed automatically: purgeAt is always null. projectId narrows the list to one Project's pages. */
+        get: operations["listDocTrash"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/restore-places": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where a page in the trash can be restored to, for a manager of the page: top (the top of the tree, or of the page's Project, is allowed) and the live pages of the same Workspace and Project under which the caller may add pages (parentId is null for a page whose parent the caller cannot read). It never names the place the page was in. q narrows the pages by title. 404 for a page that is not in the trash. */
+        get: operations["listDocRestorePlaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore a page from the trash, for a manager of the page. Without a body (or without parentId) the page goes back where it was when that place still works; otherwise nothing is written and the answer is 409 restore_place_required (choose a place with parentId, see restore-places) or 409 no_restore_place (the caller has no place to offer). parentId names the page to restore under, or null for the top of the tree. The pages that went to the trash with it (the same delete), below it, still there and manageable by the caller come back with it; pages another delete moved stay. Answers the page as GET /v1/docs/{id} does. */
+        post: operations["restoreDoc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/purge-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What erasing a page in the trash would remove and keep, for the confirmation: versions, comments, filesErased (files nothing else names), filesKept (files another page, Ticket or message still names), trashedBelow (pages below it that stay in the trash, the ones the caller can read) and hiddenBelow (there are more that the caller cannot read). Manager of the page only; nothing is changed. */
+        get: operations["previewPurgeDoc"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/docs/{id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Erase a page in the trash for good, keeping only an empty marker. Manager of the page only; needs a recent sign-in and a web session (not offered over MCP). Erased: the text, Versions, comments, collaboration state, the page's own list entries and the files nothing else names. Kept: every other page (also those below it that are in the trash), originals shared elsewhere, files another page, Ticket or message still names, the audit entry. 404 for a page that is not in the trash. */
+        post: operations["purgeDoc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/docs/{id}/move-preview": {
@@ -8380,6 +8518,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{id}/purge-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What deleting the Project in the trash for good would remove, for the person about to confirm it: whether they may, why not, the counts of what they may read (content they cannot read is named by kind only), and whether their sign-in is recent enough. Read-only. Only for people who administer the Project. */
+        get: operations["getProjectPurgeImpact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/channels/{id}/purge-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What deleting the channel in the trash for good would remove, for the person about to confirm it: whether they may, why not, the counts of what they may read (content they cannot read is named by kind only), and whether their sign-in is recent enough. Read-only. Only for people who run the channel. */
+        get: operations["getChannelPurgeImpact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete a Project in the trash for good. Only a person who administers the Project and is a Workspace owner or admin. Web only: it needs a session with a recent sign-in (403 `reauth_required` otherwise), and MCP has no tool for it (the web-only list names where a person does it). Nothing else is deleted and nothing is half deleted: a failure changes nothing. Shared Docs, Tickets moved to other Projects, other Projects' own records, files that something else still names and the audit log stay; a Project's ticket prefix is never used again. The Project's channels, Tickets and their files, Sprints, Milestones and the Docs shared with it alone go with it. */
+        post: operations["purgeProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/channels/{id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete a channel in the trash for good. Only the channel's manager who is also a Workspace owner or admin. Web only: it needs a session with a recent sign-in (403 `reauth_required` otherwise), and MCP has no tool for it (the web-only list names where a person does it). Nothing else is deleted and nothing is half deleted: a failure changes nothing. Shared Docs, Tickets moved to other Projects, other Projects' own records, files that something else still names and the audit log stay; a Project's ticket prefix is never used again. Its messages and files go; Tickets made in a public channel stay without it. Tickets made in a private channel must be dealt with first. */
+        post: operations["purgeChannel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/trash-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The Workspace's setting of the automatic clean-up of the trash, for any member; only owners and admins may change it. */
+        get: operations["getTrashSettings"];
+        /** Turns the automatic permanent deletion of Projects and channels in the trash on or off and sets its period (1 to 3650 days; 30 by default when turned on). Workspace owners and admins only. This authorizes the server to delete on its own schedule; it is a separate decision from the manual deletion, which asks for a recent sign-in. */
+        put: operations["setTrashSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{id}/space-trash": {
         parameters: {
             query?: never;
@@ -8389,6 +8613,57 @@ export interface paths {
         };
         /** The Projects and channels the person may restore from the trash, newest first. A Project is listed to its admins; a channel to the people who run it (its manager, its Project's admin, a Workspace owner or admin for a public Workspace-wide channel). Others are never listed, whatever their name or visibility. Names, who moved them and when, and the state a restore returns them to; never the content. */
         get: operations["listSpaceTrash"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/space-archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The archived Projects and channels (not those in the trash) that the person runs, newest first: a Project's admins, a channel's manager, its Project's admin, a Workspace owner or admin for a public Workspace-wide channel. Others are never listed. */
+        get: operations["listSpaceArchive"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/ticket-trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tickets in the trash of every Project of the Workspace that the person administers, a page at a time. Projects the person does not administer, and Projects in the trash, are not read. */
+        get: operations["listWorkspaceTicketTrash"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{id}/ticket-archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Archived Tickets of every Project of the Workspace that the person administers, a page at a time. A Ticket in a private channel the person cannot read is left out before anything is counted. */
+        get: operations["listWorkspaceTicketArchive"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8719,6 +8994,26 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        PlanningDeletePreview: {
+            /** Format: int64 */
+            version: number;
+            /** Format: int64 */
+            linkedCount: number;
+            /** Format: int64 */
+            done: number;
+            /** Format: int64 */
+            canceled: number;
+            /** Format: int64 */
+            unfinished: number;
+        };
+        PlanningDeleteBody: {
+            /** Format: int64 */
+            expectedVersion: number;
+            /** Format: int64 */
+            expectedLinkedCount?: number;
+            /** Format: uuid */
+            reassignTo?: string | null;
+        };
         AutomationTemplateInput: {
             name: string;
             /** @enum {string} */
@@ -8868,7 +9163,8 @@ export interface components {
             /** @enum {string} */
             state: "DRAFT" | "ACTIVE" | "DISABLED" | "SUSPENDED";
             /** @enum {string|null} */
-            suspendedReason: "APPROVAL_LOST" | "REPEATED_FAILURES" | "SCOPE_INVALID" | "TRANSITION_REMOVED" | null;
+            suspendedReason: "APPROVAL_LOST" | "TARGET_ARCHIVED" | "REPEATED_FAILURES" | "SCOPE_INVALID" | "TRANSITION_REMOVED" | null;
+            suspendedTarget: components["schemas"]["AutomationSuspendedTarget"] | null;
             activeVersionNo: number | null;
             /** @enum {string|null} */
             triggerKind: "EVENT" | "SCHEDULE" | "DUE_DATE" | "MANUAL" | null;
@@ -8877,6 +9173,13 @@ export interface components {
             recentProblems: components["schemas"]["AutomationRecentProblems"];
             /** Format: date-time */
             updatedAt: string;
+        };
+        AutomationSuspendedTarget: {
+            /** @enum {string} */
+            kind: "CHANNEL";
+            /** Format: uuid */
+            id: string;
+            name: string | null;
         };
         /** @description Runs of the last 7 days that ended in FAILED, PARTIAL, BLOCKED_PERMISSION, BLOCKED_WORKFLOW, BLOCKED_MAPPING or BLOCKED_LOOP (the run log's PROBLEMS result filter). Counts and times only. */
         AutomationRecentProblems: {
@@ -9483,6 +9786,8 @@ export interface components {
             canManage?: boolean;
             /** @description Whether the person asking may create and edit Tickets in the Project (Project editor or admin of a Project that is not archived). A viewer takes part and reads only; nobody edits an archived Project. */
             canEdit?: boolean;
+            /** @description For a Project the person does not take part in and that has any: up to three contactable Project admins to ask (display name and avatar only), so a list row needs no request of its own. Absent otherwise. */
+            joinContacts?: components["schemas"]["ProjectJoinContacts"];
         };
         Channel: {
             /** Format: uuid */
@@ -10165,20 +10470,32 @@ export interface components {
             trashedAt: string | null;
             formerAdmins: components["schemas"]["FormerAdmin"][];
         };
+        /** @description One person to ask how to take part in a Project: a display name and an avatar. Only a Workspace fallback contact carries a role. */
         JoinGuideContact: {
             /** Format: uuid */
             userId: string;
             displayName: string;
-            /** @enum {string} */
-            role: "OWNER" | "ADMIN";
+            /**
+             * @description Only on a Workspace fallback contact (contactScope WORKSPACE_ADMINS); a Project contact has none.
+             * @enum {string}
+             */
+            role?: "OWNER" | "ADMIN";
             hasAvatar: boolean;
         };
-        /** @description What the screen of a Project the person cannot enter shows: its name, whether it is archived, and up to three Workspace owners and admins to ask. Nothing of the Project's own people, roles, counts or content. */
+        /** @description The contactable Project admins a Space list carries for a Project the person does not take part in (at most three, directly granted admins first, then by name). */
+        ProjectJoinContacts: {
+            /** @enum {string} */
+            contactScope: "PROJECT_ADMINS";
+            contacts: components["schemas"]["JoinGuideContact"][];
+        };
+        /** @description What the screen of a Project the person cannot enter shows: its name, whether it is archived, and up to three people to ask. PROJECT_ADMINS: contactable admins of the Project (display name and avatar only, directly granted admins first, then by name); WORKSPACE_ADMINS: the Workspace owner and admins, when the Project has none. Nothing of the Project's other people, roles, counts or content. A Project the person takes part in, one in the trash or an unknown id is 404. */
         ProjectJoinGuide: {
             /** Format: uuid */
             projectId: string;
             name: string;
             archived: boolean;
+            /** @enum {string} */
+            contactScope: "PROJECT_ADMINS" | "WORKSPACE_ADMINS";
             contacts: components["schemas"]["JoinGuideContact"][];
         };
         /** @description The lifecycle state of a Project or a channel. The two marks are independent: archived, in the trash, both or neither; restoring from the trash returns it to what it was before. */
@@ -10203,6 +10520,95 @@ export interface components {
              */
             expectedState?: "ACTIVE" | "ARCHIVED" | "TRASHED" | null;
         };
+        /** @description The confirmation of a permanent deletion of a Project or channel in the trash. The name is typed by the person (a channel's with or without its `#`). `expectedTrashedAt` is the time the confirmation was opened for: when the item was restored and trashed again since, the request is refused with 409 `state_changed`. */
+        SpacePurgeRequest: {
+            confirmName: string;
+            /** Format: date-time */
+            expectedTrashedAt?: string | null;
+        };
+        /** @description What a deletion removes, counted over what the person may read. */
+        SpacePurgeCounts: {
+            /** Format: int64 */
+            channels: number;
+            /** Format: int64 */
+            tickets: number;
+            /** Format: int64 */
+            docs: number;
+            /** Format: int64 */
+            messages: number;
+            /** Format: int64 */
+            files: number;
+        };
+        /** @description The confirmation of a permanent deletion: who may run it, what goes and what stays. Read-only; the deletion checks everything again. */
+        SpacePurgeImpact: {
+            /** @enum {string} */
+            kind: "PROJECT" | "CHANNEL";
+            /** Format: uuid */
+            id: string;
+            name: string;
+            ticketPrefix: string | null;
+            /** Format: date-time */
+            trashedAt: string;
+            canPurge: boolean;
+            /**
+             * @description Why the person may not delete it now.
+             * @enum {string|null}
+             */
+            refusal: "workspace_admin_required" | "channel_manager_required" | "has_bound_tickets" | null;
+            counts: components["schemas"]["SpacePurgeCounts"];
+            /** @description Kinds of content the person cannot read that are deleted too, named without a count. */
+            restricted: ("CHANNEL" | "TICKET" | "DOC")[];
+            /** Format: int64 */
+            reauthWindowSeconds: number;
+            recentlyAuthenticated: boolean;
+        };
+        /** @description A Project or channel deleted for good. */
+        SpacePurgeResult: {
+            /** @enum {string} */
+            kind: "PROJECT" | "CHANNEL";
+            /** Format: uuid */
+            id: string;
+            name: string;
+            ticketPrefix: string | null;
+            counts: components["schemas"]["SpacePurgeCounts"];
+            /** Format: date-time */
+            purgedAt: string;
+        };
+        /** @description The Workspace's setting of the automatic clean-up of the trash of Projects and channels. Off until a Workspace owner or admin turns it on; nothing is turned on by an upgrade. */
+        TrashSettings: {
+            spaceCleanupEnabled: boolean;
+            /** Format: int32 */
+            spaceCleanupDays: number;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            updatedAt: string | null;
+            /** Format: uuid */
+            updatedBy: string | null;
+            canManage: boolean;
+            /**
+             * Format: int64
+             * @description The server's own retention of the Ticket trash in days; 0 when it is off. Read-only here.
+             */
+            ticketRetentionDays: number;
+            /** Format: date-time */
+            lastRunAt: string | null;
+            /** Format: int32 */
+            lastRunPurged: number | null;
+            /** Format: int32 */
+            lastRunHeld: number | null;
+            /** Format: int32 */
+            lastRunFailed: number | null;
+        };
+        /** @description A save of the setting. Turning it on or shortening the period when that makes items already due is refused with 409 `cleanup_would_delete` (with the counts) until `confirmEligible` is true; a stale `expectedVersion` is refused with 409 `version_conflict`. */
+        TrashSettingsUpdate: {
+            spaceCleanupEnabled: boolean;
+            /** Format: int32 */
+            spaceCleanupDays: number;
+            /** Format: int64 */
+            expectedVersion: number;
+            confirmEligible?: boolean;
+        };
         /** @description A Project or a channel in the trash, as the people who may restore it see it. The content is never shown. */
         TrashedSpace: {
             /** @enum {string} */
@@ -10226,6 +10632,47 @@ export interface components {
              * @enum {string}
              */
             restoresTo: "ACTIVE" | "ARCHIVED";
+            /**
+             * Format: date-time
+             * @description When the Workspace's automatic clean-up deletes it for good: trashedAt plus the period. Absent or null while the clean-up is off (no date is promised), and on the answer of a single link.
+             */
+            purgeAt?: string | null;
+            /**
+             * @description Why this person cannot delete it for good now, so the screen says so before the confirmation opens; null when they may. The deletion is refused with the same word.
+             * @enum {string|null}
+             */
+            purgeRefusal?: "workspace_admin_required" | "channel_manager_required" | null;
+            /**
+             * @description Why nobody can delete it, by hand or by the clean-up, until something else is dealt with: a private channel that still has Tickets made in it.
+             * @enum {string|null}
+             */
+            purgeBlocked?: "has_bound_tickets" | null;
+        };
+        /** @description A Project or a channel that is archived and not in the trash, as the people who run it see it in the Workspace's archive. */
+        ArchivedSpace: {
+            /** @enum {string} */
+            kind: "PROJECT" | "CHANNEL";
+            /** Format: uuid */
+            id: string;
+            name: string;
+            ticketPrefix: string | null;
+            /** @enum {string|null} */
+            visibility: "PUBLIC" | "PRIVATE" | null;
+            /** Format: uuid */
+            projectId: string | null;
+            projectName: string | null;
+            /** @description A channel's Project is archived too. */
+            projectArchived: boolean;
+            /** @description A Project's Tickets that are neither purged nor in the trash. */
+            ticketCount: number | null;
+            /** Format: date-time */
+            archivedAt: string;
+            /** Format: uuid */
+            archivedBy: string | null;
+            archivedByName: string | null;
+        };
+        SpaceArchive: {
+            items: components["schemas"]["ArchivedSpace"][];
         };
         SpaceTrash: {
             items: components["schemas"]["TrashedSpace"][];
@@ -10400,6 +10847,12 @@ export interface components {
             archivedBy?: string | null;
             archivedByName?: string | null;
             trashed: boolean;
+            /**
+             * Format: uuid
+             * @description The Ticket's Project, for the Workspace list that holds Tickets of several Projects.
+             */
+            projectId?: string | null;
+            projectName?: string | null;
         };
         SprintArchiveSchedule: {
             /** Format: uuid */
@@ -10445,10 +10898,16 @@ export interface components {
              */
             purgeAt?: string | null;
             /**
-             * @description Set while children or dependencies keep the ticket from being purged, automatically or by hand.
+             * @description Set while the Project is archived (the automatic purge waits and a purge by hand is refused), or while children or dependencies keep the ticket from being purged, automatically or by hand.
              * @enum {string|null}
              */
-            purgeBlocked?: "children" | "dependencies" | null;
+            purgeBlocked?: "project_archived" | "children" | "dependencies" | null;
+            /**
+             * Format: uuid
+             * @description The Ticket's Project, for the Workspace list that holds Tickets of several Projects.
+             */
+            projectId?: string | null;
+            projectName?: string | null;
         };
         Readiness: {
             /** @enum {string} */
@@ -14559,6 +15018,96 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    sprintDeletePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Counts of linked Tickets visible to the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanningDeletePreview"];
+                };
+            };
+            /** @description Project admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No accessible resource with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This resource cannot be deleted in its current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    deleteSprint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanningDeleteBody"];
+            };
+        };
+        responses: {
+            /** @description Sprint removed from planning; the linked Tickets and their status are preserved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No accessible resource with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The state, version or linked Ticket count changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     updateSprint: {
         parameters: {
             query?: never;
@@ -14790,6 +15339,96 @@ export interface operations {
                         [key: string]: unknown;
                     };
                 };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    milestoneDeletePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Counts of linked Tickets visible to the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanningDeletePreview"];
+                };
+            };
+            /** @description Project admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No accessible resource with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This resource cannot be deleted in its current state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    deleteMilestone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanningDeleteBody"];
+            };
+        };
+        responses: {
+            /** @description Milestone removed from planning; the linked Tickets and their status are preserved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No accessible resource with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The state, version or linked Ticket count changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             503: components["responses"]["DbUnavailable"];
         };
@@ -17952,6 +18591,359 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    previewDeleteDoc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        descendants: number;
+                        movesUp: number;
+                    };
+                };
+            };
+            /** @description not a manager of the page */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, unknown, or erased). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listDocTrash: {
+        parameters: {
+            query?: {
+                projectId?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            title: string;
+                            /** Format: uuid */
+                            projectId?: string | null;
+                            /** Format: date-time */
+                            trashedAt: string;
+                            trashedBy?: {
+                                /** Format: uuid */
+                                id?: string;
+                                name?: string;
+                            } | null;
+                            pages: number;
+                            canRestore: boolean;
+                            canPurge: boolean;
+                            purgeAt: null;
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Not available (no access, unknown, or erased). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listDocRestorePlaces: {
+        parameters: {
+            query?: {
+                q?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        top: boolean;
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            title: string;
+                            /** Format: uuid */
+                            parentId: string | null;
+                        }[];
+                        truncated: boolean;
+                    };
+                };
+            };
+            /** @description not a manager of the page */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, unknown, or erased). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    restoreDoc: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required on every mutation. Missing yields 403 csrf. */
+                "X-Penfii-Client": components["parameters"]["Client"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uuid
+                     * @description Absent: the place the page was in. A page id: under that page. null: the top of the tree.
+                     */
+                    parentId?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        restored: string[];
+                        /** Format: uuid */
+                        parentId?: string | null;
+                        pages: number;
+                        doc: {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description not a manager of the page */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, unknown, or erased). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not_trashed (someone restored it already), restore_place_required, no_restore_place or project_archived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description doc_parent_invalid: the page cannot be restored under that page */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    previewPurgeDoc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        title: string;
+                        versions: number;
+                        comments: number;
+                        filesErased: number;
+                        filesKept: number;
+                        trashedBelow: number;
+                        hiddenBelow: boolean;
+                    };
+                };
+            };
+            /** @description not a manager of the page */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, unknown, or erased). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    purgeDoc: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required on every mutation. Missing yields 403 csrf. */
+                "X-Penfii-Client": components["parameters"]["Client"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        filesErased: number;
+                        filesKept: number;
+                    };
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not a manager of the page, or reauth_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, unknown, or erased). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not_trashed (someone restored it already) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     previewMoveDoc: {
         parameters: {
             query?: never;
@@ -18753,6 +19745,8 @@ export interface operations {
                             /** Format: uuid */
                             projectId?: string;
                             archived?: boolean;
+                            /** @description A Doc in the trash, shown only to a person who may read it there (the page opens read-only). Absent for a page that is not in the trash. */
+                            trashed?: boolean;
                             filename?: string;
                             /** @enum {string} */
                             fileKind?: "image" | "video" | "audio" | "file";
@@ -22094,6 +23088,351 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    getProjectPurgeImpact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Impact */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpacePurgeImpact"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not found, not in the trash, or not for this person to know */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    getChannelPurgeImpact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Impact */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpacePurgeImpact"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not found, not in the trash, or not for this person to know */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    purgeProject: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description With a key, a retry of the same request returns the first answer. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpacePurgeRequest"];
+            };
+        };
+        responses: {
+            /** @description Deleted (or the first answer, for a retry) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpacePurgeResult"];
+                };
+            };
+            /** @description validation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `reauth_required`, `workspace_admin_required` or `channel_manager_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not found, or not in the trash for this person to know */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not in the trash, `confirm_name_mismatch`, `state_changed`, or (a channel) `channel_has_bound_tickets` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    purgeChannel: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description With a key, a retry of the same request returns the first answer. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpacePurgeRequest"];
+            };
+        };
+        responses: {
+            /** @description Deleted (or the first answer, for a retry) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpacePurgeResult"];
+                };
+            };
+            /** @description validation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `reauth_required`, `workspace_admin_required` or `channel_manager_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not found, or not in the trash for this person to know */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not in the trash, `confirm_name_mismatch`, `state_changed`, or (a channel) `channel_has_bound_tickets` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    getTrashSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Setting */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSettings"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not a member */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    setTrashSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSettings"];
+                };
+            };
+            /** @description validation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not an owner or admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not a member */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `version_conflict`, or `cleanup_would_delete` with the counts of items already due */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     listSpaceTrash: {
         parameters: {
             query?: never;
@@ -22112,6 +23451,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpaceTrash"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not a member */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listSpaceArchive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archive */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceArchive"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not a member */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listWorkspaceTicketTrash: {
+        parameters: {
+            query?: {
+                /** @description Part of the key or title, ignoring case; % and _ are taken literally. */
+                q?: string;
+                /** @description true: only Tickets that were also archived; false: only the others. */
+                archived?: boolean;
+                /** @description recent (default), purge or key; ties go by id. */
+                sort?: "recent" | "purge" | "key";
+                /** @description Only this Project's Tickets (a Project the person does not administer reads nothing). */
+                projectId?: string;
+                /** @description nextCursor of the previous page, opaque; it belongs to the sort it was made with. */
+                cursor?: string;
+                /** @description Rows per page; 500 when left out. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description one page of trashed tickets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashPage"];
+                };
+            };
+            /** @description a cursor that does not decode, or one of another sort, or an unknown sort */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not a member */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
+    listWorkspaceTicketArchive: {
+        parameters: {
+            query?: {
+                /** @description Part of the key or title, ignoring case; % and _ are taken literally. */
+                q?: string;
+                /** @description Only Tickets of this kind. */
+                kind?: "EPIC" | "TASK" | "SUBTASK";
+                /** @description recent (default), oldest or key; ties go by id. */
+                sort?: "recent" | "oldest" | "key";
+                /** @description Only this Project's Tickets (a Project the person does not administer reads nothing). */
+                projectId?: string;
+                /** @description nextCursor of the previous page, opaque; it belongs to the sort it was made with. */
+                cursor?: string;
+                /** @description Rows per page; 500 when left out. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description one page of archived tickets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchivePage"];
+                };
+            };
+            /** @description a cursor that does not decode, or one of another sort, or an unknown sort */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description unauthenticated */

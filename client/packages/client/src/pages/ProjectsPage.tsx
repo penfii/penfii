@@ -1,5 +1,7 @@
 import { useRecordVisit } from '../modules/recent/useRecordVisit'
 import { useEffect, useRef, type ReactNode } from 'react'
+import { notify } from '../design/notices'
+import { clearProjectGone, useProjectGoneAt } from '../modules/work/projectGone'
 import { QueryError } from '../ui/QueryError'
 import { DocsScreen } from '../modules/docs/DocsScreen'
 import { Link, NavLink, Navigate, useParams, useSearchParams } from 'react-router'
@@ -131,9 +133,26 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
   useRecordProjectVisit(workspaceId, projectId, apiProject !== undefined && apiProject.participating !== false)
   // The server's history of what I opened (PFI-149): any tab of a Project I take part in, never the access notice.
   useRecordVisit(workspaceId, 'PROJECT', projectId, apiProject !== undefined && apiProject.participating !== false)
+  // The Project's live feed ended with "not found" (another session moved it to the trash, PFI-178): until the Space has answered
+  // after that, the inside is not shown, so none of its reads is made and none answers "not found".
+  const goneAt = useProjectGoneAt(projectId)
+  const unavailable = goneAt !== undefined && !(apiProject && space.dataUpdatedAt > goneAt)
+  useEffect(() => {
+    if (goneAt !== undefined && apiProject && space.dataUpdatedAt > goneAt) clearProjectGone(projectId)
+  }, [goneAt, apiProject, space.dataUpdatedAt, projectId])
+  // Said once, when a Project that was open is no longer in the Space; neither where it went nor who may restore it.
+  const wasListed = useRef(false)
+  const listedNow = apiProject !== undefined && apiProject.participating !== false
+  useEffect(() => {
+    if (listedNow) wasListed.current = true
+    else if (wasListed.current && space.isSuccess && !apiProject) {
+      wasListed.current = false
+      notify({ kind: 'info', message: t('life.project.unavailableNow') })
+    }
+  }, [listedNow, space.isSuccess, apiProject, t])
   // A failed read of the Space is not "still loading".
   if (space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
-  if (space.isSuccess && !apiProject) {
+  if (unavailable || (space.isSuccess && !apiProject)) {
     // A Project in the trash is found by nobody; the people who may restore it are told so, and may.
     return <SpaceUnavailable kind="PROJECT" id={projectId} workspaceId={workspaceId} fallback={<EmptyState title={t('notFound')} body={t('projects.emptyBody')} />} />
   }

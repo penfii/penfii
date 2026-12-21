@@ -3,10 +3,11 @@ import type { MessageKey } from '../../i18n/messages'
 import { Link, useSearchParams } from 'react-router'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { newIdempotencyKey } from '@penfii/api-client'
+import { isApiError, newIdempotencyKey } from '@penfii/api-client'
 import type { EstimateUnit, Milestone, ProjectPlanning, Sprint, SprintArchiveChoice, SprintOutcome, SprintResult } from '@penfii/contracts'
 import { api } from '../../api'
 import { Badge, Button, Dialog, Field, Tabs } from '../../design/ui'
+import { notify } from '../../design/notices'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
@@ -47,7 +48,7 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<Mode>('sprints')
-  const [search] = useSearchParams()
+  const [search, setSearch] = useSearchParams()
   const mobile = useIsMobile()
   const [failure, setFailure] = useState<Failure>(null)
   const planning = useQuery(queries.projectPlanning(projectId))
@@ -61,6 +62,7 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
     queryKeys.all.sprintReport,
     queryKeys.projectVelocity(projectId),
     queryKeys.projectStatusSummary(projectId),
+    queryKeys.projectViews(projectId),
   ]
 
   async function run(action: () => Promise<unknown>): Promise<boolean> {
@@ -79,9 +81,21 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
   if (planning.isPending) return <p className="hint" role="status">{t('loading')}</p>
   if (planning.isError) return <p className="board-error" role="alert">{t('planning.error.generic')}</p>
   const data = planning.data
-  // A Sprint opens as its own phone screen only if it is one of this Project's Sprints; any other id shows the list.
-  const detailId = mobile ? search.get('sprintDetail') : null
-  const detail = detailId ? data.sprints.find((sprint) => sprint.id === detailId) ?? null : null
+  const detailId = search.get('sprintDetail')
+  const linkedSprint = data.sprints.find((sprint) => sprint.id === detailId)
+  const detail = mobile ? linkedSprint ?? null : null
+  if (detailId && !linkedSprint) {
+    return (
+      <div className="planning-body">
+        <p role="status">{t('planning.delete.sprintUnavailable')}</p>
+        <Button type="button" variant="secondary" onClick={() => setSearch((current) => {
+          const updated = new URLSearchParams(current)
+          updated.delete('sprintDetail')
+          return updated
+        }, { replace: true })}>{t('planning.delete.backToPlan')}</Button>
+      </div>
+    )
+  }
   return (
     <div className="planning-page">
       {detail ? null : (
@@ -130,6 +144,7 @@ function SprintSection({ projectId, workspaceId, planning, run, detail }: { proj
   const [closing, setClosing] = useState<Sprint | null>(null)
   const [canceling, setCanceling] = useState<Sprint | null>(null)
   const [starting, setStarting] = useState<Sprint | null>(null)
+  const [removing, setRemoving] = useState<Sprint | null>(null)
   const activeSprint = planning.sprints.find((sprint) => sprint.state === 'ACTIVE') ?? null
   // The next Sprint begins the day after the latest one ends.
   const lastEnd = planning.sprints.reduce<string>((latest, sprint) => (sprint.endsOn > latest ? sprint.endsOn : latest), '')
@@ -142,17 +157,18 @@ function SprintSection({ projectId, workspaceId, planning, run, detail }: { proj
       {detail ? null : <VelocityPanel projectId={projectId} />}
       {shown.length === 0 ? <p className="hint" data-empty="sprints">{t(manage ? 'planning.sprint.empty' : 'planning.sprint.emptyReadOnly')}</p> : null}
       {open.map((sprint) => (
-        <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => setStarting(sprint)} onClose={() => setClosing(sprint)} onCancel={() => setCanceling(sprint)} onDetail={openDetail} detail={detail !== null} />
+        <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => setStarting(sprint)} onClose={() => setClosing(sprint)} onCancel={() => setCanceling(sprint)} onRemove={() => setRemoving(sprint)} onDetail={openDetail} detail={detail !== null} />
       ))}
       {ended.length > 0 ? <h3 className="planning-ended">{t('planning.sprint.ended')}</h3> : null}
       {ended.map((sprint) => (
-        <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => undefined} onClose={() => undefined} onCancel={() => undefined} onDetail={openDetail} detail={detail !== null} />
+        <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => undefined} onClose={() => undefined} onCancel={() => undefined} onRemove={() => setRemoving(sprint)} onDetail={openDetail} detail={detail !== null} />
       ))}
       {detail ? null : <small className="field-hint">{t('planning.sprint.hint')}</small>}
       {manage && !detail ? <Button type="button" onClick={() => setCreating(true)}>{t('planning.sprint.new')}</Button> : null}
       {creating ? <SprintCreateDialog projectId={projectId} startsAfter={lastEnd} run={run} onDone={() => setCreating(false)} /> : null}
       {starting ? <SprintStartDialog sprint={starting} workspaceId={workspaceId} run={run} onDone={() => setStarting(null)} /> : null}
       {closing ? <CloseDialog sprint={closing} run={run} onDone={() => setClosing(null)} /> : null}
+      {removing ? <PlanningDeleteDialog kind="sprints" item={removing} targets={removing.state === 'PLANNED' ? planning.sprints.filter((item) => item.id !== removing.id && (item.state === 'PLANNED' || item.state === 'ACTIVE')) : []} run={run} onDone={() => setRemoving(null)} /> : null}
       <Dialog open={canceling !== null} title={t('planning.cancel.title')} onClose={() => setCanceling(null)}>
         {canceling ? (
           <div className="view-form">
@@ -168,7 +184,7 @@ function SprintSection({ projectId, workspaceId, planning, run, detail }: { proj
   )
 }
 
-function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint, onStart, onClose, onCancel, onDetail, detail = false }: { sprint: Sprint; projectId: string; workspaceId: string; manage: boolean; run: Run; activeSprint: Sprint | null; onStart: () => void; onClose: () => void; onCancel: () => void; onDetail?: (sprint: Sprint) => void; detail?: boolean }) {
+function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint, onStart, onClose, onCancel, onRemove, onDetail, detail = false }: { sprint: Sprint; projectId: string; workspaceId: string; manage: boolean; run: Run; activeSprint: Sprint | null; onStart: () => void; onClose: () => void; onCancel: () => void; onRemove: () => void; onDetail?: (sprint: Sprint) => void; detail?: boolean }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(sprint.state === 'ACTIVE')
   // A phone shows the tickets on the Sprint's own screen; the list keeps one summary card per Sprint.
@@ -212,6 +228,12 @@ function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint,
           {sprint.state === 'PLANNED' && activeSprint ? <small id={`start-blocked-${sprint.id}`} className="field-hint">{t('planning.sprint.startBlocked', { name: activeSprint.name })}</small> : null}
           {sprint.state === 'ACTIVE' ? <Button type="button" variant="secondary" onClick={onClose}>{t('planning.sprint.complete')}</Button> : null}
           <Button type="button" variant="ghost" onClick={onCancel}>{t('planning.sprint.cancel')}</Button>
+        </div>
+      ) : null}
+      {manage ? (
+        <div className="planning-actions">
+          <Button type="button" variant="ghost" onClick={onRemove} disabled={sprint.state === 'ACTIVE' || sprint.state === 'COMPLETED'}>{t('planning.delete.action')}</Button>
+          {sprint.state === 'ACTIVE' || sprint.state === 'COMPLETED' ? <small className="field-hint">{t(sprint.state === 'ACTIVE' ? 'planning.delete.active' : 'planning.delete.completed')}</small> : null}
         </div>
       ) : null}
       {sprint.state === 'COMPLETED' ? <SprintArchiveNote sprint={sprint} manage={manage} /> : null}
@@ -630,14 +652,16 @@ function MilestoneSection({ projectId, workspaceId, planning, run }: { projectId
   const { t } = useI18n()
   const manage = planning.canManage
   const [creating, setCreating] = useState(false)
+  const [removing, setRemoving] = useState<Milestone | null>(null)
   return (
     <div className="planning-body">
       {/* Made the way a Sprint is made: a button at the top that opens a dialog (PR-12). */}
       {manage ? <div className="planning-head-actions"><Button type="button" onClick={() => setCreating(true)}>{t('planning.milestone.new')}</Button></div> : null}
       {creating ? <MilestoneCreateDialog projectId={projectId} run={run} onDone={() => setCreating(false)} /> : null}
+      {removing ? <PlanningDeleteDialog kind="milestones" item={removing} targets={planning.milestones.filter((item) => item.state === 'OPEN')} run={run} onDone={() => setRemoving(null)} /> : null}
       {planning.milestones.length === 0 ? <p className="hint" data-empty="milestones">{t(manage ? 'planning.milestone.empty' : 'planning.milestone.emptyReadOnly')}</p> : null}
       {planning.milestones.map((milestone) => (
-        <MilestoneCard key={milestone.id} milestone={milestone} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} />
+        <MilestoneCard key={milestone.id} milestone={milestone} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} onRemove={() => setRemoving(milestone)} />
       ))}
       <small className="field-hint">{t('planning.milestone.hint')}</small>
     </div>
@@ -688,7 +712,7 @@ function localDay(iso: string): string {
   return `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
-function MilestoneCard({ milestone, projectId, workspaceId, manage, run }: { milestone: Milestone; projectId: string; workspaceId: string; manage: boolean; run: Run }) {
+function MilestoneCard({ milestone, projectId, workspaceId, manage, run, onRemove }: { milestone: Milestone; projectId: string; workspaceId: string; manage: boolean; run: Run; onRemove: () => void }) {
   const { t } = useI18n()
   const { tickets } = useProjectRows(projectId, workspaceId)
   const now = useNow()
@@ -745,10 +769,107 @@ function MilestoneCard({ milestone, projectId, workspaceId, manage, run }: { mil
           ) : (
             <Button type="button" variant="ghost" onClick={() => setState('OPEN')}>{t('planning.milestone.reopen')}</Button>
           )}
+          <Button type="button" variant="ghost" disabled={milestone.state !== 'CANCELED'} onClick={onRemove}>{t('planning.delete.action')}</Button>
+          {milestone.state !== 'CANCELED' ? <small className="field-hint">{t('planning.delete.cancelMilestone')}</small> : null}
         </div>
       ) : null}
       {expanded ? <MilestoneTickets milestone={milestone} projectId={projectId} workspaceId={workspaceId} /> : null}
     </article>
+  )
+}
+
+function PlanningDeleteDialog({ kind, item, targets, run, onDone }: {
+  kind: Mode
+  item: Pick<Sprint | Milestone, 'id' | 'name'>
+  targets: ReadonlyArray<Pick<Sprint | Milestone, 'id' | 'name' | 'state'>>
+  run: Run
+  onDone: () => void
+}) {
+  const { t } = useI18n()
+  const [move, setMove] = useState(false)
+  const [target, setTarget] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [reconfirm, setReconfirm] = useState(false)
+  const query = useQuery({
+    queryKey: queryKeys.planningDeletePreview(kind, item.id),
+    queryFn: () => api.planningDeletePreview(kind, item.id),
+    retry: false,
+  })
+  const sprint = kind === 'sprints'
+  const foundTarget = targets.find((entry) => entry.id === target)
+
+  async function confirm() {
+    const preview = query.data
+    if (!preview || busy || (move && !foundTarget)) return
+    setBusy(true)
+    let failure: unknown
+    const ok = await run(async () => {
+      try {
+        await api.deletePlanningItem(kind, item.id, {
+          expectedVersion: preview.version,
+          expectedLinkedCount: preview.linkedCount,
+          ...(move ? { reassignTo: foundTarget?.id } : {}),
+        })
+      } catch (error) {
+        failure = error
+        throw error
+      }
+    })
+    if (ok) {
+      notify({ message: t('planning.delete.done', { name: item.name }) })
+      onDone()
+      return
+    }
+    if (isApiError(failure) && (failure.status === 404 || failure.status === 409)) {
+      const latest = await query.refetch()
+      if (isApiError(latest.error) && (latest.error.status === 404 || latest.error.status === 409)) {
+        notify({ message: t('planning.delete.changed') })
+        onDone()
+        return
+      }
+      setReconfirm(true)
+    }
+    setBusy(false)
+  }
+
+  return (
+    <Dialog open title={t('planning.delete.title', { name: item.name })} onClose={() => { if (!busy) onDone() }}>
+      <div className="view-form" aria-busy={busy || query.isFetching}>
+        {query.isPending ? <p role="status">{t('loading')}</p> : null}
+        {query.isError ? <p role="alert">{t('planning.error.generic')} <Button type="button" variant="secondary" onClick={() => void query.refetch()}>{t('query.retry')}</Button></p> : null}
+        {query.data ? (
+          <>
+            <p>{t('planning.delete.count', { count: String(query.data.linkedCount) })}</p>
+            {sprint && query.data.linkedCount > 0 ? <p className="field-hint">{t('planning.delete.breakdown', {
+              done: String(query.data.done), canceled: String(query.data.canceled), unfinished: String(query.data.unfinished),
+            })}</p> : null}
+            {query.data.linkedCount > 0 && targets.length > 0 ? (
+              <fieldset>
+                <legend>{t('planning.delete.disposition')}</legend>
+                <label><input type="radio" name="planning-delete-disposition" checked={!move} onChange={() => setMove(false)} /> {t(sprint ? 'planning.delete.backlog' : 'planning.delete.unlink')}</label>
+                <label><input type="radio" name="planning-delete-disposition" checked={move} onChange={() => setMove(true)} /> {t('planning.delete.reassign')}</label>
+                {move ? (
+                  <label className="field"><span>{t('planning.delete.target')}</span>
+                    <select value={target} onChange={(event) => setTarget(event.target.value)}>
+                      <option value="">{t('planning.delete.target')}</option>
+                      {targets.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+                {move && sprint && foundTarget?.state === 'ACTIVE' ? <p className="field-hint">{t('planning.delete.activeTarget')}</p> : null}
+              </fieldset>
+            ) : null}
+            {sprint && query.data.linkedCount > 0 && targets.length === 0 ? <p className="field-hint">{t('planning.delete.backlogOnly')}</p> : null}
+            <p>{t('planning.delete.irreversible')}</p>
+          </>
+        ) : null}
+        {reconfirm ? <p role="status">{t('planning.delete.changed')}</p> : null}
+        <div className="dialog-actions">
+          <Button type="button" variant="secondary" data-autofocus disabled={busy} onClick={onDone}>{t('view.cancel')}</Button>
+          <Button type="button" variant="danger" disabled={!query.data || query.isFetching || query.isError || busy || (move && !foundTarget)} onClick={() => void confirm()}>{t('planning.delete.confirm')}</Button>
+        </div>
+      </div>
+    </Dialog>
   )
 }
 

@@ -11,12 +11,15 @@ import { ChannelReadOnlyBar } from '../modules/spaces/ArchivedBanner'
 import { canChangeChannel } from '../modules/spaces/capabilities'
 import { channelReadOnlyBy } from '../modules/spaces/lifecycle'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
-import type { DmPrefill } from '../modules/spaces/JoinGuide'
+import { JoinPrefillNotice, type DmPrefill } from '../modules/spaces/JoinGuide'
 import { queries } from '../queries'
 import type { DisplayNames } from '../markdown/env'
 import { isBlankMarkdown, markdownBytes } from '../modules/conversations/chatMarkdown'
 import { usePaneWidth } from '../shell/usePaneWidth'
 import { MAIN_MIN } from '../shell/paneWidth'
+import { useStacked } from '../shell/stackedNav'
+import { useIsMobile } from '../design/useIsMobile'
+import { useLeaveOverlay } from '../shell/overlayTrail'
 import { Button } from '../design/ui'
 import { shouldOfferJoin } from '../modules/spaces/joinPolicy'
 import { ConversationUnavailable, ThreadUnavailable } from '../modules/conversations/ConversationUnavailable'
@@ -64,6 +67,14 @@ export function ConversationPane({
   // A link aimed at one message opens the history around it; the address keeps it, so a reload or Back returns there.
   const targetMessageId = targetMessageOf(location.search)
   const keepTarget = targetMessageId ? `?${TARGET_MESSAGE_PARAM}=${encodeURIComponent(targetMessageId)}` : ''
+  // PFI-177: where the shell stacks (960px and less) the thread is an overlay over the conversation: the channel column behind it
+  // is inert (no Tab, no assistive browsing, one active message box) and a scrim over it closes the thread like Esc does.
+  const stacked = useStacked()
+  const leaveThread = useLeaveOverlay()
+  const overlaid = Boolean(threadRootId) && stacked
+  // On a tablet the opened thread takes the focus into its message box; a phone keeps the keyboard down until the reader asks for it.
+  const phone = useIsMobile()
+  const tabletOverlay = overlaid && !phone
   const leaveTarget = () => {
     void navigate({ pathname: location.pathname, search: withoutTargetMessage(location.search), hash: location.hash }, { replace: true })
   }
@@ -160,20 +171,29 @@ export function ConversationPane({
   // The thread alone cannot be opened (its root is gone) while the conversation can.
   const [threadGone, setThreadGone] = useState(false)
 
+  const [joinNotice, setJoinNotice] = useState<'inserted' | 'kept' | null>(null)
   useEffect(() => {
     setChannelDoc('')
     setCommentOnId(null)
     setNotFound(false)
+    setJoinNotice(null)
   }, [conversationId])
 
-  // A DM opened from the access guide (PFI-124) brings a sentence for the composer, written for the person and never sent by itself.
-  // It is put in once (the address's state is then cleared) and only when the box is empty.
-  const prefill = (location.state as DmPrefill | null)?.prefill
+  // A DM opened from the access guide (PFI-124, PFI-171) brings a sentence for the composer, written for the person and never
+  // sent by itself. It is put in once (the address's state is then cleared) and only when the box is empty; a notice above the
+  // box says which happened, and the box takes the focus with the caret after the sentence.
+  const joinState = location.state as DmPrefill | null
+  const prefill = joinState?.prefill
+  const joinNoticeFromState = joinState?.joinNotice
+  const channelDocRef = useRef(channelDoc)
+  channelDocRef.current = channelDoc
   useEffect(() => {
-    if (!prefill) return
-    setChannelDoc((current) => (current.trim() === '' ? prefill : current))
+    if (!prefill && !joinNoticeFromState) return
+    const empty = channelDocRef.current.trim() === ''
+    if (prefill && empty) setChannelDoc(prefill)
+    setJoinNotice(prefill && empty ? 'inserted' : 'kept')
     void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null })
-  }, [prefill]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [prefill, joinNoticeFromState]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setThreadDoc('')
@@ -259,7 +279,7 @@ export function ConversationPane({
         className={threadRootId ? 'conversation' : 'conversation no-thread'}
         style={{ ['--thread-width' as string]: `${String(threadPane.width)}px`, ['--chat-main-min' as string]: `${String(MAIN_MIN)}px` }}
       >
-        <div className="column">
+        <div className="column" inert={overlaid}>
           {/* QA1-E2E-005: the first stop in the conversation goes straight to writing (or to Join), past every message's
               own controls, which stay in the order for whoever wants them. Shown only while it has the focus. */}
           {readOnly ? null : (
@@ -296,6 +316,7 @@ export function ConversationPane({
           />
           {serverInfo.isError ? <p className="form-error">{t('error.generic')}</p> : null}
           {readOnly || mustJoin ? null : <DraftNoticeBar notice={channelNotice} onDismiss={() => setChannelNotice(null)} />}
+          {readOnly || mustJoin || !joinNotice ? null : <JoinPrefillNotice kind={joinNotice} onDismiss={() => setJoinNotice(null)} />}
           {readOnly ? readOnlyBar : mustJoin ? joinBar : (
             <Composer
               value={channelDoc}
@@ -314,8 +335,20 @@ export function ConversationPane({
             />
           )}
         </div>
+        {overlaid ? <div className="thread-scrim" aria-hidden="true" onClick={() => leaveThread(`${threadBase}${keepTarget}`)} /> : null}
         {threadRootId ? (
-          <div className="column thread-column">
+          <div
+            className="column thread-column"
+            onKeyDown={tabletOverlay ? (event) => {
+              // PFI-177: over the channel, Esc in the reply box closes the thread when nothing would be lost (no text, no file, no
+              // composition in progress) and nothing else took the key (a menu, a mention list). With text the key stays the box's.
+              if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+              if (!(event.target instanceof Element) || !event.target.closest('.composer') || event.target.closest('[role="menu"], [role="listbox"], dialog')) return
+              if (!isBlankMarkdown(threadDoc) || event.target.closest('.composer')?.querySelector('.upload-tray')) return
+              event.preventDefault()
+              leaveThread(`${threadBase}${keepTarget}`)
+            } : undefined}
+          >
             <ResizeHandle pane={threadPane} label={t('layout.resizeThread')} resetLabel={t('layout.resetWidth')} />
             {threadGone ? (
               <ThreadUnavailable conversationHref={threadBase} />
@@ -358,7 +391,7 @@ export function ConversationPane({
                     label={t('thread.compose')}
                     placeholder={t('thread.compose')}
                     sendLabel={t('thread.send')}
-                    focusToken={focusReply ? threadRootId : null}
+                    focusToken={focusReply || tabletOverlay ? threadRootId : null}
                     searchMentions={searchMentions}
                     names={names}
                     context="thread"

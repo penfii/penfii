@@ -209,6 +209,8 @@ export type Project = {
   /** Who archived it (a Workspace member's id). */
   archivedBy?: string | null
   createdAt?: string
+  /** For a Project the person does not take part in and that has contactable admins: up to three to ask (display name and avatar only). */
+  joinContacts?: ProjectJoinContacts
 }
 
 export type PrefixStatus = { value: string; valid: boolean; available: boolean }
@@ -333,6 +335,8 @@ export type TicketOrigin = { messageId: string; conversationId: string; threadRo
 export type DependencySummary = Schema<'DependencySummary'>
 
 export type SprintState = 'PLANNED' | 'ACTIVE' | 'COMPLETED' | 'CANCELED'
+export type PlanningDeletePreview = Schema<'PlanningDeletePreview'>
+export type PlanningDeleteBody = Schema<'PlanningDeleteBody'>
 export type SprintRef = Narrow<Schema<'SprintRef'>, { state: SprintState }>
 
 export type MilestoneState = 'OPEN' | 'REACHED' | 'CANCELED'
@@ -889,6 +893,7 @@ export type ProjectView = {
   definition: ViewDefinition
   /** The Label group the stored View was grouped by, when it has been deleted: `definition` already shows the default grouping. */
   missingLabelGroupId?: string | null
+  missingPlanningIds?: string[]
   version: number
   canEdit: boolean
   createdAt: string
@@ -1096,8 +1101,17 @@ export type SpaceLifecycleState = Schema<'SpaceLifecycleState'>
 export type SpaceLifecycleCommand = 'archive' | 'unarchive' | 'trash' | 'restore-from-trash'
 export type SpaceLifecycleExpected = NonNullable<Schema<'SpaceLifecycleRequest'>['expectedState']>
 export type TrashedSpace = Schema<'TrashedSpace'>
+export type ArchivedSpace = Schema<'ArchivedSpace'>
+export type SpaceArchive = Schema<'SpaceArchive'>
+export type SpacePurgeRequest = Schema<'SpacePurgeRequest'>
+export type SpacePurgeCounts = Schema<'SpacePurgeCounts'>
+export type SpacePurgeImpact = Schema<'SpacePurgeImpact'>
+export type SpacePurgeResult = Schema<'SpacePurgeResult'>
+export type TrashSettings = Schema<'TrashSettings'>
+export type TrashSettingsUpdate = Schema<'TrashSettingsUpdate'>
 export type ProjectJoinGuide = Schema<'ProjectJoinGuide'>
 export type JoinGuideContact = Schema<'JoinGuideContact'>
+export type ProjectJoinContacts = Schema<'ProjectJoinContacts'>
 
 export type SearchTab = 'all' | 'message' | 'ticket' | 'file' | 'space' | 'view' | 'person' | 'doc'
 export type SearchSegment = { text: string; hit: boolean }
@@ -1274,6 +1288,62 @@ export type DocPage = {
   liveEditing: boolean
   myRole: DocAccessRole | null
   rights: { edit: boolean; manage: boolean }
+  /** Present only while the page is in the trash: it is then read-only (`rights.edit` is false) and this says what can be done with it. */
+  trash?: DocTrash
+}
+
+/** What a person who may read a page in the trash is told about it. Docs are never removed automatically: there is no expiry. */
+export type DocTrash = {
+  trashedAt: string
+  trashedBy: { id: string; name: string } | null
+  /** A manager of the page, and its Project (if any) is open. */
+  canRestore: boolean
+  /** A manager of the page (erasing also needs a recent sign-in). */
+  canPurge: boolean
+  /** Why a manager cannot restore it now. */
+  restoreBlocked: 'project_archived' | null
+  /** How many pages a restore brings back, this one included. */
+  restorePages: number
+  /** Where a restore puts it when that place still works (the title only for a place the person may see); null: the person has to choose. */
+  restoreTo: { parentId: string | null; title: string | null } | null
+  needsPlace: boolean
+  purgeAt: null
+}
+
+/** One row of the Workspace's Doc trash: a page that was moved there (the pages that went with it are counted in `pages`). */
+export type DocTrashRow = {
+  id: string
+  title: string
+  projectId: string | null
+  trashedAt: string
+  trashedBy: { id: string; name: string } | null
+  pages: number
+  canRestore: boolean
+  canPurge: boolean
+  purgeAt: null
+}
+
+export type DocTrashPage = { items: DocTrashRow[]; nextCursor: string | null }
+
+/** The places a page in the trash can be restored to. `top`: the top of the tree is allowed. */
+export type DocRestorePlaces = {
+  top: boolean
+  items: Array<{ id: string; title: string; parentId: string | null }>
+  truncated: boolean
+}
+
+export type DocRestoreResult = { id: string; restored: string[]; parentId: string | null; pages: number; doc: DocPage }
+
+/** What erasing a page in the trash removes and keeps. */
+export type DocPurgePreview = {
+  id: string
+  title: string
+  versions: number
+  comments: number
+  filesErased: number
+  filesKept: number
+  trashedBelow: number
+  hiddenBelow: boolean
 }
 
 /** One entry of History: a Version someone chose to create. */
@@ -1320,6 +1390,8 @@ export type ResolvedReference = {
   projectId?: string
   /** On readable Tickets. Archived Tickets remain readable. */
   archived?: boolean
+  /** On a readable Doc that is in the trash: it opens read-only. */
+  trashed?: boolean
   filename?: string
   fileKind?: 'image' | 'video' | 'audio' | 'file'
   mime?: string | null
@@ -1570,8 +1642,11 @@ export type TrashedTicket = {
   archived: boolean
   /** When the automatic purge takes it; null when the automatic purge is off. */
   purgeAt?: string | null
-  /** While children or dependencies keep it from being purged, automatically or by hand. */
-  purgeBlocked?: 'children' | 'dependencies' | null
+  /** While the Project is archived, or children or dependencies keep it from being purged, automatically or by hand. */
+  purgeBlocked?: 'project_archived' | 'children' | 'dependencies' | null
+  /** The Ticket's Project, for the Workspace list that holds Tickets of several Projects. */
+  projectId?: string | null
+  projectName?: string | null
 }
 
 export type ArchivedTicket = {
@@ -1584,6 +1659,9 @@ export type ArchivedTicket = {
   archivedByName: string | null
   /** Also in the trash: restore it from there before unarchiving. */
   trashed: boolean
+  /** The Ticket's Project, for the Workspace list that holds Tickets of several Projects. */
+  projectId?: string | null
+  projectName?: string | null
 }
 
 /**

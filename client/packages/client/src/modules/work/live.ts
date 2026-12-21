@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { openLiveSocket, type LiveSocket } from '../../realtime/liveSocket'
-import { refreshProject } from './refresh'
+import { settleProjectStop } from './projectGone'
 import { dropChanges, handleProjectFrame, helloFor, newSyncState, type SyncState } from './projectSync'
 
 /**
@@ -27,9 +27,10 @@ function connect(queryClient: QueryClient, projectId: string, entry: Entry): voi
     path: () => `/v1/ws/projects/${encodeURIComponent(projectId)}`,
     hello: () => helloFor(entry.state),
     probe: () => api.getProjectBoard(projectId),
-    // The server ended it because this person lost the Project (or the probe said so): what the screens and the open
-    // Tickets hold is read again, and they find out ("not found") instead of going on showing what they may no longer read.
-    onStop: () => { void refreshProject(queryClient, projectId) },
+    // The server ended it because this person lost the Project, or it went to the trash (or the probe said so). A lost role is
+    // read again, and the screens find out ("not found"); for "not found" the Space is asked first and the Project's own reads
+    // are not made for a Project it no longer lists (PFI-178: no burst of 404s).
+    onStop: (status) => { void settleProjectStop(queryClient, projectId, status) },
     onFrame: (data) => {
       try {
         handleProjectFrame(queryClient, projectId, entry.state, JSON.parse(data) as unknown)

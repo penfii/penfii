@@ -68,6 +68,7 @@
 .md-row-button:disabled, .md-row-button[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 .md-row-tools :is(button, a):focus-visible, .md-editor[data-compact] .md-top :is(button):focus-visible { outline: 2px solid var(--accent-strong, var(--accent)); outline-offset: 1px; }
 .md-format-glyph { font-weight: 700; }
+.md-glyph[data-glyph]::before, .md-format-glyph[data-glyph]::before { content: attr(data-glyph); white-space: pre; }
 .md-format-word { font-size: 0.85rem; font-weight: 600; }
 .md-row-emoji { position: relative; display: inline-flex; }
 .md-row-emoji .md-emoji { top: auto; bottom: calc(100% + 6px); inset-inline-end: 0; padding: 0; border: 0; background: none; box-shadow: none; min-width: 0; }

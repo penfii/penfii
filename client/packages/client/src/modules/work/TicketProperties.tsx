@@ -30,6 +30,7 @@ export function TicketProperties({
   onSave,
   onStatus,
   extra,
+  frozen,
 }: {
   ticket: Ticket
   ctx: ProjectContext
@@ -38,6 +39,8 @@ export function TicketProperties({
   onSave: (patch: TicketPatch, revisionNo?: number) => void
   onStatus: (statusId: string) => void
   extra?: ReactNode
+  /** The Project is archived: the pickers are shown as the values they hold (PFI-178). */
+  frozen?: boolean
 }) {
   const { t } = useI18n()
   const disabled = !canEdit || busy
@@ -61,18 +64,18 @@ export function TicketProperties({
     { key: 'creator', node: <PropRow label={t('work.field.creator')}><span>{ticket.creatorName ?? ''}</span></PropRow> },
     { key: 'requester', node: (
       <PropRow label={t('work.field.requester')}>
-        <RequesterField value={ticket.requesterId ?? null} fallbackName={ticket.requesterName} members={ctx.members} disabled={disabled} describedBy={`${id}-requester`} onChange={(requesterId) => onSave({ requesterId })} />
+        <RequesterField value={ticket.requesterId ?? null} fallbackName={ticket.requesterName} members={ctx.members} disabled={disabled} frozen={frozen} describedBy={`${id}-requester`} onChange={(requesterId) => onSave({ requesterId })} />
         <p className="field-hint prop-hint" id={`${id}-requester`}>{t('work.requester.hint')}</p>
       </PropRow>
     ) },
     { key: 'assignee', node: (
       <PropRow label={t('work.field.assignee')}>
-        <AssigneeField value={ticket.assigneeId} fallbackName={ticket.assigneeName} members={ctx.members} disabled={disabled} onChange={(assigneeId) => onSave({ assigneeId })} />
+        <AssigneeField value={ticket.assigneeId} fallbackName={ticket.assigneeName} members={ctx.members} disabled={disabled} frozen={frozen} onChange={(assigneeId) => onSave({ assigneeId })} />
       </PropRow>
     ) },
     { key: 'priority', node: (
       <PropRow label={t('work.field.priority')}>
-        <PriorityField value={ticket.priority} disabled={disabled} onChange={(priority) => onSave({ priority })} />
+        <PriorityField value={ticket.priority} disabled={disabled} frozen={frozen} onChange={(priority) => onSave({ priority })} />
       </PropRow>
     ) },
     { key: 'dueOn', node: (
@@ -84,7 +87,7 @@ export function TicketProperties({
     { key: 'estimate', node: <EstimateRow ticket={ticket} unit={ctx.board.estimateUnit ?? 'NONE'} disabled={disabled} onSave={onSave} /> },
     { key: 'type', node: (
       <PropRow label={t('work.field.type')}>
-        <TypeField value={ticket.ticketType?.id ?? null} types={ctx.types} disabled={disabled} onChange={(typeId) => onSave({ typeId })} />
+        <TypeField value={ticket.ticketType?.id ?? null} types={ctx.types} disabled={disabled} frozen={frozen} onChange={(typeId) => onSave({ typeId })} />
       </PropRow>
     ) },
     { key: 'labels', node: (

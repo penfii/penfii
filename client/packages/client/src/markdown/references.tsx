@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 import { useI18n } from '../i18n/I18nProvider'
 import { REFERENCE_MARK } from './referenceTarget'
 import { fileContentUrl, type FileResolution, type ParsedRef, type RefResolution } from './reference'
+import { DownloadLink } from '../modules/files/DownloadLink'
+import { openMediaViewer } from '../modules/files/mediaViewer'
 
 export type ReferenceHost = {
   resolveRef: (ref: ParsedRef) => RefResolution
@@ -68,7 +70,7 @@ function ObjectChip({ reference, host }: { reference: ParsedRef; host: Reference
     return () => document.removeEventListener('keydown', onKey)
   }, [pending])
   if (gone) return <Neutral reference={reference} state={shown.state as 'restricted' | 'missing'} />
-  const className = `link-chip link-chip-${reference.kind}`
+  const className = `link-chip link-chip-${reference.kind}${ok?.trashed ? ' is-trashed' : ''}`
   if (!ok) {
     const keep = () => setPending(here?.() ?? '')
     return (
@@ -88,14 +90,16 @@ function ObjectChip({ reference, host }: { reference: ParsedRef; host: Reference
     )
   }
   const mark = ok.icon ?? REFERENCE_MARK[reference.kind === 'doc' ? 'DOC' : 'TICKET']
-  const body = <><span aria-hidden="true" className="link-chip-mark">{mark}</span> <span className="link-chip-label">{ok.label}</span></>
-  if (!ok.href) return <span {...attrs(reference)} data-ref-state="ok" className={className} title={ok.label}>{body}</span>
+  // A page in the trash is not named: its chip says what it is, and still opens it (read-only).
+  const label = ok.trashed ? t('link.trashed') : ok.label
+  const body = <><span aria-hidden="true" className="link-chip-mark">{mark}</span> <span className="link-chip-label">{label}</span></>
+  if (!ok.href) return <span {...attrs(reference)} data-ref-state="ok" className={className} title={label}>{body}</span>
   return (
     <a
       {...attrs(reference)}
       data-ref-state="ok"
       href={ok.href}
-      title={ok.label}
+      title={label}
       className={className}
       onClick={(event) => {
         if (!isPlainClick(event)) return
@@ -128,6 +132,29 @@ function FileView({ reference, label, image, host }: { reference: ParsedRef; lab
   if (shown.kind === 'video') return <video {...common} src={shown.url} controls preload="none" aria-label={text || shown.name} />
   if (shown.kind === 'audio') return <audio {...common} src={shown.url} controls preload="none" aria-label={text || shown.name} />
   if (shown.kind === 'image') return <a {...common} href={shown.url} target="_blank" rel="noreferrer noopener" className="md-file"><img src={shown.url} alt={text || shown.name} loading="lazy" decoding="async" /></a>
+  if (shown.kind === 'pdf') {
+    // A plain click opens the viewer in the page; a new-tab click, a context menu and the download beside it are the browser's.
+    return (
+      <>
+        <a
+          {...common}
+          href={shown.url}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="md-file"
+          aria-haspopup="dialog"
+          onClick={(event) => {
+            if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            openMediaViewer([{ kind: 'pdf', src: shown.url, name: shown.name }])
+          }}
+        >
+          {label || shown.name}
+        </a>
+        <DownloadLink href={shown.url} name={shown.name} />
+      </>
+    )
+  }
   return <a {...common} href={shown.url} target="_blank" rel="noreferrer noopener" className="md-file">{label || shown.name}</a>
 }
 

@@ -81,6 +81,14 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/v1/tickets/{id}/commands/purge", post(purge_ticket))
         .route("/v1/projects/{id}/archive", get(project_archive))
+        .route(
+            "/v1/workspaces/{id}/ticket-trash",
+            get(workspace_ticket_trash),
+        )
+        .route(
+            "/v1/workspaces/{id}/ticket-archive",
+            get(workspace_ticket_archive),
+        )
         .route("/v1/tickets/{id}/commands/archive", post(archive_ticket))
         .route(
             "/v1/tickets/{id}/commands/unarchive",
@@ -380,6 +388,9 @@ struct TicketListParams {
     sort: Option<String>,
     cursor: Option<String>,
     limit: Option<i64>,
+    /// The Workspace lists only.
+    #[serde(rename = "projectId")]
+    project_id: Option<Uuid>,
 }
 
 impl From<TicketListParams> for ticket_lifecycle::TicketListQuery {
@@ -391,6 +402,7 @@ impl From<TicketListParams> for ticket_lifecycle::TicketListQuery {
             sort: params.sort,
             cursor: params.cursor,
             limit: params.limit,
+            project_id: params.project_id,
         }
     }
 }
@@ -412,6 +424,30 @@ async fn project_trash(
     Q(params): Q<TicketListParams>,
 ) -> Result<Response, ApiError> {
     let page = ticket_lifecycle::list_trash(&state.pool, user_id, id, &params.into()).await?;
+    Ok(Json(page).into_response())
+}
+
+/// The Tickets in the trash of every Project of the Workspace that the person administers (PFI-194).
+async fn workspace_ticket_trash(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user_id): Actor,
+    Q(params): Q<TicketListParams>,
+) -> Result<Response, ApiError> {
+    let page =
+        ticket_lifecycle::list_workspace_trash(&state.pool, user_id, id, &params.into()).await?;
+    Ok(Json(page).into_response())
+}
+
+/// The archived Tickets of every Project of the Workspace that the person administers (PFI-194).
+async fn workspace_ticket_archive(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user_id): Actor,
+    Q(params): Q<TicketListParams>,
+) -> Result<Response, ApiError> {
+    let page =
+        ticket_lifecycle::list_workspace_archived(&state.pool, user_id, id, &params.into()).await?;
     Ok(Json(page).into_response())
 }
 

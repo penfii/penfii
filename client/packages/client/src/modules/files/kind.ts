@@ -4,7 +4,7 @@
  * its name says, and HTML or SVG are never on them. The `mime` is the one the server detected from
  * the file's bytes.
  */
-export type PreviewKind = 'image' | 'video' | 'audio' | 'csv' | 'file'
+export type PreviewKind = 'image' | 'video' | 'audio' | 'csv' | 'pdf' | 'file'
 
 /** The types the server will show in place. Document blocks and message previews both use these. */
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
@@ -21,6 +21,8 @@ export function previewKind(mime: string | null | undefined): PreviewKind {
   if (VIDEO.has(mime)) return 'video'
   if (AUDIO.has(mime)) return 'audio'
   if (mime === 'text/csv') return 'csv'
+  // The server's detected type, from the file's own bytes; the name's extension never makes a file a PDF here.
+  if (mime === 'application/pdf') return 'pdf'
   return 'file'
 }
 

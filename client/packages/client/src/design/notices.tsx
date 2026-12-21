@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { useI18n } from '../i18n/I18nProvider'
 import './notices.css'
 
@@ -46,9 +47,30 @@ export function noticeDuration(notice: NoticeInput): number | null {
   return notice.action ? UNDO_MS : SUCCESS_MS
 }
 
+/**
+ * The dialog that is open on top, if any. Every dialog of the app is opened with `showModal()` (design/ui.tsx), and everything
+ * outside a modal is inert: a notice must live inside it to be seen and used.
+ */
+function topModal(): HTMLElement | null {
+  const open = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+  return open[open.length - 1] ?? null
+}
+
+function subscribeModal(onChange: () => void): () => void {
+  if (typeof MutationObserver === 'undefined') return () => undefined
+  const aboutDialog = (node: Node) => node instanceof HTMLElement && (node.matches('dialog') || node.querySelector('dialog') !== null)
+  // Only a dialog that opens or closes, or is added or removed, can change which one is on top.
+  const observer = new MutationObserver((records) => {
+    if (records.some((record) => record.type === 'attributes' || [...record.addedNodes, ...record.removedNodes].some(aboutDialog))) onChange()
+  })
+  observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] })
+  return () => observer.disconnect()
+}
+
 export function NoticeHost() {
   const { t } = useI18n()
   const notice = useSyncExternalStore(subscribe, () => current, () => null)
+  const modal = useSyncExternalStore(subscribeModal, topModal, () => null)
   const [held, setHeld] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const id = notice?.id
@@ -83,7 +105,7 @@ export function NoticeHost() {
   }, [id])
   useEffect(() => () => { current = null }, [])
 
-  return (
+  const host = (
     <div
       ref={root}
       className="notice-host"
@@ -106,6 +128,8 @@ export function NoticeHost() {
       ) : null}
     </div>
   )
+  // PFI-177: over an open modal dialog the notice (and its Undo) is inside that dialog, above its content and in its Tab order.
+  return modal && notice ? createPortal(host, modal) : host
 }
 
 export type ToggleMessages = { on: string; off: string; error: string; undo: string }

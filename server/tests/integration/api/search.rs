@@ -2696,3 +2696,408 @@ async fn a_webhook_message_is_marked_as_an_integration_in_search(pool: PgPool) {
         assert_eq!(result["fields"]["authorKind"], expected, "{result}");
     }
 }
+
+/// A permanent deletion (PFI-170) takes everything of the Project or the channel out of the index, and only that: the
+/// events it writes reach the search consumer, so no deleted Ticket, file, message or Doc stays findable.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_permanent_deletion_takes_the_project_and_the_channel_out_of_search(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let workspace_id = workspace(world, &format!("pg-s1-{}", Uuid::new_v4())).await;
+    let c = world.owner_cookie.clone();
+    let (project_id, _) = new_project(world, workspace_id, "Doomed").await;
+
+    // Inside the doomed Project: a Ticket with a file, a message in its channel, a Doc only it holds.
+    let (_, ticket) = make_ticket(
+        world,
+        &project_id,
+        "pg-t1",
+        json!({"title": "kwartzticket plan"}),
+    )
+    .await;
+    let ticket_id: Uuid = ticket["id"].as_str().unwrap().parse().unwrap();
+    let file_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO penfii.files(id,workspace_id,storage_key,filename,byte_size,detected_mime,state,created_by) VALUES($1,$2,$3,'kwartzfile.xlsx',99,'application/octet-stream','AVAILABLE',$4)")
+        .bind(file_id).bind(workspace_id).bind(format!("pg/{file_id}")).bind(world.owner_id).execute(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO penfii.ticket_attachments(id,ticket_id,file_id,attached_by) VALUES($1,$2,$3,$4)")
+        .bind(Uuid::new_v4()).bind(ticket_id).bind(file_id).bind(world.owner_id).execute(&world.pool).await.unwrap();
+    sw.engine.indexer.refresh("file", &[file_id]).await.unwrap();
+    let (status, chat, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{workspace_id}/channels"),
+        Some(&c),
+        None,
+        Some(json!({"name": "doomed-chat", "visibility": "PUBLIC", "teamId": null, "projectId": project_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{chat}");
+    let chat: Uuid = chat["id"].as_str().unwrap().parse().unwrap();
+    send(
+        world,
+        &c,
+        chat,
+        "kwartzmessage inside the project",
+        None,
+        None,
+    )
+    .await;
+    let doc = make_doc_with(
+        world,
+        &c,
+        workspace_id,
+        "kwartzdoc scoped",
+        json!([para("kwartzbody of the project doc")]),
+        json!({"visibility": "PROJECT", "scopeProjectId": project_id, "projectId": project_id}),
+    )
+    .await;
+    assert!(!doc.is_empty());
+
+    // Outside it, a channel that stays and one that is deleted alone.
+    let stays = channel(world, workspace_id, "stays", "PUBLIC").await;
+    send(world, &c, stays, "kwartzmessage that stays", None, None).await;
+    let alone = channel(world, workspace_id, "alone", "PUBLIC").await;
+    send(
+        world,
+        &c,
+        alone,
+        "kwartzmessage of the lone channel",
+        None,
+        None,
+    )
+    .await;
+    index_now(&sw, workspace_id).await;
+
+    for (kind, query, expected) in [
+        ("ticket", "kwartzticket", 1),
+        ("file", "kwartzfile", 1),
+        ("doc", "kwartzdoc", 1),
+        ("message", "kwartzmessage", 3),
+    ] {
+        let (s, b) = find(&sw, &c, workspace_id, query, kind).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(
+            b["results"].as_array().unwrap().len(),
+            expected,
+            "before: {kind} {b}"
+        );
+    }
+
+    // The lone channel first, then the Project.
+    for (kind, id, name) in [
+        ("channels", alone.to_string(), "alone"),
+        ("projects", project_id.clone(), "Doomed"),
+    ] {
+        let (s, _, _) = call(
+            &world.app,
+            "POST",
+            &format!("/v1/{kind}/{id}/commands/trash"),
+            Some(&c),
+            None,
+            None,
+        )
+        .await;
+        assert!(s.is_success(), "{s}");
+        let (s, body, _) = call(
+            &world.app,
+            "POST",
+            &format!("/v1/{kind}/{id}/purge"),
+            Some(&c),
+            Some(&format!("pg-purge-{name}")),
+            Some(json!({"confirmName": name})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        index_now(&sw, workspace_id).await;
+    }
+
+    for (kind, query, expected) in [
+        ("ticket", "kwartzticket", 0),
+        ("file", "kwartzfile", 0),
+        ("doc", "kwartzdoc", 0),
+        ("message", "kwartzmessage", 1),
+    ] {
+        let (s, b) = find(&sw, &c, workspace_id, query, kind).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(
+            b["results"].as_array().unwrap().len(),
+            expected,
+            "after: {kind} {b}"
+        );
+    }
+    let (_, b) = find(&sw, &c, workspace_id, "kwartzmessage", "message").await;
+    assert!(b.to_string().contains("that stays"), "{b}");
+    // The index holds nothing of the deleted ones, not only the answers filtered by access.
+    assert_eq!(indexed_count(&sw, "ticket", workspace_id).await, 0);
+    assert_eq!(indexed_count(&sw, "doc", workspace_id).await, 0);
+}
+
+/// PFI-187: a Ticket number typed with a space, without the hyphen, in lower case or without its leading zeros finds the
+/// same Ticket as its Key, next to other words and filters; every other word and filter still has to hold.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_ticket_number_typed_in_any_usual_way_finds_the_ticket_and_keeps_the_other_terms(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let ws = workspace(world, &format!("id187-a-{}", Uuid::new_v4())).await;
+    let (project, _) = new_project(world, ws, "Quokka").await;
+    let (_, first) = make_ticket(
+        world,
+        &project,
+        "id187-1",
+        json!({"title": "alpharelease checklist"}),
+    )
+    .await;
+    let (_, second) = make_ticket(
+        world,
+        &project,
+        "id187-2",
+        json!({"title": "betarelease notes"}),
+    )
+    .await;
+    // A Ticket that only mentions the first one's Key in its title.
+    let key = first["key"].as_str().unwrap().to_owned();
+    let prefix = key.split('-').next().unwrap().to_owned();
+    assert_eq!(key, format!("{prefix}-001"));
+    assert_eq!(second["key"], format!("{prefix}-002"));
+    let (_, mention) = make_ticket(
+        world,
+        &project,
+        "id187-3",
+        json!({"title": format!("follow up of {key} mention")}),
+    )
+    .await;
+    index_now(&sw, ws).await;
+    let owner = world.owner_cookie.clone();
+    let lower = prefix.to_lowercase();
+    for typed in [
+        key.clone(),
+        key.to_lowercase(),
+        format!("{prefix} 001"),
+        format!("{lower} 001"),
+        format!("{prefix}001"),
+        format!("{lower}001"),
+        format!("{prefix}-1"),
+        format!("{prefix} 1"),
+        format!("  {lower}   001  "),
+    ] {
+        let (s, found) = find(&sw, &owner, ws, &typed, "ticket").await;
+        assert_eq!(s, StatusCode::OK, "{typed}: {found}");
+        let got = titles(&found);
+        assert_eq!(
+            got.first().map(String::as_str),
+            Some("alpharelease checklist"),
+            "{typed:?} ranks the Ticket first: {found}"
+        );
+        assert_eq!(found["results"][0]["id"], first["id"], "{typed:?}");
+        assert!(
+            found["results"][0]["fields"].get("matchedKey").is_none(),
+            "a Ticket found by its current number names no earlier one: {found}"
+        );
+        assert!(
+            !got.contains(&"betarelease notes".to_owned()),
+            "{typed:?} is not another number: {got:?}"
+        );
+    }
+    // The other terms and filters are ANDed with the number.
+    for (typed, expected) in [
+        (
+            format!("{prefix} 001 alpharelease"),
+            vec!["alpharelease checklist"],
+        ),
+        (format!("{prefix} 001 betarelease"), vec![]),
+        (
+            format!("alpharelease {prefix} 001"),
+            vec!["alpharelease checklist"],
+        ),
+        (format!("{prefix}-001 status:done"), vec![]),
+        (
+            format!("{prefix} 001 status:not-started"),
+            vec!["alpharelease checklist", "follow up of QUO-001 mention"],
+        ),
+        (
+            format!("{prefix} 002 betarelease"),
+            vec!["betarelease notes"],
+        ),
+        (format!("{prefix} 002 alpharelease"), vec![]),
+        (
+            format!("{prefix} 001 \"checklist\""),
+            vec!["alpharelease checklist"],
+        ),
+        (format!("{prefix} 001 \"notes\""), vec![]),
+    ] {
+        let (s, found) = find(&sw, &owner, ws, &typed, "ticket").await;
+        assert_eq!(s, StatusCode::OK, "{typed}: {found}");
+        assert_eq!(titles(&found), expected, "{typed:?}: {found}");
+    }
+    // A number inside quotes or a filter value is text, not a Ticket number.
+    let (_, quoted) = find(&sw, &owner, ws, &format!("\"{prefix} 001\""), "ticket").await;
+    assert!(
+        titles(&quoted)
+            .iter()
+            .all(|t| t != "alpharelease checklist"),
+        "{quoted}"
+    );
+    // The Ticket that names the Key in its text still comes, after the Ticket itself.
+    let (_, both) = find(&sw, &owner, ws, &format!("{prefix} 001"), "all").await;
+    let got = titles(&both);
+    assert_eq!(got[0], "alpharelease checklist", "{both}");
+    assert!(
+        got.contains(&mention["title"].as_str().unwrap().to_owned()),
+        "{got:?}"
+    );
+    // A number that is no Ticket falls back to the words as typed.
+    let (_, none) = find(&sw, &owner, ws, &format!("{prefix} 099"), "ticket").await;
+    assert!(titles(&none).is_empty(), "{none}");
+}
+
+/// PFI-187: the old Key of a moved Ticket is found in every spelling, and a number the person may not see answers exactly
+/// as a number nobody has: the private Ticket cannot be found, or its existence told, by typing its number.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_previous_key_resolves_in_every_spelling_and_a_hidden_ticket_number_tells_nothing(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let ws = workspace(world, &format!("id187-b-{}", Uuid::new_v4())).await;
+    let (project, _) = new_project(world, ws, "Quokka").await;
+    let (other, _) = new_project(world, ws, "Wallaby").await;
+    let outsider_email = format!("id187-out-{}@penfii.test", Uuid::new_v4());
+    let outsider = viewer_cookie(world, ws, &outsider_email).await;
+    grant_project(world, &project, &outsider_email, "VIEWER").await;
+    grant_project(world, &other, &outsider_email, "VIEWER").await;
+    let (s, room, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/channels"),
+        Some(&world.owner_cookie),
+        None,
+        Some(
+            json!({"name":"hidden-room","visibility":"PRIVATE","teamId":null,"projectId":project}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{room}");
+    let (_, open) = make_ticket(world, &project, "id187-b1", json!({"title": "openwork"})).await;
+    let (s, hidden) = make_ticket(
+        world,
+        &project,
+        "id187-b2",
+        json!({"title": "hiddenwork", "channelId": room["id"]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{hidden}");
+    let (_, wanderer) =
+        make_ticket(world, &project, "id187-b3", json!({"title": "wanderer"})).await;
+    let old_key = wanderer["key"].as_str().unwrap().to_owned();
+    let prefix = old_key.split('-').next().unwrap().to_owned();
+    let (s, moved, _) = call(
+        &world.app,
+        "POST",
+        &format!(
+            "/v1/tickets/{}/commands/move-to-project",
+            wanderer["id"].as_str().unwrap()
+        ),
+        Some(&world.owner_cookie),
+        Some("id187-move"),
+        Some(json!({"targetProjectId": other, "expectedRevision": wanderer["revisionNo"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{moved}");
+    index_now(&sw, ws).await;
+    let owner = world.owner_cookie.clone();
+    let number = old_key.split('-').nth(1).unwrap().to_owned();
+    for typed in [
+        old_key.clone(),
+        format!("{prefix} {number}"),
+        format!("{}{number}", prefix.to_lowercase()),
+        format!("{prefix}-{}", number.trim_start_matches('0')),
+    ] {
+        for cookie in [&owner, &outsider] {
+            let (s, found) = find(&sw, cookie, ws, &typed, "ticket").await;
+            assert_eq!(s, StatusCode::OK, "{typed}: {found}");
+            assert_eq!(
+                titles(&found),
+                vec!["wanderer"],
+                "{typed:?} as owner={}: {found}",
+                cookie == &owner
+            );
+            // The row says which earlier number matched.
+            assert_eq!(
+                found["results"][0]["fields"]["matchedKey"], old_key,
+                "{typed:?}: {found}"
+            );
+        }
+    }
+    // The hidden Ticket's number: the owner finds it, the outsider gets what a number nobody holds gives.
+    let hidden_key = hidden["key"].as_str().unwrap().to_owned();
+    let hidden_number = hidden_key.split('-').nth(1).unwrap().to_owned();
+    // The same spelling for the hidden number and for a number nobody holds.
+    let spellings: [fn(&str, &str) -> String; 4] = [
+        |p, n| format!("{p}-{n}"),
+        |p, n| format!("{p} {n}"),
+        |p, n| format!("{p}{n}"),
+        |p, n| format!("{p}-{}", n.trim_start_matches('0')),
+    ];
+    for spell in spellings {
+        let typed = spell(&prefix, &hidden_number);
+        let nobody = spell(&prefix, "099");
+        let (_, mine) = find(&sw, &owner, ws, &typed, "ticket").await;
+        assert_eq!(titles(&mine), vec!["hiddenwork"], "{typed:?}: {mine}");
+        let (s, theirs) = find(&sw, &outsider, ws, &typed, "ticket").await;
+        assert_eq!(s, StatusCode::OK, "{theirs}");
+        let (_, empty) = find(&sw, &outsider, ws, &nobody, "ticket").await;
+        assert!(
+            theirs["results"].as_array().unwrap().is_empty(),
+            "{typed:?}: {theirs}"
+        );
+        assert_eq!(theirs["results"], empty["results"], "{typed:?}");
+        assert_eq!(theirs["status"], empty["status"], "{typed:?}");
+        assert_eq!(theirs["nextCursor"], empty["nextCursor"], "{typed:?}");
+        // The all tab never names the Ticket either.
+        let (_, wide) = find(&sw, &outsider, ws, &typed, "all").await;
+        assert!(
+            wide["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["kind"] != "ticket"),
+            "{typed:?}: {wide}"
+        );
+    }
+    // A Ticket the outsider can open is still found for them.
+    let (_, visible) = find(
+        &sw,
+        &outsider,
+        ws,
+        &format!(
+            "{prefix} {}",
+            &open["key"].as_str().unwrap()[prefix.len() + 1..]
+        ),
+        "ticket",
+    )
+    .await;
+    assert_eq!(titles(&visible), vec!["openwork"], "{visible}");
+    // When a number does not resolve to a Ticket the person may see, the words are searched as they were typed.
+    make_ticket(
+        world,
+        &project,
+        "id187-b4",
+        json!({"title": format!("notes about {prefix} 099 pending")}),
+    )
+    .await;
+    index_now(&sw, ws).await;
+    let (_, text) = find(&sw, &outsider, ws, &format!("{prefix} 099"), "ticket").await;
+    assert_eq!(
+        titles(&text),
+        vec![format!("notes about {prefix} 099 pending")],
+        "{text}"
+    );
+}

@@ -65,16 +65,23 @@ struct Scene<'a> {
 }
 
 async fn change(scene: &Scene<'_>, method: &str, path: &str, body: Option<Value>) {
-    let (status, value, _) = call(
-        &scene.live.app,
-        method,
-        path,
-        Some(&scene.world.owner_cookie),
-        None,
-        body,
-    )
-    .await;
-    assert!(status.is_success(), "{method} {path}: {status} {value}");
+    change_all(scene, &[(method, path, body)]).await
+}
+
+/// Several writes that the open page hears about together: the notices are published after the last of them.
+async fn change_all(scene: &Scene<'_>, writes: &[(&str, &str, Option<Value>)]) {
+    for (method, path, body) in writes {
+        let (status, value, _) = call(
+            &scene.live.app,
+            method,
+            path,
+            Some(&scene.world.owner_cookie),
+            None,
+            body.clone(),
+        )
+        .await;
+        assert!(status.is_success(), "{method} {path}: {status} {value}");
+    }
     // What the event consumers publish, as the server's own loop does.
     let mut registry = penfii_core::consumers::registry(None, Some(scene.live.changes.clone()));
     registry.workspace = Some(scene.ws);
@@ -201,7 +208,9 @@ const CAUSES: &[&str] = &[
     "team unlinked from the project",
     "team participation cleared",
     "removed from the workspace",
-    "page deleted",
+    // A page moved to the trash stays readable (read-only) to the people who could read it, so it is not a cause;
+    // erasing it for good is.
+    "page erased from the trash",
 ];
 
 async fn drop_out(world: &World, live: &Live, cause: &str) -> (Heard, StatusCode) {
@@ -313,7 +322,11 @@ async fn drop_out(world: &World, live: &Live, cause: &str) -> (Heard, StatusCode
             )
             .await
         }
-        "page deleted" => change(&scene, "DELETE", &format!("/v1/docs/{page}"), None).await,
+        "page erased from the trash" => {
+            let trash = format!("/v1/docs/{page}");
+            let purge = format!("/v1/docs/{page}/purge");
+            change_all(&scene, &[("DELETE", &trash, None), ("POST", &purge, None)]).await
+        }
         other => panic!("{other}"),
     }
     let heard = heard(&mut socket).await;

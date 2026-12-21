@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { DirectoryPerson, SearchResult, SearchTab } from '@penfii/contracts'
 import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { Button, EmptyState } from '../../design/ui'
+import { useIsMobile } from '../../design/useIsMobile'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
@@ -13,7 +14,7 @@ import { favoriteTarget, resultHref, SEARCH_TABS } from './resultHref'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { ArchivedChip } from '../spaces/ArchivedChip'
 import { isArchivedChannel } from '../spaces/lifecycle'
-import { hasToken, replaceToken, setKey, toggleToken, valueOf } from './searchQuery'
+import { filterTokens, hasFreeText, hasToken, onlyFilters, replaceToken, setKey, toggleToken, valueOf, withoutFilters } from './searchQuery'
 import { IntegrationMark } from '../people/AuthorCard'
 
 const STATUS = ['NOT_STARTED', 'IN_PROGRESS', 'DONE', 'CANCELED'] as const
@@ -62,8 +63,12 @@ export function SearchPage() {
   const stateId = params.get('state') ?? ''
   // Archived Projects and channels, and what is in them, are left out unless asked for; the choice stays in the address.
   const includeArchived = params.get('archived') === '1'
+  // What is typed in the field. Every chip, reset and kind change starts from it and writes the result to the address in
+  // one step, so nothing typed is lost and no older query is ever replayed.
   const [text, setText] = useState(q)
   useEffect(() => setText(q), [q])
+  const field = useRef<HTMLInputElement>(null)
+  const isMobile = useIsMobile()
   const zone = useMemo(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -71,18 +76,30 @@ export function SearchPage() {
       return 'UTC'
     }
   }, [])
+  // The address as it will be once the pending change lands: two changes in one moment (the field losing focus to a chip) add up.
+  const live = useRef(params)
+  live.current = params
 
-  function update(next: Record<string, string | null>) {
-    const following = new URLSearchParams(params)
+  /** One change of the address. A change of what is asked for is a new history entry (Back restores the last search); finishing the field is not. */
+  function update(next: Record<string, string | null>, replace = false) {
+    const following = new URLSearchParams(live.current)
     for (const [key, value] of Object.entries(next)) {
       if (value === null || value === '') following.delete(key)
       else following.set(key, value)
     }
-    setParams(following, { replace: true })
+    if (following.toString() === live.current.toString()) return
+    live.current = following
+    setParams(following, { replace })
+  }
+  /** Writes the typed text and the change together, so the field and the address say the same. */
+  function apply(nextText: string, rest: Record<string, string | null> = {}) {
+    setText(nextText)
+    update({ q: nextText, ...rest })
   }
 
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const projectToken = valueOf(q, 'project')
+  const shownProject = valueOf(text, 'project')
   const project = space.data?.projects.find((item) => item.ticketPrefix?.toLowerCase() === projectToken?.toLowerCase() || item.id === projectToken)
   const workflow = useQuery({ ...queries.projectWorkflow(project?.id ?? ''), enabled: Boolean(project?.id) })
 
@@ -96,9 +113,13 @@ export function SearchPage() {
     retry: false,
   })
   const results = search.data?.pages.flatMap((page) => page.results) ?? []
+  const moreFailed = search.isFetchNextPageError
+  const failed = search.isError && !moreFailed
   const status = search.data?.pages[0]?.status
   const start = useStartDm(workspaceId)
   const error = search.error
+  const typedFilters = filterTokens(text).length > 0
+  const canReset = typedFilters || stateId !== '' || includeArchived
 
   /** What an archived place says beside a hit found only because archived places were asked for (a Project's, a channel's, or what is in one). */
   function archivedPlace(result: SearchResult): string | null {
@@ -125,6 +146,25 @@ export function SearchPage() {
     return spaceKind === 'PROJECT' || spaceKind === 'TEAM' || spaceKind === 'CHANNEL' ? t(`search2.kind.space.${spaceKind}`) : t(`search2.kind.${result.kind}`)
   }
 
+  /** Filters off: the filter words, the Project state and the archived choice go; the words and the kind stay. */
+  function resetFilters() {
+    apply(withoutFilters(text), { state: null, archived: null })
+  }
+  /** The words off: the filters, the Project state, the archived choice and the kind stay. */
+  function clearText() {
+    apply(onlyFilters(text))
+  }
+  /** Back to every kind, with everything else as it is. */
+  function searchEverywhere() {
+    update({ q: text, tab: 'all' })
+  }
+  /** Puts the cursor on the filter the server did not understand, with the rest of the text kept. */
+  function editFilter(token: string) {
+    const at = token ? text.indexOf(token) : -1
+    field.current?.focus()
+    if (at >= 0) field.current?.setSelectionRange(at, at + token.length)
+  }
+
   function errorMessage() {
     if (!isApiError(error)) return t('search2.error.generic')
     if (error.status === 503) return t('search2.unavailable')
@@ -137,10 +177,12 @@ export function SearchPage() {
   // What narrows the search, said back when nothing was found: the typed filters, the project state and the kind tab.
   const stateName = workflow.data?.states.find((item) => item.id === stateId)?.name
   const conditions = [
-    ...q.split(/\s+/).filter((word) => /^[a-z]+:\S+/i.test(word)),
+    ...filterTokens(q),
     ...(stateId ? [t('search2.cond.state', { state: stateName ?? stateId })] : []),
     ...(tab !== 'all' ? [t('search2.cond.tab', { tab: t(`search2.tab.${tab}`) })] : []),
   ]
+  const retryable = !isApiError(error) || error.status >= 500
+  const badToken = isApiError(error) && error.status === 400 && error.code !== 'invalid_cursor' ? ((error.details as { token?: string } | undefined)?.token ?? '') : ''
   const candidates = isApiError(error) && error.code === 'ambiguous_filter'
     ? ((error.details as { token?: string; candidates?: Array<{ id: string; name: string }> } | undefined) ?? {})
     : null
@@ -159,19 +201,20 @@ export function SearchPage() {
         }}
       >
         <input
+          ref={field}
           autoFocus
           value={text}
           placeholder={t('search2.placeholder')}
           aria-label={t('search2.placeholder')}
           onChange={(event) => setText(event.target.value)}
-          onBlur={() => text !== q && update({ q: text })}
+          onBlur={() => update({ q: text }, true)}
         />
         <Button type="submit">{t('nav.search')}</Button>
       </form>
       <div className="chip-row" role="group" aria-label={t('search2.chips')}>
         <label>
           {t('search2.chip.status')}{' '}
-          <select value={valueOf(q, 'status') ?? ''} onChange={(event) => update({ q: setKey(q, 'status', event.target.value || null) })}>
+          <select value={valueOf(text, 'status') ?? ''} onChange={(event) => apply(setKey(text, 'status', event.target.value || null))}>
             <option value="">—</option>
             {STATUS.map((id) => <option key={id} value={STATUS_WORD[id]}>{t(`search2.status.${id}`)}</option>)}
           </select>
@@ -179,8 +222,8 @@ export function SearchPage() {
         <label>
           {t('search2.chip.project')}{' '}
           <select
-            value={project?.ticketPrefix ?? ''}
-            onChange={(event) => update({ q: setKey(q, 'project', event.target.value || null), state: null })}
+            value={shownProject ? (space.data?.projects.find((item) => item.ticketPrefix?.toLowerCase() === shownProject.toLowerCase() || item.id === shownProject)?.ticketPrefix ?? '') : ''}
+            onChange={(event) => apply(setKey(text, 'project', event.target.value || null), { state: null })}
           >
             <option value="">—</option>
             {(space.data?.projects ?? []).filter((item) => includeArchived || !item.archivedAt).map((item) => <option key={item.id} value={item.ticketPrefix ?? item.id}>{item.name}</option>)}
@@ -189,7 +232,7 @@ export function SearchPage() {
         {project && workflow.data ? (
           <label>
             {t('search2.state.label', { project: project.name })}{' '}
-            <select value={stateId} onChange={(event) => update({ state: event.target.value || null })}>
+            <select value={stateId} onChange={(event) => update({ q: text, state: event.target.value || null })}>
               <option value="">{t('search2.state.any')}</option>
               {workflow.data.states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
             </select>
@@ -201,19 +244,30 @@ export function SearchPage() {
           ['has:file', 'search2.chip.hasFile'],
           ['mentions:me', 'search2.chip.mentionsMe'],
         ].map(([token, label]) => (
-          <button key={token} type="button" className={hasToken(q, token) ? 'chip active' : 'chip'} aria-pressed={hasToken(q, token)} onClick={() => update({ q: toggleToken(q, token) })}>
+          <button key={token} type="button" className={hasToken(text, token) ? 'chip active' : 'chip'} aria-pressed={hasToken(text, token)} onClick={() => apply(toggleToken(text, token))}>
             {t(label as 'search2.chip.assigneeMe')}
           </button>
         ))}
         <label className="filter-choice">
-          <input type="checkbox" checked={includeArchived} onChange={(event) => update({ archived: event.target.checked ? '1' : null })} />
+          <input type="checkbox" checked={includeArchived} onChange={(event) => update({ q: text, archived: event.target.checked ? '1' : null })} />
           <span>{t('life.search.includeArchived')}</span>
         </label>
+        {isMobile ? (
+          <label>
+            {t('search2.scope')}{' '}
+            <select value={tab} onChange={(event) => update({ q: text, tab: event.target.value })}>
+              {SEARCH_TABS.map((id) => <option key={id} value={id}>{t(`search2.tab.${id}`)}</option>)}
+            </select>
+          </label>
+        ) : null}
+        {/* Two different things: the filters go and the words stay, or the words go and the filters stay. */}
+        {canReset ? <Button type="button" variant="secondary" onClick={resetFilters}>{t('search2.resetFilters')}</Button> : null}
+        {hasFreeText(text) ? <Button type="button" variant="secondary" onClick={clearText}>{t('search2.clearText')}</Button> : null}
       </div>
-      {/after:|before:/.test(q) ? <p className="hint">{t('search2.dates', { zone })}</p> : null}
+      {/after:|before:/.test(text) ? <p className="hint">{t('search2.dates', { zone })}</p> : null}
       {!ready ? <EmptyState title={t('nav.search')} body={t('search2.prompt')} /> : null}
       {search.isFetching && results.length === 0 ? <p className="hint" role="status">{t('search2.loading')}</p> : null}
-      {search.isError ? (
+      {failed ? (
         <div className="board-error" role="alert">
           <p>{errorMessage()}</p>
           {candidates?.candidates ? (
@@ -227,7 +281,16 @@ export function SearchPage() {
               ))}
             </ul>
           ) : null}
-          {isApiError(error) && error.status === 503 ? <Button type="button" variant="secondary" onClick={() => void search.refetch()}>{t('search2.retry')}</Button> : null}
+          {/* A wrong filter is edited in place, the text kept; anything else (the network, the server, the index) is tried again. */}
+          {badToken ? <Button type="button" variant="secondary" onClick={() => editFilter(badToken)}>{t('search2.editFilter')}</Button> : null}
+          {retryable ? <Button type="button" variant="secondary" onClick={() => void search.refetch()}>{t('search2.retry')}</Button> : null}
+          {retryable && canReset ? <Button type="button" variant="secondary" onClick={resetFilters}>{t('search2.resetFilters')}</Button> : null}
+        </div>
+      ) : null}
+      {moreFailed ? (
+        <div className="board-error" role="alert">
+          <p><strong>{t('search2.moreError')}</strong> {t('search2.moreErrorBody')}</p>
+          <Button type="button" variant="secondary" disabled={search.isFetchingNextPage} onClick={() => void search.fetchNextPage()}>{t('search2.retry')}</Button>
         </div>
       ) : null}
       {status && status.unavailableKinds.length > 0 ? (
@@ -245,9 +308,9 @@ export function SearchPage() {
             </div>
           ) : null}
           <div className="search-empty-actions">
-            {projectToken ? <Button type="button" variant="secondary" onClick={() => update({ q: setKey(q, 'project', null), state: null })}>{t('search2.clearProject')}</Button> : null}
-            {conditions.length > 0 ? <Button type="button" variant="secondary" onClick={() => update({ q: '', state: null })}>{t('search2.clearAll')}</Button> : null}
-            {tab !== 'all' ? <Button type="button" variant="secondary" onClick={() => update({ tab: 'all' })}>{t('search2.searchAll')}</Button> : null}
+            {projectToken ? <Button type="button" variant="secondary" onClick={() => apply(setKey(text, 'project', null), { state: null })}>{t('search2.clearProject')}</Button> : null}
+            {canReset ? <Button type="button" variant="secondary" onClick={resetFilters}>{t('search2.resetFilters')}</Button> : null}
+            {tab !== 'all' ? <Button type="button" variant="secondary" onClick={searchEverywhere}>{t('search2.searchAll')}</Button> : null}
           </div>
         </div>
       ) : null}
@@ -277,6 +340,7 @@ export function SearchPage() {
             <>
               <span className="search-main">{main}</span>
               <TicketState {...state} />
+              {typeof result.fields.matchedKey === 'string' ? <small className="hint search-previous-key">{t('search2.previousKey', { key: result.fields.matchedKey })}</small> : null}
               <Snippet result={result} />
             </>
           ) : (

@@ -462,7 +462,7 @@ export function DocTree({
             </>
           ) : null}
           {node.rights.manage ? (
-            <button type="button" aria-label={`${t('docs.delete')}: ${node.title || t('docs.untitled')}`} onClick={() => askDelete(node)}><CloseIcon /></button>
+            <button type="button" aria-label={`${t('docs.del.treeLabel')}: ${node.title || t('docs.untitled')}`} onClick={() => askDelete(node)}><CloseIcon /></button>
           ) : null}
         </span>
       </div>

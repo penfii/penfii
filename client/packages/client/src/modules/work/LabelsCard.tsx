@@ -12,6 +12,7 @@ import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
 import { TICKET_PANEL } from './panelParam'
 import { errorCode, errorDetails } from './ticketModel'
+import { ReadOnlyBadge } from './ReadOnlyBadge'
 
 const NAME_MAX = 50
 
@@ -47,7 +48,7 @@ export function LabelsCard(props: Parameters<typeof LabelsCardBody>[0]) {
   return <CatalogPart name="templates"><LabelsCardBody {...props} /></CatalogPart>
 }
 
-function LabelsCardBody({ workspaceId, projectId, canEdit }: { workspaceId: string; projectId: string; canEdit: boolean }) {
+function LabelsCardBody({ workspaceId, projectId, canEdit, readOnly = false }: { workspaceId: string; projectId: string; canEdit: boolean; readOnly?: boolean }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const labels = useQuery(queries.projectLabels(projectId))
@@ -123,6 +124,7 @@ function LabelsCardBody({ workspaceId, projectId, canEdit }: { workspaceId: stri
   return (
     <section className="labels-card" aria-labelledby="labels-card-title">
       <h3 id="labels-card-title">{t('labelGroups.title')}</h3>
+      <ReadOnlyBadge readOnly={readOnly} />
       <p className="hint">{t('labelGroups.lead')}</p>
       {error ? <p className="board-error" role="alert">{t(error)}</p> : null}
       {labels.isPending || groups.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}

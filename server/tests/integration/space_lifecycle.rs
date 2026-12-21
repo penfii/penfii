@@ -724,7 +724,7 @@ async fn every_table_with_a_project_is_guarded_or_reviewed(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn the_join_guide_names_workspace_admins_and_nothing_of_the_project(pool: PgPool) {
+async fn the_join_guide_names_project_admins_and_nothing_else_of_the_project(pool: PgPool) {
     let env = setup(pool).await;
     let project = env.project("Alpha").await;
     let editor = env.person("edith", "MEMBER").await;
@@ -737,15 +737,21 @@ async fn the_join_guide_names_workspace_admins_and_nothing_of_the_project(pool: 
     assert_eq!(guide.status, StatusCode::OK, "{}", guide.body);
     assert_eq!(guide.body["name"], "Alpha");
     assert_eq!(guide.body["archived"], false);
+    // The Project's own admins are named (PFI-171), by their name and avatar only: the creator and edith, not the Workspace
+    // admin adam, who has no role in the Project.
+    assert_eq!(guide.body["contactScope"], "PROJECT_ADMINS");
     let contacts = guide.body["contacts"].as_array().unwrap();
-    // The Workspace owner first, then the admin; the Project's own admin (edith) is not named.
     assert_eq!(contacts.len(), 2, "{}", guide.body);
-    assert_eq!(contacts[0]["role"], "OWNER");
-    assert_eq!(contacts[1]["userId"], admin.id.to_string());
-    assert!(!guide.body.to_string().contains(&editor.id.to_string()));
+    assert!(
+        contacts
+            .iter()
+            .any(|c| c["userId"] == editor.id.to_string())
+    );
+    assert!(contacts.iter().all(|c| c.get("role").is_none()));
+    assert!(!guide.body.to_string().contains(&admin.id.to_string()));
     assert!(guide.body.get("members").is_none());
 
-    // The person is not their own contact.
+    // The person is not their own contact: the Workspace admin is asked about a Project with no one else to ask of its own.
     let guide = env.call(&admin, "GET", &path, None).await;
     let contacts = guide.body["contacts"].as_array().unwrap();
     assert!(contacts.iter().all(|c| c["userId"] != admin.id.to_string()));

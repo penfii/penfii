@@ -10,7 +10,7 @@ import { isWorkspaceManager } from '../modules/spaces/capabilities'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { QueryError } from '../ui/QueryError'
 import { ArchivedChip } from '../modules/spaces/ArchivedChip'
-import { JoinGuidePopover } from '../modules/spaces/JoinGuide'
+import { JoinContactStack, JoinGuidePopover } from '../modules/spaces/JoinGuide'
 import { useOpenSettings } from '../shell/settings/useOpenSettings'
 import { FavoriteButton } from '../modules/personal/SavedButtons'
 import { browseProjects, joinFilter, myProjects, takesPart, type JoinFilter } from './projectsModel'
@@ -181,6 +181,7 @@ function AllProjects({ workspaceId, projects }: { workspaceId: string; projects:
                 </small>
               </Link>
               {/* Whoever cannot open a Project is told how to ask to join, with the same content as its access screen. */}
+              {takesPart(project) ? null : <JoinContactStack project={project} />}
               {takesPart(project) ? null : <JoinGuidePopover workspaceId={workspaceId} projectId={project.id} projectName={project.name} />}
               {/* A Project's inside, and so a shortcut to it, is for its participants. */}
               {takesPart(project) ? <FavoriteButton workspaceId={workspaceId} kind="PROJECT" targetId={project.id} label={project.name} className="icon-button project-row-favorite" /> : null}

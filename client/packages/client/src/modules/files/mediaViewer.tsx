@@ -1,15 +1,17 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useI18n } from '../../i18n/I18nProvider'
+import { CatalogPart, useI18n } from '../../i18n/I18nProvider'
 import { CloseIcon } from '../../design/icons'
 import { DownloadLink } from './DownloadLink'
 import { IconButton } from '../../design/ui'
 import { useSheetBack } from '../../design/sheetHistory'
 import { CsvTableView, useCsv } from './CsvPreview'
+// The PDF viewer and PDF.js load when the first PDF is opened, not with the page.
+const PdfViewer = lazy(() => import('./pdf/PdfViewer').then((module) => ({ default: module.PdfViewer })))
 
-/** One thing the viewer can show. Images and videos can be paged through; a table opens alone. */
+/** One thing the viewer can show. Images and videos can be paged through; a table or a PDF opens alone. */
 export type ViewerItem = {
-  kind: 'image' | 'video' | 'csv'
+  kind: 'image' | 'video' | 'csv' | 'pdf'
   src: string
   name: string
 }
@@ -36,7 +38,7 @@ export function closeMediaViewer() {
   publish(null)
 }
 
-/** The one viewer of the app: images, video and the full table of a CSV file. */
+/** The one viewer of the app: images, video, the full table of a CSV file and a PDF. */
 export function MediaViewerHost() {
   const { t } = useI18n()
   const [open, setOpen] = useState<Open | null>(current)
@@ -68,6 +70,8 @@ export function MediaViewerHost() {
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // A page number being typed in a PDF is cancelled by its own field first; the viewer closes on the next Escape.
+        if (document.activeElement instanceof HTMLElement && document.activeElement.dataset.pageEditing === 'true') return
         event.preventDefault()
         event.stopPropagation()
         closeMediaViewer()
@@ -89,7 +93,7 @@ export function MediaViewerHost() {
           event.preventDefault()
           first.focus()
         }
-      } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !(event.target instanceof HTMLMediaElement)) {
+      } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && total > 1 && !(event.target instanceof HTMLMediaElement)) {
         event.preventDefault()
         step(event.key === 'ArrowLeft' ? -1 : 1)
       }
@@ -112,7 +116,7 @@ export function MediaViewerHost() {
       className={`image-viewer media-viewer kind-${item.kind}`}
       role="dialog"
       aria-modal="true"
-      aria-label={item.kind === 'csv' ? t('composer.csvTitle') : t('composer.viewer')}
+      aria-label={item.kind === 'csv' ? t('composer.csvTitle') : item.kind === 'pdf' ? t('pdf.dialog') : t('composer.viewer')}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) closeMediaViewer()
       }}
@@ -120,7 +124,8 @@ export function MediaViewerHost() {
       <header className="media-viewer-bar" onMouseDown={(event) => event.stopPropagation()}>
         <strong title={item.name}>{item.name}</strong>
         {total > 1 ? <span className="media-viewer-count">{index + 1} / {total}</span> : null}
-        <DownloadLink href={item.src} name={item.name} />
+        {/* A PDF has its own download in the toolbar: it is not offered once the file can no longer be read. */}
+        {item.kind === 'pdf' ? null : <DownloadLink href={item.src} name={item.name} />}
         <IconButton label={t('composer.closePreview')} onClick={() => closeMediaViewer()}><CloseIcon /></IconButton>
       </header>
       {total > 1 ? (
@@ -146,6 +151,7 @@ export function MediaViewerHost() {
           )
         ) : null}
         {item.kind === 'csv' ? <CsvFull src={item.src} /> : null}
+        {item.kind === 'pdf' ? <CatalogPart name="pdf"><Suspense fallback={<p className="media-viewer-note" role="status" aria-live="polite">{t('loading')}</p>}><PdfViewer key={item.src} src={item.src} name={item.name} /></Suspense></CatalogPart> : null}
       </div>
       {total > 1 ? (
         <button type="button" className="media-viewer-step next" aria-label={t('composer.next')} onMouseDown={(event) => event.stopPropagation()} onClick={() => step(1)}>›</button>

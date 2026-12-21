@@ -7,6 +7,7 @@ import type { templateScreenKo } from '../modules/work/templateScreenMessages'
 import type { timelineKo } from '../modules/work/timelineMessages'
 import type { reportKo } from '../modules/work/reportMessages'
 import type { consentScreenKo } from '../pages/consentScreenMessages'
+import type { pdfScreenKo } from '../modules/files/pdfScreenMessages'
 
 export const LOCALE_STORAGE_KEY = 'penfii.locale'
 
@@ -26,6 +27,7 @@ export type MessageKey =
   | keyof typeof timelineKo
   | keyof typeof reportKo
   | keyof typeof consentScreenKo
+  | keyof typeof pdfScreenKo
 
 export type Catalog = Record<MessageKey, string>
 

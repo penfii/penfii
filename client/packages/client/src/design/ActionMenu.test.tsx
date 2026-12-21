@@ -36,4 +36,41 @@ describe('ActionMenu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open form' }))
     expect(focusedWhenRun).toBe(button)
   })
+
+  // PFI-194: a keyboard person moves through the items with the arrows, Home and End; an item that is dimmed with a reason stays
+  // reachable (aria-disabled, never acts), a plainly disabled one is skipped; Escape closes the menu and the focus is on the button.
+  it('moves by arrows, Home and End, reaches a dimmed item that says why, and gives the focus back on Escape', () => {
+    const onSelect = vi.fn()
+    renderWithProviders(
+      <ActionMenu
+        label="Actions"
+        items={[
+          { key: 'a', label: 'Open', onSelect },
+          { key: 'b', label: 'Skipped', onSelect, disabled: true },
+          { key: 'c', label: 'Delete permanently…', onSelect, disabled: true, hint: 'Only a Workspace admin' },
+        ]}
+      />,
+    )
+    const button = screen.getByRole('button', { name: 'Actions' })
+    fireEvent.click(button)
+    const items = screen.getAllByRole('menuitem')
+    expect(document.activeElement).toBe(items[0])
+    fireEvent.keyDown(items[0]!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(items[2])
+    expect(items[2]!.getAttribute('aria-disabled')).toBe('true')
+    expect(items[2]!.textContent).toContain('Only a Workspace admin')
+    expect(items[1]!.hasAttribute('disabled')).toBe(true)
+    fireEvent.keyDown(items[2]!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(items[0])
+    fireEvent.keyDown(items[0]!, { key: 'End' })
+    expect(document.activeElement).toBe(items[2])
+    fireEvent.keyDown(items[2]!, { key: 'Home' })
+    expect(document.activeElement).toBe(items[0])
+    fireEvent.click(items[2]!)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(items[0]!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(button)
+  })
 })

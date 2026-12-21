@@ -8,7 +8,7 @@ cd "$ROOT"
 COMMIT="${COMMIT:-$(git rev-parse HEAD)}"
 export COMMIT
 # Node of the web image and of CI; a job that needs Node uses the local one only when it is exactly this version.
-NODE_VERSION=22.23.3
+NODE_VERSION=22.24.0
 NODE_IMAGE="node:$NODE_VERSION-bookworm-slim"
 
 # Runs a shell command in client/ with Node $NODE_VERSION: the local Node when it is that version (CI's setup-node),

@@ -18,6 +18,24 @@ function view(canEdit: boolean) {
 beforeEach(() => localStorage.setItem('penfii.locale', 'en-US'))
 afterEach(cleanup)
 
+describe('an archived Project (PFI-178)', () => {
+  it('shows the priority, assignee, requester and type as the values they hold, with no picker or arrow', () => {
+    const held = { ...ticket, priority: 'HIGH', assigneeId: 'u1', assigneeName: 'Mina', requesterId: 'u1', requesterName: 'Mina', ticketType: { id: 'ty', name: 'Bug' } } as unknown as Ticket
+    const members = [{ userId: 'u1', displayName: 'Mina' }]
+    const withTypes = { ...ctx, members, types: [{ id: 'ty', name: 'Bug' }] } as unknown as ProjectContext
+    const { container } = renderWithProviders(<TicketProperties ticket={held} ctx={withTypes} canEdit={false} frozen busy={false} onSave={() => undefined} onStatus={() => undefined} />)
+    const rows = Array.from(container.querySelectorAll('.prop-frozen')).map((node) => node.textContent)
+    expect(rows).toEqual(expect.arrayContaining(['High', 'Mina', 'Bug']))
+    for (const name of ['Priority', 'Assignee', 'Requester', 'Type']) expect(screen.queryByRole('combobox', { name })).toBeNull()
+  })
+
+  it('keeps the pickers for a Project that is not archived', () => {
+    view(true)
+    expect(screen.getByRole('combobox', { name: 'Priority' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'Assignee' })).toBeTruthy()
+  })
+})
+
 describe('Label creation is Collaborate', () => {
   it('is offered to an editor who is not the Project admin', () => {
     view(true)

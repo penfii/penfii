@@ -8,6 +8,7 @@ import { isInternalImage, safeUrl } from './plugins'
 import { parsePenfiiUrl } from './reference'
 import { imageSvg } from './MermaidBlock'
 import { RichTextEnvContext, type RichTextEnv } from './env'
+import { refResolverFromEnv } from './envResolver'
 
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: vi.fn(() => Promise.resolve(true)), render: vi.fn(() => Promise.resolve({ svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' })) } }))
 beforeEach(() => localStorage.setItem('penfii.locale', 'en-US'))
@@ -65,6 +66,24 @@ describe('references are drawn from what the app knows now', () => {
     expect(container.textContent).not.toContain('Fix the login bug')
     expect(container.textContent).not.toContain(T)
     expect(container.querySelector('a[data-ref-kind=doc]')?.getAttribute('href')).toBe('/open/doc')
+  })
+  it('says "Document in the trash" for a page in the trash that the reader may open, without naming it, and still opens it', () => {
+    const { container } = view(`[doc](penfii:doc/${D}) [#](penfii:ticket/${T})`, {
+      resolveRef: (ref) => ref.kind === 'doc' ? { state: 'ok', label: 'Secret plan', href: '/open/doc', trashed: true } : { state: 'ok', label: 'Login bug', href: '/open/ticket' },
+    })
+    const chip = container.querySelector('a[data-ref-kind=doc]')
+    expect(chip?.textContent).toBe('▤ Document in the trash')
+    expect(chip?.classList.contains('is-trashed')).toBe(true)
+    expect(chip?.getAttribute('href')).toBe('/open/doc')
+    expect(container.textContent).not.toContain('Secret plan')
+    expect(container.querySelector('a[data-ref-kind=ticket]')?.classList.contains('is-trashed')).toBe(false)
+  })
+  it('carries "in the trash" from the shell\'s answer to the chip, only for a page the reader may open there', () => {
+    const answers = { [D]: { kind: 'DOC' as const, id: D, available: true, title: 'Spec', trashed: true }, [T]: { kind: 'TICKET' as const, id: T, available: true, title: 'Bug', projectId: 'p' } }
+    const env: RichTextEnv = { workspaceId: 'w1', resolver: { subscribe: () => () => undefined, getVersion: () => 0, want: (_kind, id) => answers[id as keyof typeof answers] }, space: undefined, navigate: vi.fn() }
+    const resolve = refResolverFromEnv(env)
+    expect(resolve({ kind: 'doc', id: D })).toMatchObject({ state: 'ok', label: 'Spec', trashed: true })
+    expect(resolve({ kind: 'ticket', id: T })).not.toHaveProperty('trashed')
   })
   it('shows a neutral chip for restricted, missing and loading, with no title, key or address', () => {
     for (const [state, text] of [['restricted', 'Restricted'], ['missing', "Item you can't open"]] as const) {

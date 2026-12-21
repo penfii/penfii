@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.7.0
+
+Projects, channels, Docs and Tickets can be deleted for good from a single Archive and trash screen (by hand, or by an opt-in clean-up), Docs have a trash of their own, canceled Milestones and unused Sprints can be deleted without losing Tickets, a person who cannot enter a Project is shown whom to ask, PDFs open in a viewer, search finds a Ticket by its number however it is typed, and the legacy `richtext` MCP input is refused as announced in 0.6.0 and 0.6.1.
+
+### Upgrading from 0.6.1
+
+- **Back up first** with `scripts/backup.sh --pause`, and keep the backup until you have checked the result. `db-setup` runs `admin-cli migrate`, which applies **one** migration, `0010_after_v0_6_1.sql`. It:
+  - adds the setting of the Project and channel trash clean-up (a Workspace has no row until an owner or admin saves it, and no row means off) and the table of retired Project ticket prefixes, which a new Project never takes;
+  - lets the permanent deletion of a Project write into the Project in the trash (the write guard of 0009 is told which Project is being deleted, inside that one transaction);
+  - adds the deletion marker of Sprints (`deleted_at`), so a deleted Sprint keeps its history;
+  - adds the trash columns of Doc pages (`trashed_by`, `trash_batch_id`, `purged_at`, `purged_by`) and lets the Versions of an erased page be deleted; pages deleted before the upgrade are put in one trash batch for each delete time and Workspace;
+  - lets an automation rule be suspended with the new reason `TARGET_ARCHIVED` and record the channel that caused it.
+- **Only from 0.6.1.** The upgrade was tested from v0.6.1 (the release candidate was installed from the v0.6.1 ZIP, seeded, upgraded and checked). Coming from an older release, upgrade to 0.6.1 first (its section below) and check it.
+- **Going back is a restore, never a downgrade.** There is no down migration: restore the pre-upgrade backup (PostgreSQL **and** the file store) and start the 0.6.1 directory; what was written since is lost. The 0.6.1 images do not run on the upgraded database: their `db-setup` stops with "migration 10 was previously applied but is missing in the resolved migrations", so core-api is not started.
+- **Nothing is deleted or switched on by the upgrade.** The clean-up of the Project and channel trash is **off** until a Workspace owner or admin turns it on (30 days when they do). Tickets keep their own setting, `PENFII_TRASH_RETENTION_DAYS`, unchanged. Docs in the trash are never removed automatically.
+- **Settings:** no new setting is required.
+- **MCP clients:** `{"format": "richtext", ...}` is now refused (see *Changed*). Send `markdown` or `plain`.
+- **Object store and database images** are unchanged (`pgsty/silo:RELEASE.2026-12-16T00-00-00Z`, `postgres:17.12-bookworm`).
+- The procedure is in [Self-hosting](docs/self-hosting.md#from-v061-to-v070).
+
+### Supported platforms and known limitations
+
+- The images are `linux/amd64` only, for Docker with Compose v2; other platforms are not tested and not supported.
+- The web app is tested with Chromium, Firefox and WebKit (Playwright) on desktop and phone sizes. Safari on an iPhone or iPad (including the PDF viewer and the thread overlay), Korean input with a real input method, high-contrast mode and screen readers were not tested on devices for this release.
+- See [Known limitations](docs/known-limitations.md) for the full list.
+
+### Changed (API and MCP clients: read this)
+
+- **`{"format": "richtext", ...}` MCP input is refused** in every text input (PFI-197). The call fails with `content_format_removed` and nothing is written; the tool schemas offer `markdown` and `plain` only. A client that still sends `richtext` should send the same text as `markdown` (`POST /v1/markdown/convert` turns an older draft's JSON into Markdown). Content already stored in the old form is still converted where it is read, and reads are unchanged.
+- **Milestones and Sprints can be deleted.**
+  - `GET /v1/milestones/{id}/delete-preview`, `DELETE /v1/milestones/{id}`, `GET /v1/sprints/{id}/delete-preview` and `DELETE /v1/sprints/{id}`, with `expectedVersion` and an optional `reassignTo`. MCP: `milestone_delete_preview`, `milestone_delete`, `sprint_delete_preview`, `sprint_delete`.
+  - Only a **canceled** Milestone and a **planned or canceled** Sprint can be deleted, by a Project admin. Tickets are never deleted: they are unlinked (Milestone) or moved to the backlog (Sprint) unless `reassignTo` names another one. The audit log records `milestone.deleted` and `sprint.deleted` (PFI-190, PFI-191).
+- **Permanent deletion and the trash clean-up of Projects and channels** (PFI-170, PFI-195).
+  - `GET /v1/projects/{id}/purge-impact`, `POST /v1/projects/{id}/purge`, `GET /v1/channels/{id}/purge-impact`, `POST /v1/channels/{id}/purge`, `GET` and `PUT /v1/workspaces/{id}/trash-settings`. Deleting for good is **web-only**: it needs a recent sign-in and the generic command route and MCP refuse it.
+  - `GET /v1/workspaces/{id}/space-archive`, `ticket-archive`, `ticket-trash` and `docs/trash` list what the person may restore or unarchive; Project and channel trash rows carry `purgeAt` and the reason a purge is refused.
+- **Doc trash** (PFI-193): `GET /v1/docs/{id}/delete-preview`, `restore-places`, `POST /v1/docs/{id}/restore`, `GET /v1/docs/{id}/purge-preview`, `POST /v1/docs/{id}/purge`; `GET /v1/docs/{id}` of a page in the trash answers `200` with a `trash` block and `rights.edit: false`, and a write to it is `409 doc_in_trash`. MCP: `doc_trash_list`, `doc_restore_places`, `doc_restore`; `doc_delete` now moves a page to the trash.
+- **`project_join_guide`** (MCP) and the Space list name up to three contactable Project admins, with display name and avatar only, to a member who cannot enter a Project; a Project the person may not see, or that is in a trash they may not restore from, is `404` / `not_found` as before (PFI-171).
+- **Automation rules** stop with the new reason `TARGET_ARCHIVED` when a channel they write to is archived or in the trash; the rule list carries `suspendedTarget` (the channel's name only for a person who may read it). Restoring the channel does not reactivate the rule (PFI-178).
+- **Search** finds a Ticket by its number in any usual spelling (`FDS-045`, `fds 045`, `FDS045`, an earlier number after a move), together with other words and filters; a number that matches comes first (PFI-187).
+- The MCP catalog has 261 tools under the standard policy (281 with every kind allowed).
+
+### Added
+
+- **Archive and trash screen** (PFI-194). One screen, Settings › Workspace › Archive and trash (`/settings/space-trash`), with a *Trash* and an *Archived* tab for Projects, channels, Tickets and Docs: search, filter by kind and Project, sort, restore and unarchive (also several at once), the date a clean-up would remove an item (only where a clean-up applies), and the reason an item cannot be deleted yet. It works on a phone with an action sheet and with the keyboard.
+- **Delete for good, and the opt-in clean-up** (PFI-170, PFI-195). A Project admin who is also a Workspace owner or admin deletes a Project in the trash (a channel's manager, a channel) after a recent sign-in, a list of what goes with it and a warning that it cannot be undone. Only what belongs to the item goes; shared Docs, Tickets moved to other Projects, attachments still in use and the audit log stay, and a Project's ticket prefix is never given to another Project. The clean-up is a Workspace setting (Settings › Automatic trash clean-up): off by default, 30 days when turned on, with a warning about what the next run would delete, a summary of the last run and a link to the audit log. A restore and a deletion that meet are decided by whoever commits first.
+- **Doc trash** (PFI-193). Deleting a Doc page moves it, and the pages below it that the person manages, to the trash. Nothing is erased and nothing is removed automatically. People who could read it still open it there, read-only, with its history; a link to it reads **Document in the trash**; to everyone else it is a deleted page. A manager restores it (to where it was, or to a place they choose when that place is gone) or erases it for good in the web app, which asks for a recent sign-in.
+- **Ticket archive and trash holds** (PFI-192). A Ticket with open children cannot be archived, and the screen says how many; a trashed Ticket says why it cannot be deleted for good while its Project is archived.
+- **Delete Milestones and Sprints** (PFI-190, PFI-191): in the planning screen, with the number of Tickets affected, the choice between unlinking (backlog) and moving them, and a note that it cannot be undone. A link to a deleted one says so and leads back to the plan.
+- **Whom to ask** (PFI-171): a person who sees a Project they do not take part in, in the guide and on the list card, sees up to three Project admins and can open a direct message with the question already written (it is never sent for them). When there is no admin, the Workspace admins are shown.
+- **PDF viewer** (PFI-175): a PDF attachment in chat, a Ticket or a Doc opens in a viewer with paging, zoom, fit to width or page and download. It renders in the browser (no server conversion), loads only when opened, and a PDF that cannot be rendered can still be downloaded. This adds `pdfjs-dist` 6.5.438 (Apache-2.0).
+- **Wrap the selection** (PFI-179): typing a quote, bracket or backtick with text selected wraps it (one Undo), in chat, threads, Docs, Tickets and comments.
+- **Chat follow-ups** (PFI-177): a thread opens inside the channel between 641 and 960 px with one message box; the folded channel list keeps the current channel visible; labels hold at 200% text size; a message link highlights for 1.5 s; the sign-in page no longer says "your session expired" to a browser that never had one; quick jump results fit a phone.
+- **A rule stopped by a closed channel says so** (PFI-178): the rule list, the rule page and the Inbox item give the reason and open the rule.
+
+### Changed
+
+- **Archived Projects look read-only** (PFI-178): templates, label groups, the estimate unit, the calendar and a Ticket's fields show as values with a *Read only* mark, and the comment box returns when the Project is unarchived.
+- **A Project moved to the trash by another session** turns into the "in the trash" screen at once, without the burst of failed reads (PFI-178).
+- **Copy and layout** of the archive screens in Korean (particles that fit the word) and English, the default-template badge, the recent-visits header and the sidebar of an archived Project (PFI-178).
+- **Fewer repeated reads** when the app opens or a Project is restored, and the Docs tree starts reading with the side list (PFI-173, PFI-176). On a Workspace with 881 Projects and 439 channels the Board's last response came at 253 ms instead of 460 ms and the Ticket panel at 411 ms instead of 695 ms.
+- **Dependencies:** Node 22.24.0 (the 22 line stays; CI, the images' build stage and the docs, with `@types/node` 22.20.8), jsdom 31.3, TanStack Query 5.108 and the other npm updates of PFI-183, `object_store` 0.14.3 (reqwest 0.13) and the other compatible crates in `Cargo.lock` (PFI-182, PFI-184, PFI-185).
+
+### Fixed
+
+- A restore from the trash no longer sometimes reads a Project's Docs tree before the restore is answered (PFI-173).
+- Erasing a Doc page for good works on a database that was converted from an older release, and a page open in the trash no longer asks for what the server refuses (PFI-193).
+- The phone planning screens show a notice, and the way back, for a Sprint link that is not the Project's (PFI-190, PFI-191).
+- **Accessible names contain the visible text** (WCAG 2.5.3 Label in Name, now checked by axe-core 4.14): the watch chip reads "Watch: get ordinary updates for this item" ("관찰: …"), a watcher's remove button "Remove {name} from watchers", and the avatar initials and the Markdown toolbar glyphs are drawn, not text. A script or screen-reader setting that matched the old names needs the new ones (PFI-183).
+
+### Security
+
+- **Permanent deletion is web-only and needs a recent sign-in,** and the clean-up cannot be switched on by an upgrade, by a script or by an MCP client (PFI-170).
+- **The three cargo-deny ignores** for `quick-xml` (RUSTSEC-2026-0194, -0195) and `humantime` (RUSTSEC-2026-0542) are removed: the crates are gone from the lock (PFI-182).
+- **Dependabot** runs one ecosystem a day and does not propose a major Node or `@types/node` update; the client's notices file is checked against `package-lock.json` (PFI-186).
+
+### Security notes
+
+- A scan of the release candidate (Grype 0.122.1, database of 2026-12-20, the five images of the install `compose.yaml`, report-only policy `docker/scan-policy.toml`; evidence of the candidate run kept by the maintainers) found:
+  - **object store and OpenSearch:** no Critical or High finding.
+  - **web:** no Critical, and no High with a fix. The one High is the `go-jose` finding without a fix in Caddy's ACME and JOSE code, which the bundled Caddyfile does not use.
+  - **core-api:** no finding with a fix. Two Criticals (CVE-2026-151128, CVE-2026-151129) are in Debian's `perl-base`, which every Debian base image contains and which has no fix yet; core-api does not run Perl. Its Highs are Debian trixie packages marked *won't fix* or not fixed.
+  - **`postgres:17.12-bookworm`** (the official image, rebuilt since 0.6.1): no High that Debian has fixed is left (the libpam, zlib, `login` and `passwd` findings of 0.6.1 are gone). The Criticals and Highs that remain (glibc, libxml2, SQLite, the same two Perl advisories, libcryptsetup) are *won't fix* or not fixed by Debian. PostgreSQL has no published port and is reachable only on the internal network.
+  - Compared with the images of 0.6.1 scanned with the same database, the images built here have no new finding. The policy would still block on the Criticals above; it is not enforced and no exception is approved.
+- No known advisory affects the Rust or npm dependencies (`cargo deny`, `npm audit`).
+
+### Development
+
+- **Lifecycle design:** `docs/design/lifecycle.md` holds the state, permission and retention tables and the map of what verifies each row (PFI-189, PFI-196).
+- **The Dependabot procedure,** why the notices stay manual and the Node line are in `docs/development.md` (PFI-186).
+- **Tests that failed only sometimes** now control their order: the dialog test in `transition.test.tsx` waits for the dialog's own call, and the remote-trash browser test waits for the Project's feed (PFI-178).
+
 ## 0.6.1
 
 Projects and channels can be archived and moved to the trash, Quick jump and a Recent visits page help you find your way back, ticket templates and label groups take the repetition out of ticket work, the workflow editor is one page, chat messages have an action bar and links of their own, and MCP clients can read Tickets as Resources and be told when they change.

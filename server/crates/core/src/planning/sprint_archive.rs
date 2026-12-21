@@ -176,12 +176,13 @@ pub async fn archive_schedule(
     sprint_id: Uuid,
 ) -> Result<Option<SprintArchiveSchedule>, CoreError> {
     let mut conn = pool.acquire().await?;
-    let project_id: Uuid =
-        sqlx::query_scalar("SELECT project_id FROM penfii.sprints WHERE id = $1")
-            .bind(sprint_id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or(CoreError::NotFound)?;
+    let project_id: Uuid = sqlx::query_scalar(
+        "SELECT project_id FROM penfii.sprints WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(sprint_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(CoreError::NotFound)?;
     project_role::require_project_role(&mut conn, project_id, actor, false).await?;
     let row = sqlx::query(&format!(
         "SELECT {SCHEDULE_COLUMNS} FROM penfii.sprint_archive_schedules WHERE sprint_id = $1"

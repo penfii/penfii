@@ -65,6 +65,7 @@ fn lifecycle_page(args: &Value) -> Result<ticket_lifecycle::TicketListQuery, Fai
         kind: string_arg(args, "kind").map(str::to_owned),
         archived,
         sort: string_arg(args, "sort").map(str::to_owned),
+        project_id: None,
     })
 }
 

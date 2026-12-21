@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.6.1, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.7.0, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -28,12 +28,23 @@ Everything under [Install](#install) about `.env` and [Create the first account]
 
 To **upgrade**, unpack the new ZIP into a new directory, copy your `.env` over, compare it with the new `.env.example`, run `docker compose down` (no `-v`) in the old directory and `docker compose pull && docker compose up -d` in the new one. Both use the Compose project name `penfii`, so the data volumes carry over; `db-setup` applies pending migrations first. The same works for an installation made from source: keep its `docker/.env`, bring it down, and start the unpacked directory. Back up first and read [Updating](#updating) and the changelog for the versions you cross.
 
+### Verify the release signature
+
+Starting in v0.7.0, the release assets include `release-attestation.jsonl`, a GitHub Artifact Attestation covering the three published image digests, the install ZIP and the CycloneDX SBOM files. The signed claim names the tag and source commit. Use the expected digest from the release notes and compare the claim with the tag and commit.
+
+    gh attestation verify oci://ghcr.io/penfii/core-api@sha256:<digest> \
+      --bundle release-attestation.jsonl --repo penfii/penfii \
+      --signer-workflow penfii/penfii/.github/workflows/release.yml --source-ref refs/heads/main \
+      --predicate-type https://github.com/penfii/penfii/attestations/release/v1 --format json
+
+Use the corresponding image name and digest for `web` and `opensearch`. To verify the ZIP or an SBOM, pass its downloaded path in place of the OCI reference. You can verify on a connected machine before copying the checked ZIP and images to an offline server. Docker installations do not require this check.
+
 ## Install
 
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.6.1      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.7.0      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -302,6 +313,8 @@ For anything beyond your own machine, put a TLS reverse proxy in front of the we
 
 To use a different port, change `PENFII_HTTP_PORT` and the port in `PENFII_PUBLIC_URL` together.
 
+Docker allocates the internal `data` range by default. To pin it, set `PENFII_DATA_SUBNET` to an unused CIDR in `.env` and include `-f compose.yaml -f compose.data-subnet.yaml` on every Compose command. For an existing stack, schedule a maintenance window, back up first, then run `docker compose down` using the current Compose files before starting with the new overlay. Keep the volumes. Pass the overlay's absolute path as `SOURCE_COMPOSE_FILES` to backup and rehearsal commands.
+
 ### Supported ways to open Penfii (secure context)
 
 The web app needs the browser to treat the page as a **secure context**, because it uses browser APIs that only a secure context has (`crypto.randomUUID`, the clipboard, Service Worker and Web Push). Where the browser does not, Penfii shows a notice before sign-in and does not start; there is no half-working mode and no switch to bypass it.
@@ -347,12 +360,25 @@ For a source install, take a consistent backup with `--pause`, then check out th
 
 ```sh
 git fetch --tags
-git checkout v0.6.1
+git checkout v0.7.0
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.6.1 to v0.7.0
+
+v0.7.0 adds permanent deletion and an opt-in clean-up of the Project and channel trash, a trash for Docs, one Archive and trash screen, deletion of canceled Milestones and unused Sprints, whom to ask for a Project you cannot enter, a PDF viewer and more (see the [changelog](../CHANGELOG.md#070)). The upgrade is an ordinary one: no setting is required and nothing is converted or deleted.
+
+1. **Back up first** with `scripts/backup.sh --pause` ([Backup](#backup)) and keep the backup until you have checked the result.
+2. **Bring the new version up** (`docker compose up -d --build` from a checkout of the release tag, or the ZIP's *Upgrade* steps). `db-setup` runs `admin-cli migrate`, which applies the one migration `0010_after_v0_6_1.sql`: the trash clean-up setting and retired ticket prefixes, the Sprint deletion marker, the Doc trash columns (pages deleted before are put in trash batches) and the automation reason `TARGET_ARCHIVED`.
+3. **The images of PostgreSQL and the object store** do not change.
+4. **The clean-up of the trash is off.** A Workspace owner or admin turns it on under Settings › Automatic trash clean-up (30 days when turned on). Tickets keep `PENFII_TRASH_RETENTION_DAYS`; Docs are never removed automatically.
+5. **MCP clients** must send `markdown` or `plain`: `{"format": "richtext", ...}` is refused with `content_format_removed`.
+6. **Check:** core-api answers `/readyz`; open a Project, a Doc and a channel; `docker compose logs db-setup` shows the migration applied.
+
+**Going back is a restore, never a downgrade.** There is no down migration: restore the backup taken before the upgrade (PostgreSQL **and** the file store) and start the v0.6.1 directory. The v0.6.1 images do not run on the upgraded database: their `db-setup` stops with "migration 10 was previously applied but is missing in the resolved migrations", so core-api is not started; what was written since the backup is lost. A backup made after the upgrade restores only into v0.7.0.
 
 ### From v0.6.0 to v0.6.1
 

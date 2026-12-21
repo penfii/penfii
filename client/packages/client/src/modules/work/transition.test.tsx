@@ -183,6 +183,8 @@ describe('a status change that needs a choice or input', () => {
       await screen.findByLabelText('Assignee')
       expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
       expect(screen.queryByRole('dialog')).toBeNull()
+      // The effect that calls `showModal` may run after the content is in the DOM: wait for the call instead of assuming it came.
+      await waitFor(() => expect(held.length).toBeGreaterThan(0))
       held.forEach((open) => open())
       await opened()
       expect(screen.getByRole('button', { name: 'Change' })).toBeTruthy()

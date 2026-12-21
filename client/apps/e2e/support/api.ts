@@ -96,6 +96,11 @@ export class Api {
     return this.call('POST', `/v1/tickets/${ticketId}/commands/move`, { statusId, expectedRevision })
   }
 
+  /** Moves a Ticket to another Project; its key there is new and the key it had stays findable. */
+  async moveTicketToProject(ticketId: string, targetProjectId: string, expectedRevision: number): Promise<{ ticket: { key: string } }> {
+    return this.call('POST', `/v1/tickets/${ticketId}/commands/move-to-project`, { targetProjectId, expectedRevision })
+  }
+
   /** `conversationId` is the channel's own id unless the server says otherwise (the client reads it the same way). */
   async createSprint(projectId: string, name: string, startsOn: string, endsOn: string): Promise<{ id: string; version: number }> {
     return this.call('POST', `/v1/projects/${projectId}/sprints`, { name, startsOn, endsOn })
@@ -120,6 +125,10 @@ export class Api {
 
   async addChannelMember(channelId: string, userId: string): Promise<unknown> {
     return this.call('PUT', `/v1/channels/${channelId}/members/${userId}`, {})
+  }
+
+  async removeChannelMember(channelId: string, userId: string): Promise<unknown> {
+    return this.call('DELETE', `/v1/channels/${channelId}/members/${userId}`)
   }
 
   async messages(conversationId: string): Promise<{ items?: Array<{ bodyMd: string | null }> } & Json> {

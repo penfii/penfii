@@ -1,6 +1,8 @@
 /* Recent visits (PFI-149): the page, its rows and the pause notice. Colours come from the tokens. */
 .recent-page { max-width: 52rem; }
-.recent-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+/* `.page-intro` stacks its children (a column). In a column the `flex: 1 1 16rem` below is a 16rem-high box, which left a gap of
+   about 190 px before the list (PFI-178): the title and the button sit side by side. */
+.recent-head { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .75rem; }
 .recent-head > div { min-width: 0; flex: 1 1 16rem; }
 .recent-paused { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin: .75rem 0; padding: .6rem .8rem; border: 1px solid var(--border); border-radius: var(--radius, 8px); background: var(--bg-muted); }
 .recent-paused > span { flex: 1 1 14rem; min-width: 0; }

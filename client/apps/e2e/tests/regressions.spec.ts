@@ -260,9 +260,9 @@ test.describe('FEA-094: a draft does not come back after the message was sent', 
     await box().click()
     await page.keyboard.type(text)
     // Switching away flushes the draft of the conversation being left; the other one starts empty.
-    // The side list shows the newest channels first; open the full list if this one is behind "Show more".
+    // The side list shows the newest channels first; open the full list if this one is behind "Show N more channels" (PFI-177).
     const target = page.getByRole('link', { name: `# ${second.name}` })
-    if ((await target.count()) === 0) await page.getByRole('button', { name: 'Show more' }).first().click()
+    if ((await target.count()) === 0) await page.getByRole('button', { name: /^Show \d+ more channels$/ }).first().click()
     await target.click()
     await expect(page).toHaveURL(new RegExp(second.conversationId))
     await expect(box()).toHaveText('')

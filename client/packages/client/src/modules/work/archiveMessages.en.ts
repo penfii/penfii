@@ -8,6 +8,7 @@ export const archiveEn: Record<keyof typeof archiveKo, string> = {
   'archive.banner': 'This ticket is archived. It is read-only until it is unarchived.',
   'archive.trashedNote': 'It is also in the trash. Restore it from the trash before unarchiving.',
   'archive.error.open_children': 'It has unfinished child tickets, so it cannot be archived.',
+  'archive.error.open_childrenCount': '{count} unfinished child ticket(s) must be finished before it can be archived.',
   'archive.error.ticket_trashed': 'The ticket is in the trash. Restore it first.',
   'archive.error.generic': 'Could not process the archive request.',
   'archive.open': 'Archived tickets',

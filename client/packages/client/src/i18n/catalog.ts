@@ -16,7 +16,7 @@ const loaders: Record<Locale, () => Promise<Partial<Catalog>>> = {
  * only the one in use. The first screen's texts stay in the main catalog, so a part holds nothing the first screen or a
  * shared component draws.
  */
-export type PartName = 'automation' | 'webhookGuide' | 'lifecycle' | 'workflowEditor' | 'templates' | 'timeline' | 'report' | 'consent'
+export type PartName = 'automation' | 'webhookGuide' | 'lifecycle' | 'workflowEditor' | 'templates' | 'timeline' | 'report' | 'consent' | 'pdf'
 type Part = Partial<Catalog>
 const partLoaders: Record<PartName, Record<Locale, () => Promise<Part>>> = {
   automation: {
@@ -50,6 +50,10 @@ const partLoaders: Record<PartName, Record<Locale, () => Promise<Part>>> = {
   consent: {
     'ko-KR': () => import('../pages/consentScreenMessages').then((module) => module.consentScreenKo),
     'en-US': () => import('../pages/consentScreenMessages.en').then((module) => module.consentScreenEn),
+  },
+  pdf: {
+    'ko-KR': () => import('../modules/files/pdfScreenMessages').then((module) => module.pdfScreenKo),
+    'en-US': () => import('../modules/files/pdfScreenMessages.en').then((module) => module.pdfScreenEn),
   },
 }
 

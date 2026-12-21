@@ -12,6 +12,7 @@ import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
 import { errorCode, errorDetails } from './ticketModel'
+import { ReadOnlyBadge } from './ReadOnlyBadge'
 
 const NAME_MAX = 80
 const SUMMARY_MAX = 200
@@ -84,7 +85,7 @@ export function TicketTemplatesCard(props: Parameters<typeof TicketTemplatesCard
   return <CatalogPart name="templates"><TicketTemplatesCardBody {...props} /></CatalogPart>
 }
 
-function TicketTemplatesCardBody({ projectId }: { projectId: string }) {
+function TicketTemplatesCardBody({ projectId, readOnly = false }: { projectId: string; readOnly?: boolean }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const templates = useQuery(queries.ticketTemplates(projectId))
@@ -122,7 +123,8 @@ function TicketTemplatesCardBody({ projectId }: { projectId: string }) {
     <section className="templates-card" aria-labelledby="templates-card-title">
       <div className="templates-card-head">
         <h3 id="templates-card-title">{t('templates.title')}</h3>
-        <Button type="button" variant="secondary" onClick={() => setEditing({ template: null, draft: blank })}>+ {t('templates.new')}</Button>
+        <ReadOnlyBadge readOnly={readOnly} />
+        {readOnly ? null : <Button type="button" variant="secondary" onClick={() => setEditing({ template: null, draft: blank })}>+ {t('templates.new')}</Button>}
       </div>
       <p className="hint">{t('templates.lead')}</p>
       {error ? <p className="board-error" role="alert">{t(error)}</p> : null}
@@ -139,15 +141,15 @@ function TicketTemplatesCardBody({ projectId }: { projectId: string }) {
                 {template.summary ? <small className="hint">{template.summary}</small> : null}
                 {template.unavailable.length > 0 ? <small className="hint">{t('templates.unavailable', { count: String(template.unavailable.length) })}</small> : null}
               </div>
-              <Button type="button" variant="secondary" onClick={() => setEditing({ template, draft: toDraft(template) })}>{t('templates.edit')}</Button>
-              <ActionMenu
+              {readOnly ? null : <Button type="button" variant="secondary" onClick={() => setEditing({ template, draft: toDraft(template) })}>{t('templates.edit')}</Button>}
+              {readOnly ? null : <ActionMenu
                 label={t('templates.actions', { name: template.name })}
                 items={[
                   { key: 'clone', label: t('templates.clone'), onSelect: () => setEditing({ template: null, draft: { ...toDraft(template), name: t('templates.cloneName', { name: template.name }).slice(0, NAME_MAX), isDefault: false } }) },
                   { key: 'default', label: template.isDefault ? t('templates.unsetDefault') : t('templates.setDefault'), onSelect: () => mark.mutate({ template, isDefault: !template.isDefault }) },
                   { key: 'delete', label: t('templates.delete.confirm'), danger: true, onSelect: () => remove(template) },
                 ]}
-              />
+              />}
             </li>
           ))}
         </ul>

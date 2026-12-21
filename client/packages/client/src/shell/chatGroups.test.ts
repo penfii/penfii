@@ -49,4 +49,22 @@ describe('chat sections', () => {
     expect(folded.more).toBe(2)
     expect(visibleSlice(items, true, () => false).more).toBe(0)
   })
+
+  it('keeps the open row in a folded list: shown after the rest, and not counted among what is hidden', () => {
+    const items = Array.from({ length: 30 }, (_, index) => index)
+    const open = visibleSlice(items, false, () => false, 10, (item) => item === 22)
+    expect(open.shown).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect(open.pinned).toBe(22)
+    expect(open.more).toBe(19)
+    // Among the shown rows already, or no row open: nothing is pinned and everything hidden is counted.
+    expect(visibleSlice(items, false, () => false, 10, (item) => item === 3)).toEqual({ shown: items.slice(0, 10), more: 20, pinned: null })
+    expect(visibleSlice(items, false, () => false, 10, () => false).more).toBe(20)
+    // An unread row past the limit is shown, and the open one after it is pinned.
+    const unread = visibleSlice(items, false, (item) => item >= 25, 10, (item) => item === 22)
+    expect(unread.shown.slice(0, 5)).toEqual([25, 26, 27, 28, 29])
+    expect(unread.pinned).toBe(22)
+    // Unfolded, or short: the list is whole and nothing is pinned.
+    expect(visibleSlice(items, true, () => false, 10, (item) => item === 22)).toMatchObject({ more: 0, pinned: null })
+    expect(visibleSlice(items.slice(0, 8), false, () => false, 10, (item) => item === 7).pinned).toBeNull()
+  })
 })

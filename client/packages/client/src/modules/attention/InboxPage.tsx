@@ -164,7 +164,8 @@ export function InboxPage() {
     await refresh()
   }
   async function open(item: InboxItem) {
-    const href = inboxHref(workspaceId, item.link)
+    // A rule that stopped leads to the rule (PFI-178), not to its project.
+    const href = item.kind === 'automation.rule_suspended' && typeof item.params.ruleId === 'string' ? `/w/${workspaceId}/automation/${item.params.ruleId}` : inboxHref(workspaceId, item.link)
     openedFrom.set(routerLocation.key, item.id)
     if (openedFrom.size > 40) openedFrom.delete(openedFrom.keys().next().value as string)
     if (!archive && item.state === 'UNREAD') await run(item, 'read', undefined, true)

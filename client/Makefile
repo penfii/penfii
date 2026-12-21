@@ -9,7 +9,7 @@ SHELL := bash
 .ONESHELL:
 .DEFAULT_GOAL := help
 
-NODE_IMAGE ?= node:22.23.3-bookworm-slim
+NODE_IMAGE ?= node:22.24.0-bookworm-slim
 
 .PHONY: help install typecheck lint knip test build budget licenses audit types contract notices e2e-seed e2e e2e-external quick check
 

@@ -1,0 +1,6 @@
+# Opt-in overlay. Include it in every Compose invocation for this stack.
+networks:
+  data:
+    ipam:
+      config:
+        - subnet: ${PENFII_DATA_SUBNET:?set PENFII_DATA_SUBNET to a free CIDR}

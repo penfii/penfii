@@ -134,15 +134,20 @@ async fn finish(
         .fetch_optional(pool)
         .await?;
         if count.is_some_and(|c| c >= FAILURES_BEFORE_SUSPENSION) {
-            suspend_rule(pool, run, "REPEATED_FAILURES").await?;
+            suspend_rule(pool, run, "REPEATED_FAILURES", None).await?;
         }
     }
     Ok(())
 }
 
-async fn suspend_rule(pool: &PgPool, run: &Claimed, reason: &str) -> Result<(), CoreError> {
+async fn suspend_rule(
+    pool: &PgPool,
+    run: &Claimed,
+    reason: &str,
+    target_channel: Option<Uuid>,
+) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
-    super::rules::suspend(&mut tx, run.rule_id, reason).await?;
+    super::rules::suspend(&mut tx, run.rule_id, reason, target_channel).await?;
     crate::admin::audit(
         &mut tx,
         run.workspace_id,
@@ -150,7 +155,7 @@ async fn suspend_rule(pool: &PgPool, run: &Claimed, reason: &str) -> Result<(), 
         "automation.rule_suspended",
         "AUTOMATION_RULE",
         run.rule_id,
-        json!({"reason": reason, "runId": run.id}),
+        json!({"reason": reason, "runId": run.id, "targetChannelId": target_channel}),
     )
     .await?;
     tx.commit().await?;
@@ -210,15 +215,21 @@ async fn execute(
         return finish(pool, &run, "CANCELED", Some(reason)).await;
     }
     let mut conn = pool.acquire().await?;
-    if !super::rules::approval_problems(&mut conn, run.rule_id)
-        .await?
-        .is_empty()
-    {
-        drop(conn);
-        suspend_rule(pool, &run, "APPROVAL_LOST").await?;
-        return finish(pool, &run, "BLOCKED_PERMISSION", Some("approval_lost")).await;
-    }
+    let check = super::rules::approval_check(&mut conn, run.rule_id).await?;
     drop(conn);
+    match check {
+        super::rules::ApprovalCheck::Valid => {}
+        super::rules::ApprovalCheck::ApprovalLost => {
+            suspend_rule(pool, &run, "APPROVAL_LOST", None).await?;
+            return finish(pool, &run, "BLOCKED_PERMISSION", Some("approval_lost")).await;
+        }
+        // The approver is fine; a channel the rule writes to is archived or in the trash (PFI-178). The rule stops with
+        // its own reason and this run is cancelled, not kept: when the channel is back, nothing queued is sent.
+        super::rules::ApprovalCheck::TargetClosed { channel_id } => {
+            suspend_rule(pool, &run, "TARGET_ARCHIVED", Some(channel_id)).await?;
+            return finish(pool, &run, "CANCELED", Some("target_archived")).await;
+        }
+    }
     let definition = match definition::parse(&row.try_get::<Value, _>("definition")?) {
         Ok(d) => d,
         Err(_) => return finish(pool, &run, "FAILED", Some("definition_invalid")).await,

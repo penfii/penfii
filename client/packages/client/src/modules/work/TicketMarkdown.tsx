@@ -145,7 +145,9 @@ export function useTicketMarkdownUploads(workspaceId: string, bind?: (fileId: st
           owned.current.set(id, stored)
           setUploads([...owned.current.values()])
         }
-        return { id, name: stored.filename, kind: mediaKind(stored.mime) }
+        // The editor inserts a link for a PDF as for any file; it is shown as a PDF when it is read.
+        const kind = mediaKind(stored.mime)
+        return { id, name: stored.filename, kind: kind === 'pdf' ? 'file' : kind }
       } catch (cause) {
         if (id) void api.deleteFile(id).catch(() => undefined)
         throw cause

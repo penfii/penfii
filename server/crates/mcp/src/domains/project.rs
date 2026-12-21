@@ -40,8 +40,8 @@ const CHANNEL_RESOLVER: WorkspaceResolver = WorkspaceResolver::Query {
 fn lifecycle_properties(id_name: &str, what: &str) -> Value {
     json!({
         id_name: uuid_property(what),
-        "command": {"type": "string", "enum": ["archive", "unarchive", "trash", "restore-from-trash"],
-                    "description": "archive: read-only, out of default lists, every link still opens. unarchive: back. trash: hidden from everybody but the people who may restore it. restore-from-trash: back to what it was (live or archived)."},
+        "command": {"type": "string", "enum": ["archive", "unarchive", "trash", "restore-from-trash", "purge"],
+                    "description": "archive: read-only, out of default lists, every link still opens. unarchive: back. trash: hidden from everybody but the people who may restore it. restore-from-trash: back to what it was (live or archived). purge: always refused here; deleting for good is done only in the web app with a recent sign-in (workspace_web_only)."},
         "expectedState": {"type": "string", "enum": ["ACTIVE", "ARCHIVED", "TRASHED"],
                           "description": "The state you saw; when it has changed the call is refused with state_changed."},
         "idempotencyKey": idempotency_key_property()
@@ -72,6 +72,12 @@ fn schema_space_trash() -> Value {
 fn lifecycle_request(args: &Value) -> Result<(Action, SpaceLifecycleRequest), Failure> {
     let word =
         string_arg(args, "command").ok_or_else(|| Failure::invalid("command is required"))?;
+    if matches!(word, "purge" | "delete" | "permanent-delete") {
+        return Err(Failure::new(
+            "web_only",
+            "Deleting a Project or a channel for good is done in the web app, Settings > Workspace > Archive & trash (설정 > 작업공간 > 보관함·휴지통), with a recent sign-in; it is never done through MCP (see workspace_web_only)",
+        ));
+    }
     let action = Action::parse(word).ok_or_else(|| {
         Failure::invalid("command must be archive, unarchive, trash or restore-from-trash")
     })?;
@@ -437,6 +443,17 @@ pub static OPS: &[Operation] = &[
         "project_members_list",
         "People who can work in a Project",
         "List the active people a Ticket in this Project can be assigned to (Project participants).",
+        READ_SCOPE,
+        RiskClass::Read,
+        PROJECT,
+        project_only,
+    ),
+    Operation::new(
+        Toolset::Project,
+        "project.join_guide",
+        "project_join_guide",
+        "Who to ask to join a Project",
+        "For a Project you can see but do not take part in: up to 3 people to ask (contactScope PROJECT_ADMINS: admins, display name only; WORKSPACE_ADMINS: Workspace owners and admins when it has none). A Project you take part in, in the trash or unknown is not_found.",
         READ_SCOPE,
         RiskClass::Read,
         PROJECT,
@@ -943,6 +960,11 @@ pub(super) async fn run(
                     "project",
                     project_id,
                 ))
+            }
+            "project.join_guide" => {
+                let project_id = uuid_arg(args, "projectId")?;
+                let guide = space_lifecycle::join_guide(pool, user, project_id).await?;
+                Ok(Done::about(to_value(&guide)?, "project", project_id))
             }
             "project.ticket_types" => {
                 let project_id = uuid_arg(args, "projectId")?;

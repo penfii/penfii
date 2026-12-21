@@ -1,11 +1,12 @@
 import { settingsGroups } from '../settingsEntries'
 import type { SettingsRouteState } from '../settings/useOpenSettings'
 import { LazyDocTree as DocTree } from '../../modules/docs/LazyDocTree'
-import { Link,NavLink,useLocation,useSearchParams } from 'react-router'
+import { Link,NavLink,useLocation,useNavigate,useSearchParams } from 'react-router'
 import { inboxSearch,parseInboxLocation } from '../../modules/attention/inboxModel'
 import { useUnread } from '../../modules/attention/useUnread'
 import { useI18n } from '../../i18n/I18nProvider'
 import { SEARCH_TABS } from '../../modules/search/resultHref'
+import { searchWithKind } from '../../modules/search/searchQuery'
 import { isWorkspaceManager } from '../../modules/spaces/capabilities'
 import { useManagesSpaces, useWorkspaceRole } from '../../modules/spaces/useWorkspaceRole'
 
@@ -123,19 +124,35 @@ export function DocsNav({ workspaceId }: { workspaceId: string }) {
 export function SearchNav({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n()
   const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const location = useLocation()
   const tab = params.get('tab') ?? 'all'
-  const q = params.get('q') ?? ''
-  const state = params.get('state') ?? ''
-  // Changing the kind keeps what narrows the search: the text and the Project state.
-  const tabLink = (id: string) => `/w/${workspaceId}/search?tab=${id}${q ? `&q=${encodeURIComponent(q)}` : ''}${state ? `&state=${encodeURIComponent(state)}` : ''}`
+  // Changing the kind keeps what narrows the search: the text, the Project state and the archived choice.
+  const tabLink = (id: string, from: URLSearchParams) => {
+    return `/w/${workspaceId}/search?${searchWithKind(from, id)}`
+  }
   return (
     <section className="tree-block">
       <h3>{t('shell.search.filters')}</h3>
       <ul>
         {SEARCH_TABS.map((id) => (
           <li key={id}>
-            {/* Every tab shares one path, so a NavLink would mark all of them current; the tab parameter decides. */}
-            <Link className={tab === id ? 'tree-link active' : 'tree-link'} aria-current={tab === id ? 'page' : undefined} to={tabLink(id)}>{t(`search2.tab.${id}`)}</Link>
+            {/* Every tab shares one path, so a NavLink would mark all of them current; the tab parameter decides.
+                A plain click reads the address as it is at that moment: the field may have just committed what was typed in it. */}
+            <Link
+              className={tab === id ? 'tree-link active' : 'tree-link'}
+              aria-current={tab === id ? 'page' : undefined}
+              to={tabLink(id, params)}
+              onClick={(event) => {
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+                event.preventDefault()
+                // The browser's address is the one that is current; another kind of router (a test's memory router) has only its own.
+                const latest = window.location.pathname === location.pathname ? new URLSearchParams(window.location.search) : params
+                void navigate(tabLink(id, latest))
+              }}
+            >
+              {t(`search2.tab.${id}`)}
+            </Link>
           </li>
         ))}
       </ul>

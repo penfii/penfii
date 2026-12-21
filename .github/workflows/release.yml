@@ -62,7 +62,8 @@ jobs:
       - name: Official repository only
         if: ${{ inputs.publish }}
         run: |
-          [ "$GITHUB_REPOSITORY" = penfii/penfii ] || { echo "::error::publishing is for penfii/penfii only (this is $GITHUB_REPOSITORY); run a dry run here"; exit 1; }
+          [ "$GITHUB_REPOSITORY" = penfii/penfii ] && [ "$GITHUB_REF" = refs/heads/main ] ||
+            { echo "::error::publishing is for the main branch of penfii/penfii only; run a dry run here"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: tooling
@@ -169,6 +170,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,7 +197,9 @@ jobs:
             rev="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$ref")"
             ver="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$ref")"
             if [ "$rev" != "$SHA" ] || [ "$ver" != "$VERSION" ]; then echo "::error::$ref has revision '$rev' version '$ver', expected $SHA $VERSION"; exit 1; fi
-            echo "$n=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')" >> digests.txt
+            digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::cannot resolve $ref"; exit 1; }
+            echo "$n=$digest" >> digests.txt
             echo "$ref revision $rev"
           done
           cat digests.txt
@@ -247,6 +252,43 @@ jobs:
             --sha "${{ needs.verify.outputs.sha }}" "${args[@]}" --checksums release-assets/SHA256SUMS \
             --scan-summary sbom/scan-summary.txt --scan-summary sbom/policy.txt > release-notes.md
           cat release-assets/SHA256SUMS
+      - name: Prepare the signed release subjects
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          jq -n --arg commit "$SOURCE_SHA" --arg tag "$TAG" \
+            '{sourceCommit: $commit, sourceTag: $tag}' > release-predicate.json
+          (cd release-assets && sha256sum "penfii-$TAG-docker.zip" sbom-*.cdx.json) > attestation-subjects.txt
+          while IFS='=' read -r name digest; do
+            printf '%s  %s/%s\n' "${digest#sha256:}" "$IMAGE_PREFIX" "$name"
+          done < digests.txt >> attestation-subjects.txt
+      - name: Attest the three image digests, install ZIP and SBOMs
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: attestation-subjects.txt
+          predicate-type: https://github.com/penfii/penfii/attestations/release/v1
+          predicate-path: release-predicate.json
+      - name: Verify the signed release against the registry and ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          verify() {
+            gh attestation verify "$1" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref refs/heads/main \
+              --predicate-type https://github.com/penfii/penfii/attestations/release/v1 --format json |
+              jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" \
+                'any(.[].verificationResult.statement.predicate; .sourceCommit == $sha and .sourceTag == $tag)'
+          }
+          while IFS='=' read -r name digest; do verify "oci://$IMAGE_PREFIX/$name@$digest"; done < digests.txt
+          verify "release-assets/penfii-$TAG-docker.zip"
+          for sbom in release-assets/sbom-*.cdx.json; do verify "$sbom"; done
+          cp "$BUNDLE" release-assets/release-attestation.jsonl
+          (cd release-assets && sha256sum release-attestation.jsonl >> SHA256SUMS)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-${{ inputs.tag }}

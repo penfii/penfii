@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use penfii_contracts::{
     AutomationApprovalInfo, AutomationProblem, AutomationRecentProblems, AutomationRuleDetail,
-    AutomationRuleSummary, AutomationValidation, AutomationVersionInfo,
+    AutomationRuleSummary, AutomationSuspendedTarget, AutomationValidation, AutomationVersionInfo,
     CreateAutomationRuleRequest, UpdateAutomationRuleRequest,
 };
 use serde_json::{Map, Value, json};
@@ -105,6 +105,7 @@ pub(crate) struct RuleRow {
     owner_user_id: Uuid,
     pub(crate) state: String,
     suspended_reason: Option<String>,
+    suspended_target_id: Option<Uuid>,
     pub(crate) active_version_id: Option<Uuid>,
     approval_id: Option<Uuid>,
     draft_revision: i32,
@@ -123,6 +124,7 @@ impl RuleRow {
             owner_user_id: row.try_get("owner_user_id")?,
             state: row.try_get("state")?,
             suspended_reason: row.try_get("suspended_reason")?,
+            suspended_target_id: row.try_get("suspended_target_id")?,
             active_version_id: row.try_get("active_version_id")?,
             approval_id: row.try_get("approval_id")?,
             draft_revision: row.try_get("draft_revision")?,
@@ -131,7 +133,7 @@ impl RuleRow {
     }
 }
 
-const RULE_COLUMNS: &str = "id,workspace_id,scope_kind,project_id,name,description,owner_user_id,state,suspended_reason,active_version_id,approval_id,draft_revision,updated_at";
+const RULE_COLUMNS: &str = "id,workspace_id,scope_kind,project_id,name,description,owner_user_id,state,suspended_reason,suspended_target_id,active_version_id,approval_id,draft_revision,updated_at";
 
 pub(crate) async fn load_rule(
     conn: &mut PgConnection,
@@ -477,6 +479,7 @@ async fn assignee_problems(
 
 async fn summary(
     conn: &mut PgConnection,
+    viewer: Uuid,
     rule: &RuleRow,
     draft: &Value,
     recent_problems: AutomationRecentProblems,
@@ -509,6 +512,27 @@ async fn summary(
         Some(def) => definition_hash(def) != definition_hash(draft),
         None => true,
     };
+    // The channel a stopped rule names is told by name only to a person who may read it (an archived channel is still
+    // readable; one in the trash is not).
+    let suspended_target = match rule.suspended_target_id {
+        Some(id) => {
+            let readable = crate::visibility::channels(conn, viewer, &[id]).await?;
+            let name: Option<String> = if readable.contains(&id) {
+                sqlx::query_scalar("SELECT name FROM penfii.channels WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await?
+            } else {
+                None
+            };
+            Some(AutomationSuspendedTarget {
+                kind: "CHANNEL".into(),
+                id,
+                name,
+            })
+        }
+        None => None,
+    };
     Ok(AutomationRuleSummary {
         id: rule.id,
         workspace_id: rule.workspace_id,
@@ -520,6 +544,7 @@ async fn summary(
         owner_name,
         state: rule.state.clone(),
         suspended_reason: rule.suspended_reason.clone(),
+        suspended_target,
         active_version_no: active_no,
         trigger_kind,
         draft_revision: rule.draft_revision,
@@ -553,6 +578,7 @@ async fn approval_info(
 
 async fn detail(
     conn: &mut PgConnection,
+    viewer: Uuid,
     rule: &RuleRow,
 ) -> Result<AutomationRuleDetail, CoreError> {
     let (_, draft, _) = draft_of(conn, rule.id).await?;
@@ -560,7 +586,7 @@ async fn detail(
         .await?
         .remove(&rule.id)
         .unwrap_or_else(history::no_problems);
-    let summary = summary(conn, rule, &draft, recent).await?;
+    let summary = summary(conn, viewer, rule, &draft, recent).await?;
     let active_version = match rule.active_version_id {
         Some(id) => {
             let row = sqlx::query("SELECT id, version_no, definition, activated_at, created_by FROM penfii.automation_rule_versions WHERE id=$1")
@@ -605,6 +631,21 @@ pub(crate) async fn approval_problems(
     conn: &mut PgConnection,
     rule_id: Uuid,
 ) -> Result<Vec<Problem>, CoreError> {
+    let Some((approver, workspace_id, project_id, scope)) = approved(conn, rule_id).await? else {
+        return Ok(vec![Problem::new(
+            "/scope",
+            "not_approved",
+            "the rule has no approval",
+        )]);
+    };
+    scope_problems(conn, approver, workspace_id, project_id, &scope).await
+}
+
+/// The approver, workspace, project and approved scope of a rule's current approval; `None` without one.
+async fn approved(
+    conn: &mut PgConnection,
+    rule_id: Uuid,
+) -> Result<Option<(Uuid, Uuid, Option<Uuid>, Scope)>, CoreError> {
     let row = sqlx::query(
         "SELECT r.workspace_id, r.project_id, a.approver_user_id, a.approved_scope
          FROM penfii.automation_rules r JOIN penfii.automation_approvals a ON a.id=r.approval_id
@@ -614,22 +655,64 @@ pub(crate) async fn approval_problems(
     .fetch_optional(&mut *conn)
     .await?;
     let Some(row) = row else {
-        return Ok(vec![Problem::new(
-            "/scope",
-            "not_approved",
-            "the rule has no approval",
-        )]);
+        return Ok(None);
     };
     let scope: Scope = serde_json::from_value(row.try_get::<Value, _>("approved_scope")?)
         .map_err(|e| CoreError::Internal(format!("approved scope: {e}")))?;
-    scope_problems(
-        conn,
+    Ok(Some((
         row.try_get("approver_user_id")?,
         row.try_get("workspace_id")?,
         row.try_get("project_id")?,
-        &scope,
+        scope,
+    )))
+}
+
+/// What the approval of a rule comes to when the engine looks at it (PFI-178).
+pub(crate) enum ApprovalCheck {
+    /// The approval holds.
+    Valid,
+    /// The approver lost the authority, or the approved scope no longer matches what exists.
+    ApprovalLost,
+    /// The approver still has the authority, but a channel the rule writes to is archived or in the trash. Nothing about
+    /// the approval changed: the rule stops with its own reason and names that channel.
+    TargetClosed { channel_id: Uuid },
+}
+
+/// Like `approval_problems`, but tells a lost approval from a closed target. A lost approval wins: when the approver is
+/// out of authority the rule needs a new approver whatever the channel is doing.
+pub(crate) async fn approval_check(
+    conn: &mut PgConnection,
+    rule_id: Uuid,
+) -> Result<ApprovalCheck, CoreError> {
+    let Some((approver, workspace_id, project_id, mut scope)) = approved(conn, rule_id).await?
+    else {
+        return Ok(ApprovalCheck::ApprovalLost);
+    };
+    let closed: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT ch.id FROM penfii.channels ch JOIN penfii.conversations c ON c.id=ch.id
+         WHERE ch.id = ANY($1) AND c.workspace_id=$2 AND (ch.archived_at IS NOT NULL OR ch.trashed_at IS NOT NULL)
+         ORDER BY ch.id",
     )
-    .await
+    .bind(&scope.channel_ids)
+    .bind(workspace_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    scope.channel_ids.retain(|id| !closed.contains(id));
+    scope
+        .disclosure_channel_ids
+        .retain(|id| !closed.contains(id));
+    if !scope_problems(conn, approver, workspace_id, project_id, &scope)
+        .await?
+        .is_empty()
+    {
+        return Ok(ApprovalCheck::ApprovalLost);
+    }
+    Ok(match closed.first() {
+        Some(channel_id) => ApprovalCheck::TargetClosed {
+            channel_id: *channel_id,
+        },
+        None => ApprovalCheck::Valid,
+    })
 }
 
 // ---------------------------------------------------------------- commands
@@ -842,7 +925,7 @@ async fn create_rule_in(
     )
     .await?;
     let rule = load_rule(&mut *tx, id, false).await?;
-    let out = detail(&mut *tx, &rule).await?;
+    let out = detail(&mut *tx, actor, &rule).await?;
     Ok(out)
 }
 
@@ -976,7 +1059,7 @@ pub async fn list_rules(
         }
         let (_, draft, _) = draft_of(&mut tx, rule.id).await?;
         let problems = recent.remove(&rule.id).unwrap_or_else(history::no_problems);
-        out.push(summary(&mut tx, &rule, &draft, problems).await?);
+        out.push(summary(&mut tx, actor, &rule, &draft, problems).await?);
     }
     tx.commit().await?;
     Ok(out)
@@ -997,7 +1080,7 @@ pub async fn get_rule(
         rule.project_id,
     )
     .await?;
-    let out = detail(&mut tx, &rule).await?;
+    let out = detail(&mut tx, actor, &rule).await?;
     tx.commit().await?;
     Ok(out)
 }
@@ -1078,7 +1161,7 @@ pub async fn update_rule(
         crate::admin::audit(&mut tx, rule.workspace_id, Some(actor), "automation.rule_updated", "AUTOMATION_RULE", rule_id, json!({"definition": request.definition.is_some(), "ownerChanged": owner != rule.owner_user_id})).await?;
     }
     let rule = load_rule(&mut tx, rule_id, false).await?;
-    let out = detail(&mut tx, &rule).await?;
+    let out = detail(&mut tx, actor, &rule).await?;
     tx.commit().await?;
     Ok(out)
 }
@@ -1176,7 +1259,7 @@ pub async fn activate_rule(
     ensure_actor(&mut tx, rule.workspace_id).await?;
     sqlx::query(
         "UPDATE penfii.automation_rules
-         SET state='ACTIVE', suspended_reason=NULL, active_version_id=$2, approval_id=$3, trigger_kind=$4, event_kind=$5,
+         SET state='ACTIVE', suspended_reason=NULL, suspended_target_kind=NULL, suspended_target_id=NULL, active_version_id=$2, approval_id=$3, trigger_kind=$4, event_kind=$5,
              consecutive_failures=0, updated_at=now()
          WHERE id=$1",
     )
@@ -1198,7 +1281,7 @@ pub async fn activate_rule(
     )
     .await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
-    let out = detail(&mut tx, &rule).await?;
+    let out = detail(&mut tx, actor, &rule).await?;
     tx.commit().await?;
     Ok(out)
 }
@@ -1248,7 +1331,7 @@ pub async fn deactivate_rule(
         return Err(CoreError::conflict("not_active", "the rule is not active"));
     }
     sqlx::query(
-        "UPDATE penfii.automation_rules SET state='DISABLED', suspended_reason=NULL, trigger_kind=NULL, event_kind=NULL, updated_at=now() WHERE id=$1",
+        "UPDATE penfii.automation_rules SET state='DISABLED', suspended_reason=NULL, suspended_target_kind=NULL, suspended_target_id=NULL, trigger_kind=NULL, event_kind=NULL, updated_at=now() WHERE id=$1",
     )
     .bind(rule_id)
     .execute(&mut *tx)
@@ -1265,7 +1348,7 @@ pub async fn deactivate_rule(
     )
     .await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
-    let out = detail(&mut tx, &rule).await?;
+    let out = detail(&mut tx, actor, &rule).await?;
     tx.commit().await?;
     Ok(out)
 }
@@ -1295,7 +1378,7 @@ pub async fn enable_rule(
     }
     reapprove_in(&mut tx, actor, &rule, confirm_scope_hash, "REAPPROVAL").await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
-    let out = detail(&mut tx, &rule).await?;
+    let out = detail(&mut tx, actor, &rule).await?;
     tx.commit().await?;
     Ok(out)
 }
@@ -1367,7 +1450,7 @@ pub async fn reapprove_rule(
     }
     reapprove_in(&mut tx, actor, &rule, confirm_scope_hash, "REAPPROVAL").await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
-    let out = detail(&mut tx, &rule).await?;
+    let out = detail(&mut tx, actor, &rule).await?;
     tx.commit().await?;
     Ok(out)
 }
@@ -1403,7 +1486,7 @@ async fn reapprove_in(
     let parsed = definition::parse(&definition).map_err(|p| invalid(&p))?;
     sqlx::query(
         "UPDATE penfii.automation_rules
-         SET state='ACTIVE', suspended_reason=NULL, approval_id=$2, trigger_kind=$3, event_kind=$4, consecutive_failures=0, updated_at=now()
+         SET state='ACTIVE', suspended_reason=NULL, suspended_target_kind=NULL, suspended_target_id=NULL, approval_id=$2, trigger_kind=$3, event_kind=$4, consecutive_failures=0, updated_at=now()
          WHERE id=$1",
     )
     .bind(rule.id)
@@ -1445,20 +1528,23 @@ pub async fn sweep_approvals(
     .await?;
     let mut suspended = Vec::new();
     for id in ids {
-        if !approval_problems(&mut tx, id).await?.is_empty() {
-            suspend(&mut tx, id, "APPROVAL_LOST").await?;
-            crate::admin::audit(
-                &mut tx,
-                workspace_id,
-                None,
-                "automation.rule_suspended",
-                "AUTOMATION_RULE",
-                id,
-                json!({"reason": "APPROVAL_LOST"}),
-            )
-            .await?;
-            suspended.push(id);
-        }
+        let (reason, target) = match approval_check(&mut tx, id).await? {
+            ApprovalCheck::Valid => continue,
+            ApprovalCheck::ApprovalLost => ("APPROVAL_LOST", None),
+            ApprovalCheck::TargetClosed { channel_id } => ("TARGET_ARCHIVED", Some(channel_id)),
+        };
+        suspend(&mut tx, id, reason, target).await?;
+        crate::admin::audit(
+            &mut tx,
+            workspace_id,
+            None,
+            "automation.rule_suspended",
+            "AUTOMATION_RULE",
+            id,
+            json!({"reason": reason, "targetChannelId": target}),
+        )
+        .await?;
+        suspended.push(id);
     }
     tx.commit().await?;
     Ok(suspended)
@@ -1489,20 +1575,24 @@ pub(crate) async fn suspend(
     conn: &mut PgConnection,
     rule_id: Uuid,
     reason: &str,
+    target_channel: Option<Uuid>,
 ) -> Result<(), CoreError> {
     let changed = sqlx::query(
-        "UPDATE penfii.automation_rules SET state='SUSPENDED', suspended_reason=$2, trigger_kind=NULL, event_kind=NULL, updated_at=now()
+        "UPDATE penfii.automation_rules SET state='SUSPENDED', suspended_reason=$2, suspended_target_kind=$3, suspended_target_id=$4,
+                trigger_kind=NULL, event_kind=NULL, updated_at=now()
          WHERE id=$1 AND state='ACTIVE'",
     )
     .bind(rule_id)
     .bind(reason)
+    .bind(target_channel.map(|_| "CHANNEL"))
+    .bind(target_channel)
     .execute(&mut *conn)
     .await?;
     if changed.rows_affected() == 0 {
         return Ok(());
     }
     cancel_queued(&mut *conn, rule_id, "rule_suspended").await?;
-    super::notify::rule_stopped(&mut *conn, rule_id, reason).await
+    super::notify::rule_stopped(&mut *conn, rule_id, reason, target_channel).await
 }
 
 /// Looks at every active rule's approval, in every workspace. The runner re-checks at each run; this makes a rule
@@ -1628,7 +1718,7 @@ pub async fn restore_version_as_draft(
         .execute(&mut *tx)
         .await?;
     let rule = load_rule(&mut tx, rule_id, false).await?;
-    let out = detail(&mut tx, &rule).await?;
+    let out = detail(&mut tx, actor, &rule).await?;
     tx.commit().await?;
     Ok(out)
 }

@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   deleteTicketComment: vi.fn(),
   createFile: vi.fn(),
   deleteFile: vi.fn(),
+  getSpace: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
 // What this file checks is who may edit and delete, and the edit flow: not how a body is rendered from Markdown. Building the
@@ -29,11 +30,11 @@ import { CommentComposer, CommentList } from './CommentsTab'
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { RouterProvider, createMemoryRouter } from 'react-router'
 
-function CommentsTab({ ticketId, workspaceId }: { ticketId: string; workspaceId: string }) {
+function CommentsTab({ ticketId, workspaceId, projectId }: { ticketId: string; workspaceId: string; projectId?: string }) {
   return (
     <>
       <CommentList ticketId={ticketId} workspaceId={workspaceId} />
-      <CommentComposer ticketId={ticketId} workspaceId={workspaceId} />
+      <CommentComposer ticketId={ticketId} workspaceId={workspaceId} projectId={projectId} />
     </>
   )
 }
@@ -207,6 +208,44 @@ describe('Leaving a changed comment edit through the history (PFI-049)', () => {
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the comment edit?' })).getByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(router.state.location.search).toBe(''))
     expect(api.editTicketComment).not.toHaveBeenCalled()
+  })
+})
+
+describe('Ticket comment into an archived Project (PFI-178)', () => {
+  const space = (archivedAt: string | null) => ({ teams: [], projects: [{ id: 'p1', name: 'Alpha', teamIds: [], canManage: true, archivedAt }], channels: [], dms: [] })
+  const archivedLine = /archived/i
+
+  it('says the Project is archived, then drops the line once the Project is active again, keeping the text and the button', async () => {
+    api.getTicketComments.mockResolvedValue([])
+    api.createTicketComment.mockRejectedValueOnce(new ApiError(409, 'project_archived', 'archived'))
+    // The list is read again after the refusal; it answers only when the test lets it, so the line is seen first.
+    let answer: (value: ReturnType<typeof space>) => void = () => undefined
+    api.getSpace.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    renderWithProviders(<CommentsTab ticketId="t1" workspaceId="w1" projectId="p1" />)
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Write a comment' }), { target: { value: 'kept text' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(archivedLine)
+    // An authoritative list that says the Project is active ends the warning.
+    answer(space(null))
+    await waitFor(() => expect(screen.queryByText(archivedLine)).toBeNull())
+    expect((screen.getByRole('textbox', { name: 'Write a comment' }) as HTMLTextAreaElement).value).toBe('kept text')
+    expect((screen.getByRole('button', { name: 'Comment' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('keeps the line while the Project list still says it is archived, and keeps an ordinary save error', async () => {
+    api.getTicketComments.mockResolvedValue([])
+    api.createTicketComment.mockRejectedValueOnce(new ApiError(409, 'project_archived', 'archived'))
+    api.getSpace.mockResolvedValue(space('2026-12-01T00:00:00Z'))
+    renderWithProviders(<CommentsTab ticketId="t1" workspaceId="w1" projectId="p1" />)
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Write a comment' }), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(archivedLine)
+    await waitFor(() => expect(api.getSpace).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByRole('alert').textContent).toMatch(archivedLine)
+    api.createTicketComment.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'))
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Could not post the comment/))
   })
 })
 

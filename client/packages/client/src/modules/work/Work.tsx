@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import { isApiError, newIdempotencyKey } from '@penfii/api-client'
 import type { BulkResult, ScopeLens, ScopeProject, ViewDefinition, ViewLayout, ViewSortField } from '@penfii/contracts'
 import { api } from '../../api'
@@ -134,6 +135,18 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   }
 
   const definition = view.definition
+  const plan = planning.data
+  const missingSprint = plan && definition.filter.sprintIds.length > 0
+    && !definition.filter.sprintIds.some((id) => plan.sprints.some((sprint) => sprint.id === id))
+  const missingMilestone = plan && definition.filter.milestoneIds.length > 0
+    && !definition.filter.milestoneIds.some((id) => plan.milestones.some((milestone) => milestone.id === id))
+  if (missingSprint || missingMilestone) {
+    return (
+      <EmptyState title={t('shell.project.planning')} body={t(missingSprint ? 'planning.delete.sprintUnavailable' : 'planning.delete.milestoneUnavailable')}>
+        <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects/${projectId}/planning`}>{t('planning.delete.backToPlan')}</Link>
+      </EmptyState>
+    )
+  }
   const labelSet = sectionLabels(t)
   // The Label group a Table groups by (or a Board's columns are), with the labels in it.
   const labelGroup = definition.group === 'LABEL_GROUP' ? view.labelGroups.find((group) => group.id === definition.labelGroupId) : undefined

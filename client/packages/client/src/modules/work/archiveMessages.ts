@@ -7,6 +7,7 @@ export const archiveKo = {
   'archive.banner': '보관된 티켓입니다. 읽기 전용이며 보관을 해제하면 다시 수정할 수 있습니다.',
   'archive.trashedNote': '휴지통에도 있습니다. 먼저 휴지통에서 복원해야 보관을 해제할 수 있습니다.',
   'archive.error.open_children': '완료되지 않은 하위 티켓이 있어 보관할 수 없습니다.',
+  'archive.error.open_childrenCount': '열린 하위 티켓 {count}개가 끝나야 보관할 수 있습니다.',
   'archive.error.ticket_trashed': '휴지통에 있는 티켓입니다. 먼저 복원해 주세요.',
   'archive.error.generic': '보관 요청을 처리하지 못했습니다.',
   'archive.open': '보관된 티켓',

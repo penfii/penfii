@@ -54,6 +54,9 @@
   --on-media: #ffffff;
   --media-button: rgba(255, 255, 255, 0.92);
   --on-media-button: #1f1b12;
+  /* A PDF page is paper in both themes, on the dark stage. */
+  --paper: #ffffff;
+  --paper-shadow: 0 1px 6px rgba(0, 0, 0, 0.4);
   --shadow-sm: 0 1px 2px rgba(22, 27, 34, 0.05);
   --shadow-md: 0 12px 32px rgba(22, 27, 34, 0.12);
   --radius-sm: 6px;
@@ -69,6 +72,7 @@
   --font-size: 0.875rem;
   --line: 1.5;
   --topbar: 52px;
+  /* PFI-177: 76px, or 6.9 times the label font (0.68rem) once the text is larger: at 200% a label of the rail fits whole. */
   --rail: 76px;
   --nav-edge: 1.5rem;
   --nav: 248px;
@@ -140,6 +144,9 @@
   --on-media: #ffffff;
   --media-button: rgba(255, 255, 255, 0.92);
   --on-media-button: #1f1b12;
+  /* A PDF page is paper in both themes, on the dark stage. */
+  --paper: #ffffff;
+  --paper-shadow: 0 1px 6px rgba(0, 0, 0, 0.4);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.4);
   /* The keyboard ring must stand out 3:1 from what is around it (WCAG 1.4.11): the soft 45% yellow was 1.3:1 on the light page. */

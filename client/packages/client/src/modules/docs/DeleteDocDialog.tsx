@@ -22,8 +22,9 @@ type Phase =
 export type Deleted = { removedIds: ReadonlySet<string> }
 
 /**
- * The question before a document is deleted. A deleted document cannot be brought back in this product, so the dialog
- * says exactly what goes (and what stays, moved up) before it enables Delete; if that cannot be found out, nothing is deleted.
+ * The question before a document goes to the trash. Nothing is erased (it can be restored, or erased for good by a manager),
+ * and the dialog still says exactly what moves (and what stays, moved up) before it enables the button; if that cannot be
+ * found out, nothing is moved.
  */
 export function DeleteDocDialog({
   workspaceId,
@@ -150,18 +151,18 @@ export function DeleteDocDialog({
           <p role="alert" className="form-error">{phase.forbidden ? t('docs.del.forbidden') : t('docs.del.failed')}</p>
         ) : null}
         {deleting ? <p role="status">{t('docs.del.deleting')}</p> : null}
-        <p className="hint">{t('docs.del.noRestore')}</p>
+        <p className="hint">{t('docs.del.inTrash')}</p>
       </div>
       <div className="dialog-actions">
-        <Button variant="secondary" data-autofocus disabled={deleting} onClick={onClose}>{t('docs.dismiss')}</Button>
+        <Button variant="secondary" data-autofocus disabled={deleting} onClick={onClose}>{t('docs.cancel')}</Button>
         {phase.kind === 'checkFailed' && !phase.forbidden ? (
           <Button variant="secondary" onClick={() => void check()}>{t('docs.del.recheck')}</Button>
         ) : null}
         {phase.kind === 'failed' && !phase.forbidden ? <Button variant="danger" onClick={() => void remove(phase.scope)}>{t('docs.del.retry')}</Button> : null}
         {phase.kind === 'ready' || deleting ? (
-          <Button variant="danger" disabled={deleting} onClick={() => phase.kind === 'ready' && void remove(phase.scope)}>{t('docs.delete')}</Button>
+          <Button variant="danger" disabled={deleting} onClick={() => phase.kind === 'ready' && void remove(phase.scope)}>{t('docs.del.confirm')}</Button>
         ) : (
-          <Button variant="danger" disabled>{t('docs.delete')}</Button>
+          <Button variant="danger" disabled>{t('docs.del.confirm')}</Button>
         )}
       </div>
     </Dialog>

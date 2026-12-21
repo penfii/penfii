@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 import type { Ticket } from '@penfii/contracts'
@@ -9,7 +9,7 @@ vi.mock('../../api', () => ({ api }))
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { AddExistingChild } from './AddExistingChild'
 
-const parent = { id: 'epic', projectId: 'p', key: 'PFI-1', hierarchyKind: 'EPIC' } as unknown as Ticket
+const parent = { id: 'epic', projectId: 'p', key: 'PFI-1', title: 'Release epic', hierarchyKind: 'EPIC' } as unknown as Ticket
 const candidate = (over: Record<string, unknown> = {}) => ({ id: 'c1', key: 'PFI-131', title: 'Loose task', hierarchyKind: 'TASK', statusName: 'Todo', statusCategory: 'NOT_STARTED', ...over })
 
 function mount(onAdded = vi.fn(), parentDone = false) {
@@ -43,8 +43,32 @@ describe('Add existing task', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add existing task' }))
     expect(await screen.findByText('Now under: PFI-104')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /PFI-131/ }))
-    expect(await screen.findByText('Moves PFI-131 from PFI-104 to PFI-1.')).toBeTruthy()
+    // Each ticket is named by its key and its title (PFI-178), so two tickets with similar keys are not confused.
+    expect(await screen.findByText('Moves PFI-131 “Loose task” from PFI-104 “Other epic” to PFI-1 “Release epic”.')).toBeTruthy()
     expect(api.updateTicket).not.toHaveBeenCalled()
+  })
+
+  it('says the move in Korean with the particles that fit each title, never "을(를)" for a title that ends in a Hangul letter (PFI-178)', async () => {
+    localStorage.setItem('penfii.locale', 'ko-KR')
+    api.getChildCandidates.mockResolvedValue({ items: [candidate({ key: 'QNWW-008', title: '로그인 오류', currentParent: { id: 'other', key: 'QNWW-007', title: '인증' } })], hasMore: false })
+    renderWithProviders(<AddExistingChild parent={{ ...parent, key: 'QNWW-001', title: '결제 개편' } as unknown as Ticket} parentDone={false} onAdded={vi.fn()} />, { route: '/w/w/projects/p', path: '/w/:workspaceId/projects/:projectId' })
+    fireEvent.click(await screen.findByRole('button', { name: '기존 작업 추가' }))
+    fireEvent.click(await screen.findByRole('button', { name: /QNWW-008/ }))
+    expect(await screen.findByText('QNWW-008 “로그인 오류”를 QNWW-007 “인증”에서 QNWW-001 “결제 개편”으로 옮깁니다.')).toBeTruthy()
+  })
+
+  it('has its Close button in the popover header, above the list, and it closes the popover', async () => {
+    api.getChildCandidates.mockResolvedValue({ items: [candidate()], hasMore: false })
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Add existing task' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add existing task' })
+    const close = within(dialog).getByRole('button', { name: 'Close' })
+    const head = close.closest('.add-existing-head')
+    expect(head).not.toBeNull()
+    // The header comes first: before the search box and the list.
+    expect(dialog.firstElementChild).toBe(head)
+    fireEvent.click(close)
+    expect(screen.queryByRole('dialog', { name: 'Add existing task' })).toBeNull()
   })
 
   it('asks again when the parent changed meanwhile, and writes nothing', async () => {

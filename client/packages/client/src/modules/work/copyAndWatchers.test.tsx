@@ -145,7 +145,7 @@ describe('Watchers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     await waitFor(() => expect(api.addTicketWatcher).toHaveBeenCalledWith('t1', 'u2'))
     api.removeTicketWatcher.mockResolvedValue({})
-    fireEvent.click(screen.getByRole('button', { name: 'Stop Ann watching' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Ann from watchers' }))
     await waitFor(() => expect(api.removeTicketWatcher).toHaveBeenCalledWith('t1', 'u1'))
   })
 
@@ -162,7 +162,7 @@ describe('Watchers', () => {
     view(false)
     expect(await screen.findByText('Ann')).toBeTruthy()
     expect(screen.queryByLabelText('Add a watcher')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Stop Ann watching' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove Ann from watchers' })).toBeNull()
   })
 })
 

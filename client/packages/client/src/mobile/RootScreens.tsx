@@ -70,7 +70,7 @@ export function ResumeBand({ workspaceId }: { workspaceId: string }) {
 export function searchRootFrom(workspaceId: string, search: string): string {
   const from = new URLSearchParams(search)
   const next = new URLSearchParams()
-  for (const [key, as] of [['tab', 'tab'], ['q', 'text'], ['state', 'state']] as const) {
+  for (const [key, as] of [['tab', 'tab'], ['q', 'text'], ['state', 'state'], ['archived', 'archived']] as const) {
     const value = from.get(key)
     if (value) next.set(as, value)
   }
@@ -86,9 +86,10 @@ export function SearchRoot({ workspaceId }: { workspaceId: string }) {
   const [tab, setTab] = useState<(typeof SEARCH_TABS)[number]>(() => SEARCH_TABS.find((id) => id === params.get('tab')) ?? 'all')
   // The Project state of the search this list came back from travels with the next one.
   const state = params.get('state')
+  const archived = params.get('archived')
   return (
     <div className="mobile-list">
-      <form role="search" onSubmit={(event) => { event.preventDefault(); if (text.trim()) void navigate(`/w/${workspaceId}/search?tab=${tab}&q=${encodeURIComponent(text.trim())}${state ? `&state=${encodeURIComponent(state)}` : ''}`) }}>
+      <form role="search" onSubmit={(event) => { event.preventDefault(); if (text.trim()) void navigate(`/w/${workspaceId}/search?tab=${tab}&q=${encodeURIComponent(text.trim())}${state ? `&state=${encodeURIComponent(state)}` : ''}${archived ? `&archived=${encodeURIComponent(archived)}` : ''}`) }}>
         <input type="search" className="mobile-search" enterKeyHint="search" aria-label={t('nav.search')} placeholder={t('nav.search')} value={text} onChange={(event) => setText(event.target.value)} />
       </form>
       <h2 className="mobile-group">{t('shell.search.filters')}</h2>

@@ -4,8 +4,8 @@
 //! * `markdown` → stored as sent (validated: no NUL, within the limit);
 //! * `plain` → written so that it shows literally (`plain_to_markdown`, which is `escape_plain` plus the newline rule of
 //!   the target);
-//! * `richtext` → accepted for one minor release: converted by the knowledge converter, with the warning
-//!   `richtext_deprecated` (and the converter's loss report);
+//! * `richtext` → refused with `content_format_removed` since v0.7.0 (PFI-197): it was accepted with the warning
+//!   `richtext_deprecated` during v0.6, as announced. Stored legacy content is still converted where it is read;
 //! * a **bare string**, or an object that is not a wrapper (a raw rich-text or Doc root), is refused with
 //!   `content_format_required` and a hint. It is never read as plain text any more.
 //!
@@ -19,9 +19,6 @@ use crate::tools::Failure;
 
 /// `hint` of `content_format_required`.
 pub const FORMAT_HINT: &str = "send {\"format\":\"markdown\"|\"plain\",\"value\":\"...\"}";
-
-/// The warning a legacy `richtext` input carries in the tool result.
-pub const WARNING_RICHTEXT_DEPRECATED: &str = "richtext_deprecated";
 
 /// Where the text goes: decides how a newline of a plain or legacy text is written (CONTRACT amendment A1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,9 +118,9 @@ impl Feedback {
 pub struct ContentInput {
     /// The Markdown to store.
     pub markdown: String,
-    /// Warnings for the tool result (`richtext_deprecated`).
+    /// Warnings for the tool result (none at present: the only one was `richtext_deprecated`, PFI-197).
     pub warnings: Vec<&'static str>,
-    /// What a legacy rich text lost in conversion (presentation only); empty for markdown and plain.
+    /// What a conversion lost (presentation only); empty for markdown and plain.
     pub losses: Vec<Loss>,
 }
 
@@ -159,14 +156,6 @@ pub fn read(
             Vec::new(),
             Vec::new(),
         ),
-        (Format::Richtext, Value::Object(root)) => {
-            let converted = convert_richtext(root, name, target)?;
-            (
-                converted.markdown,
-                vec![WARNING_RICHTEXT_DEPRECATED],
-                converted.losses,
-            )
-        }
         _ => unreachable!("parse() pairs every format with its value type"),
     };
     check_text(&markdown, name, limits)?;
@@ -198,11 +187,20 @@ pub fn check_text(text: &str, name: &str, limits: Limits) -> Result<(), Failure>
 enum Format {
     Markdown,
     Plain,
-    Richtext,
 }
 
 fn has_wrapper_keys(object: &Map<String, Value>) -> bool {
     object.contains_key("format") || object.contains_key("value")
+}
+
+fn format_removed(name: &str) -> Failure {
+    Failure::new(
+        "content_format_removed",
+        format!(
+            "{name}.format richtext was removed in v0.7.0: send the text as markdown (or plain) instead"
+        ),
+    )
+    .with_hint(FORMAT_HINT)
 }
 
 fn format_required(name: &str) -> Failure {
@@ -229,10 +227,11 @@ fn parse<'a>(object: &'a Map<String, Value>, name: &str) -> Result<(Format, &'a 
         Some(Value::String(format)) => match format.as_str() {
             "markdown" => Format::Markdown,
             "plain" => Format::Plain,
-            "richtext" => Format::Richtext,
+            // Announced in v0.6.0 for v0.7 (PFI-197): nothing is written.
+            "richtext" => return Err(format_removed(name)),
             _ => {
                 return Err(Failure::invalid(format!(
-                    "{name}.format must be markdown, plain or richtext (lower case)"
+                    "{name}.format must be markdown or plain (lower case)"
                 )));
             }
         },
@@ -240,7 +239,7 @@ fn parse<'a>(object: &'a Map<String, Value>, name: &str) -> Result<(Format, &'a 
         None => return Err(format_required(name)),
         Some(_) => {
             return Err(Failure::invalid(format!(
-                "{name}.format must be markdown, plain or richtext"
+                "{name}.format must be markdown or plain"
             )));
         }
     };
@@ -250,47 +249,12 @@ fn parse<'a>(object: &'a Map<String, Value>, name: &str) -> Result<(Format, &'a 
         }
         Some(value) => value,
     };
-    let fits = match format {
-        Format::Markdown | Format::Plain => value.is_string(),
-        Format::Richtext => value.is_object(),
-    };
-    if !fits {
-        let wanted = if format == Format::Richtext {
-            "a JSON object"
-        } else {
-            "a string"
-        };
+    if !value.is_string() {
         return Err(Failure::invalid(format!(
-            "{name}.value must be {wanted} for this format"
-        )));
-    }
-    if let (Format::Richtext, Value::Object(inner)) = (format, value)
-        && has_wrapper_keys(inner)
-    {
-        return Err(Failure::invalid(format!(
-            "{name}.value must be the document JSON itself, not another format object"
+            "{name}.value must be a string for this format"
         )));
     }
     Ok((format, value))
-}
-
-/// A stored Doc root (`schema: penfii.doc`) goes through the Doc converter, anything else through the rich-text one.
-fn convert_richtext(
-    root: &Map<String, Value>,
-    name: &str,
-    target: Target,
-) -> Result<legacy::Converted, Failure> {
-    let value = Value::Object(root.clone());
-    let converted = if root.get("schema").and_then(Value::as_str) == Some("penfii.doc") {
-        legacy::doc_v1_to_markdown(&value, target.context())
-    } else {
-        legacy::richtext_v1_to_markdown(&value, target.context())
-    };
-    converted.map_err(|error| {
-        Failure::invalid(format!(
-            "{name}.value is not a rich text this server can read ({error:?}); send markdown instead"
-        ))
-    })
 }
 
 #[cfg(test)]
@@ -348,30 +312,20 @@ mod tests {
     }
 
     #[test]
-    fn richtext_is_converted_with_a_warning() {
+    fn richtext_is_refused_since_v0_7() {
         let root = json!({"type": "doc", "content": [{"type": "paragraph", "content": [
-            {"type": "text", "text": "a*b", "marks": [{"type": "bold"}]},
-            {"type": "mention", "attrs": {"userId": "22222222-2222-4222-8222-222222222222"}}
-        ]}]});
-        let input = read_conv(json!({"format": "richtext", "value": root})).unwrap();
-        assert_eq!(
-            input.markdown,
-            "**a\\*b**[@](penfii:user/22222222-2222-4222-8222-222222222222)"
-        );
-        assert_eq!(input.warnings, vec![WARNING_RICHTEXT_DEPRECATED]);
-        let doc = json!({"schema": "penfii.doc", "version": 1, "blocks": [
-            {"id": "a", "type": "paragraph", "props": {"textColor": "red"},
-             "content": [{"type": "text", "text": "x", "styles": {}}], "children": []}]});
-        let input = read(
-            &json!({"format": "richtext", "value": doc}),
-            "content",
-            Target::Document,
-            LIMITS,
-        )
-        .unwrap();
-        assert_eq!(input.markdown, "x");
-        assert!(input.losses.iter().any(|loss| loss.kind == "textColor"));
-        assert_eq!(input.warnings, vec![WARNING_RICHTEXT_DEPRECATED]);
+            {"type": "text", "text": "a"}]}]});
+        let doc = json!({"schema": "penfii.doc", "version": 1, "blocks": []});
+        for bad in [
+            json!({"format": "richtext", "value": root}),
+            json!({"format": "richtext", "value": doc}),
+            json!({"format": "richtext", "value": "text"}),
+            json!({"format": "richtext", "value": {"nothing": true}}),
+        ] {
+            let failure = read_conv(bad.clone()).unwrap_err();
+            assert_eq!(failure.code, "content_format_removed", "{bad}");
+            assert_eq!(failure.hint, Some(FORMAT_HINT), "{bad}");
+        }
     }
 
     #[test]
@@ -384,8 +338,6 @@ mod tests {
             json!({"format": 1, "value": "a"}),
             json!({"format": "markdown", "value": {"type": "doc"}}),
             json!({"format": "plain", "value": 3}),
-            json!({"format": "richtext", "value": "text"}),
-            json!({"format": "richtext", "value": {"format": "markdown", "value": "x"}}),
             json!({"format": "markdown", "value": "a", "extra": 1}),
             json!({"type": "doc", "format": "markdown", "value": "a"}),
             json!(3),
@@ -395,13 +347,6 @@ mod tests {
             let failure = read_conv(bad.clone()).unwrap_err();
             assert_eq!(failure.code, "invalid_arguments", "{bad}");
         }
-    }
-
-    #[test]
-    fn unreadable_richtext_is_refused_not_guessed() {
-        let failure =
-            read_conv(json!({"format": "richtext", "value": {"nothing": true}})).unwrap_err();
-        assert_eq!(failure.code, "invalid_arguments");
     }
 
     #[test]

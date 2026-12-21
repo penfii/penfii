@@ -27,7 +27,7 @@
 .md-diagram-error { margin: 0.5em 0 0.25em; color: var(--danger); font-size: 0.875em; }
 .md-body .link-chip { display: inline-block; max-width: 100%; padding: 0 0.4em; border-radius: var(--radius-sm, 4px); background: var(--bg-sunken); color: var(--text); text-decoration: none; vertical-align: baseline; overflow-wrap: anywhere; }
 .md-body a.link-chip:hover { text-decoration: underline; }
-.md-body .link-chip.is-unavailable, .md-body .link-chip.is-restricted { color: var(--text-muted); }
+.md-body .link-chip.is-unavailable, .md-body .link-chip.is-restricted, .md-body .link-chip.is-trashed { color: var(--text-muted); }
 .md-body .link-chip-mark { color: var(--accent-strong); }
 .md-body .mention { color: var(--accent-strong); }
 .md-body a { color: var(--accent-strong); overflow-wrap: anywhere; }

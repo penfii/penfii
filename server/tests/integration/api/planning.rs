@@ -1124,6 +1124,173 @@ async fn sprint_and_milestone_rules(pool: PgPool) {
     assert_eq!(planning["canManage"], true);
     assert_eq!(planning["sprints"].as_array().unwrap().len(), 2);
     assert_eq!(planning["milestones"].as_array().unwrap().len(), 1);
+
+    let owner_call = |method: &'static str, path: String, body: Option<Value>| {
+        let app = world.app.clone();
+        let cookie = world.owner_cookie.clone();
+        async move { call(&app, method, &path, Some(&cookie), None, body).await }
+    };
+    let complete_id = two["id"].as_str().unwrap();
+    let complete_path = format!("/v1/sprints/{complete_id}");
+    let before_results = owner_call("GET", format!("{complete_path}/results"), None)
+        .await
+        .1;
+    assert_eq!(
+        owner_call(
+            "DELETE",
+            complete_path.clone(),
+            Some(json!({"expectedVersion":completed["version"]}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let canceled_path = format!("/v1/sprints/{sprint_one}");
+    for _ in 0..2 {
+        assert_eq!(
+            owner_call(
+                "DELETE",
+                canceled_path.clone(),
+                Some(json!({"expectedVersion":canceled["version"]}))
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        owner_call("GET", format!("{canceled_path}/results"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        owner_call("GET", format!("{complete_path}/results"), None)
+            .await
+            .1,
+        before_results
+    );
+
+    let (_, planned, _) = post(
+        format!("/v1/projects/{project_id}/sprints"),
+        "s-temp",
+        json!({"name":"Temporary","startsOn":"2026-12-02","endsOn":"2026-12-16"}),
+    )
+    .await;
+    let planned_path = format!("/v1/sprints/{}", planned["id"].as_str().unwrap());
+    assert_eq!(
+        assign(&task_id, "a-temp", planned["id"].clone()).await.0,
+        StatusCode::OK
+    );
+    let impact = owner_call("GET", format!("{planned_path}/delete-preview"), None)
+        .await
+        .1;
+    assert_eq!(impact["linkedCount"], 1);
+    assert_eq!(impact["unfinished"], 1);
+    assert_eq!(
+        owner_call(
+            "DELETE",
+            planned_path.clone(),
+            Some(json!({"expectedVersion":impact["version"],"expectedLinkedCount":0}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        owner_call(
+            "DELETE",
+            planned_path,
+            Some(json!({"expectedVersion":impact["version"],"expectedLinkedCount":1}))
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+
+    let milestone_path = format!("/v1/milestones/{milestone_id}");
+    assert_eq!(
+        owner_call(
+            "DELETE",
+            milestone_path.clone(),
+            Some(json!({"expectedVersion":reached["version"]}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let reopened = owner_call(
+        "PATCH",
+        milestone_path.clone(),
+        Some(json!({"expectedVersion":reached["version"],"state":"OPEN"})),
+    )
+    .await
+    .1;
+    assert_eq!(
+        set(json!([milestone["id"]]), "m-link-again").await.0,
+        StatusCode::OK
+    );
+    let canceled_milestone = owner_call(
+        "PATCH",
+        milestone_path.clone(),
+        Some(json!({"expectedVersion":reopened["version"],"state":"CANCELED"})),
+    )
+    .await
+    .1;
+    let impact = owner_call("GET", format!("{milestone_path}/delete-preview"), None)
+        .await
+        .1;
+    assert_eq!(impact["linkedCount"], 1);
+    assert_eq!(impact["version"], canceled_milestone["version"]);
+    let (denied, _, _) = call(
+        &world.app,
+        "DELETE",
+        &milestone_path,
+        Some(&member),
+        None,
+        Some(json!({"expectedVersion":impact["version"]})),
+    )
+    .await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    assert_eq!(
+        owner_call(
+            "DELETE",
+            milestone_path.clone(),
+            Some(json!({"expectedVersion":impact["version"],"reassignTo":foreign_milestone["id"]}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, target, _) = post(
+        format!("/v1/projects/{project_id}/milestones"),
+        "m-target",
+        json!({"name":"Target"}),
+    )
+    .await;
+    assert_eq!(
+        owner_call(
+            "DELETE",
+            milestone_path.clone(),
+            Some(json!({"expectedVersion":impact["version"],"reassignTo":target["id"]}))
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        owner_call("GET", format!("{milestone_path}/delete-preview"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let kept = owner_call("GET", format!("/v1/tickets/{task_id}"), None)
+        .await
+        .1;
+    assert_eq!(kept["milestones"].as_array().unwrap().len(), 1);
+    assert_eq!(kept["milestones"][0]["id"], target["id"]);
+    assert_eq!(kept["statusId"], doing);
+    assert_eq!(kept["sprint"], Value::Null);
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

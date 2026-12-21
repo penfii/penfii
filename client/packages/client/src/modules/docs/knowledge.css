@@ -13,7 +13,8 @@
 .doc-tree-row.is-drop { outline: 2px dashed var(--accent); }
 .doc-tree-row button { background: transparent; border: 0; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
 .doc-tree-row a.doc-tree-open { color: inherit; text-decoration: none; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
-.doc-tree-row .doc-tree-open { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* PFI-177: a name wraps (its whole text, and the title attribute) so siblings whose names differ only at the end stay distinct at a large text size. */
+.doc-tree-row .doc-tree-open { flex: 1; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 .doc-tree-actions { display: none; gap: 2px; }
 /* PR-24: the actions lie over the end of the row instead of taking its room, so the title never moves or wraps. */
 .doc-tree-row:hover .doc-tree-actions, .doc-tree-row:focus-within .doc-tree-actions { display: inline-flex; position: absolute; inset-block: 0; right: 30px; align-items: center; padding-left: 12px; background: linear-gradient(to right, transparent, var(--doc-row-bg, var(--bg-muted)) 12px); }
@@ -295,3 +296,19 @@
 
 /* PR-25: Delete is last in the page menu and reads as the one that cannot be undone. */
 .doc-page .menu-list .menu-danger { color: var(--danger); }
+
+/* A page in the trash: read-only, with what can be done with it. On a phone the banner stays in view while the text scrolls. */
+.doc-trash-banner { border-left: 3px solid var(--warning, currentColor); }
+.doc-trash-banner p { margin: 0 0 4px; }
+.doc-places { display: flex; flex-direction: column; max-height: 40vh; overflow-y: auto; margin: 8px 0; }
+.doc-place { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.doc-place:hover { background: var(--bg-muted); }
+.doc-purge-scope { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
+.doc-purge-scope h3 { font-size: var(--font-sm, 0.875rem); margin: 0 0 4px; }
+.doc-purge-scope ul { margin: 0; padding-left: 18px; }
+@media (max-width: 640px) {
+  .doc-trash-banner { position: sticky; top: 0; z-index: 2; }
+  .doc-place { min-height: 44px; }
+  .doc-trash-banner .doc-banner-actions button { min-height: 44px; }
+  .doc-purge-scope { grid-template-columns: 1fr; }
+}

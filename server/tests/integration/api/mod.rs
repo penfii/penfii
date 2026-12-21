@@ -18,6 +18,7 @@ mod doc_home;
 mod doc_place_review;
 mod doc_project_tree;
 mod doc_realtime;
+mod doc_trash;
 mod docs;
 mod estimates;
 mod events;

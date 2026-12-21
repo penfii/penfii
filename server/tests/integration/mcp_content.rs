@@ -89,29 +89,44 @@ async fn ticket_descriptions_and_comments_use_markdown(pool: PgPool) {
     assert_eq!(web.body["descriptionMd"], text);
     let read = mcp_ok(&env, &owner, "ticket_get", json!({"ticketId": id})).await;
     assert_markdown(&read, "description", text);
-    let converted = mcp_ok(
-        &env,
-        &owner,
-        "ticket_update",
-        json!({
-            "ticketId": id, "expectedRevision": read["revisionNo"], "description": legacy(),
-        }),
-    )
-    .await;
-    assert_markdown(&converted, "description", "legacy");
-    assert_eq!(converted["warnings"], json!(["richtext_deprecated"]));
+    // A legacy rich text is refused since v0.7.0 (PFI-197) and writes nothing.
+    assert_eq!(
+        mcp_err(
+            &env,
+            &owner,
+            "ticket_update",
+            json!({
+                "ticketId": id, "expectedRevision": read["revisionNo"], "description": legacy(),
+            }),
+        )
+        .await,
+        "content_format_removed"
+    );
+    let unchanged = mcp_ok(&env, &owner, "ticket_get", json!({"ticketId": id})).await;
+    assert_eq!(unchanged["revisionNo"], read["revisionNo"]);
+    assert_markdown(&unchanged, "description", text);
+    assert_eq!(
+        mcp_err(
+            &env,
+            &owner,
+            "ticket_comment",
+            json!({"ticketId": id, "body": legacy()}),
+        )
+        .await,
+        "content_format_removed"
+    );
 
     let comment = mcp_ok(
         &env,
         &owner,
         "ticket_comment",
         json!({
-            "ticketId": id, "body": legacy(),
+            "ticketId": id, "body": md("legacy"),
         }),
     )
     .await;
     assert_markdown(&comment, "body", "legacy");
-    assert_eq!(comment["warnings"], json!(["richtext_deprecated"]));
+    assert!(comment.get("warnings").is_none(), "{comment}");
     let comment_id = &comment["id"];
     let edited = mcp_ok(
         &env,
@@ -134,6 +149,9 @@ async fn ticket_descriptions_and_comments_use_markdown(pool: PgPool) {
                 // No format at all is the missing-format error; every other malformed object is invalid.
                 if *raw == r#"{"value": "x"}"# {
                     "content_format_required"
+                } else if raw.contains("richtext") {
+                    // Refused since v0.7.0 whatever its value (PFI-197).
+                    "content_format_removed"
                 } else {
                     "invalid_arguments"
                 },
@@ -151,7 +169,7 @@ async fn ticket_descriptions_and_comments_use_markdown(pool: PgPool) {
             ),
             (
                 "ticket_update",
-                json!({"ticketId": id, "expectedRevision": converted["revisionNo"], "description": value}),
+                json!({"ticketId": id, "expectedRevision": unchanged["revisionNo"], "description": value}),
             ),
             ("ticket_comment", json!({"ticketId": id, "body": value})),
             (
@@ -168,7 +186,7 @@ async fn ticket_descriptions_and_comments_use_markdown(pool: PgPool) {
     }
     assert_eq!(ticket_count(&env, &project).await, count);
     let current = mcp_ok(&env, &owner, "ticket_get", json!({"ticketId": id})).await;
-    assert_eq!(current["revisionNo"], converted["revisionNo"]);
+    assert_eq!(current["revisionNo"], unchanged["revisionNo"]);
     let comments = mcp_ok(
         &env,
         &owner,
@@ -198,17 +216,28 @@ async fn messages_and_threads_use_markdown_and_canonical_retry_bytes(pool: PgPoo
     let owner = token_for(&env, &env.owner_cookie, SCOPES).await;
     let channel = channel(&env, &owner).await;
     let room = &channel["id"];
+    assert_eq!(
+        mcp_err(
+            &env,
+            &owner,
+            "message_send",
+            json!({
+                "conversationId": room, "body": legacy(), "idempotencyKey": "refused-legacy",
+            }),
+        )
+        .await,
+        "content_format_removed"
+    );
     let message = mcp_ok(
         &env,
         &owner,
         "message_send",
         json!({
-            "conversationId": room, "body": legacy(), "idempotencyKey": "one-message",
+            "conversationId": room, "body": md("legacy"), "idempotencyKey": "one-message",
         }),
     )
     .await;
     assert_markdown(&message, "body", "legacy");
-    assert_eq!(message["warnings"], json!(["richtext_deprecated"]));
     let replay = mcp_ok(
         &env,
         &owner,
@@ -278,6 +307,9 @@ async fn messages_and_threads_use_markdown_and_canonical_retry_bytes(pool: PgPoo
                 // No format at all is the missing-format error; every other malformed object is invalid.
                 if *raw == r#"{"value": "x"}"# {
                     "content_format_required"
+                } else if raw.contains("richtext") {
+                    // Refused since v0.7.0 whatever its value (PFI-197).
+                    "content_format_removed"
                 } else {
                     "invalid_arguments"
                 },
@@ -390,7 +422,7 @@ async fn the_listed_schemas_describe_the_same_input_the_server_accepts(pool: PgP
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(
             schema["properties"]["format"]["enum"],
-            json!(["markdown", "plain", "richtext"])
+            json!(["markdown", "plain"])
         );
     }
     // The server instructions carry the rule after the unchanged opening.
@@ -767,5 +799,8 @@ async fn the_shared_write_fixtures_hold_over_mcp(pool: PgPool) {
             .fetch_one(&env.pool)
             .await
             .unwrap();
-    assert_eq!(comments, 3, "the refused bare string stored nothing");
+    assert_eq!(
+        comments, 2,
+        "the refused bare string and rich text stored nothing"
+    );
 }

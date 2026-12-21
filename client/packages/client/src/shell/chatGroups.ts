@@ -140,13 +140,22 @@ export function pruneSections(layout: ChatSections, live: ReadonlySet<string>): 
 
 /**
  * Unread rows stay at the top. A long list shows the first `limit` rows, and every unread row even past that,
- * until the person asks for the rest.
+ * until the person asks for the rest. The row the person has open (`current`) is never lost in the fold: when it is
+ * not among the shown rows it comes back as `pinned`, to be shown after them, and `more` counts what stays hidden without it.
  */
-export function visibleSlice<T>(items: readonly T[], expanded: boolean, unread: (item: T) => boolean, limit = CHANNEL_PREVIEW): { shown: T[]; more: number } {
+export function visibleSlice<T>(
+  items: readonly T[],
+  expanded: boolean,
+  unread: (item: T) => boolean,
+  limit = CHANNEL_PREVIEW,
+  current?: (item: T) => boolean,
+): { shown: T[]; more: number; pinned: T | null } {
   const hot = items.filter((item) => unread(item))
   const rest = items.filter((item) => !unread(item))
   const ordered = [...hot, ...rest]
-  if (expanded || ordered.length <= limit) return { shown: ordered, more: 0 }
+  if (expanded || ordered.length <= limit) return { shown: ordered, more: 0, pinned: null }
   const keep = Math.max(limit, hot.length)
-  return { shown: ordered.slice(0, keep), more: ordered.length - keep }
+  const shown = ordered.slice(0, keep)
+  const open = current ? ordered.slice(keep).find((item) => current(item)) : undefined
+  return { shown, more: ordered.length - keep - (open === undefined ? 0 : 1), pinned: open ?? null }
 }

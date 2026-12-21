@@ -23,8 +23,8 @@ const ACCESS_LISTS: ReadonlySet<string> = new Set([
   // The recent visits (and the count the setting shows) leave out what is no longer open to the person and take it back (PFI-149).
   'recent-visits', 'recent-visit-settings',
 ])
-/** What a Project or channel archived, put into the trash or restored changes at once: the lists that show places. */
-const PLACE_LISTS: ReadonlySet<string> = new Set(['recent-visits', 'recent-visit-settings'])
+/** What a Project or channel archived, put into the trash or restored changes at once: the lists that show places, and the Workspace's own archive and trash of them. */
+const PLACE_LISTS: ReadonlySet<string> = new Set(['recent-visits', 'recent-visit-settings', 'space-trash', 'space-archive'])
 
 /** Everything a `user.ready` can read again because access may have changed. */
 const ACCESS_DEPENDENT: ReadonlySet<string> = new Set([...ACCESS_LISTS, queryKeys.all.space[0], queryKeys.all.inbox[0], queryKeys.all.inboxUnread[0], queryKeys.all.ticket[0]])

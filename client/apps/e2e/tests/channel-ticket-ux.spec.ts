@@ -13,7 +13,7 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
       localStorage.setItem(`penfii.chat.sections.${id}`, JSON.stringify({ sections: Array.from({ length: 18 }, (_, index) => ({ id: `section-${index}`, name: `Section ${index}`, conversationIds: [] })) }))
     }, workspaceId)
     await page.goto(`/w/${workspaceId}/chat`)
-    await page.locator('.workspace-nav').getByRole('button', { name: 'Show more' }).first().click()
+    await page.locator('.workspace-nav').getByRole('button', { name: /^Show \d+ more channels$/ }).first().click()
 
     const nav = page.locator('.workspace-nav')
     // A row's menu shows on hover or keyboard focus in the row (CA-05, L2).
@@ -87,14 +87,14 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     const workspaceId = await api.workspaceId()
     const channel = await api.createChannel(workspaceId, `settings-${Date.now()}`)
     const privateChannel = await api.createChannel(workspaceId, `private-settings-${Date.now()}`, 'PRIVATE')
-    // The side list shows 10 channels and then Show more: this test makes more than that itself instead of counting on the
+    // The side list shows 10 channels and then "Show N more channels" (PFI-177): this test makes more than that itself instead of counting on the
     // channels earlier specs left (it failed when run alone or first; PFI-121).
     const stamp = Date.now().toString(36)
     for (let index = 0; index < 11; index += 1) await api.createChannel(workspaceId, `settings-fill-${stamp}-${String(index).padStart(2, '0')}`)
     await logIn(page, accountA.email)
     await page.goto(`/w/${workspaceId}/chat`)
 
-    const showMore = page.locator('.workspace-nav').getByRole('button', { name: 'Show more' }).first()
+    const showMore = page.locator('.workspace-nav').getByRole('button', { name: /^Show \d+ more channels$/ }).first()
     await expect(showMore).toBeVisible()
     await showMore.click()
     const channelLink = page.locator(`.workspace-nav a.tree-link[href*="/c/${channel.conversationId}"]`)
@@ -124,7 +124,7 @@ test.describe('FEA-104–107 channel and ticket editing', () => {
     await expect(page.getByRole('heading', { name: `# ${channel.name}` })).toBeVisible()
 
     await page.goto(`/w/${workspaceId}/chat`)
-    const privateShowMore = page.locator('.workspace-nav').getByRole('button', { name: 'Show more' }).first()
+    const privateShowMore = page.locator('.workspace-nav').getByRole('button', { name: /^Show \d+ more channels$/ }).first()
     await expect(privateShowMore).toBeVisible()
     await privateShowMore.click()
     const privateLink = page.locator(`.workspace-nav a.tree-link[href*="/c/${privateChannel.conversationId}"]`)

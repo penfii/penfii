@@ -6,6 +6,7 @@
 
 pub mod client;
 pub mod docs;
+pub mod identifier;
 pub mod index;
 pub mod korean;
 pub mod mapping;
@@ -539,15 +540,27 @@ fn terms(field: &str, values: &[Uuid]) -> Value {
     json!({"terms": {field: values}})
 }
 
+/// What the request adds to the query of every kind: the State chip, whether archived places are asked for, and the Ticket
+/// numbers (PFI-187) found in the words.
+struct Asked<'a> {
+    state_ids: &'a [Uuid],
+    include_archived: bool,
+    identified: &'a [identifier::Identified],
+}
+
 fn kind_query(
     kind: &str,
     workspace_id: Uuid,
     actor: Uuid,
     parsed: &Parsed,
     r: &Resolved,
-    state_ids: &[Uuid],
-    include_archived: bool,
+    asked: &Asked<'_>,
 ) -> Option<Value> {
+    let Asked {
+        state_ids,
+        include_archived,
+        identified,
+    } = *asked;
     let mut filter = vec![
         json!({"term": {"workspaceId": workspace_id}}),
         json!({"term": {"kind": kind}}),
@@ -659,7 +672,27 @@ fn kind_query(
         };
         filter.push(json!({"range": {field: range}}));
     }
-    for word in &parsed.keywords {
+    let mut index = 0;
+    while index < parsed.keywords.len() {
+        let word = &parsed.keywords[index];
+        // PFI-187: a Ticket number the person may see (`FDS 045`, `fds045`, `FDS-45`) is one thing for Tickets: the Ticket
+        // itself, by its Key or a Key it had before, or whatever names that Key in its text. Its words are not looked for
+        // one by one. Every other word and filter still has to hold, and the Ticket's own match ranks first.
+        if kind == "ticket"
+            && let Some(number) = identified.iter().find(|n| n.first == index)
+        {
+            let key = number.key.to_lowercase();
+            let named = json!({"multi_match": {"query": key, "fields": text_fields(kind), "type": "best_fields", "operator": "and"}});
+            must.push(json!({"bool": {"should": [
+                named,
+                {"term": {"id": {"value": number.ticket_id, "boost": 60}}},
+                {"term": {"key": {"value": key, "boost": 50}}},
+                {"term": {"previousKeys": {"value": key, "boost": 40}}},
+            ], "minimum_should_match": 1}}));
+            index += number.words;
+            continue;
+        }
+        index += 1;
         let typed = json!({"multi_match": {"query": word, "fields": text_fields(kind), "type": "best_fields", "operator": "and"}});
         // PR-27: a Korean word typed with a particle ("기획서를") also matches by its stem; the word as typed stays.
         let text = match korean::particle_stem(word) {
@@ -668,11 +701,7 @@ fn kind_query(
             }
             None => typed,
         };
-        if kind == "ticket" && query::looks_like_ticket_key(word) {
-            must.push(json!({"bool": {"should": [text, {"term": {"key": {"value": word.to_lowercase(), "boost": 50}}}, {"term": {"previousKeys": {"value": word.to_lowercase(), "boost": 40}}}], "minimum_should_match": 1}}));
-        } else {
-            must.push(text);
-        }
+        must.push(text);
     }
     for phrase in &parsed.phrases {
         must.push(json!({"multi_match": {"query": phrase, "fields": phrase_fields(kind), "type": "phrase"}}));
@@ -928,6 +957,20 @@ pub async fn search(
     let tz = params.tz.clone().unwrap_or_else(|| "UTC".into());
     let mut resolved = resolve(&mut conn, workspace_id, actor, &parsed, &tz).await?;
     narrow_by_project_and_team(&mut conn, &requested, &mut resolved).await?;
+    // A Ticket number typed with a space, without a hyphen or short (PFI-187), only where it is a Ticket the person may see.
+    let identified = if requested.contains(&"ticket") {
+        identifier::identify(
+            &mut conn,
+            workspace_id,
+            actor,
+            &parsed.keywords,
+            &parsed.adjacent,
+            params.include_archived,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     drop(conn);
 
     // The directory kinds (people) are served elsewhere; this function is the index path.
@@ -953,8 +996,11 @@ pub async fn search(
             actor,
             &parsed,
             &resolved,
-            &params.state_ids,
-            params.include_archived,
+            &Asked {
+                state_ids: &params.state_ids,
+                include_archived: params.include_archived,
+                identified: &identified,
+            },
         ) {
             should.push(q);
         }
@@ -1072,7 +1118,12 @@ pub async fn search(
     } else {
         None
     };
-    let mut results = display(pool, actor, workspace_id, collected).await?;
+    // A Ticket found by a Key it had before it moved says which one matched (PFI-187).
+    let matched: HashMap<Uuid, String> = identified
+        .iter()
+        .map(|number| (number.ticket_id, number.key.clone()))
+        .collect();
+    let mut results = display(pool, actor, workspace_id, collected, &matched).await?;
     for result in &mut results {
         result.archived = archived_ids.contains(&result.id);
     }
@@ -1338,6 +1389,7 @@ async fn display(
     actor: Uuid,
     workspace_id: Uuid,
     collected: Vec<(Candidate, Option<String>, Option<FileLink>)>,
+    matched: &HashMap<Uuid, String>,
 ) -> Result<Vec<SearchResult>, SearchError> {
     let mut conn = pool.acquire().await?;
     let ids_of = |kind: &str, space: Option<&str>| -> Vec<Uuid> {
@@ -1498,6 +1550,11 @@ async fn display(
                 let title: String = row.try_get("title")?;
                 let snippet = snippet_of(version, &description, &title);
                 let created: chrono::DateTime<chrono::Utc> = row.try_get("created_at")?;
+                let key: String = row.try_get("public_key")?;
+                // Only when the Ticket was found by a Key it no longer has.
+                let matched_key = matched
+                    .get(&candidate.id)
+                    .filter(|typed| !typed.eq_ignore_ascii_case(&key));
                 SearchResult {
                     kind: "ticket".into(),
                     id: candidate.id,
@@ -1510,13 +1567,19 @@ async fn display(
                     snippet,
                     created_at: Some(created.to_rfc3339()),
                     archived: false,
-                    fields: json!({
-                        "key": row.try_get::<String, _>("public_key")?,
-                        "projectId": row.try_get::<Uuid, _>("project_id")?,
-                        "statusName": row.try_get::<String, _>("status_name")?,
-                        "statusCategory": row.try_get::<String, _>("category")?,
-                        "assigneeName": row.try_get::<Option<String>, _>("assignee_name")?,
-                    }),
+                    fields: {
+                        let mut fields = json!({
+                            "key": key,
+                            "projectId": row.try_get::<Uuid, _>("project_id")?,
+                            "statusName": row.try_get::<String, _>("status_name")?,
+                            "statusCategory": row.try_get::<String, _>("category")?,
+                            "assigneeName": row.try_get::<Option<String>, _>("assignee_name")?,
+                        });
+                        if let Some(previous) = matched_key {
+                            fields["matchedKey"] = json!(previous);
+                        }
+                        fields
+                    },
                 }
             }
             "space" => {

@@ -1,4 +1,4 @@
-import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
 import { ShortCount } from '../modules/markdown-editor/ShortCountLine'
 import { shortLength, shortState } from '../modules/markdown-editor/shortCount'
@@ -30,7 +30,11 @@ export function initials(name: string): string {
 }
 
 /** `initial`: one letter, for a circle too small or too overlapped for two (the member stack in a header, CA-19). */
-export function Avatar({ name, userId, hasAvatar, photoKey, initial }: { name: string; userId?: string; hasAvatar?: boolean; photoKey?: string | number; initial?: boolean }) {
+/**
+ * `asIcon`: the avatar is the picture on a button or link whose accessible name is the person's name, not the two letters. The
+ * letters are then drawn by CSS (`data-initials`), so they are no text of the control and WCAG 2.5.3 (Label in Name) has none to match.
+ */
+export function Avatar({ name, userId, hasAvatar, photoKey, initial, asIcon }: { name: string; userId?: string; hasAvatar?: boolean; photoKey?: string | number; initial?: boolean; asIcon?: boolean }) {
   const [failed, setFailed] = useState(false)
   if (userId && hasAvatar && !failed) {
     const version = photoKey === undefined ? '' : `?v=${encodeURIComponent(String(photoKey))}`
@@ -40,9 +44,11 @@ export function Avatar({ name, userId, hasAvatar, photoKey, initial }: { name: s
       </span>
     )
   }
+  const letters = initial ? [...initials(name)][0] : initials(name)
+  if (asIcon) return <span className="avatar" aria-hidden="true" data-initials={letters} />
   return (
     <span className="avatar" aria-hidden="true">
-      {initial ? [...initials(name)][0] : initials(name)}
+      {letters}
     </span>
   )
 }
@@ -348,23 +354,42 @@ export function Tabs({
   tabs,
   value,
   onChange,
+  idPrefix,
 }: {
-  tabs: Array<{ id: string; label: string }>
+  tabs: Array<{ id: string; label: string; /** Shown after the label, in the tab's name too. */ count?: number; /** The count is a minimum: shown as `12+`. */ countMore?: boolean }>
   value: string
   onChange: (id: string) => void
+  /** Makes each tab `${idPrefix}-tab-${id}` and points it at the panel `${idPrefix}-${id}`, so a panel can name its tab. */
+  idPrefix?: string
 }) {
+  // The arrow keys move between the tabs (and select, as the tabs show one panel each); only the chosen tab is in the Tab order.
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+    if (!keys.includes(event.key)) return
+    const at = tabs.findIndex((tab) => tab.id === value)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (at + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+    const target = tabs[next]
+    if (!target) return
+    event.preventDefault()
+    onChange(target.id)
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+  }
   return (
-    <div className="tabs" role="tablist">
+    <div className="tabs" role="tablist" onKeyDown={onKeyDown}>
       {tabs.map((tab) => (
         <button
           key={tab.id}
           type="button"
           role="tab"
+          id={idPrefix ? `${idPrefix}-tab-${tab.id}` : undefined}
+          aria-controls={idPrefix ? `${idPrefix}-${tab.id}` : undefined}
           aria-selected={value === tab.id}
+          tabIndex={value === tab.id ? 0 : -1}
           className={value === tab.id ? 'tab active' : 'tab'}
           onClick={() => onChange(tab.id)}
         >
           {tab.label}
+          {tab.count !== undefined ? <>{" "}<span className="tab-count">{tab.countMore ? `${String(tab.count)}+` : tab.count}</span></> : null}
         </button>
       ))}
     </div>

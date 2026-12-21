@@ -68,6 +68,10 @@ import type {
   DocComment,
   DocNode,
   DocPage,
+  DocPurgePreview,
+  DocRestorePlaces,
+  DocRestoreResult,
+  DocTrashPage,
   DocParticipant,
   DocTemplate,
   DocTemplateDetail,
@@ -95,6 +99,12 @@ import type {
   SpaceLifecycleState,
   ProjectJoinGuide,
   TrashedSpace,
+  ArchivedSpace,
+  SpacePurgeImpact,
+  SpacePurgeRequest,
+  SpacePurgeResult,
+  TrashSettings,
+  TrashSettingsUpdate,
   Subscription,
   WatchTargetKind,
   StoredDraft,
@@ -123,6 +133,8 @@ import type {
   Milestone,
   MovePlacement,
   ProjectPlanning,
+  PlanningDeleteBody,
+  PlanningDeletePreview,
   ProjectView,
   Sprint,
   TicketDependencies,
@@ -1246,6 +1258,18 @@ export function createPenfiiClient() {
     restoreTicketFromTrash(ticketId: string): Promise<void> {
       return request(`/v1/tickets/${ticketId}/commands/restore-from-trash`, { method: 'POST', body: {} }).then(() => undefined)
     },
+    /** The archived Projects and channels (not those in the trash) the person runs, newest first. */
+    async listSpaceArchive(workspaceId: string): Promise<ArchivedSpace[]> {
+      return itemsOf<ArchivedSpace>(await request(`/v1/workspaces/${workspaceId}/space-archive`))
+    },
+    /** A page of the trashed Tickets of every Project of the Workspace the person administers (PFI-194). */
+    listWorkspaceTicketTrash(workspaceId: string, query: { q?: string; archived?: boolean; sort?: TrashSort; projectId?: string; cursor?: string; limit?: number } = {}): Promise<TrashPage> {
+      return request(`/v1/workspaces/${workspaceId}/ticket-trash`, { query }) as Promise<TrashPage>
+    },
+    /** A page of the archived Tickets of every Project of the Workspace the person administers (PFI-194). */
+    listWorkspaceTicketArchive(workspaceId: string, query: { q?: string; kind?: string; sort?: ArchiveSort; projectId?: string; cursor?: string; limit?: number } = {}): Promise<ArchivePage> {
+      return request(`/v1/workspaces/${workspaceId}/ticket-archive`, { query }) as Promise<ArchivePage>
+    },
     /** A page of the Project's archive; without a query the newest 500. */
     listProjectArchive(projectId: string, query: { q?: string; kind?: string; sort?: ArchiveSort; cursor?: string; limit?: number } = {}): Promise<ArchivePage> {
       return request(`/v1/projects/${projectId}/archive`, { query }) as Promise<ArchivePage>
@@ -1514,6 +1538,21 @@ export function createPenfiiClient() {
     /** The Projects and channels the person may restore from the trash. */
     listSpaceTrash(workspaceId: string): Promise<TrashedSpace[]> {
       return request(`/v1/workspaces/${workspaceId}/space-trash`).then((payload) => itemsOf<TrashedSpace>(payload))
+    },
+    /** What deleting a Project or channel in the trash for good would remove, for the person about to confirm it. */
+    getSpacePurgeImpact(kind: 'PROJECT' | 'CHANNEL', id: string): Promise<SpacePurgeImpact> {
+      return request(`/v1/${kind === 'PROJECT' ? 'projects' : 'channels'}/${id}/purge-impact`) as Promise<SpacePurgeImpact>
+    },
+    /** Deletes a Project or channel in the trash for good. Web only: a stale sign-in answers 403 `reauth_required`. */
+    purgeSpace(kind: 'PROJECT' | 'CHANNEL', id: string, body: SpacePurgeRequest, idempotencyKey?: string): Promise<SpacePurgeResult> {
+      return request(`/v1/${kind === 'PROJECT' ? 'projects' : 'channels'}/${id}/purge`, { method: 'POST', body, idempotencyKey }) as Promise<SpacePurgeResult>
+    },
+    /** The Workspace's automatic clean-up of the Project and channel trash (off until an owner or admin turns it on). */
+    getTrashSettings(workspaceId: string): Promise<TrashSettings> {
+      return request(`/v1/workspaces/${workspaceId}/trash-settings`) as Promise<TrashSettings>
+    },
+    setTrashSettings(workspaceId: string, body: TrashSettingsUpdate): Promise<TrashSettings> {
+      return request(`/v1/workspaces/${workspaceId}/trash-settings`, { method: 'PUT', body }) as Promise<TrashSettings>
     },
     /** Who to ask about a Project the person cannot enter (the Workspace's owners and admins). */
     getProjectJoinGuide(projectId: string): Promise<ProjectJoinGuide> {
@@ -1811,6 +1850,12 @@ export function createPenfiiClient() {
     getProjectPlanning(projectId: string): Promise<ProjectPlanning> {
       return request(`/v1/projects/${projectId}/planning`) as Promise<ProjectPlanning>
     },
+    planningDeletePreview(kind: 'sprints' | 'milestones', id: string): Promise<PlanningDeletePreview> {
+      return request(`/v1/${kind}/${id}/delete-preview`) as Promise<PlanningDeletePreview>
+    },
+    async deletePlanningItem(kind: 'sprints' | 'milestones', id: string, body: PlanningDeleteBody): Promise<void> {
+      await request(`/v1/${kind}/${id}`, { method: 'DELETE', body })
+    },
     createSprint(
       projectId: string,
       body: { name: string; goal?: string | null; startsOn: string; endsOn: string; timeZone?: string; estimateUnit?: EstimateUnit },
@@ -1998,8 +2043,32 @@ export function createPenfiiClient() {
     moveProjectPin(projectId: string, pinId: string, beforePinId: string | null): Promise<ProjectPins> {
       return request(`/v1/projects/${projectId}/pins/order`, { method: 'POST', body: { pinId, beforePinId } }) as Promise<ProjectPins>
     },
+    /** Moves the page, and the pages below it that the person manages, to the trash. */
     deleteDoc(docId: string): Promise<void> {
       return request(`/v1/docs/${docId}`, { method: 'DELETE' }).then(() => undefined)
+    },
+    /** The pages of the Workspace in the trash that the person may read, newest first. */
+    getDocTrash(workspaceId: string, query: { projectId?: string; cursor?: string; limit?: number } = {}): Promise<DocTrashPage> {
+      return request(`/v1/workspaces/${workspaceId}/docs/trash`, { query }) as Promise<DocTrashPage>
+    },
+    /** The places a page in the trash can be restored to (`q` narrows the pages by title). */
+    getDocRestorePlaces(docId: string, q?: string): Promise<DocRestorePlaces> {
+      return request(`/v1/docs/${docId}/restore-places`, { query: { q } }) as Promise<DocRestorePlaces>
+    },
+    /**
+     * Restores a page from the trash: where it was without `parentId`, under a page with it, at the top with `null`. A
+     * refusal is `restore_place_required` (choose a place), `no_restore_place`, `not_trashed`, `project_archived`.
+     */
+    restoreDoc(docId: string, place?: { parentId: string | null }): Promise<DocRestoreResult> {
+      return request(`/v1/docs/${docId}/restore`, { method: 'POST', body: place }) as Promise<DocRestoreResult>
+    },
+    /** What erasing the page would remove and keep. */
+    getDocPurgePreview(docId: string): Promise<DocPurgePreview> {
+      return request(`/v1/docs/${docId}/purge-preview`) as Promise<DocPurgePreview>
+    },
+    /** Erases a page in the trash for good. `reauth_required` when the sign-in is not recent. */
+    purgeDoc(docId: string): Promise<{ id: string; filesErased: number; filesKept: number }> {
+      return request(`/v1/docs/${docId}/purge`, { method: 'POST' }) as Promise<{ id: string; filesErased: number; filesKept: number }>
     },
     setDocVisibility(docId: string, visibility: DocVisibility, scope: { scopeProjectId?: string | null; scopeTeamId?: string | null } = {}): Promise<DocPage> {
       return request(`/v1/docs/${docId}/visibility`, { method: 'PUT', body: { visibility, ...scope } }) as Promise<DocPage>

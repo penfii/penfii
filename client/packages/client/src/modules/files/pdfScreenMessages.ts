@@ -1,0 +1,22 @@
+/** The PDF viewer's texts: a catalog part, loaded when the first PDF is opened. `pdf.open` and `pdf.dialog` are in the main catalog (an attachment card and the dialog's name draw them). */
+export const pdfScreenKo = {
+  'pdf.toolbar': 'PDF 도구',
+  'pdf.loading': 'PDF를 여는 중…',
+  'pdf.loadingProgress': 'PDF를 여는 중… {percent}%',
+  'pdf.loadingPage': '{page}쪽을 그리는 중…',
+  'pdf.prev': '이전 쪽',
+  'pdf.next': '다음 쪽',
+  'pdf.page': '쪽 번호',
+  'pdf.pageOf': '{page} / {total}쪽',
+  'pdf.zoomOut': '축소',
+  'pdf.zoomIn': '확대',
+  'pdf.zoom': '배율 {percent}%',
+  'pdf.fitWidth': '너비에 맞춤',
+  'pdf.fitPage': '쪽에 맞춤',
+  'pdf.pages': '페이지',
+  'pdf.page.label': '{page}쪽',
+  'pdf.gone': '이 파일은 더 이상 볼 수 없습니다. 권한이 바뀌었거나 파일이 삭제되었을 수 있습니다.',
+  'pdf.password': '암호가 걸린 PDF라 여기서는 볼 수 없습니다. 원본을 내려받아 열어 보세요.',
+  'pdf.failed': 'PDF를 표시하지 못했습니다. 원본을 내려받아 열어 보세요.',
+  'pdf.retry': '다시 시도',
+} as const

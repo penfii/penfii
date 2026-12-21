@@ -184,12 +184,13 @@ const CASES: Record<string, Case> = {
     expect(viaMcp.data.body).toBe(f.expect.storedBody)
     expect((await commentsWeb(request)).map((c) => c.bodyMd)).toContain(f.expect.storedBody)
   },
-  'mcp-richtext-compat': async (request, f) => {
+  // Accepted with a warning during v0.6, refused from v0.7.0 on (PFI-197): nothing is written.
+  'mcp-richtext-removed': async (_request, f) => {
+    const before = (await commentsMcp()).length
     const viaMcp = await tool('ticket_comment', { ticketId, body: f.request.body })
-    expect(viaMcp.isError, JSON.stringify(viaMcp.data)).toBe(false)
-    expect(viaMcp.data.body).toBe(f.expect.storedBody)
-    expect(viaMcp.data.warnings).toEqual(f.expect.warnings)
-    expect((await commentsWeb(request)).map((c) => c.bodyMd)).toContain(f.expect.storedBody)
+    expect(code(viaMcp)).toBe(f.expect.code)
+    expect((viaMcp.data.error as { hint: string }).hint).toBe(f.expect.hint)
+    expect((await commentsMcp()).length).toBe(before)
   },
   'webhook-default-is-literal': async (request, f) => webhookPost(request, f.request, f.expect.storedBody),
   'webhook-markdown-opt-in': async (request, f) => webhookPost(request, f.request, f.expect.storedBody),

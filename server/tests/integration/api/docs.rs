@@ -151,9 +151,12 @@ async fn t44_t46_docs_tree_refuses_cycles_deletes_subtrees_and_templates_are_cop
     )
     .await;
     assert_eq!(node_ids(&tree), vec![c_id.clone()]);
+    // The pages are in the trash: not in the tree, and read-only for the person who may still read them.
     for gone in [&a_id, &b_id] {
-        let (s, _) = api(world, "GET", &c, &format!("/v1/docs/{gone}"), None).await;
-        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, page) = api(world, "GET", &c, &format!("/v1/docs/{gone}"), None).await;
+        assert_eq!(s, StatusCode::OK, "{page}");
+        assert_eq!(page["rights"]["edit"], false);
+        assert!(page["trash"].is_object(), "{page}");
     }
     let deleted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM penfii.doc_pages WHERE workspace_id=$1 AND deleted_at IS NOT NULL",
@@ -162,7 +165,7 @@ async fn t44_t46_docs_tree_refuses_cycles_deletes_subtrees_and_templates_are_cop
     .fetch_one(&world.pool)
     .await
     .unwrap();
-    assert_eq!(deleted, 2, "soft delete keeps the rows");
+    assert_eq!(deleted, 2, "the trash keeps the rows");
 
     // T46: a template is a copy of the content at that moment.
     let (s, tpl) = api(

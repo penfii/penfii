@@ -228,7 +228,7 @@ if [[ "$runner_kind" == docker ]]; then
   docker_env=()
   for setting in "${test_env[@]}"; do docker_env+=(-e "$setting"); done
   web_container="$("${compose[@]}" ps -q web)"
-  runner_image=mcr.microsoft.com/playwright:v1.65.0-noble
+  runner_image=mcr.microsoft.com/playwright:v1.66.1-noble
   runner_network="container:$web_container"
   runner_wrapper=()
   if [[ "$stack_profile" == tls ]]; then

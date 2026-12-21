@@ -90,7 +90,10 @@ describe('Typed action inputs', () => {
 
   it('creates a ticket in a chosen initial state', async () => {
     const { changes } = mount([{ kind: 'create_ticket', params: { title: 'T' } }])
-    fireEvent.change(await screen.findByLabelText('Initial status'), { target: { value: 's2' } })
+    const status = await screen.findByLabelText('Initial status')
+    // The select renders before the board's states arrive, and a value that is not an option yet is not selected (a user can only pick what is listed).
+    await screen.findByRole('option', { name: 'Doing' })
+    fireEvent.change(status, { target: { value: 's2' } })
     expect(changes.at(-1)?.[0]?.params.statusId).toBe('s2')
   })
 })

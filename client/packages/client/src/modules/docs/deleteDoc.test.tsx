@@ -76,19 +76,19 @@ function mount(props: { selectedId?: string | null; onSelect?: () => void; onGon
     { route: '/w/w/docs', path: '/w/:workspaceId/docs' },
   )
 }
-const ask = async (title: string) => fireEvent.click(await screen.findByRole('button', { name: `삭제: ${title}` }))
+const ask = async (title: string) => fireEvent.click(await screen.findByRole('button', { name: `휴지통으로 보내기: ${title}` }))
 const dialog = () => screen.getByRole('dialog')
-const deleteButton = () => within(dialog()).getByRole('button', { name: '삭제' }) as HTMLButtonElement
+const deleteButton = () => within(dialog()).getByRole('button', { name: '휴지통으로 이동' }) as HTMLButtonElement
 
 describe('the delete question', () => {
-  it('has a danger Delete, the first focus on 돌아가기 (M45), and says the page cannot be restored', async () => {
+  it('has a danger Delete, the first focus on 취소 (M45), and says the page can be restored from the trash', async () => {
     tree = [doc('a', null, '회의록')]
     mount()
     await ask('회의록')
-    expect(await screen.findByText('“회의록” 1개를 삭제합니다.')).toBeTruthy()
+    expect(await screen.findByText('“회의록” 1개를 휴지통으로 옮깁니다.')).toBeTruthy()
     expect(deleteButton().className).toContain('btn-danger')
-    expect(document.activeElement).toBe(within(dialog()).getByRole('button', { name: '돌아가기' }))
-    expect(screen.getByText('삭제한 문서는 지금 제품에서 되살릴 수 없습니다.')).toBeTruthy()
+    expect(document.activeElement).toBe(within(dialog()).getByRole('button', { name: '취소' }))
+    expect(screen.getByText('휴지통에서 복원하거나 영구 삭제할 수 있습니다. 자동으로 지워지지 않습니다.')).toBeTruthy()
   })
 
   it('does not allow Delete while checking', async () => {
@@ -117,7 +117,7 @@ describe('the delete question', () => {
     failing = null
     fireEvent.click(within(dialog()).getByRole('button', { name: '다시 확인' }))
     await waitFor(() => expect(deleteButton().disabled).toBe(false))
-    expect(screen.getByText('“회의록” 1개를 삭제합니다.')).toBeTruthy()
+    expect(screen.getByText('“회의록” 1개를 휴지통으로 옮깁니다.')).toBeTruthy()
     expect(api.deleteDoc).not.toHaveBeenCalled()
   })
 
@@ -125,21 +125,21 @@ describe('the delete question', () => {
     tree = [doc('top', null, '상위'), doc('a', 'top', '기획'), doc('b', 'a', '일정'), doc('k', 'a', '보안 검토', false)]
     mount({ selectedId: 'a' })
     await ask('기획')
-    expect(await screen.findByText('“기획”와(과) 하위 문서 1개를 삭제합니다.')).toBeTruthy()
+    expect(await screen.findByText('“기획”와(과) 하위 문서 1개를 휴지통으로 옮깁니다.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '하위 문서 1개 보기' }))
     expect(within(dialog()).getByText('일정')).toBeTruthy()
-    expect(within(dialog()).getByText('“보안 검토”은(는) 삭제 권한이 없어 남고, “상위” 아래로 옮겨집니다.')).toBeTruthy()
+    expect(within(dialog()).getByText('“보안 검토”은(는) 옮길 권한이 없어 남고, “상위” 아래로 올라갑니다.')).toBeTruthy()
   })
 
   it('tells when the structure changed after the check and sends nothing until asked again', async () => {
     tree = [doc('a', null, '기획'), doc('b', 'a', '일정')]
     mount()
     await ask('기획')
-    await screen.findByText('“기획”와(과) 하위 문서 1개를 삭제합니다.')
+    await screen.findByText('“기획”와(과) 하위 문서 1개를 휴지통으로 옮깁니다.')
     tree = [doc('a', null, '기획'), doc('b', 'a', '일정'), doc('c', 'a', '새 문서')]
     fireEvent.click(deleteButton())
     expect(await screen.findByText(/확인한 뒤 문서 구조가 바뀌었습니다/)).toBeTruthy()
-    expect(screen.getByText('“기획”와(과) 하위 문서 2개를 삭제합니다.')).toBeTruthy()
+    expect(screen.getByText('“기획”와(과) 하위 문서 2개를 휴지통으로 옮깁니다.')).toBeTruthy()
     expect(api.deleteDoc).not.toHaveBeenCalled()
     fireEvent.click(deleteButton())
     await waitFor(() => expect(api.deleteDoc).toHaveBeenCalledWith('a'))
@@ -150,10 +150,10 @@ describe('the delete question', () => {
     api.deleteDoc.mockRejectedValueOnce(new ApiError(502, 'error', 'HTTP 502'))
     mount()
     await ask('기획')
-    await screen.findByText('“기획” 1개를 삭제합니다.')
+    await screen.findByText('“기획” 1개를 휴지통으로 옮깁니다.')
     fireEvent.click(deleteButton())
-    expect(await screen.findByText('문서를 삭제하지 못했습니다. 문서는 그대로 있습니다.')).toBeTruthy()
-    expect(screen.queryByText(/을 삭제했습니다/)).toBeNull()
+    expect(await screen.findByText('문서를 휴지통으로 옮기지 못했습니다. 문서는 그대로 있습니다.')).toBeTruthy()
+    expect(screen.queryByText(/을\(를\) 휴지통으로 옮겼습니다/)).toBeNull()
     fireEvent.click(within(dialog()).getByRole('button', { name: '다시 시도' }))
     await waitFor(() => expect(api.deleteDoc).toHaveBeenCalledTimes(2))
   })
@@ -163,9 +163,9 @@ describe('the delete question', () => {
     api.deleteDoc.mockRejectedValueOnce(new ApiError(403, 'forbidden', 'forbidden'))
     mount()
     await ask('기획')
-    await screen.findByText('“기획” 1개를 삭제합니다.')
+    await screen.findByText('“기획” 1개를 휴지통으로 옮깁니다.')
     fireEvent.click(deleteButton())
-    expect(await screen.findByText('이 문서를 삭제할 권한이 없습니다.')).toBeTruthy()
+    expect(await screen.findByText('이 문서를 휴지통으로 옮길 권한이 없습니다.')).toBeTruthy()
     expect(within(dialog()).queryByRole('button', { name: '다시 시도' })).toBeNull()
   })
 
@@ -173,13 +173,13 @@ describe('the delete question', () => {
     tree = [doc('a', null, '첫째'), doc('b', null, '둘째'), doc('c', null, '셋째')]
     mount()
     await ask('둘째')
-    await screen.findByText('“둘째” 1개를 삭제합니다.')
+    await screen.findByText('“둘째” 1개를 휴지통으로 옮깁니다.')
     api.deleteDoc.mockImplementation(() => {
       tree = [tree[0], tree[2]]
       return Promise.resolve(undefined)
     })
     fireEvent.click(deleteButton())
-    expect(await screen.findByText('“둘째”을(를) 삭제했습니다.')).toBeTruthy()
+    expect(await screen.findByText('“둘째”을(를) 휴지통으로 옮겼습니다.')).toBeTruthy()
     await waitFor(() => expect(document.activeElement?.id).toBe('doc-row-c'))
   })
 
@@ -187,36 +187,36 @@ describe('the delete question', () => {
     tree = [doc('a', null, '기획'), doc('b', 'a', '일정')]
     mount()
     await ask('기획')
-    await screen.findByText('“기획”와(과) 하위 문서 1개를 삭제합니다.')
+    await screen.findByText('“기획”와(과) 하위 문서 1개를 휴지통으로 옮깁니다.')
     api.deleteDoc.mockImplementation(() => {
       tree = []
       return Promise.resolve(undefined)
     })
     fireEvent.click(deleteButton())
-    expect(await screen.findByText('“기획”와(과) 하위 문서 1개를 삭제했습니다.')).toBeTruthy()
+    expect(await screen.findByText('“기획”와(과) 하위 문서 1개를 휴지통으로 옮겼습니다.')).toBeTruthy()
   })
 
   it('warns when the result differs from what was shown', async () => {
     tree = [doc('a', null, '기획'), doc('b', 'a', '일정')]
     mount()
     await ask('기획')
-    await screen.findByText('“기획”와(과) 하위 문서 1개를 삭제합니다.')
+    await screen.findByText('“기획”와(과) 하위 문서 1개를 휴지통으로 옮깁니다.')
     api.deleteDoc.mockImplementation(() => {
       tree = [doc('b', null, '일정')]
       return Promise.resolve(undefined)
     })
     fireEvent.click(deleteButton())
-    expect(await screen.findByText(/확인한 범위와 달리 문서 1개가 삭제되었습니다/)).toBeTruthy()
+    expect(await screen.findByText(/확인한 범위와 달리 문서 1개가 옮겨졌습니다/)).toBeTruthy()
   })
 
   it('closes and tells when the page was already deleted, without sending a delete', async () => {
     tree = [doc('a', null, '기획')]
     mount()
     await ask('기획')
-    await screen.findByText('“기획” 1개를 삭제합니다.')
+    await screen.findByText('“기획” 1개를 휴지통으로 옮깁니다.')
     tree = []
     fireEvent.click(deleteButton())
-    expect(await screen.findByText('이미 삭제된 문서입니다.')).toBeTruthy()
+    expect(await screen.findByText('이미 휴지통에 있거나 삭제된 문서입니다.')).toBeTruthy()
     expect(api.deleteDoc).not.toHaveBeenCalled()
   })
 
@@ -226,7 +226,7 @@ describe('the delete question', () => {
     const onGone = vi.fn()
     mount({ selectedId: 'b', onSelect, onGone })
     await ask('기획')
-    await screen.findByText('“기획”와(과) 하위 문서 1개를 삭제합니다.')
+    await screen.findByText('“기획”와(과) 하위 문서 1개를 휴지통으로 옮깁니다.')
     api.deleteDoc.mockImplementation(() => {
       tree = []
       return Promise.resolve(undefined)
@@ -242,8 +242,8 @@ describe('focus after the question', () => {
     tree = [doc('a', null, '기획')]
     mount()
     await ask('기획')
-    await screen.findByText('“기획” 1개를 삭제합니다.')
-    fireEvent.click(within(dialog()).getByRole('button', { name: '돌아가기' }))
+    await screen.findByText('“기획” 1개를 휴지통으로 옮깁니다.')
+    fireEvent.click(within(dialog()).getByRole('button', { name: '취소' }))
     await waitFor(() => expect(document.activeElement?.id).toBe('doc-row-a'))
   })
 })
@@ -263,7 +263,7 @@ describe('the question while the tree behind it re-renders', () => {
   it('reads the tree once for the question, not again on every re-render', async () => {
     tree = [doc('a', null, '기획')]
     renderWithProviders(<Host node={tree[0]} />)
-    await screen.findByText('“기획” 1개를 삭제합니다.')
+    await screen.findByText('“기획” 1개를 휴지통으로 옮깁니다.')
     for (let i = 0; i < 3; i += 1) fireEvent.click(screen.getByRole('button', { name: /^rerender/, hidden: true }))
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
     expect(api.getDocTree).toHaveBeenCalledTimes(1)

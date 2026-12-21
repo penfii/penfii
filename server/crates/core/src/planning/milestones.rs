@@ -1,9 +1,9 @@
 //! Milestones and the Tickets they hold.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use penfii_contracts::{Milestone, Ticket};
+use penfii_contracts::{Milestone, PlanningDeletePreview, Ticket};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -11,8 +11,10 @@ use super::views::LIST_MAX;
 use super::{long_text, require_admin, short_name, version_conflict};
 use crate::error::CoreError;
 use crate::platform::{self, ChangeNotice};
-use crate::project_role::require_ticket_editor;
-use crate::work::{attach_derived, attach_planned_end, load_live_ticket, record_change};
+use crate::project_role::{channel_allowed, require_ticket_editor};
+use crate::work::{
+    attach_derived, attach_planned_end, load_live_ticket, load_readable_ticket, record_change,
+};
 
 pub(super) const MILESTONE_COLUMNS: &str =
     "id,project_id,name,description,target_on,state,reached_at,version";
@@ -85,6 +87,158 @@ pub struct MilestoneUpdate {
     pub description: Option<Option<String>>,
     pub target_on: Option<Option<NaiveDate>>,
     pub state: Option<String>,
+}
+
+async fn locked_canceled_milestone(
+    tx: &mut PgConnection,
+    actor: Uuid,
+    id: Uuid,
+) -> Result<(Uuid, Uuid, String, i64), CoreError> {
+    let (project, name, state, version) = sqlx::query_as::<_, (Uuid, String, String, i64)>(
+        "SELECT project_id,name,state,version FROM penfii.milestones WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CoreError::NotFound)?;
+    let workspace = require_admin(tx, project, actor).await?;
+    if state != "CANCELED" {
+        return Err(CoreError::conflict(
+            "invalid_milestone_state",
+            "cancel the Milestone before deleting it",
+        ));
+    }
+    Ok((workspace, project, name, version))
+}
+
+async fn milestone_links(
+    tx: &mut PgConnection,
+    id: Uuid,
+) -> Result<Vec<super::DeleteLink>, CoreError> {
+    Ok(sqlx::query_as(
+        "SELECT t.id AS ticket_id,t.channel_id,t.trashed_at IS NOT NULL AS trashed,w.category
+         FROM penfii.ticket_milestones tm JOIN penfii.tickets t ON t.id=tm.ticket_id
+         JOIN penfii.workflow_statuses w ON w.id=t.status_id WHERE tm.milestone_id=$1
+         ORDER BY t.id FOR UPDATE OF tm",
+    )
+    .bind(id)
+    .fetch_all(tx)
+    .await?)
+}
+
+pub async fn milestone_delete_preview(
+    pool: &PgPool,
+    actor: Uuid,
+    id: Uuid,
+) -> Result<PlanningDeletePreview, CoreError> {
+    let mut tx = pool.begin().await?;
+    let (_, _, _, version) = locked_canceled_milestone(&mut tx, actor, id).await?;
+    let links = milestone_links(&mut tx, id).await?;
+    let preview = super::delete_preview(&mut tx, actor, version, &links).await?;
+    tx.commit().await?;
+    Ok(preview)
+}
+
+pub async fn delete_milestone(
+    pool: &PgPool,
+    actor: Uuid,
+    id: Uuid,
+    expected_version: i64,
+    reassign_to: Option<Uuid>,
+    expected_linked_count: Option<i64>,
+) -> Result<Vec<ChangeNotice>, CoreError> {
+    let mut tx = pool.begin().await?;
+    let (workspace, project, name, version) = locked_canceled_milestone(&mut tx, actor, id).await?;
+    if version != expected_version {
+        return Err(version_conflict(version));
+    }
+    let target = if let Some(target) = reassign_to {
+        let name = sqlx::query_scalar::<_, String>(
+            "SELECT name FROM penfii.milestones WHERE id=$1 AND project_id=$2 AND state='OPEN' FOR SHARE",
+        )
+        .bind(target)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| CoreError::validation("the target Milestone must be open in this project"))?;
+        Some((target, name))
+    } else {
+        None
+    };
+    let links = milestone_links(&mut tx, id).await?;
+    super::check_delete_impact(&mut tx, actor, version, &links, expected_linked_count).await?;
+    sqlx::query("DELETE FROM penfii.ticket_milestones WHERE milestone_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let mut notices = Vec::with_capacity(links.len() + 1);
+    for link in links {
+        let ticket_id = link.ticket_id;
+        if link.trashed {
+            continue;
+        }
+        let ticket = match load_readable_ticket(&mut tx, ticket_id).await {
+            Ok(ticket) => ticket,
+            Err(CoreError::NotFound) => continue,
+            Err(error) => return Err(error),
+        };
+        let mut added = Vec::new();
+        if let Some((target_id, target_name)) = &target
+            && channel_allowed(&mut tx, link.channel_id, actor).await?
+            && sqlx::query(
+                "INSERT INTO penfii.ticket_milestones(ticket_id,milestone_id,linked_by)
+                   VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+            )
+            .bind(ticket_id)
+            .bind(target_id)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                != 0
+        {
+            added.push(json!({"id":target_id,"name":target_name}));
+        }
+        let kind = "ticket.milestones_changed";
+        let (seq, _) = record_change(
+            &mut tx,
+            &ticket,
+            actor,
+            Uuid::new_v4(),
+            kind,
+            json!({"ticketId":ticket_id,"added":added,"removed":[{"id":id,"name":name}]}),
+        )
+        .await?;
+        notices.push(ChangeNotice::Ticket {
+            project_id: project,
+            change_seq: seq,
+            ticket_id,
+            ticket_revision_no: ticket.revision_no,
+            change_kind: kind.into(),
+            write_id: None,
+        });
+    }
+    sqlx::query("DELETE FROM penfii.milestones WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    crate::admin::audit(
+        &mut tx,
+        workspace,
+        Some(actor),
+        "milestone.deleted",
+        "MILESTONE",
+        id,
+        json!({"projectId":project,"name":name,"reassignTo":reassign_to}),
+    )
+    .await?;
+    notices.push(ChangeNotice::Project {
+        project_id: project,
+        change_seq: None,
+        write_id: None,
+    });
+    tx.commit().await?;
+    Ok(notices)
 }
 
 /// Reaching or canceling a Milestone changes nothing on its Tickets or their Sprints.
@@ -212,15 +366,14 @@ pub async fn set_milestones(
         .collect::<Result<HashMap<_, _>, sqlx::Error>>()?;
     let mut added = Vec::new();
     for id in wanted.iter().filter(|id| !current.contains_key(id)) {
-        let row =
-            sqlx::query("SELECT name,state FROM penfii.milestones WHERE id=$1 AND project_id=$2")
-                .bind(id)
-                .bind(ticket.project_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or_else(|| {
-                    CoreError::validation("the Milestone is not part of this project")
-                })?;
+        let row = sqlx::query(
+            "SELECT name,state FROM penfii.milestones WHERE id=$1 AND project_id=$2 FOR SHARE",
+        )
+        .bind(id)
+        .bind(ticket.project_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| CoreError::validation("the Milestone is not part of this project"))?;
         if row.try_get::<String, _>("state")? != "OPEN" {
             return Err(CoreError::validation(
                 "a Ticket can only be linked to an open Milestone",

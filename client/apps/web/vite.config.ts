@@ -1,5 +1,43 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { createRequire } from 'node:module'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { dirname, extname, join } from 'node:path'
+import { defineConfig, type Plugin } from 'vite'
+
+// The data PDF.js reads on demand while it draws a file (character maps for CJK fonts, the 14 standard fonts, image decoders and
+// colour profiles). It is served from this origin under /pdfjs/ (the page's content security policy allows nothing else) and is
+// requested only when a PDF needs it; none of it is part of the first load.
+const PDFJS_DATA = ['cmaps', 'standard_fonts', 'wasm', 'iccs']
+const DATA_TYPES: Record<string, string> = { '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.js': 'text/javascript', '.icc': 'application/octet-stream' }
+
+function pdfjsData(): Plugin {
+  const root = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
+  const list = (folder: string, prefix = ''): string[] =>
+    readdirSync(join(root, folder, prefix)).flatMap((entry) => {
+      const relative = prefix ? `${prefix}/${entry}` : entry
+      return statSync(join(root, folder, relative)).isDirectory() ? list(folder, relative) : [`${folder}/${relative}`]
+    })
+  return {
+    name: 'penfii-pdfjs-data',
+    configureServer(server) {
+      server.middlewares.use('/pdfjs/', (request, response, next) => {
+        const name = decodeURIComponent((request.url ?? '').split('?')[0] ?? '').replace(/^\/+/, '')
+        if (name.includes('..') || !PDFJS_DATA.includes(name.split('/')[0] ?? '')) return next()
+        try {
+          response.setHeader('Content-Type', DATA_TYPES[extname(name)] ?? 'application/octet-stream')
+          response.end(readFileSync(join(root, name)))
+        } catch {
+          next()
+        }
+      })
+    },
+    generateBundle() {
+      for (const folder of PDFJS_DATA) {
+        for (const file of list(folder)) this.emitFile({ type: 'asset', fileName: `pdfjs/${file}`, source: readFileSync(join(root, file)) })
+      }
+    },
+  }
+}
 
 // PENFII_DEV_API points the proxy at another core-api, for example one per git worktree.
 const API = process.env.PENFII_DEV_API ?? 'http://127.0.0.1:8080'
@@ -9,6 +47,7 @@ export default defineConfig({
     react({
       exclude: /node_modules\/(?!@penfii\/)/,
     }),
+    pdfjsData(),
   ],
   resolve: {
     dedupe: ['react', 'react-dom'],

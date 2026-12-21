@@ -82,7 +82,7 @@ describe('ticket panel header', () => {
     expect(next.getAttribute('title')).toBe('Next PFI-002')
     // Watch and Save are not inside the navigation group, so one cannot sit on top of the other.
     expect(within(group).queryByRole('button', { name: /watch|later|favorite/i })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Get ordinary updates for this item' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Watch: get ordinary updates for this item' })).toBeTruthy()
     // The More menu is at every width; wide, it holds what Favorite / Later / Pin do not: Copy.
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     const menu = await screen.findByRole('menu', { name: 'More actions' })
@@ -96,7 +96,7 @@ describe('ticket panel header', () => {
     await waitFor(() => expect(document.querySelector('.ticket-more')).not.toBeNull())
     const more = await screen.findByRole('button', { name: 'More actions' })
     expect(screen.getByRole('group', { name: 'Neighbouring tickets' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Get ordinary updates for this item' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Watch: get ordinary updates for this item' })).toBeTruthy()
     fireEvent.click(more)
     const menu = await screen.findByRole('menu', { name: 'More actions' })
     expect(within(menu).getAllByRole('menuitemcheckbox').map((item) => item.textContent)).toEqual([
@@ -170,7 +170,7 @@ describe('ticket panel header', () => {
   it('keeps a failed Watch change on screen until dismissed', async () => {
     api.watch.mockRejectedValue(new Error('no'))
     mount()
-    const button = await screen.findByRole('button', { name: 'Get ordinary updates for this item' })
+    const button = await screen.findByRole('button', { name: 'Watch: get ordinary updates for this item' })
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(button)
     expect(await screen.findByText('Could not change watching')).toBeTruthy()

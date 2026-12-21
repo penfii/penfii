@@ -233,19 +233,23 @@ pub(crate) async fn archive_locked(
     if ticket.archived_at.is_some() {
         return Ok(ArchiveOutcome::AlreadyArchived);
     }
-    let open_children: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM penfii.tickets c
-                       JOIN penfii.workflow_statuses s ON s.id = c.status_id
-                       WHERE c.parent_id = $1 AND c.archived_at IS NULL AND c.trashed_at IS NULL
-                         AND c.purged_at IS NULL AND s.category NOT IN ('DONE', 'CANCELED'))",
+    let open_children: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.tickets c
+         JOIN penfii.workflow_statuses s ON s.id = c.status_id
+         WHERE c.parent_id = $1 AND c.archived_at IS NULL AND c.trashed_at IS NULL
+           AND c.purged_at IS NULL AND s.category NOT IN ('DONE', 'CANCELED')",
     )
     .bind(ticket_id)
     .fetch_one(&mut *tx)
     .await?;
-    if open_children {
-        return Err(CoreError::conflict(
+    if open_children > 0 {
+        // The count is what the confirmation and the disabled menu entry say ("N unfinished child tickets").
+        let mut extra = serde_json::Map::new();
+        extra.insert("openChildren".into(), json!(open_children));
+        return Err(CoreError::conflict_extra(
             "open_children",
             "the ticket has unfinished child tickets",
+            extra,
         ));
     }
     sqlx::query("UPDATE penfii.tickets SET archived_at = now(), archived_by = $2 WHERE id = $1")
@@ -402,6 +406,8 @@ pub struct TicketListQuery {
     /// 1 to [`LIST_PAGE_MAX`]; [`LIST_PAGE_MAX`] when left out, so a call without parameters gets what it got
     /// before (the newest 500) and can go on with `nextCursor`.
     pub limit: Option<i64>,
+    /// The Workspace lists only: read this one Project (one the person administers; any other reads nothing).
+    pub project_id: Option<Uuid>,
 }
 
 /// The largest page of the archive or the trash.
@@ -552,6 +558,56 @@ pub async fn list_archived(
     project_id: Uuid,
     query: &TicketListQuery,
 ) -> Result<ArchivePage, CoreError> {
+    archived_page(pool, actor, ListScope::Project(project_id), query).await
+}
+
+/// What a list of Tickets reads: one Project, or every Project of a Workspace that the person administers (the Workspace
+/// screen of the archive and the trash, PFI-194). A Project in the trash is not read; its Tickets come back with it.
+#[derive(Debug, Clone, Copy)]
+pub enum ListScope {
+    Project(Uuid),
+    Workspace(Uuid),
+}
+
+/// The Projects a list reads, resolved inside the list's own transaction, so the rows and the roles are one snapshot.
+/// `admin` is whether the list is the admin's (the trash and the Workspace lists) or a reader's (a Project's archive).
+async fn scope_projects(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    scope: ListScope,
+    admin: bool,
+    only: Option<Uuid>,
+) -> Result<Vec<Uuid>, CoreError> {
+    match scope {
+        ListScope::Project(project_id) => {
+            if admin {
+                project_role::require_project_admin(conn, project_id, actor).await?;
+            } else {
+                project_role::require_project_role(conn, project_id, actor, false).await?;
+            }
+            Ok(vec![project_id])
+        }
+        ListScope::Workspace(workspace_id) => {
+            crate::access::require_member(conn, workspace_id, actor).await?;
+            let roles = project_role::workspace_project_roles(conn, workspace_id, actor).await?;
+            let mut ids: Vec<Uuid> = roles
+                .into_iter()
+                .filter(|(_, role)| project_role::can_manage(role))
+                .map(|(id, _)| id)
+                .filter(|id| only.is_none_or(|only| only == *id))
+                .collect();
+            ids.sort();
+            Ok(ids)
+        }
+    }
+}
+
+async fn archived_page(
+    pool: &PgPool,
+    actor: Uuid,
+    scope: ListScope,
+    query: &TicketListQuery,
+) -> Result<ArchivePage, CoreError> {
     let sort = sort_of(query.sort.as_deref(), ["recent", "oldest", "key"])?;
     let kind = match query
         .kind
@@ -573,8 +629,9 @@ pub async fn list_archived(
     let pattern = contains_pattern(query.text.as_deref());
     let base = format!(
         "FROM penfii.tickets t
+         JOIN penfii.projects p ON p.id = t.project_id
          LEFT JOIN penfii.users u ON u.id = t.archived_by
-         WHERE t.project_id = $1 AND t.archived_at IS NOT NULL AND t.purged_at IS NULL AND {}",
+         WHERE t.project_id = ANY($1) AND t.archived_at IS NOT NULL AND t.purged_at IS NULL AND {}",
         ticket_channel_readable()
     );
     let filters = "($3::text IS NULL OR t.hierarchy_kind = $3)
@@ -584,11 +641,11 @@ pub async fn list_archived(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    project_role::require_project_role(&mut tx, project_id, actor, false).await?;
+    let project_ids = scope_projects(&mut tx, actor, scope, false, query.project_id).await?;
     let counts = sqlx::query(&format!(
         "SELECT count(*) AS total, count(*) FILTER (WHERE {filters}) AS matched {base}"
     ))
-    .bind(project_id)
+    .bind(&project_ids)
     .bind(actor)
     .bind(&kind)
     .bind(&pattern)
@@ -597,12 +654,13 @@ pub async fn list_archived(
     let rows = sqlx::query(&format!(
         "SELECT t.id, t.public_key, t.title, t.hierarchy_kind, t.archived_at, t.archived_by,
                 (t.trashed_at IS NOT NULL) AS trashed, u.display_name AS archived_by_name,
+                p.id AS project_id, p.name AS project_name,
                 {KEY_PREFIX} AS key_prefix, {KEY_NUMBER}::text AS key_number
          {base} AND {filters} AND ($7::uuid IS NULL OR {after})
          ORDER BY {order}
          LIMIT $8"
     ))
-    .bind(project_id)
+    .bind(&project_ids)
     .bind(actor)
     .bind(&kind)
     .bind(&pattern)
@@ -626,6 +684,8 @@ pub async fn list_archived(
             archived_by: row.try_get("archived_by")?,
             archived_by_name: row.try_get("archived_by_name")?,
             trashed: row.try_get("trashed")?,
+            project_id: row.try_get("project_id")?,
+            project_name: row.try_get("project_name")?,
         };
         last = Some(if sort == "key" {
             Position::Key(
@@ -658,6 +718,35 @@ pub async fn list_trash(
     project_id: Uuid,
     query: &TicketListQuery,
 ) -> Result<TrashPage, CoreError> {
+    trash_page(pool, actor, ListScope::Project(project_id), query).await
+}
+
+/// The trash of every Project of the Workspace that the person administers, in one list (PFI-194).
+pub async fn list_workspace_trash(
+    pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
+    query: &TicketListQuery,
+) -> Result<TrashPage, CoreError> {
+    trash_page(pool, actor, ListScope::Workspace(workspace_id), query).await
+}
+
+/// The archive of every Project of the Workspace that the person administers, in one list (PFI-194).
+pub async fn list_workspace_archived(
+    pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
+    query: &TicketListQuery,
+) -> Result<ArchivePage, CoreError> {
+    archived_page(pool, actor, ListScope::Workspace(workspace_id), query).await
+}
+
+async fn trash_page(
+    pool: &PgPool,
+    actor: Uuid,
+    scope: ListScope,
+    query: &TicketListQuery,
+) -> Result<TrashPage, CoreError> {
     let sort = sort_of(query.sort.as_deref(), ["recent", "purge", "key"])?;
     let limit = crate::paging::require_limit(
         query.limit,
@@ -671,8 +760,9 @@ pub async fn list_trash(
     // `$2` (the actor) is bound as in the archive but unused: the trash has no channel gate, its admin sees every
     // key and title.
     let base = "FROM penfii.tickets t
+         JOIN penfii.projects p ON p.id = t.project_id
          LEFT JOIN penfii.users u ON u.id = t.trashed_by
-         WHERE t.project_id = $1 AND t.trashed_at IS NOT NULL AND t.purged_at IS NULL";
+         WHERE t.project_id = ANY($1) AND t.trashed_at IS NOT NULL AND t.purged_at IS NULL";
     let filters = "($3::boolean IS NULL OR (t.archived_at IS NOT NULL) = $3)
          AND ($4::text IS NULL OR t.public_key ILIKE $4 ESCAPE '\\' OR t.title ILIKE $4 ESCAPE '\\')";
     let (order, after) = order_and_after(sort, "trashed_at");
@@ -680,11 +770,11 @@ pub async fn list_trash(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    project_role::require_project_admin(&mut tx, project_id, actor).await?;
+    let project_ids = scope_projects(&mut tx, actor, scope, true, query.project_id).await?;
     let counts = sqlx::query(&format!(
         "SELECT count(*) AS total, count(*) FILTER (WHERE {filters}) AS matched {base}"
     ))
-    .bind(project_id)
+    .bind(&project_ids)
     .bind(actor)
     .bind(query.archived)
     .bind(&pattern)
@@ -693,6 +783,9 @@ pub async fn list_trash(
     let rows = sqlx::query(&format!(
         "SELECT t.id, t.public_key, t.title, t.hierarchy_kind, t.trashed_at, t.trashed_by,
                 u.display_name AS trashed_by_name, (t.archived_at IS NOT NULL) AS archived,
+                p.id AS project_id, p.name AS project_name,
+                -- The automatic purge waits while the Project is archived, and a purge by hand is refused by the write guard.
+                (p.archived_at IS NOT NULL) AS project_archived,
                 EXISTS(SELECT 1 FROM penfii.tickets c WHERE c.parent_id = t.id AND c.purged_at IS NULL) AS has_children,
                 EXISTS(SELECT 1 FROM penfii.ticket_dependencies d
                        JOIN penfii.tickets o ON o.id = CASE WHEN d.predecessor_id = t.id THEN d.successor_id ELSE d.predecessor_id END
@@ -702,7 +795,7 @@ pub async fn list_trash(
          ORDER BY {order}
          LIMIT $8"
     ))
-    .bind(project_id)
+    .bind(&project_ids)
     .bind(actor)
     .bind(query.archived)
     .bind(&pattern)
@@ -718,7 +811,9 @@ pub async fn list_trash(
     let mut last = None;
     for row in rows.iter().take(limit as usize) {
         let trashed_at: DateTime<Utc> = row.try_get("trashed_at")?;
-        let blocked = if row.try_get::<bool, _>("has_children")? {
+        let blocked = if row.try_get::<bool, _>("project_archived")? {
+            Some("project_archived".to_owned())
+        } else if row.try_get::<bool, _>("has_children")? {
             Some("children".to_owned())
         } else if row.try_get::<bool, _>("has_dependencies")? {
             Some("dependencies".to_owned())
@@ -736,6 +831,8 @@ pub async fn list_trash(
             archived: row.try_get("archived")?,
             purge_at: purge_at(trashed_at, retention),
             purge_blocked: blocked,
+            project_id: row.try_get("project_id")?,
+            project_name: row.try_get("project_name")?,
         };
         last = Some(if sort == "key" {
             Position::Key(

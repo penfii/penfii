@@ -6,7 +6,7 @@
 # Firefox is not covered: the Firefox that Playwright ships ignores enterprise policies, autoconfig and the system store, and its
 # profile is made by Playwright at launch, so no way to trust a private CA was found (docs/development.md). run.sh refuses it.
 # The build context is made by run.sh: this file, with-ca.sh and the run's ca.crt (a public certificate; its key never leaves the run).
-FROM mcr.microsoft.com/playwright:v1.65.0-noble
+FROM mcr.microsoft.com/playwright:v1.66.1-noble
 RUN apt-get update && apt-get install -y --no-install-recommends libnss3-tools ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY ca.crt /usr/local/share/ca-certificates/penfii-e2e-test-ca.crt

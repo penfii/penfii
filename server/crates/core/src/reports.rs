@@ -637,7 +637,7 @@ async fn report_of(
 
 async fn load_sprint(conn: &mut PgConnection, sprint_id: Uuid) -> Result<Sprint, CoreError> {
     let row = sqlx::query(&format!(
-        "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE id=$1"
+        "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE id=$1 AND deleted_at IS NULL"
     ))
     .bind(sprint_id)
     .fetch_optional(&mut *conn)

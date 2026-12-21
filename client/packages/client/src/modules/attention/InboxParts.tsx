@@ -5,6 +5,7 @@ import { placeLabel } from '../conversations/messagePlace'
 import { ArchiveIcon, CheckIcon, ClockIcon, DotIcon, SunriseIcon, UndoIcon } from '../../design/icons'
 import { formatMessageTime } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
+import type { MessageKey } from '../../i18n/messages'
 import { INBOX_TYPES, VISIBLE_TYPE_CHIPS, groupByDay, toggleType, type InboxLocation, type InboxViewOptions } from './inboxModel'
 import { IntegrationMark } from '../people/AuthorCard'
 
@@ -96,6 +97,17 @@ function isSnoozed(item: InboxItem): boolean {
   return item.snoozedUntil !== null && new Date(item.snoozedUntil).getTime() > Date.now()
 }
 
+const RULE_STOPS = new Set(['APPROVAL_LOST', 'TARGET_ARCHIVED', 'REPEATED_FAILURES', 'SCOPE_INVALID', 'TRANSITION_REMOVED'])
+
+/** The rule's name and why it stopped. A closed channel is named only when the server sent its name (the person may read it). */
+function ruleStopText(item: InboxItem, t: (key: MessageKey, vars?: Record<string, string>) => string): string {
+  const reason = typeof item.params.reason === 'string' && RULE_STOPS.has(item.params.reason) ? item.params.reason : 'APPROVAL_LOST'
+  const target = typeof item.params.targetName === 'string' ? item.params.targetName : ''
+  const why = reason === 'TARGET_ARCHIVED' && target ? t('inbox.automation.TARGET_ARCHIVED.named', { name: target }) : t(`inbox.automation.${reason}` as MessageKey)
+  const name = typeof item.params.ruleName === 'string' ? item.params.ruleName : ''
+  return name ? `${name} · ${why}` : why
+}
+
 function InboxRow({ item, archive, actions, count = 1 }: { item: InboxItem; archive: boolean; actions: InboxRowActions; count?: number }) {
   const { t, locale } = useI18n()
   const late = typeof item.params.lateSeconds === 'number' ? Math.round(item.params.lateSeconds / 60) : 0
@@ -120,6 +132,7 @@ function InboxRow({ item, archive, actions, count = 1 }: { item: InboxItem; arch
         </span>
         <strong className="inbox-subject">{item.subject.title}</strong>
         {item.kind === 'automation.notice' && typeof item.params.text === 'string' ? <span className="hint">{item.params.text}</span> : null}
+        {item.kind === 'automation.rule_suspended' ? <span className="hint inbox-rule-stop">{ruleStopText(item, t)}</span> : null}
       </button>
       <span className="saved-actions">
         {archive ? (

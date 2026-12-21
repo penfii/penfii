@@ -8,6 +8,7 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { errorCode } from './ticketModel'
+import { ReadOnlyBadge } from './ReadOnlyBadge'
 import { timeZones } from './zonedTime'
 import { CloseIcon } from '../../design/icons'
 import { refreshOwn } from './ownWrites'
@@ -23,7 +24,7 @@ const DAYS: CalendarWeekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'
  * is already written, and while a Sprint is active the server refuses every change except the
  * first choice of a unit.
  */
-export function EstimateUnitSection({ projectId, unit }: { projectId: string; unit: EstimateUnit }) {
+export function EstimateUnitSection({ projectId, unit, readOnly = false }: { projectId: string; unit: EstimateUnit; readOnly?: boolean }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
@@ -46,13 +47,15 @@ export function EstimateUnitSection({ projectId, unit }: { projectId: string; un
   return (
     <section className="plan-settings" aria-labelledby="estimate-unit-title">
       <h3 id="estimate-unit-title">{t('projectSettings.estimate.title')}</h3>
+      <ReadOnlyBadge readOnly={readOnly} />
       <p>{t('projectSettings.estimate.help')}</p>
       <p className="hint">{t('projectSettings.estimate.rule')}</p>
-      <ChosenSelect aria-label={t('projectSettings.estimate.title')} value={unit} disabled={save.isPending} holdChosen onChoose={(next) => change(UNITS.find((item) => item === next) ?? unit)}>
+      {/* A read-only Project shows the unit as text: no picker, no arrow (PFI-178). */}
+      {readOnly ? <p className="prop-frozen">{t(`work.estimate.unit.${unit}`)}</p> : <ChosenSelect aria-label={t('projectSettings.estimate.title')} value={unit} disabled={save.isPending} holdChosen onChoose={(next) => change(UNITS.find((item) => item === next) ?? unit)}>
         {UNITS.map((item) => (
           <option key={item} value={item}>{t(`work.estimate.unit.${item}`)}</option>
         ))}
-      </ChosenSelect>
+      </ChosenSelect>}
       {message && !save.isPending ? <p className={message.tone === 'error' ? 'board-error' : 'hint'} role={message.tone === 'error' ? 'alert' : 'status'}>{message.text}</p> : null}
     </section>
   )
@@ -76,17 +79,17 @@ function definitionFrom(draft: Draft): CalendarDefinition {
  * created on purpose: with none, the form shows a proposal that does nothing until it is saved.
  * Saving needs the version that was read, so a calendar changed by someone else is never overwritten.
  */
-export function CalendarSection({ projectId }: { projectId: string }) {
+export function CalendarSection({ projectId, readOnly = false }: { projectId: string; readOnly?: boolean }) {
   const { t } = useI18n()
   const calendar = useQuery(queries.projectCalendar(projectId))
   if (calendar.isPending) return <p className="hint" role="status">{t('loading')}</p>
   if (calendar.isError || !calendar.data) return <p className="board-error" role="alert">{t('projectSettings.calendar.loadError')}</p>
   const view = calendar.data
   // The form restarts whenever the stored calendar changes, so it always edits the version it names.
-  return <CalendarForm key={view.calendar?.version ?? 0} projectId={projectId} view={view} />
+  return <CalendarForm key={view.calendar?.version ?? 0} projectId={projectId} view={view} readOnly={readOnly} />
 }
 
-function CalendarForm({ projectId, view }: { projectId: string; view: ProjectCalendarView }) {
+function CalendarForm({ projectId, view, readOnly }: { projectId: string; view: ProjectCalendarView; readOnly: boolean }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const stored = view.calendar
@@ -95,7 +98,7 @@ function CalendarForm({ projectId, view }: { projectId: string; view: ProjectCal
   const [holidayDate, setHolidayDate] = useState('')
   const [holidayName, setHolidayName] = useState('')
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
-  const manage = view.canManage
+  const manage = view.canManage && !readOnly
   const known = timeZones()
   const dirty = JSON.stringify(draft) !== JSON.stringify(draftFrom(source.zone, source.definition))
   const zoneUnknown = draft.zone.trim() !== '' && known.length > 0 && !known.includes(draft.zone.trim())
@@ -139,14 +142,19 @@ function CalendarForm({ projectId, view }: { projectId: string; view: ProjectCal
   return (
     <section className="plan-settings calendar-settings" aria-labelledby="calendar-title">
       <h3 id="calendar-title">{t('projectSettings.calendar.title')}</h3>
+      <ReadOnlyBadge readOnly={readOnly} />
       <p>{t('projectSettings.calendar.help')}</p>
       {stored ? <small className="hint">{t('projectSettings.calendar.version', { version: String(stored.version) })}</small> : <p className="hint">{t('projectSettings.calendar.missing')}</p>}
       <form onSubmit={save}>
         <label className="calendar-zone">
           <span>{t('projectSettings.calendar.zone')}</span>
-          <input aria-label={t('projectSettings.calendar.zone')} list="calendar-time-zones" value={draft.zone} disabled={!manage || busy} onChange={(event) => setDraft({ ...draft, zone: event.target.value })} />
-          <datalist id="calendar-time-zones">{known.map((name) => <option key={name} value={name} />)}</datalist>
-          <small className="hint">{zoneUnknown ? t('projectSettings.calendar.zoneUnknown') : t('projectSettings.calendar.zoneHint')}</small>
+          {readOnly ? <span className="prop-frozen">{draft.zone}</span> : (
+            <>
+              <input aria-label={t('projectSettings.calendar.zone')} list="calendar-time-zones" value={draft.zone} disabled={!manage || busy} onChange={(event) => setDraft({ ...draft, zone: event.target.value })} />
+              <datalist id="calendar-time-zones">{known.map((name) => <option key={name} value={name} />)}</datalist>
+              <small className="hint">{zoneUnknown ? t('projectSettings.calendar.zoneUnknown') : t('projectSettings.calendar.zoneHint')}</small>
+            </>
+          )}
         </label>
         <fieldset className="calendar-week">
           <legend>{t('projectSettings.calendar.week')}</legend>
@@ -157,7 +165,7 @@ function CalendarForm({ projectId, view }: { projectId: string; view: ProjectCal
                 <strong>{label}</strong>
                 {draft.week[day].length === 0 ? <small className="hint">{t('projectSettings.calendar.dayOff')}</small> : null}
                 {draft.week[day].map((interval, index) => (
-                  <span key={index} className="calendar-interval">
+                  readOnly ? <span key={index} className="calendar-interval prop-frozen">{interval.from}–{interval.to}</span> : <span key={index} className="calendar-interval">
                     <input aria-label={`${label} ${t('projectSettings.calendar.from')}`} value={interval.from} placeholder="09:00" size={5} maxLength={5} disabled={!manage || busy} onChange={(event) => setInterval(day, index, { from: event.target.value })} />
                     –
                     <input aria-label={`${label} ${t('projectSettings.calendar.to')}`} value={interval.to} placeholder="18:00" size={5} maxLength={5} disabled={!manage || busy} onChange={(event) => setInterval(day, index, { to: event.target.value })} />

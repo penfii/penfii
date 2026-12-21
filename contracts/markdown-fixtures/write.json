@@ -213,7 +213,7 @@
    }
   },
   {
-   "id": "mcp-richtext-compat",
+   "id": "mcp-richtext-removed",
    "surface": "mcp.ticket_comment",
    "request": {
     "body": {
@@ -235,11 +235,10 @@
     }
    },
    "expect": {
-    "storedBody": "a",
-    "warnings": [
-     "richtext_deprecated"
-    ]
-   }
+    "code": "content_format_removed",
+    "hint": "send {\"format\":\"markdown\"|\"plain\",\"value\":\"...\"}"
+   },
+   "note": "accepted with richtext_deprecated during v0.6; refused from v0.7.0 on (PFI-197)"
   },
   {
    "id": "webhook-default-is-literal",

@@ -413,8 +413,8 @@ async fn validate_definition(
             }
             let ok = count_in(conn, "SELECT count(*) FROM penfii.labels WHERE id=ANY($1) AND project_id=$2 AND retired_at IS NULL", &filter.label_ids, project).await?
                 && count_in(conn, "SELECT count(*) FROM penfii.ticket_types WHERE id=ANY($1) AND project_id=$2 AND retired_at IS NULL", &filter.type_ids, project).await?
-                && count_in(conn, "SELECT count(*) FROM penfii.sprints WHERE id=ANY($1) AND project_id=$2", &filter.sprint_ids, project).await?
-                && count_in(conn, "SELECT count(*) FROM penfii.milestones WHERE id=ANY($1) AND project_id=$2", &filter.milestone_ids, project).await?
+                && (stored || count_in(conn, "SELECT count(*) FROM penfii.sprints WHERE id=ANY($1) AND project_id=$2 AND deleted_at IS NULL", &filter.sprint_ids, project).await?)
+                && (stored || count_in(conn, "SELECT count(*) FROM penfii.milestones WHERE id=ANY($1) AND project_id=$2", &filter.milestone_ids, project).await?)
                 && count_in(conn, "SELECT count(*) FROM penfii.channels WHERE id=ANY($1) AND project_id=$2", &filter.channel_ids, project).await?
                 && count_in(conn, "SELECT count(*) FROM penfii.workspace_members WHERE user_id=ANY($1) AND workspace_id=$2 AND state='ACTIVE'", &filter.assignee_ids, workspace).await?;
             if !ok {
@@ -485,6 +485,7 @@ fn view_from(
         owner_id,
         definition: row.try_get("definition")?,
         missing_label_group_id: None,
+        missing_planning_ids: Vec::new(),
         version: row.try_get("version")?,
         can_edit,
         created_at: row.try_get("created_at")?,
@@ -578,8 +579,85 @@ pub async fn list_views(
         .map(|row| view_from(row, actor_id, admin))
         .collect::<Result<Vec<_>, _>>()?;
     settle_label_groups(&mut tx, &mut views).await?;
+    if let ViewTarget::Project(project) = target {
+        settle_deleted_plans(&mut tx, project, &mut views).await?;
+    }
     tx.commit().await?;
     Ok(views)
+}
+
+fn remove_missing_plan_ids(
+    definition: &mut Value,
+    field: &str,
+    existing: &HashSet<Uuid>,
+    removed: &mut Vec<Uuid>,
+) {
+    if let Some(ids) = definition
+        .get_mut("filter")
+        .and_then(|filter| filter.get_mut(field))
+        .and_then(Value::as_array_mut)
+    {
+        ids.retain(|value| {
+            let Some(id) = value.as_str().and_then(|raw| Uuid::parse_str(raw).ok()) else {
+                return false;
+            };
+            if existing.contains(&id) {
+                return true;
+            }
+            removed.push(id);
+            false
+        });
+    }
+}
+
+async fn settle_deleted_plans(
+    conn: &mut PgConnection,
+    project: Uuid,
+    views: &mut [ProjectView],
+) -> Result<(), CoreError> {
+    for (field, sql) in [
+        (
+            "sprintIds",
+            "SELECT id FROM penfii.sprints WHERE project_id=$1 AND deleted_at IS NULL AND id=ANY($2)",
+        ),
+        (
+            "milestoneIds",
+            "SELECT id FROM penfii.milestones WHERE project_id=$1 AND id=ANY($2)",
+        ),
+    ] {
+        let named = views
+            .iter()
+            .flat_map(|view| {
+                view.definition
+                    .get("filter")
+                    .and_then(|filter| filter.get(field))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter_map(|id| Uuid::parse_str(id.as_str()?).ok())
+            .collect::<HashSet<_>>();
+        if named.is_empty() {
+            continue;
+        }
+        let ids: Vec<_> = named.into_iter().collect();
+        let existing: HashSet<Uuid> = sqlx::query_scalar(sql)
+            .bind(project)
+            .bind(&ids)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
+        for view in views.iter_mut() {
+            remove_missing_plan_ids(
+                &mut view.definition,
+                field,
+                &existing,
+                &mut view.missing_planning_ids,
+            );
+        }
+    }
+    Ok(())
 }
 
 /// What a View that names a deleted Label group means, in one place for every client (PFI-169): the grouping falls

@@ -22,7 +22,7 @@ export function refResolverFromEnv(env: RichTextEnv | null, names?: Readonly<Rec
     if (!answer.available || !answer.title) return { state: 'missing' }
     if (ref.kind === 'user') return { state: 'ok', label: answer.title }
     const href = referencePath(env.workspaceId, kind === 'DOC' ? 'DOC' : 'TICKET', ref.id, answer.projectId) ?? undefined
-    return { state: 'ok', label: answer.title, href }
+    return { state: 'ok', label: answer.title, href, ...(answer.trashed ? { trashed: true } : {}) }
   }
 }
 

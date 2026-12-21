@@ -539,7 +539,10 @@ async fn scopes_policy_and_audit_cover_doc_tools(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(web.status, StatusCode::NOT_FOUND);
+    // The page is in the trash: still readable, read-only, with its trash block.
+    assert_eq!(web.status, StatusCode::OK, "{:?}", web.body);
+    assert_eq!(web.body["rights"]["edit"], false);
+    assert!(web.body["trash"].is_object(), "{:?}", web.body);
     // The Audit entry and the call log carry the Workspace resolved from the Doc, not only an argument.
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM penfii.audit_entries WHERE action_code = 'mcp.doc_delete' AND workspace_id = $1 AND outcome_code = 'OK'",
@@ -556,4 +559,131 @@ async fn scopes_policy_and_audit_cover_doc_tools(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(logged, 0, "calls on a Doc are logged with their Workspace");
+}
+
+/// The trash over MCP: a deleted Doc is listed, read, and restored by the tools; erasing it for good is not a tool at
+/// all, however wide the grant and the policy are.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_trash_is_listed_and_restored_by_tools_and_never_erased_by_one(pool: PgPool) {
+    let env = setup(pool).await;
+    let ws = env.workspace_id.to_string();
+    let policy = rest(
+        &env,
+        "PUT",
+        &format!("/v1/workspaces/{ws}/mcp-policy"),
+        &env.owner_cookie,
+        None,
+        Some(json!({"mcpEnabled": true, "allowWrite": true, "allowDestructive": true, "allowAdministrative": true})),
+    )
+    .await;
+    assert!(policy.status.is_success(), "{:?}", policy.body);
+    let everything = penfii_core::oauth::scopes::all().join(" ");
+    let owner = token_for(&env, &env.owner_cookie, &everything).await;
+    let names = tool_names(&modern_list(&env.app, &owner).await);
+    for tool in [
+        "doc_delete",
+        "doc_trash_list",
+        "doc_restore_places",
+        "doc_restore",
+    ] {
+        assert!(names.contains(&tool.to_string()), "{tool}");
+    }
+    assert!(
+        names.iter().all(|name| !name.contains("purge")),
+        "nothing erases a Doc for good over MCP: {names:?}"
+    );
+    let unknown = call(
+        &env,
+        &owner,
+        "doc_purge",
+        json!({"docId": Uuid::new_v4().to_string()}),
+    )
+    .await;
+    assert!(!ok(&unknown), "{:?}", unknown.body);
+
+    let parent = call(
+        &env,
+        &owner,
+        "doc_create",
+        json!({"workspaceId": ws, "title": "Parent", "visibility": "WORKSPACE", "content": markdown("p")}),
+    )
+    .await;
+    let parent_id = structured(&parent)["id"].as_str().unwrap().to_string();
+    let created = call(
+        &env,
+        &owner,
+        "doc_create",
+        json!({"workspaceId": ws, "title": "Leaf", "parentId": parent_id, "visibility": "WORKSPACE", "content": markdown("leaf")}),
+    )
+    .await;
+    let leaf = structured(&created)["id"].as_str().unwrap().to_string();
+
+    let deleted = call(&env, &owner, "doc_delete", json!({"docId": leaf})).await;
+    assert!(ok(&deleted), "{:?}", deleted.body);
+    // The page reads as it does over HTTP: read-only, with its trash block.
+    let read = call(&env, &owner, "doc_get", json!({"docId": leaf})).await;
+    assert!(ok(&read), "{:?}", read.body);
+    assert_eq!(structured(&read)["rights"]["edit"], false);
+    assert!(structured(&read)["trash"].is_object(), "{:?}", read.body);
+    // A save is refused with the reason, not as a missing page.
+    let saved = call(
+        &env,
+        &owner,
+        "doc_save",
+        json!({"docId": leaf, "expectedRevision": structured(&read)["revisionNo"], "title": "Leaf", "content": markdown("changed")}),
+    )
+    .await;
+    assert!(!ok(&saved), "{:?}", saved.body);
+    assert_eq!(error_code(&saved), "doc_in_trash", "{:?}", saved.body);
+
+    let listed = call(&env, &owner, "doc_trash_list", json!({"workspaceId": ws})).await;
+    assert!(ok(&listed), "{:?}", listed.body);
+    let items = structured(&listed)["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 1, "{:?}", listed.body);
+    assert_eq!(items[0]["id"], leaf.as_str());
+    assert_eq!(items[0]["canRestore"], true);
+    let http = rest(
+        &env,
+        "GET",
+        &format!("/v1/workspaces/{ws}/docs/trash"),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        http.body["items"],
+        structured(&listed)["items"],
+        "the tool and the route say the same"
+    );
+
+    // The parent goes too: the leaf needs a place, and the places are named by the tool.
+    let gone = call(&env, &owner, "doc_delete", json!({"docId": parent_id})).await;
+    assert!(ok(&gone), "{:?}", gone.body);
+    let refused = call(&env, &owner, "doc_restore", json!({"docId": leaf})).await;
+    assert!(!ok(&refused), "{:?}", refused.body);
+    assert_eq!(error_code(&refused), "restore_place_required");
+    let places = call(&env, &owner, "doc_restore_places", json!({"docId": leaf})).await;
+    assert!(ok(&places), "{:?}", places.body);
+    assert_eq!(structured(&places)["top"], true);
+    let restored = call(
+        &env,
+        &owner,
+        "doc_restore",
+        json!({"docId": leaf, "parentId": null}),
+    )
+    .await;
+    assert!(ok(&restored), "{:?}", restored.body);
+    assert_eq!(structured(&restored)["id"], leaf.as_str());
+    assert!(structured(&restored).get("trash").is_none());
+    assert_eq!(structured(&restored)["rights"]["edit"], true);
+    assert_eq!(structured(&restored)["restore"]["pages"], 1);
+    // The parent comes back to where it was.
+    let restored = call(&env, &owner, "doc_restore", json!({"docId": parent_id})).await;
+    assert!(ok(&restored), "{:?}", restored.body);
+
+    // A token without the write scope may list but not restore; a person who may not manage the page is refused.
+    let reader = token_for(&env, &env.owner_cookie, "workspace:read doc:read").await;
+    let again = call(&env, &reader, "doc_restore", json!({"docId": leaf})).await;
+    assert_eq!(error_code(&again), "insufficient_scope");
 }

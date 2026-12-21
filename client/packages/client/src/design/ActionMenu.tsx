@@ -12,6 +12,8 @@ export type ActionItem = {
   /** A destructive action is set apart and coloured. */
   danger?: boolean
   disabled?: boolean
+  /** A second line under the label: what the action asks of the person, or why it is dimmed. */
+  hint?: string
 }
 
 /**
@@ -74,12 +76,14 @@ export function ActionMenu({ label, items, triggerProps }: { /** Names the butto
       event.preventDefault()
       event.stopPropagation()
       close()
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
       event.preventDefault()
+      // A dimmed item that says why (aria-disabled) stays reachable, so a keyboard or screen-reader user hears the reason; a plainly disabled one does not.
       const rows = [...root.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')]
       const at = rows.indexOf(document.activeElement as HTMLElement)
       const step = event.key === 'ArrowDown' ? 1 : -1
-      rows[(at + step + rows.length) % rows.length]?.focus()
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : (at + step + rows.length) % rows.length
+      rows[next]?.focus()
     } else if (event.key === 'Tab') {
       setOpen(false)
     }
@@ -93,12 +97,12 @@ export function ActionMenu({ label, items, triggerProps }: { /** Names the butto
       {open && !mobile ? (
         <div className="action-menu-panel" ref={panel} style={place} role="menu" aria-label={label}>
           {items.map((item) => (
-            <button key={item.key} type="button" role="menuitem" className={item.danger ? 'action-menu-item danger' : 'action-menu-item'} disabled={item.disabled} onClick={() => pick(item)}>{item.label}</button>
+            <button key={item.key} type="button" role="menuitem" className={item.danger ? 'action-menu-item danger' : 'action-menu-item'} disabled={item.disabled && !item.hint} aria-disabled={item.disabled && item.hint ? true : undefined} onClick={() => { if (!item.disabled) pick(item) }}>{item.label}{item.hint ? <small className="action-menu-hint">{item.hint}</small> : null}</button>
           ))}
         </div>
       ) : null}
       <Sheet open={open && mobile} title={label} onClose={() => setOpen(false)}>
-        {items.map((item) => <SheetRow key={item.key} danger={item.danger} disabled={item.disabled} onClick={() => pick(item)}>{item.label}</SheetRow>)}
+        {items.map((item) => <SheetRow key={item.key} danger={item.danger} disabled={item.disabled} onClick={() => pick(item)}>{item.label}{item.hint ? <small className="action-menu-hint">{item.hint}</small> : null}</SheetRow>)}
       </Sheet>
     </div>
   )

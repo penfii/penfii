@@ -131,7 +131,9 @@ test('The trash screen finds by name and restores several at once', async ({ pag
   await page.getByRole('checkbox', { name: `Select ${first.name}` }).check()
   await page.getByRole('checkbox', { name: `Select ${second.name}` }).check()
   await page.getByRole('group', { name: '2 selected' }).getByRole('button', { name: 'Restore' }).click()
-  await expect(page.getByText(life.tag)).toHaveCount(0)
+  // Both rows left the list (the search term may still be shown by a "nothing found" line, so the rows are what is counted).
+  await expect(page.getByRole('checkbox', { name: `Select ${first.name}` })).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: `Select ${second.name}` })).toHaveCount(0)
   await page.goto(`/w/${life.workspace}/projects?browse=all`)
   await expect(page.getByRole('link', { name: new RegExp(first.name) }).first()).toBeVisible()
   await expect(page.getByRole('link', { name: new RegExp(second.name) }).first()).toBeVisible()
@@ -183,7 +185,9 @@ test('A person who is not in a Project is told whom to ask, and the message to t
   try {
     await page.goto(`/w/${life.workspace}/projects/${project.id}`)
     await expect(page.getByRole('heading', { name: 'You are not part of this project.' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Workspace admins' })).toBeVisible()
+    // The Project has a contactable admin (its creator), so the guide names the Project's admins; the Workspace's admins
+    // stand in only when it has none (PFI-171).
+    await expect(page.getByRole('heading', { name: 'Project admins' })).toBeVisible()
     await page.getByRole('button', { name: /Send a message to / }).first().click()
     await expect(page).toHaveURL(new RegExp(`/w/${life.workspace}/c/[0-9a-f-]+`))
     const box = page.getByRole('textbox', { name: /message/i }).first()
@@ -251,7 +255,7 @@ test.describe('on a phone', () => {
     const project = await life.project('phone trash')
     expect(await life.command('projects', project.id, 'trash')).toBeLessThan(300)
     await page.goto(`/w/${life.workspace}/settings/space-trash`)
-    await expect(page.getByRole('heading', { name: 'Project and channel trash' }).first()).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Archive and trash' }).first()).toBeVisible()
     const restore = page.getByRole('button', { name: `Restore ${project.name}` })
     await expect(restore).toBeVisible()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
@@ -270,10 +274,10 @@ test.describe('on a phone', () => {
       await page.getByRole('link', { name: 'All projects' }).click()
       const row = page.getByRole('listitem').filter({ hasText: project.name })
       await expect(row).toContainText('Join needed')
-      await row.getByRole('button', { name: 'How to ask to join' }).click()
+      await row.getByRole('button', { name: 'Ask to join' }).click()
       const guide = page.getByRole('dialog')
       await expect(guide).toBeVisible()
-      await expect(guide.getByRole('heading', { name: 'Workspace admins' })).toBeVisible()
+      await expect(guide.getByRole('heading', { name: 'Project admins' })).toBeVisible()
       const box = await guide.boundingBox()
       expect(box).not.toBeNull()
       expect(box?.x ?? -1).toBeGreaterThanOrEqual(0)

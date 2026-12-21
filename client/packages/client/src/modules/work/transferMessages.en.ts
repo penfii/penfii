@@ -90,7 +90,7 @@ export const transferEn: Record<keyof typeof transferKo, string> = {
   'work.watchers.add': 'Add a watcher',
   'work.watchers.addNone': 'Choose a person',
   'work.watchers.addButton': 'Add',
-  'work.watchers.remove': 'Stop {name} watching',
+  'work.watchers.remove': 'Remove {name} from watchers',
   'work.watchers.removeLabel': 'Remove',
   'work.watchers.mode.AUTO': 'Automatic',
   'work.watchers.mode.EXPLICIT': 'Chosen',

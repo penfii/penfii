@@ -110,10 +110,10 @@ can be rebuilt; no secret is recorded here.
 | --- | --- | --- |
 | Rust (rustfmt, clippy) | 1.99.0 | rustup, pinned by `server/rust-toolchain.toml` |
 | cargo-deny, cargo-shear, sqlx-cli | 0.20.2, 1.14.0, 0.8.6 | `make -C server tools` (release binaries checked by SHA-256) |
-| Node.js / npm | 24.24.0 (default), 22.23.3 (CI's) | nvm (checksums verified by nvm) |
+| Node.js / npm | 24.24.0 (default), 22.24.0 (CI's) | nvm (checksums verified by nvm) |
 | Docker Engine, Compose | 29.10.2, 5.8.1 | download.docker.com apt repository (signed) |
 | PostgreSQL client (`psql`, `pg_restore`, for `scripts/upgrade/v054.py`) | 18.7 | Ubuntu archive `postgresql-client` |
-| Playwright browsers | 1.65.0: Chromium, Firefox, WebKit | `npx playwright install` + `npx playwright install-deps` (Ubuntu packages) |
+| Playwright browsers | 1.66.1: Chromium, Firefox, WebKit | `npx playwright install` + `npx playwright install-deps` (Ubuntu packages) |
 | Playwright CLI | bundled | `npx playwright cli` (no global install) |
 
 - WebKit runs on this host (it did not on the old one), so `E2E_BROWSERS=chromium,firefox,webkit` and `E2E_MULTI_USER=1` run

@@ -49,6 +49,8 @@ Open the address from `PENFII_PUBLIC_URL` and sign in. Before you let others in,
 published port is bound to this machine only (`PENFII_HTTP_BIND=127.0.0.1`), and OpenSearch has no authentication,
 so it stays on the internal network.
 
+See [Verify the release signature](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#verify-the-release-signature) for the optional signature check. The [network guide](https://github.com/penfii/penfii/blob/v@VERSION@/docs/self-hosting.md#network-and-tls) covers opting in to a fixed data subnet on installs that include `compose.data-subnet.yaml`.
+
 ## Backup and restore rehearsal
 
 Run the packaged scripts on the Linux Docker host with Bash, `flock` and `curl`.

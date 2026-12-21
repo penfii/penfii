@@ -177,6 +177,8 @@
   box-sizing: border-box;
   line-height: 1.2;
   text-align: center;
+  /* PFI-177: a label breaks between its words, never inside one (the rail keeps its 76px at any text size, PFI-147, so a word wider than it still breaks between characters, never cut). */
+  word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
@@ -1051,3 +1053,18 @@ h1 > .pop { display: inline-block; max-width: 100%; }
 .search-hit .search-state .state-dot { background: transparent; border: 2px solid var(--text-secondary); box-sizing: border-box; }
 .search-hit .search-state .state-dot.state-in_progress { background: transparent; border-color: var(--status-in-progress); }
 .search-hit .search-state .state-dot.state-done { background: var(--success-mark); border-color: var(--success-mark); }
+
+/* PFI-177: the channel list folded keeps the open channel under a dashed rule; unfolded it has a filter and a bounded, scrolling list. */
+.tree-pinned { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px dashed var(--border-strong); }
+.tree-filter { display: block; box-sizing: border-box; width: calc(100% - var(--space-4)); margin: var(--space-1) var(--space-2); min-height: 32px; padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); font: inherit; font-size: .8125rem; }
+.tree-filter:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.tree-bounded { max-height: min(60vh, 28rem); overflow-y: auto; overscroll-behavior: contain; }
+
+/* PFI-177: on a phone the palette is the whole screen: the field on top, and the results are the one scrolling area down to the bottom of the
+   visible window (--m-vh follows the keyboard), not a 360px box with the rest of the screen empty. Rows are 52px. */
+@media (max-width: 640px) {
+  dialog.dialog[data-presentation="full"]:has(.palette) { height: var(--m-vh, 100dvh); }
+  .palette { width: 100%; display: flex; flex-direction: column; height: calc(var(--m-vh, 100dvh) - 4.5rem); }
+  .palette-list { flex: 1 1 auto; min-height: 0; max-height: none; align-content: start; overscroll-behavior: contain; }
+  .palette-list button { min-height: 52px; }
+}

@@ -36,13 +36,15 @@ describe('Search with nothing found', () => {
     expect(url()).toContain('FEA-1')
   })
 
-  it('clears every condition, or searches the All tab, each into the right address', async () => {
+  it('resets the filters, or searches the All tab, each into the right address', async () => {
     mount('/w/w/search?q=FEA-1%20project%3APFI&tab=ticket')
     fireEvent.click(await screen.findByRole('button', { name: 'Search everything' }))
     await waitFor(() => expect(url()).toContain('tab=all'))
     expect(url()).toContain('project:PFI')
-    fireEvent.click(await screen.findByRole('button', { name: 'Clear all conditions' }))
-    await waitFor(() => expect(url()).not.toContain('q='))
+    // Resetting the filters keeps the words (PFI-187): FEA-1 stays, project:PFI goes.
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset filters' }))
+    await waitFor(() => expect(url()).not.toContain('project'))
+    expect(url()).toContain('q=FEA-1')
   })
 
   it('says what the project filter covers, and does not show the empty-state help while searching', async () => {

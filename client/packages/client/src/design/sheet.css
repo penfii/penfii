@@ -14,6 +14,7 @@
 .m-sheet-body { overflow: auto; padding: 0 var(--space-3) var(--space-3); display: flex; flex-direction: column; gap: 2px; }
 .m-sheet-row { display: flex; align-items: center; gap: var(--space-2); min-height: 52px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .m-sheet-row > span { flex: 1; }
+.m-sheet-row > span:has(.action-menu-hint) { padding-block: var(--space-2); }
 .m-sheet-row small { color: var(--text-muted); }
 .m-sheet-row:active, .m-sheet-row.selected { background: var(--accent-soft); }
 .m-sheet-row.danger { color: var(--danger); }

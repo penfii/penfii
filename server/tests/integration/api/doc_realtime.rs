@@ -129,9 +129,18 @@ async fn an_open_page_is_told_to_read_again_and_only_when_it_may(pool: PgPool) {
         next_frame(&mut owner_ws).await.unwrap()["type"],
         "doc.changed"
     );
-    // A page that was deleted ends the manager's socket the same way.
+    // A page moved to the trash is still the manager's to read (read-only): the socket stays and the page reads its
+    // trash block.
     let (status, _) = api(world, "DELETE", &owner, &format!("/v1/docs/{id}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    tell(&live, &id);
+    assert_eq!(
+        next_frame(&mut owner_ws).await.unwrap()["type"],
+        "doc.changed"
+    );
+    // Erasing it for good ends the manager's socket the same way.
+    let (status, body) = api(world, "POST", &owner, &format!("/v1/docs/{id}/purge"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     tell(&live, &id);
     let gone = next_frame(&mut owner_ws).await.expect("doc.gone");
     assert_eq!(gone["type"], "doc.gone");

@@ -168,6 +168,7 @@ async function sentHellos(): Promise<number[]> {
 }
 
 beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   FakeSocket.sockets = []
   vi.stubGlobal('WebSocket', FakeSocket)
   FakeObserver.all = []
@@ -351,7 +352,12 @@ describe('conversation realtime cursor', () => {
     mount('c1', { targetMessageId: 'm100', onLeaveTarget: leave })
     expect(await screen.findByText('old-100')).toBeTruthy()
     const target = document.querySelector('[data-message-id="m100"]')
-    expect(target?.classList.contains('message-target')).toBe(true)
+    // The mark starts when the row is seen in a focused window (PFI-177); aria-current is there from the start.
+    expect(target?.getAttribute('aria-current')).toBe('location')
+    act(() => {
+      for (const observer of FakeObserver.all.filter((item) => item.target === target)) observer.callback([{ isIntersecting: true } as IntersectionObserverEntry], observer as unknown as IntersectionObserver)
+    })
+    await waitFor(() => expect(target?.classList.contains('message-target')).toBe(true))
     expect(target?.getAttribute('aria-current')).toBe('location')
     // Both directions are paged, and the newest page is never read for this view.
     expect(api.listMessages.mock.calls.some(([, query]) => query.beforeSeq == null && query.afterSeq == null)).toBe(false)

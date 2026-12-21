@@ -13,5 +13,10 @@ export function useWorkspaceRole(workspaceId: string): string | undefined {
  */
 export function useManagesSpaces(workspaceId: string): boolean {
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
-  return Boolean(space.data?.projects.some((project) => project.canManage === true) || space.data?.channels.some((channel) => channel.role === 'MANAGER'))
+  const running = Boolean(space.data?.projects.some((project) => project.canManage === true) || space.data?.channels.some((channel) => channel.role === 'MANAGER'))
+  // What is in the trash is not in the Space list: a person whose only Project (or channel) is there still has a trash to open
+  // (the link of "This Project is in the trash" leads to it). The server lists only what the person may restore, so an
+  // answer with items says so. It is read only when the Space list shows nothing they run.
+  const held = useQuery({ ...queries.spaceTrash(workspaceId), enabled: workspaceId.length > 0 && space.isSuccess && !running })
+  return running || (held.data?.length ?? 0) > 0
 }

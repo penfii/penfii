@@ -1,8 +1,10 @@
-import { QueryClient, partialMatchKey } from '@tanstack/react-query'
+import { QueryClient, QueryObserver, partialMatchKey } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('./api', () => ({ api: {} }))
+vi.mock('./api', () => ({ api: { getDocTree: vi.fn(async () => []) } }))
 
+import { api } from './api'
+import { runProjectRestore } from './modules/spaces/projectRestore'
 import { queries } from './queries'
 import { queryKeys } from './queryKeys'
 
@@ -52,6 +54,68 @@ describe('query keys', () => {
     expect(stale(queryKeys.ticket('b'))).toBe(true)
     expect(stale(queryKeys.ticketChildren('a'))).toBe(false)
     expect(stale(queryKeys.space('w'))).toBe(false)
+  })
+
+  it('shares the shell Space with a late observer and still refetches it on invalidation', async () => {
+    const client = new QueryClient()
+    const queryFn = vi.fn(async () => ({ projects: [], teams: [], channels: [], dms: [] }))
+    const options = { ...queries.space('w'), queryFn }
+    await client.fetchQuery(options)
+    const stopShell = new QueryObserver(client, options).subscribe(() => {})
+    await client.refetchQueries({ queryKey: options.queryKey }, { cancelRefetch: false })
+    expect(queryFn).toHaveBeenCalledTimes(2)
+
+    const stopPanel = new QueryObserver(client, options).subscribe(() => {})
+    expect(queryFn).toHaveBeenCalledTimes(2)
+    await client.invalidateQueries({ queryKey: options.queryKey })
+    expect(queryFn).toHaveBeenCalledTimes(3)
+    stopPanel()
+    stopShell()
+  })
+
+  it('reads the Workspace Docs tree again for a list that mounts while a screen that left still holds it, and shares a watched Project tree unless it was marked old (PFI-176)', async () => {
+    const client = new QueryClient()
+    const getDocTree = vi.mocked(api.getDocTree)
+    getDocTree.mockClear()
+    // The Doc home loaded the Workspace tree; a page is made; the Docs list mounts before the Doc home has gone.
+    await client.fetchQuery(queries.docTree('w'))
+    const home = new QueryObserver(client, queries.docTree('w')).subscribe(() => {})
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+    getDocTree.mockClear()
+    const list = new QueryObserver(client, queries.docTree('w')).subscribe(() => {})
+    await vi.waitFor(() => expect(getDocTree).toHaveBeenCalledTimes(1))
+    list()
+    home()
+
+    // A Project's side list watches its tree: a list mounting later shares the answer, a read marked old is read again.
+    await client.fetchQuery(queries.docTree('w', 'p'))
+    const side = new QueryObserver(client, queries.docTree('w', 'p')).subscribe(() => {})
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+    getDocTree.mockClear()
+    const late = new QueryObserver(client, queries.docTree('w', 'p')).subscribe(() => {})
+    expect(getDocTree).not.toHaveBeenCalled()
+    late()
+    await client.invalidateQueries({ queryKey: queryKeys.docTree('w', 'p'), refetchType: 'none' })
+    const later = new QueryObserver(client, queries.docTree('w', 'p')).subscribe(() => {})
+    await vi.waitFor(() => expect(getDocTree).toHaveBeenCalledTimes(1))
+    later()
+    side()
+  })
+
+  it('waits for a local restore response before reading the reopened project tree', async () => {
+    const client = new QueryClient()
+    let receive!: () => void
+    const response = new Promise<void>((resolve) => { receive = resolve })
+    const restore = runProjectRestore(client, 'restoring', () => response)
+    const projectTree = client.fetchQuery(queries.docTree('w', 'restoring'))
+    await client.fetchQuery(queries.docTree('w', 'other'))
+    expect(api.getDocTree).toHaveBeenCalledWith('w', 'other')
+    expect(api.getDocTree).not.toHaveBeenCalledWith('w', 'restoring')
+
+    receive()
+    await restore
+    await projectTree
+    expect(api.getDocTree).toHaveBeenCalledWith('w', 'restoring')
   })
 })
 

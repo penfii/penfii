@@ -134,6 +134,22 @@ export function AttachmentList<T extends MessageAttachment>({
                 </li>
               )
             }
+            if (kind === 'pdf') {
+              // The name opens the preview in the viewer; the download is its own button, and a PDF that is not available is the plain card.
+              return (
+                <li key={item.id} className="attachment-card file pdf available">
+                  <span className="file-glyph" aria-hidden="true"><FileIcon /></span>
+                  <div>
+                    <strong>
+                      <button type="button" className="attachment-open" aria-haspopup="dialog" aria-label={`${t('pdf.open')}: ${item.filename}`} onClick={() => openMediaViewer([{ kind: 'pdf', src: href, name: item.filename }])}>{item.filename}</button>
+                    </strong>
+                    <span>{sizeAndKind(item.byteSize, item.filename, item.mime, t)}</span>
+                  </div>
+                  {actions?.(item)}
+                  {download}
+                </li>
+              )
+            }
             if (kind === 'csv') {
               return (
                 <li key={item.id} className="attachment-card csv">

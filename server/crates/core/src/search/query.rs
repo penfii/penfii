@@ -32,6 +32,8 @@ impl Invalid {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Parsed {
     pub keywords: Vec<String>,
+    /// For each keyword: whether it stands right after the previous keyword, with no phrase or filter between them (`FDS 045`).
+    pub adjacent: Vec<bool>,
     pub phrases: Vec<String>,
     /// (key, value) in the order written. A repeated key means "any of".
     pub filters: Vec<(String, String)>,
@@ -77,6 +79,8 @@ pub fn parse(q: &str) -> Result<Parsed, Invalid> {
     let mut i = 0;
     let mut parsed = Parsed::default();
     let mut tokens = 0;
+    // Whether the token before the one being read was a keyword.
+    let mut after_keyword = false;
     while i < chars.len() {
         if chars[i].is_whitespace() {
             i += 1;
@@ -98,6 +102,7 @@ pub fn parse(q: &str) -> Result<Parsed, Invalid> {
                 parsed.phrases.push(text);
             }
             i = next;
+            after_keyword = false;
             continue;
         }
         // Read a word up to whitespace, but let a quote after "key:" take over.
@@ -119,6 +124,7 @@ pub fn parse(q: &str) -> Result<Parsed, Invalid> {
                 text,
                 &chars[start..i].iter().collect::<String>(),
             )?;
+            after_keyword = false;
             continue;
         }
         if let Some((key, value)) = word.split_once(':')
@@ -135,6 +141,7 @@ pub fn parse(q: &str) -> Result<Parsed, Invalid> {
                 ));
             }
             push_filter(&mut parsed, &key, value.to_owned(), &word)?;
+            after_keyword = false;
             continue;
         }
         if word.starts_with('-') && word.len() > 1 && word[1..].contains(':')
@@ -147,6 +154,8 @@ pub fn parse(q: &str) -> Result<Parsed, Invalid> {
             ));
         }
         parsed.keywords.push(word);
+        parsed.adjacent.push(after_keyword);
+        after_keyword = true;
     }
     Ok(parsed)
 }
@@ -247,16 +256,6 @@ pub fn kind_supports(kind: &str, key: &str) -> bool {
     }
 }
 
-pub fn looks_like_ticket_key(word: &str) -> bool {
-    let Some((prefix, number)) = word.rsplit_once('-') else {
-        return false;
-    };
-    !prefix.is_empty()
-        && prefix.chars().all(|c| c.is_ascii_alphanumeric())
-        && !number.is_empty()
-        && number.chars().all(|c| c.is_ascii_digit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +268,13 @@ mod tests {
         assert_eq!(p.phrases, vec!["release notes"]);
         assert_eq!(p.values("project"), vec!["PEN", "API"]);
         assert_eq!(p.values("status"), vec!["done"]);
+    }
+
+    #[test]
+    fn keywords_know_whether_they_stand_next_to_each_other() {
+        let p = parse(r#"FDS 045 status:done 12 "a b" 7 8"#).unwrap();
+        assert_eq!(p.keywords, vec!["FDS", "045", "12", "7", "8"]);
+        assert_eq!(p.adjacent, vec![false, true, false, false, true]);
     }
 
     #[test]
@@ -304,12 +310,5 @@ mod tests {
         assert_eq!(status_category("In_Progress"), Some("IN_PROGRESS"));
         assert_eq!(status_category("done"), Some("DONE"));
         assert_eq!(status_category("review"), None);
-    }
-
-    #[test]
-    fn ticket_keys() {
-        assert!(looks_like_ticket_key("PEN-12"));
-        assert!(!looks_like_ticket_key("pen-x"));
-        assert!(!looks_like_ticket_key("-12"));
     }
 }

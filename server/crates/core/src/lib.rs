@@ -62,6 +62,7 @@ pub mod reports;
 pub mod scope;
 pub mod search;
 pub mod space_lifecycle;
+pub mod space_purge;
 pub mod team_live;
 pub mod text_edit;
 pub mod ticket_fields;

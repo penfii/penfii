@@ -18,6 +18,7 @@ pub(crate) async fn rule_stopped(
     conn: &mut PgConnection,
     rule_id: Uuid,
     reason: &str,
+    target_channel: Option<Uuid>,
 ) -> Result<(), CoreError> {
     let row = sqlx::query(
         "SELECT r.workspace_id, r.name, r.owner_user_id, r.project_id, v.definition, a.approver_user_id, a.approved_scope
@@ -53,6 +54,29 @@ pub(crate) async fn rule_stopped(
         return Ok(());
     };
     let workspace: Uuid = row.try_get("workspace_id")?;
+    // A rule stopped by a closed channel names it, but only to a recipient who may read it: the name is decided here, once
+    // per recipient, and travels with the event as the list of those who may be told.
+    let mut facts = json!({"ruleId": rule_id, "ruleName": row.try_get::<String, _>("name")?, "reason": reason,
+        "projectId": project, "recipientIds": recipients});
+    if let Some(channel) = target_channel {
+        let mut named = Vec::new();
+        for recipient in &recipients {
+            if crate::visibility::channels(&mut *conn, *recipient, &[channel])
+                .await?
+                .contains(&channel)
+            {
+                named.push(*recipient);
+            }
+        }
+        let name: Option<String> =
+            sqlx::query_scalar("SELECT name FROM penfii.channels WHERE id=$1")
+                .bind(channel)
+                .fetch_optional(&mut *conn)
+                .await?;
+        facts["targetChannelId"] = json!(channel);
+        facts["targetChannelName"] = json!(name);
+        facts["targetNamedFor"] = json!(named);
+    }
     emit(
         conn,
         NewEvent {
@@ -63,8 +87,7 @@ pub(crate) async fn rule_stopped(
             kind: KIND,
             actor_user_id: None,
             command_id: Uuid::new_v4(),
-            facts: json!({"ruleId": rule_id, "ruleName": row.try_get::<String, _>("name")?, "reason": reason,
-                "projectId": project, "recipientIds": recipients}),
+            facts,
             security_context: json!({"projectId": project.to_string()}),
         },
     )
@@ -97,15 +120,31 @@ pub(crate) fn candidates(
                 .collect()
         })
         .unwrap_or_default();
-    let params = json!({"ruleId": event.target_id, "ruleName": event.facts["ruleName"], "reason": event.facts["reason"], "projectId": project});
+    let named: Vec<&str> = event
+        .facts
+        .get("targetNamedFor")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
     let list = ids
         .into_iter()
-        .map(|recipient| crate::notify::Candidate {
-            subject: None,
-            recipient,
-            kind: KIND,
-            logical_key: format!("automation:{}:{}", event.target_id, event.event_id),
-            params: params.clone(),
+        .map(|recipient| {
+            let mut params = json!({"ruleId": event.target_id, "ruleName": event.facts["ruleName"], "reason": event.facts["reason"], "projectId": project});
+            if event.facts.get("targetChannelId").is_some() {
+                params["targetKind"] = json!("CHANNEL");
+                params["targetId"] = event.facts["targetChannelId"].clone();
+                // The name only for a recipient who may read the channel; the reason still says what stopped the rule.
+                if named.contains(&recipient.to_string().as_str()) {
+                    params["targetName"] = event.facts["targetChannelName"].clone();
+                }
+            }
+            crate::notify::Candidate {
+                subject: None,
+                recipient,
+                kind: KIND,
+                logical_key: format!("automation:{}:{}", event.target_id, event.event_id),
+                params,
+            }
         })
         .collect();
     (Some(crate::notify::Subject::Project(project)), list)

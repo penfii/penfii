@@ -4,7 +4,7 @@
  * by `applyState` (apply.ts), which turns the difference into one `insertText`, so one undo reverts one format.
  */
 
-export type EditState = { value: string; start: number; end: number }
+export type EditState = { value: string; start: number; end: number; direction?: 'forward' | 'backward' | 'none' }
 
 export type FormatCommand =
   | { kind: 'bold' | 'italic' | 'strike' | 'code' | 'link' | 'bullet' | 'ordered' | 'task' | 'quote' }

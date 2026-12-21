@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// A finished upload by `who`, bound to nothing.
-async fn upload(world: &World, who: &str, ws: Uuid, name: &str) -> Uuid {
+pub(super) async fn upload(world: &World, who: &str, ws: Uuid, name: &str) -> Uuid {
     let content = format!("content of {name}").into_bytes();
     let (status, created, _) = call(
         &world.app,

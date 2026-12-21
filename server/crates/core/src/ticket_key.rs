@@ -70,7 +70,8 @@ pub async fn prefix_taken(
     prefix: &str,
 ) -> Result<bool, CoreError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM penfii.projects WHERE workspace_id=$1 AND lower(ticket_prefix)=lower($2))",
+        "SELECT EXISTS(SELECT 1 FROM penfii.projects WHERE workspace_id=$1 AND lower(ticket_prefix)=lower($2))
+             OR EXISTS(SELECT 1 FROM penfii.retired_project_prefixes WHERE workspace_id=$1 AND lower(ticket_prefix)=lower($2))",
     )
     .bind(workspace_id)
     .bind(prefix)

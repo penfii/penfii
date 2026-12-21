@@ -29,6 +29,7 @@ import { useFormatOpen } from './formatPreference'
 /** The `:` menu is the same in every editor (CC-22): a host may give its own list, never none. */
 const EMOJI = { search: filterEmoji }
 import { dropStaleRestricted, snapSelection, tokenAtCaret } from './restricted'
+import { wrapSelection } from './wrap'
 import { useShortConflict } from './conflict'
 import { markdownContextOf, type Candidate, type EmojiItem, type MarkdownEditorHandle, type MarkdownEditorProps, type UploadSummary } from './types'
 
@@ -414,7 +415,22 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const el = area.current
     if (!el) return
     const onBeforeInput = (event: Event) => {
-      if ((event as InputEvent).inputType !== 'insertFromDrop' || !el.value.includes('penfii:restricted/')) return
+      const input = event as InputEvent
+      // An opening bracket, a quote or a backtick typed over a selection wraps it (PFI-179). Typed, not pasted, dropped or
+      // composed: an input method's own text and every other kind of input go on as they were. The same event comes from a
+      // physical keyboard and from a phone's text entry.
+      if (input.inputType === 'insertText' && typeof input.data === 'string' && input.data.length === 1 && !input.isComposing && !composing.current && !latest.current.disabled && el.selectionStart !== el.selectionEnd) {
+        const wrapped = wrapSelection({ value: el.value, start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection }, input.data)
+        if (wrapped) {
+          event.preventDefault()
+          if (wrapped.kind === 'wrap') {
+            applyState(el, wrapped.state)
+            setSel({ start: wrapped.state.start, end: wrapped.state.end })
+          }
+          return
+        }
+      }
+      if (input.inputType !== 'insertFromDrop' || !el.value.includes('penfii:restricted/')) return
       const snapped = snapSelection(el.value, el.selectionStart, el.selectionEnd, 'forward')
       if (snapped.start !== el.selectionStart || snapped.end !== el.selectionEnd) el.setSelectionRange(snapped.start, snapped.end)
     }
@@ -1106,7 +1122,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         disabled={item.special === 'help' ? false : disabled || tab !== 'write'}
         onClick={() => activate(item)}
       >
-        <span aria-hidden="true" className={`md-glyph md-glyph-${item.id}`}>{inMenu ? `${item.glyph} ` : item.glyph}</span>
+        {/* A glyph with a letter or digit in it ("1.") is drawn by CSS, so the visible text of the button is its name (WCAG 2.5.3). */}
+        {item.id === 'ordered'
+          ? <span aria-hidden="true" className={`md-glyph md-glyph-${item.id}`} data-glyph={inMenu ? `${item.glyph} ` : item.glyph} />
+          : <span aria-hidden="true" className={`md-glyph md-glyph-${item.id}`}>{inMenu ? `${item.glyph} ` : item.glyph}</span>}
         {inMenu ? <span>{name}</span> : null}
       </button>
     )
@@ -1309,7 +1328,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           ) : null)}
           <button type="button" className="md-row-button md-format" aria-label={t('mdEditor.format')} aria-expanded={formatOpen} aria-controls={`${id}-toolbar`} title={t(formatOpen ? 'mdEditor.toolbarHide' : 'mdEditor.toolbarShow')}
             onClick={() => { if (formatOpen && tab === 'preview') show('write', true); setFormatOpen(!formatOpen) }}>
-            <span aria-hidden="true" className="md-format-glyph">Aa</span>
+            <span aria-hidden="true" className="md-format-glyph" data-glyph="Aa" />
             <span aria-hidden="true" className="md-format-word">{t('mdEditor.format')}</span>
           </button>
           <span className="md-row-emoji">

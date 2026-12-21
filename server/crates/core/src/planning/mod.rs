@@ -18,7 +18,8 @@ pub use derived::DEPENDENCY_EDGES_SQL;
 pub(crate) use derived::{attach_planning, open_blockers, visible};
 use milestones::{MILESTONE_COLUMNS, milestone_from};
 pub use milestones::{
-    MilestoneInput, MilestoneUpdate, create_milestone, set_milestones, update_milestone,
+    MilestoneInput, MilestoneUpdate, create_milestone, delete_milestone, milestone_delete_preview,
+    set_milestones, update_milestone,
 };
 pub use order::Placement;
 pub(crate) use order::{append_order, lock_project, reposition};
@@ -28,7 +29,8 @@ pub use sprint_archive::{
 };
 pub use sprints::{
     CloseChoice, SprintCommand, SprintInput, SprintUpdate, assign_sprint, create_sprint,
-    sprint_close_preview, sprint_command, sprint_results, update_sprint,
+    delete_sprint, sprint_close_preview, sprint_command, sprint_delete_preview, sprint_results,
+    update_sprint,
 };
 pub(crate) use sprints::{SPRINT_COLUMNS, snapshot_assignment_end, sprint_from};
 pub use views::{
@@ -36,13 +38,70 @@ pub use views::{
     create_view, delete_view, list_views, update_view,
 };
 
-use penfii_contracts::ProjectPlanning;
+use penfii_contracts::{PlanningDeletePreview, ProjectPlanning};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::error::CoreError;
 use crate::project_role::require_project_role;
+
+#[derive(sqlx::FromRow)]
+struct DeleteLink {
+    ticket_id: Uuid,
+    channel_id: Option<Uuid>,
+    trashed: bool,
+    category: String,
+}
+
+async fn delete_preview(
+    tx: &mut PgConnection,
+    actor: Uuid,
+    version: i64,
+    links: &[DeleteLink],
+) -> Result<PlanningDeletePreview, CoreError> {
+    let mut preview = PlanningDeletePreview {
+        version,
+        linked_count: 0,
+        done: 0,
+        canceled: 0,
+        unfinished: 0,
+    };
+    let mut access = std::collections::HashMap::new();
+    for link in links {
+        if !derived::visible(tx, &mut access, link.channel_id, actor).await? {
+            continue;
+        }
+        preview.linked_count += 1;
+        match link.category.as_str() {
+            "DONE" => preview.done += 1,
+            "CANCELED" => preview.canceled += 1,
+            _ => preview.unfinished += 1,
+        }
+    }
+    Ok(preview)
+}
+
+async fn check_delete_impact(
+    tx: &mut PgConnection,
+    actor: Uuid,
+    version: i64,
+    links: &[DeleteLink],
+    expected: Option<i64>,
+) -> Result<(), CoreError> {
+    if let Some(expected) = expected
+        && expected
+            != delete_preview(tx, actor, version, links)
+                .await?
+                .linked_count
+    {
+        return Err(CoreError::conflict(
+            "planning_impact_changed",
+            "linked Tickets changed",
+        ));
+    }
+    Ok(())
+}
 
 fn is_unique(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(db) if db.is_unique_violation())
@@ -85,7 +144,7 @@ pub async fn project_planning(
     let mut tx = pool.begin().await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
     let sprints = sqlx::query(&format!(
-        "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE project_id=$1 ORDER BY starts_on, created_at, id"
+        "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE project_id=$1 AND deleted_at IS NULL ORDER BY starts_on, created_at, id"
     ))
     .bind(project_id)
     .fetch_all(&mut *tx)

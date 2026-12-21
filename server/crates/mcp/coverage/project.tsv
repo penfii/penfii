@@ -46,10 +46,13 @@ POST	/v1/workspaces/{id}/projects	tool	project_create
 POST	/v1/projects/{id}/pins/order	tool	project_pin_order
 POST	/v1/projects/{id}/commands/{command}	tool	project_lifecycle
 POST	/v1/channels/{id}/commands/{command}	tool	channel_lifecycle
+GET	/v1/workspaces/{id}/space-archive	web	KEEP-ui: the archive tab of the Workspace screen (Projects and channels the person runs); project_get and channel reads show the archived state, archive_list the Tickets of one Project
 GET	/v1/workspaces/{id}/space-trash	tool	space_trash_list
+GET	/v1/workspaces/{id}/ticket-archive	web	KEEP-ui: the Workspace screen reads the archived Tickets of every Project the person administers in one list; archive_list reads one Project
+GET	/v1/workspaces/{id}/ticket-trash	web	KEEP-ui: the Workspace screen reads the trashed Tickets of every Project the person administers in one list; trash_list reads one Project
 GET	/v1/projects/{id}/lifecycle	web	KEEP-ui: the state a link to a Project shows (the trash notice for the people who restore it); project_get reads archivedAt and space_trash_list finds a trashed one
 GET	/v1/channels/{id}/lifecycle	web	KEEP-ui: the state a link to a channel shows; channel reads carry archivedAt and space_trash_list finds a trashed one
-GET	/v1/projects/{id}/join-guide	web	KEEP-ui: the screen of a Project the person cannot enter names the Workspace owners and admins to ask; it is a web page's help, and the person finds the Project's people with project_members_list where they may
+GET	/v1/projects/{id}/join-guide	tool	project_join_guide
 GET	/v1/projects/{id}/ticket-templates	tool	ticket_template_list
 POST	/v1/projects/{id}/ticket-templates	tool	ticket_template_create
 GET	/v1/ticket-templates/{id}	tool	ticket_template_get
@@ -60,3 +63,9 @@ POST	/v1/projects/{id}/label-groups	tool	label_group_create
 PATCH	/v1/label-groups/{id}	tool	label_group_update
 DELETE	/v1/label-groups/{id}	tool	label_group_delete
 POST	/v1/labels/{id}/commands/move	tool	label_move
+GET	/v1/projects/{id}/purge-impact	web	KEEP-ui: the confirmation screen of a deletion that only the web app can do; it carries the counts the person is shown before they type the name
+GET	/v1/channels/{id}/purge-impact	web	KEEP-ui: the confirmation screen of a deletion that only the web app can do; it carries the counts the person is shown before they type the name
+POST	/v1/projects/{id}/purge	web	KEEP-security: permanent delete of a Project in the trash needs a recent sign-in (RecentActor) and two roles; done in Settings > Workspace > Archive & trash in the web app. Trash and restore are tools
+POST	/v1/channels/{id}/purge	web	KEEP-security: permanent delete of a channel in the trash needs a recent sign-in (RecentActor) and two roles; done in Settings > Workspace > Archive & trash in the web app. Trash and restore are tools
+GET	/v1/workspaces/{id}/trash-settings	web	KEEP-ui: the settings page of the automatic clean-up of the trash; space_trash_list shows what is in the trash
+PUT	/v1/workspaces/{id}/trash-settings	web	KEEP-security: turning the automatic permanent deletion on authorizes the server to delete for good on its own; only a Workspace owner or admin decides it, in the web app

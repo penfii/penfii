@@ -58,7 +58,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("first run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii' AND tablename <> '_sqlx_migrations'",
@@ -76,7 +76,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("third run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.foundation_state WHERE key = 'kept'")
@@ -132,7 +132,7 @@ async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     }
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -426,7 +426,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("0002 over v0.1.0");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     penfii_core::require_current_schema(&pool)
         .await
@@ -475,7 +475,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("second run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -580,7 +580,7 @@ async fn the_split_0003_history_becomes_the_consolidated_0003(pool: PgPool) {
     let after = history(&pool).await;
     // The consolidated 0003 stands in for the five split files, and the build's own later
     // migrations (0004 onward) are applied after it.
-    assert_eq!(after.len(), 9);
+    assert_eq!(after.len(), 10);
     assert_eq!(after[3].0, 4);
     assert_eq!(after[3].1, "after v0 4 1");
     assert_eq!(after[4].0, 5);
@@ -629,7 +629,7 @@ async fn instances_that_start_together_consolidate_the_split_history_once(pool: 
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -771,7 +771,7 @@ async fn the_split_0004_history_becomes_the_consolidated_0004_and_keeps_the_data
     assert!(!run.consolidated_split_0003);
     let after = history(&pool).await;
     // The consolidated 0004 stands in for the two split files; the later ones are applied after it.
-    assert_eq!(after.len(), 9);
+    assert_eq!(after.len(), 10);
     assert_eq!(after[4].0, 5);
     assert_eq!(after[..3], before[..3], "0001 to 0003 are untouched");
     assert_eq!(after[3].0, 4);
@@ -825,7 +825,7 @@ async fn instances_that_start_together_consolidate_the_split_0004_once(pool: PgP
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
 
@@ -885,7 +885,7 @@ async fn a_v0_4_1_database_upgrades_through_the_consolidated_0004(pool: PgPool) 
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     penfii_core::require_current_schema(&pool).await.unwrap();
     // Existing pages and sessions behave as they did: off and ordinary.
@@ -967,7 +967,7 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     let after: Vec<(String, i64, Option<Uuid>)> =
         sqlx::query_as("SELECT kind, position, folder_id FROM penfii.favorites ORDER BY position")
@@ -1019,7 +1019,7 @@ async fn a_v0_5_1_database_takes_ticket_origins_without_guessing_any(pool: PgPoo
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     assert!(exists(&pool, "penfii.ticket_origins").await);
     let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_origins")
@@ -1417,7 +1417,7 @@ async fn the_split_0009_history_becomes_the_consolidated_0009_with_the_schema_of
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     let after = history(&pool).await;
     // The consolidated 0009 stands in for the two split files.
-    assert_eq!(after.len(), 9);
+    assert_eq!(after.len(), 10);
     assert_eq!(after[..8], before[..8], "0001 to 0008 are untouched");
     assert_eq!(after[8].0, 9);
     assert_eq!(after[8].1, "after v0 6 0");
@@ -1521,7 +1521,7 @@ async fn a_v0_6_0_database_upgrades_through_the_consolidated_0009(pool: PgPool) 
     );
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     assert_eq!(history(&pool).await[8].2, consolidated_0009_checksum());
     penfii_core::require_current_schema(&pool).await.unwrap();
@@ -1538,4 +1538,119 @@ async fn a_v0_6_0_database_upgrades_through_the_consolidated_0009(pool: PgPool) 
     .await
     .unwrap();
     assert!(!body.contains("has_project_role"), "{body}");
+}
+
+/// What v0.6.1 shipped: this build's 0001 to 0009.
+fn v0_6_1_build() -> Migrator {
+    let mut migrations = v0_6_0_build().migrations.into_owned();
+    migrations.push(Migration::new(
+        9,
+        Cow::Borrowed("after v0 6 0"),
+        MigrationType::Simple,
+        Cow::Borrowed(include_str!(
+            "../../../database/migrations/0009_after_v0_6_0.sql"
+        )),
+        false,
+    ));
+    Migrator {
+        migrations: Cow::Owned(migrations),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// A v0.6.1 database already holds deleted Doc pages. 0010 gives the pages that one delete moved a batch of their own
+/// (so a restore brings back what went with the page and nothing else), names the person from the delete events, and
+/// leaves live pages and the deleted pages' text alone. Nothing is erased: no page is marked as purged.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_v0_6_1_database_keeps_its_deleted_docs_as_trash_batches(pool: PgPool) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    run_migrator(&pool, &v0_6_1_build(), "penfii")
+        .await
+        .unwrap();
+    let (user, ws, other_ws) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let [live, root, below, later, elsewhere] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::raw_sql(&format!(
+        "INSERT INTO penfii.users (id, email, email_key, display_name) VALUES ('{user}', 'a@x.test', 'a@x.test', 'A');
+         INSERT INTO penfii.workspaces (id, name, time_zone) VALUES ('{ws}', 'Upgrade', 'Asia/Seoul'), ('{other_ws}', 'Other', 'Asia/Seoul');
+         INSERT INTO penfii.doc_pages (id, workspace_id, title, visibility, content_hash, content_md, created_by, deleted_at)
+             VALUES ('{live}', '{ws}', 'Live', 'WORKSPACE', 'h', 'live text', '{user}', NULL),
+                    ('{root}', '{ws}', 'Root', 'WORKSPACE', 'h', 'root text', '{user}', '2026-05-01 10:00:00+00'),
+                    ('{below}', '{ws}', 'Below', 'WORKSPACE', 'h', 'below text', '{user}', '2026-05-01 10:00:00+00'),
+                    ('{later}', '{ws}', 'Later', 'WORKSPACE', 'h', 'later text', '{user}', '2026-05-02 10:00:00+00'),
+                    ('{elsewhere}', '{other_ws}', 'Elsewhere', 'WORKSPACE', 'h', 'else text', '{user}', '2026-05-01 10:00:00+00');
+         INSERT INTO penfii.domain_events (event_id, workspace_id, target_kind, target_id, event_kind, actor_kind, actor_user_id, command_id)
+             VALUES ('{}', '{ws}', 'DOC', '{root}', 'doc.deleted', 'USER', '{user}', '{}');",
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    apply_migrations(&pool).await.expect("upgrade");
+    penfii_core::require_current_schema(&pool).await.unwrap();
+    type Row = (Uuid, Option<Uuid>, Option<Uuid>, bool, String);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, trash_batch_id, trashed_by, purged_at IS NOT NULL, content_md FROM penfii.doc_pages",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let row = |id: Uuid| rows.iter().find(|r| r.0 == id).unwrap().clone();
+    assert_eq!(row(live).1, None, "a live page is in no batch");
+    assert_eq!(row(live).2, None);
+    // The pages one delete moved share a batch, and the person of the event is the person of the batch.
+    assert!(row(root).1.is_some());
+    assert_eq!(row(root).1, row(below).1);
+    assert_eq!(row(root).2, Some(user));
+    assert_eq!(
+        row(below).2,
+        Some(user),
+        "a page without its own event takes the person of its batch"
+    );
+    // Another time and another Workspace are other batches, with nobody named when no event says who.
+    assert!(row(later).1.is_some() && row(later).1 != row(root).1);
+    assert!(
+        row(elsewhere).1.is_some()
+            && row(elsewhere).1 != row(root).1
+            && row(elsewhere).1 != row(later).1
+    );
+    assert_eq!(row(later).2, None);
+    // Nothing is erased, and the text is as it was.
+    assert!(rows.iter().all(|r| !r.3));
+    assert_eq!(row(root).4, "root text");
+    // The trash and a purge are allowed after the upgrade: a row marked purged needs `deleted_at`.
+    let refused = sqlx::query("UPDATE penfii.doc_pages SET purged_at = now() WHERE id = $1")
+        .bind(live)
+        .execute(&pool)
+        .await;
+    assert!(
+        refused.is_err(),
+        "only a page in the trash can be marked as erased"
+    );
+    // The Versions of an erased page may be deleted; those of any other page may not.
+    sqlx::query("INSERT INTO penfii.doc_versions (page_id, version_no, title, content, content_schema_version, content_hash, content_md, source_revision_no, created_by) VALUES ($1, 1, 'v', '{}', 1, 'h', 'x', 1, $2)")
+        .bind(root)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let blocked = sqlx::query("DELETE FROM penfii.doc_versions WHERE page_id = $1")
+        .bind(root)
+        .execute(&pool)
+        .await;
+    assert!(
+        blocked.is_err(),
+        "a Version of a page that is not erased is immutable"
+    );
+    sqlx::query("UPDATE penfii.doc_pages SET purged_at = now() WHERE id = $1")
+        .bind(root)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM penfii.doc_versions WHERE page_id = $1")
+        .bind(root)
+        .execute(&pool)
+        .await
+        .expect("the Versions of an erased page can be removed");
 }

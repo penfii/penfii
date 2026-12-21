@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TicketComment } from '@penfii/contracts'
 import { isApiError, isVersionConflict, newIdempotencyKey } from '@penfii/api-client'
-import { readOnlyRefusal } from '../spaces/lifecycle'
+import { isArchived, readOnlyRefusal } from '../spaces/lifecycle'
 import { api } from '../../api'
 import { Avatar, Button, useConfirm } from '../../design/ui'
 import { AuthorCard } from '../people/AuthorCard'
@@ -341,7 +341,7 @@ function TicketCommentEdit({ comment, initialDraft, keptBase, workspaceId, onSav
 }
 
 /** The comment box lives outside the scrolling area so it is always at the bottom of the panel. */
-export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; workspaceId: string }) {
+export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId: string; workspaceId: string; projectId?: string }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   // SI-12/M52: what is typed outlives a reload, a closed tab and the end of the session.
@@ -353,6 +353,15 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
   const [failed, setFailed] = useState<false | 'error' | 'offline' | 'accessEnded' | 'archived'>(false)
   const clearOffline = useCallback(() => setFailed((now) => (now === 'offline' ? false : now)), [])
   useClearWhenOnline(failed === 'offline', clearOffline)
+  // "The Project is archived" is true only while it is (PFI-178): the line goes when the Project list, read again after the
+  // refusal, says it is active; the text stays, any other failure stays, and the next send is the person's.
+  const archivedAt = useRef(0)
+  const space = useQuery({ ...queries.space(workspaceId), enabled: failed === 'archived' && Boolean(projectId) })
+  const project = space.data?.projects.find((candidate) => candidate.id === projectId)
+  const projectActive = Boolean(project) && !isArchived(project)
+  useEffect(() => {
+    if (failed === 'archived' && projectActive && space.dataUpdatedAt > archivedAt.current) setFailed(false)
+  }, [failed, projectActive, space.dataUpdatedAt])
   const { uploads, readyIds, failed: uploadFailed, blocking, addFiles, retry, remove, settle } = useFileUploads({ workspaceId, busy })
   const inlineFiles = useTicketMarkdownUploads(workspaceId)
   const running = useRef(false)
@@ -393,7 +402,12 @@ export function CommentComposer({ ticketId, workspaceId }: { ticketId: string; w
       // The text stays in the box for another try.
       const ended = isApiError(cause) && (cause.status === 404 || cause.status === 403)
       // The Project was archived while the comment was being written: the text stays and the line says why (PFI-156).
-      if (readOnlyRefusal(cause) === 'project') markWorded(cause)
+      if (readOnlyRefusal(cause) === 'project') {
+        markWorded(cause)
+        archivedAt.current = Date.now()
+        // Ask for the Project's state again: the refusal is the server's word, the list is how this screen learns the rest.
+        void queryClient.invalidateQueries({ queryKey: queries.space(workspaceId).queryKey })
+      }
       setFailed(readOnlyRefusal(cause) === 'project' ? 'archived' : ended ? 'accessEnded' : isOfflineRefusal(cause) ? 'offline' : 'error')
       if (ended) void queryClient.invalidateQueries({ queryKey: queryKeys.ticket(ticketId) })
     } finally {

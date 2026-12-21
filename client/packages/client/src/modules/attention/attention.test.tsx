@@ -7,7 +7,7 @@ const api = vi.hoisted(() => ({
   getInbox: vi.fn(), inboxCommand: vi.fn(), inboxReadAll: vi.fn(),
   getSubscription: vi.fn(), watch: vi.fn(), unwatch: vi.fn(),
   search: vi.fn(), getSpace: vi.fn(), getProjectWorkflow: vi.fn(),
-  getProjectLabels: vi.fn(), listLabelGroups: vi.fn(), listTicketTemplates: vi.fn(), getProjectBoard: vi.fn(), getProjectPermissions: vi.fn(), searchDirectory: vi.fn(), setProjectGrant: vi.fn(), removeProjectGrant: vi.fn(), linkProjectTeam: vi.fn(), unlinkProjectTeam: vi.fn(), setProjectTeamRole: vi.fn(), getProjectTeamMembers: vi.fn(), setDesignation: vi.fn(), getProjectPins: vi.fn(),
+  getProjectLabels: vi.fn(), getProjectCalendar: vi.fn(), listLabelGroups: vi.fn(), listTicketTemplates: vi.fn(), getProjectBoard: vi.fn(), getProjectPermissions: vi.fn(), searchDirectory: vi.fn(), setProjectGrant: vi.fn(), removeProjectGrant: vi.fn(), linkProjectTeam: vi.fn(), unlinkProjectTeam: vi.fn(), setProjectTeamRole: vi.fn(), getProjectTeamMembers: vi.fn(), setDesignation: vi.fn(), getProjectPins: vi.fn(),
   getNotificationPreferences: vi.fn(), saveNotificationPreferences: vi.fn(), getMutedChannels: vi.fn(), muteChannel: vi.fn(),
   getFavorites: vi.fn(), getFavoriteFolders: vi.fn(), createFavoriteFolder: vi.fn(), deleteFavoriteFolder: vi.fn(), moveFavorite: vi.fn(), renameFavoriteFolder: vi.fn(),
   orderFavorites: vi.fn(), removeFavorite: vi.fn(), getLater: vi.fn(), setReminder: vi.fn(), cancelReminder: vi.fn(), updateLater: vi.fn(), removeLater: vi.fn(),
@@ -54,6 +54,7 @@ beforeEach(() => {
   api.getFavoriteFolders.mockResolvedValue([])
   api.getLater.mockResolvedValue([])
   api.getSpace.mockResolvedValue({ teams: [], projects: [], channels: [], dms: [] })
+  api.getProjectCalendar.mockRejectedValue(new Error('no calendar in this test'))
 })
 afterEach(cleanup)
 
@@ -67,6 +68,22 @@ describe('Inbox', () => {
     fireEvent.click(screen.getByText('Mina assigned a Task to you'))
     await waitFor(() => expect(api.inboxCommand).toHaveBeenCalledWith('i1', 'read', { expectedVersion: 1, until: undefined }))
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/w/w/projects/p1/work?panel=ticket:t1'))
+  })
+
+  it('tells a rule that a closed channel stopped from one that lost its approval, and opens the rule (PFI-178)', async () => {
+    const stopped = (id: string, params: object) => item({ id, kind: 'automation.rule_suspended', subject: { kind: 'PROJECT', id: 'p1', title: 'Alpha' }, link: { type: 'project', projectId: 'p1' }, actor: null, params: { ruleId: 'r1', ruleName: 'Announce releases', projectId: 'p1', ...params } })
+    api.getInbox.mockResolvedValue({ items: [
+      stopped('a', { reason: 'TARGET_ARCHIVED', targetKind: 'CHANNEL', targetId: 'c1', targetName: 'release-notice' }),
+      stopped('b', { reason: 'TARGET_ARCHIVED', targetKind: 'CHANNEL', targetId: 'c1' }),
+      stopped('c', { reason: 'APPROVAL_LOST' }),
+    ], nextCursor: null, unreadCount: 3, unreadCapped: false })
+    api.inboxCommand.mockResolvedValue({ id: 'a', state: 'READ', version: 2 })
+    mount('/w/w/inbox', '/w/:workspaceId/inbox', <InboxPage />)
+    expect(await screen.findByText('Announce releases · Stopped: its channel #release-notice was archived.')).toBeTruthy()
+    expect(screen.getByText('Announce releases · Stopped: a channel it writes to is archived or in the trash.')).toBeTruthy()
+    expect(screen.getByText('Announce releases · Stopped: the approver lost the authority.')).toBeTruthy()
+    fireEvent.click(screen.getByText('Announce releases · Stopped: its channel #release-notice was archived.'))
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/w/w/automation/r1'))
   })
 
   it('keeps loading while a page only adds to one DM row, so the list never shows a lone row and a dead Load more', async () => {
@@ -205,7 +222,7 @@ describe('Watch button', () => {
     api.getSubscription.mockResolvedValue({ targetKind: 'TICKET', targetId: 't1', mode: 'NONE', watching: false, version: 0 })
     api.watch.mockResolvedValue({ watching: true })
     mount('/x', '/x', <WatchButton kind="TICKET" targetId="t1" />)
-    const button = await screen.findByRole('button', { name: 'Get ordinary updates for this item' })
+    const button = await screen.findByRole('button', { name: 'Watch: get ordinary updates for this item' })
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(button)
     await waitFor(() => expect(api.watch).toHaveBeenCalledWith('TICKET', 't1'))
@@ -474,6 +491,28 @@ describe('Project permissions', () => {
     expect(document.querySelector('.life-frozen')?.hasAttribute('inert')).toBe(true)
     expect(document.querySelector('.life-frozen')?.querySelector('.templates-card')).not.toBeNull()
     expect(screen.queryByRole('button', { name: 'New group' })).toBeNull()
+  })
+
+  it('shows the templates, labels, estimate unit and calendar of an archived Project as values with a read-only state, without pickers or arrows (PFI-178)', async () => {
+    api.getProjectBoard.mockResolvedValue({ canManageWorkflow: false, canEdit: false, states: [], estimateUnit: 'POINTS' })
+    api.getSpace.mockResolvedValue({ teams: [], channels: [], dms: [], projects: [{ id: 'p', name: 'Old', archivedAt: '2026-12-01T00:00:00Z', canManage: true }] })
+    api.getProjectPermissions.mockResolvedValue(permissions)
+    api.getProjectPins.mockResolvedValue({ pins: [], canManage: true })
+    api.getProjectLabels.mockResolvedValue([{ id: 'l1', name: 'bug', groupId: null }])
+    api.listLabelGroups.mockResolvedValue([])
+    api.listTicketTemplates.mockResolvedValue([{ id: 'tt1', name: 'Bug report', summary: 'for bugs', isDefault: true, version: 1, unavailable: [], labelIds: [] }])
+    api.getProjectCalendar.mockResolvedValue({ calendar: { version: 2, timeZone: 'Asia/Seoul', definition: { version: 1, week: { mon: [{ from: '09:00', to: '18:00' }] }, holidays: [] } }, suggestion: null, canManage: true })
+    mount('/w/w/projects/p/settings', '/w/:workspaceId/projects/:projectId/settings', <ProjectSettings workspaceId="w" projectId="p" />)
+    expect(await screen.findByText('Bug report')).toBeTruthy()
+    const frozen = document.querySelector('.life-frozen') as HTMLElement
+    await waitFor(() => expect(frozen.querySelector('.calendar-settings .prop-frozen')).not.toBeNull())
+    // One read-only state on each card, the values as text, and nothing that opens, adds or changes.
+    expect(within(frozen).getAllByText('Read only')).toHaveLength(4)
+    expect(frozen.querySelectorAll('select, input, textarea')).toHaveLength(0)
+    expect(within(frozen).queryByRole('button')).toBeNull()
+    expect(within(frozen).getByText('Asia/Seoul')).toBeTruthy()
+    expect(within(frozen).getByText('09:00–18:00')).toBeTruthy()
+    expect(within(frozen).getByText('Default')).toBeTruthy()
   })
 
   it('shows a person the Space does not list as an admin of the archived Project only the labels, to read (PFI-169)', async () => {

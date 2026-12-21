@@ -40,3 +40,9 @@ POST	/v1/docs/{id}/move-preview	tool	doc_move_preview
 GET	/v1/workspaces/{id}/doc-templates/{templateId}	tool	doc_template_get
 POST	/v1/markdown/convert	web	KEEP-technical: the editor converts a legacy draft or pasted text to Markdown for its preview; tools take {format, value} (markdown, plain, richtext) directly, so there is nothing to convert first
 GET	/v1/docs/{id}/ticket-source	excluded	KEEP-technical (duplicate): ticket_create takes derivedFrom {docId, commentId} and the server runs the same check (docs::ticket_source::require_safe) before the Ticket is written, so a refused call answers audience_cannot_read; a separate pre-check adds nothing for an agent
+GET	/v1/workspaces/{id}/docs/trash	tool	doc_trash_list
+GET	/v1/docs/{id}/restore-places	tool	doc_restore_places
+POST	/v1/docs/{id}/restore	tool	doc_restore
+GET	/v1/docs/{id}/delete-preview	excluded	KEEP-ui: the count the web app's confirmation shows before a move to the trash; doc_delete answers with the pages it moved, and an agent does not confirm with a person
+GET	/v1/docs/{id}/purge-preview	web	KEEP-security: the confirmation of a permanent erase, which is a web-only action (POST /v1/docs/{id}/purge needs a recent sign-in)
+POST	/v1/docs/{id}/purge	web	KEEP-security: irreversible; needs a recent sign-in (RecentActor). Move to trash and restore are available in MCP (doc_delete, doc_restore)

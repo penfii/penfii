@@ -53,7 +53,7 @@ export function DocPlaceEntries({ workspaceId, page, close, onAction }: { worksp
 
 export function DocDeleteEntry({ page, close, onAction }: { page: DocPage; close: () => void; onAction: (action: PlaceAction) => void }) {
   const { t } = useI18n()
-  return page.rights.manage ? <button type="button" className="menu-danger" onClick={() => { close(); onAction({ kind: 'delete' }) }}>{t('docs.delete')}</button> : null
+  return page.rights.manage ? <button type="button" className="menu-danger" onClick={() => { close(); onAction({ kind: 'delete' }) }}>{t('docs.del.confirm')}</button> : null
 }
 
 export function DocPlaceDialogs({ workspaceId, page, scopeProjectId, action, onDone }: {

@@ -1,10 +1,10 @@
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Space } from '@penfii/contracts'
 
-const api = vi.hoisted(() => ({ getSpace: vi.fn(), getFavorites: vi.fn(), me: vi.fn(), listPeople: vi.fn(), getProjectPermissions: vi.fn(), getProjectBoard: vi.fn(), getProjectMembers: vi.fn(), getProjectJoinGuide: vi.fn() }))
+const api = vi.hoisted(() => ({ getSpace: vi.fn(), getFavorites: vi.fn(), me: vi.fn(), listPeople: vi.fn(), getProjectPermissions: vi.fn(), getProjectBoard: vi.fn(), getProjectMembers: vi.fn(), getProjectJoinGuide: vi.fn(), getProjectLifecycle: vi.fn() }))
 vi.mock('../api', () => ({ api }))
 vi.mock('../modules/work/Work', () => ({ Work: () => createElement('p', null, 'INSIDE') }))
 vi.mock('../modules/work/PlanningPage', () => ({ PlanningPage: () => createElement('p', null, 'INSIDE') }))
@@ -20,6 +20,9 @@ vi.mock('./SpacePage', () => ({ ConversationFrame: () => createElement('p', null
 
 import { ProjectsPage } from './ProjectsPage'
 import { renderWithProviders } from '../test/renderWithProviders'
+import { NoticeHost, dismissNotice } from '../design/notices'
+import { clearProjectGone, markProjectGone } from '../modules/work/projectGone'
+import { ApiError } from '@penfii/api-client'
 
 const space = {
   teams: [],
@@ -82,6 +85,33 @@ describe('Project participation', () => {
     expect(screen.queryByText('INSIDE')).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.queryByText(/첫 페이지/)).toBeNull()
+  })
+})
+
+describe('A Project another session moves to the trash (PFI-178)', () => {
+  beforeEach(() => { api.getProjectLifecycle.mockRejectedValue(new ApiError(404, 'not_found', 'gone')) })
+  afterEach(() => { clearProjectGone('in'); dismissNotice() })
+
+  it('hides the Project tabs and its inside as soon as its feed says "not found", before the Space has answered', async () => {
+    mount('/w/w/projects/in/work')
+    expect((await screen.findAllByText('INSIDE')).length).toBeGreaterThan(0)
+    expect(document.querySelector('.project-tabs')).not.toBeNull()
+    act(() => markProjectGone('in'))
+    // The Space still lists it, yet nothing of the inside is shown, so none of its reads is made.
+    await waitFor(() => expect(document.querySelector('.project-tabs')).toBeNull())
+    expect(screen.queryByText('INSIDE')).toBeNull()
+  })
+
+  it('says once that the Project can no longer be opened when the Space stops listing it, and shows no tabs', async () => {
+    const view = renderWithProviders(<><NoticeHost /><Routes><Route path="/w/:workspaceId/projects/:projectId/:view" element={<ProjectsPage />} /></Routes></>, { route: '/w/w/projects/in/work' })
+    expect((await screen.findAllByText('INSIDE')).length).toBeGreaterThan(0)
+    api.getSpace.mockResolvedValue({ ...space, projects: [] })
+    await act(async () => { await view.client.invalidateQueries({ queryKey: ['space'] }) })
+    expect(await screen.findByText(/이 프로젝트를 더 이상 열 수 없습니다/)).toBeTruthy()
+    expect(document.querySelector('.project-tabs')).toBeNull()
+    // Reading the Space again changes nothing: the notice is not repeated.
+    await act(async () => { await view.client.invalidateQueries({ queryKey: ['space'] }) })
+    expect(screen.getAllByText(/이 프로젝트를 더 이상 열 수 없습니다/)).toHaveLength(1)
   })
 })
 

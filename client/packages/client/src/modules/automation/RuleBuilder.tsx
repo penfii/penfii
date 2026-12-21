@@ -17,6 +17,7 @@ import { TriggerEditor } from './TriggerEditor'
 import { describeRule } from './summary'
 import { serverFieldError } from './serverFieldError'
 import { automationKeys } from './keys'
+import { suspendedNext, suspendedText } from './suspendedText'
 import { browserZone, timeZones } from '../work/zonedTime'
 import { emptyLeaf, missingForActivation, normalize, stepOf, variablesFor, type Branch, type Definition } from './model'
 import { focusFirstOver } from '../../ui/countedInput'
@@ -204,7 +205,8 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
 
       {rule.state === 'SUSPENDED' ? (
         <p className="automation-banner" role="alert">
-          {t(`automation.suspended.${rule.suspendedReason ?? 'APPROVAL_LOST'}` as MessageKey)}{' '}
+          {suspendedText(rule, t)}{' '}
+          {suspendedNext(rule, t) ? <span className="hint">{suspendedNext(rule, t)}{' '}</span> : null}
           {approvalLost || rule.suspendedReason ? <Button variant="secondary" onClick={() => toggle.mutate()} disabled={toggle.isPending}>{t('automation.reapprove')}</Button> : null}
         </p>
       ) : null}

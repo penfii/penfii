@@ -45,6 +45,13 @@ bases() {
                                if (toupper($(i+1)) == "AS") stage[$(i+2)] = 1 }' "$1" | awk '!seen[$0]++'
 }
 
+record_caddy_modules() {
+  local image="$1"
+  printf 'caddy-module-report %s\n' "$image" >> "$inputs"
+  docker run --rm --network none --cap-drop ALL --read-only --platform linux/amd64 --entrypoint cat \
+    "$image" /usr/share/doc/penfii/caddy-modules.txt >> "$inputs"
+}
+
 for name in "${IMAGES[@]}"; do
   case "$name" in
     core-api) file="$SRC/docker/server/Dockerfile"; ctx="$SRC"; desc="Penfii server (core-api) and operator CLI (admin-cli)";;
@@ -53,6 +60,7 @@ for name in "${IMAGES[@]}"; do
     *) echo "error: unknown image $name" >&2; exit 2;;
   esac
   ref="$PREFIX/$name:$VERSION"
+  inputs="$OUT/$name.inputs.txt"
   if [ "$PUSH" = 1 ] && docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
     have="$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>/dev/null \
       | python3 -I -c 'import json,sys
@@ -61,11 +69,16 @@ d=d.get("linux/amd64", d) if isinstance(d, dict) and "config" not in d else d
 print((d.get("config") or {}).get("Labels", {}).get("org.opencontainers.image.revision",""))' || true)"
     [ "$have" = "$SHA" ] || { echo "error: $ref already exists with revision '${have:-unknown}', not $SHA; refusing to replace it" >&2; exit 1; }
     echo "== $ref exists with revision $SHA: kept, not rebuilt"
-    echo "$name=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')" >> "$OUT/digests.txt"
+    digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "error: cannot resolve $ref" >&2; exit 1; }
+    echo "$name=$digest" >> "$OUT/digests.txt"
+    if [ "$name" = web ] && grep -q '/usr/share/doc/penfii/caddy-modules.txt' "$file"; then
+      printf 'source %s %s\n' "$SHA" "$TAG" > "$inputs"
+      record_caddy_modules "${ref%:*}@$digest"
+    fi
     continue
   fi
   echo "== building $ref from $TAG ($SHA)"
-  inputs="$OUT/$name.inputs.txt"
   { echo "source $SHA $TAG"; echo "dockerfile ${file#"$SRC"/} sha256:$(sha256sum "$file" | cut -d' ' -f1)"
     echo "security-refresh $REFRESH"; echo "builder $BUILDER"; } > "$inputs"
   pins=()
@@ -89,9 +102,16 @@ print((d.get("config") or {}).get("Labels", {}).get("org.opencontainers.image.re
   if [ "$PUSH" = 1 ]; then args+=(--push --provenance=mode=max --sbom=true); else args+=(--load); fi
   docker "${args[@]}" "$ctx"
   if [ "$PUSH" = 1 ]; then
-    python3 -I -c 'import json,sys;print(sys.argv[1]+"="+json.load(open(sys.argv[2]))["containerimage.digest"])' "$name" "$OUT/$name.metadata.json" >> "$OUT/digests.txt"
+    digest="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$OUT/$name.metadata.json")"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "error: missing registry digest for $ref" >&2; exit 1; }
+    echo "$name=$digest" >> "$OUT/digests.txt"
+    image="${ref%:*}@$digest"
   else
-    echo "$name=$(docker image inspect --format '{{.Id}}' "$ref")" >> "$OUT/digests.txt"
+    image="$(docker image inspect --format '{{.Id}}' "$ref")"
+    echo "$name=$image" >> "$OUT/digests.txt"
+  fi
+  if [ "$name" = web ] && grep -q '/usr/share/doc/penfii/caddy-modules.txt' "$file"; then
+    record_caddy_modules "$image"
   fi
 done
 cat "$OUT/digests.txt"

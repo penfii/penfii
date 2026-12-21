@@ -1670,6 +1670,7 @@ pub async fn create_project_keyed(
         participating: true,
         can_manage: true,
         can_edit: true,
+        join_contacts: None,
     };
     if let Some(key) = idempotency_key {
         crate::platform::finish(&mut tx, workspace_id, actor_id, key, 201, &project).await?;
@@ -1730,7 +1731,7 @@ pub async fn update_project_estimate_unit(
             .await?;
         sqlx::query(
             "UPDATE penfii.sprints SET estimate_unit=$2, version=version+1
-             WHERE project_id=$1 AND state='PLANNED'",
+             WHERE project_id=$1 AND deleted_at IS NULL AND state='PLANNED'",
         )
         .bind(project_id)
         .bind(unit)
@@ -1766,7 +1767,7 @@ pub async fn update_project_estimate_unit(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(project_from(row, teams, true, true, true))
+    Ok(project_from(row, teams, true, true, true, None))
 }
 
 /// Suggests a Prefix for a Project name and says whether a typed Prefix can be used.
@@ -1829,28 +1830,17 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     .bind(workspace_id)
     .fetch_all(&mut *tx)
     .await?;
-    let participating: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM penfii.projects WHERE workspace_id = $1 AND penfii.in_share_scope(id, NULL, $2)",
-    )
-    .bind(workspace_id)
-    .bind(user_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    // What the person manages (Project admin, directly or by group); the client shows its actions by it.
-    let mut managing: Vec<Uuid> = Vec::new();
-    let mut editing: Vec<Uuid> = Vec::new();
-    for id in &participating {
-        let (_, role) = crate::project_role::project_role(&mut tx, *id, user_id).await?;
-        if role.as_deref().is_some_and(crate::project_role::can_manage) {
-            managing.push(*id);
-        }
-        if role
-            .as_deref()
-            .is_some_and(crate::project_role::can_collaborate)
-        {
-            editing.push(*id);
-        }
-    }
+    let roles =
+        crate::project_role::workspace_project_roles(&mut tx, workspace_id, user_id).await?;
+    // Who to ask about a Project the person does not take part in (PFI-171): one query for all of them, so a row of the
+    // list shows its admins without a request of its own. A Project with none contactable has no entry.
+    let outside: Vec<Uuid> = projects
+        .iter()
+        .map(|row| row.id)
+        .filter(|id| !roles.contains_key(id))
+        .collect();
+    let mut join_contacts =
+        crate::space_lifecycle::project_admin_contacts(&mut tx, user_id, &outside).await?;
     let links = sqlx::query_as::<_, (Uuid, Uuid)>(
         "SELECT pt.project_id, pt.team_id
          FROM penfii.project_teams pt
@@ -1915,16 +1905,12 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     let sidebar = conversation_sidebar(&mut tx, user_id, &joined_ids, &dm_ids).await?;
     tx.commit().await?;
 
-    let mut team_ids_by_project: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+    let mut team_ids_by_project = std::collections::HashMap::<Uuid, Vec<Uuid>>::new();
     for (project_id, team_id) in links {
-        if let Some((_, ids)) = team_ids_by_project
-            .iter_mut()
-            .find(|(id, _)| *id == project_id)
-        {
-            ids.push(team_id);
-        } else {
-            team_ids_by_project.push((project_id, vec![team_id]));
-        }
+        team_ids_by_project
+            .entry(project_id)
+            .or_default()
+            .push(team_id);
     }
 
     // An archived place takes no new messages, so it has no unread to total: its channels show none, and the sidebar's
@@ -1939,15 +1925,19 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
         projects: projects
             .into_iter()
             .map(|row| {
-                let team_ids = team_ids_by_project
-                    .iter()
-                    .find(|(id, _)| *id == row.id)
-                    .map(|(_, ids)| ids.clone())
-                    .unwrap_or_default();
-                let taking_part = participating.contains(&row.id);
-                let can_manage = managing.contains(&row.id);
-                let can_edit = editing.contains(&row.id) && row.archived_at.is_none();
-                project_from(row, team_ids, taking_part, can_manage, can_edit)
+                let team_ids = team_ids_by_project.remove(&row.id).unwrap_or_default();
+                let role = roles.get(&row.id).copied();
+                let taking_part = role.is_some();
+                let can_manage = role.is_some_and(crate::project_role::can_manage);
+                let can_edit = role.is_some_and(crate::project_role::can_collaborate)
+                    && row.archived_at.is_none();
+                let contacts = join_contacts.remove(&row.id).map(|contacts| {
+                    penfii_contracts::ProjectJoinContacts {
+                        contact_scope: "PROJECT_ADMINS".to_owned(),
+                        contacts,
+                    }
+                });
+                project_from(row, team_ids, taking_part, can_manage, can_edit, contacts)
             })
             .collect(),
         channels: channels
@@ -2152,6 +2142,7 @@ fn project_from(
     participating: bool,
     can_manage: bool,
     can_edit: bool,
+    join_contacts: Option<penfii_contracts::ProjectJoinContacts>,
 ) -> Project {
     Project {
         id: row.id,
@@ -2166,6 +2157,7 @@ fn project_from(
         participating,
         can_manage,
         can_edit,
+        join_contacts,
     }
 }
 

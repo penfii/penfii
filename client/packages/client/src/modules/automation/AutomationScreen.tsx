@@ -16,6 +16,7 @@ import { PersonPicker } from '../spaces/PersonPicker'
 import { OwnerPicker } from './OwnerPicker'
 import { RuleBuilder } from './RuleBuilder'
 import { serverFieldError } from './serverFieldError'
+import { suspendedNext, suspendedText } from './suspendedText'
 import { RunLog } from './RunHistory'
 import { useRememberedScroll } from './listScroll'
 import { emptyDefinition } from './model'
@@ -120,7 +121,7 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
               <Link to={`/w/${workspaceId}/automation/${rule.id}`} state={{ from: `/w/${workspaceId}/automation${params.toString() ? `?${params.toString()}` : ''}`, returnTo }}>{rule.name}</Link>
               <Badge tone={rule.state === 'ACTIVE' ? 'accent' : 'neutral'}>{t(`automation.state.${rule.state}` as MessageKey)}</Badge>
               {rule.hasUnpublishedChanges ? <Badge tone="preview">{t('automation.draftChanges')}</Badge> : null}
-              {rule.state === 'SUSPENDED' && rule.suspendedReason ? <span className="hint">{t(`automation.suspended.${rule.suspendedReason}` as MessageKey)}</span> : null}
+              {rule.state === 'SUSPENDED' && rule.suspendedReason ? <span className="hint">{suspendedText(rule, t)}{suspendedNext(rule, t) ? ` ${suspendedNext(rule, t)}` : ''}</span> : null}
             </div>
             {rule.description ? <p className="hint automation-rule-description">{rule.description}</p> : null}
             <p className="hint">{projectName(rule.projectId)} · {t('automation.owner')}: {rule.ownerName}{rule.activeVersionNo ? ` · v${rule.activeVersionNo}` : ''}</p>

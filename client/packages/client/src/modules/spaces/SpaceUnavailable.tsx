@@ -47,7 +47,7 @@ function SpaceUnavailableBody({ kind, id, workspaceId, fallback }: { kind: Space
   return (
     <section className="empty-state life-link-state" aria-labelledby="life-link-title">
       <h2 id="life-link-title">{t('life.link.trashedTitle', { kind: word })}</h2>
-      <p>{t('life.link.trashedBody', { name: state.name, kind: word, date: formatDate(locale, { year: 'numeric', month: 'numeric', day: 'numeric' }, new Date(state.trashed.trashedAt)) })}</p>
+      <p>{t(`life.link.trashedBody.${inTrash}`, { name: state.name, date: formatDate(locale, { year: 'numeric', month: 'numeric', day: 'numeric' }, new Date(state.trashed.trashedAt)) })}</p>
       {failed ? <p className="board-error" role="alert">{t('life.failed.restore')}</p> : null}
       <div className="empty-actions">
         <Button type="button" disabled={busy} onClick={() => void restore()}>{t('life.link.restore')}</Button>

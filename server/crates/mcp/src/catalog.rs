@@ -273,13 +273,13 @@ pub(crate) fn uuid_property(description: &str) -> Value {
     json!({"type": "string", "format": "uuid", "description": description})
 }
 
-/// A Markdown write field, including the one-minor window for legacy richtext input.
+/// A Markdown write field (`richtext` was refused from v0.7.0 on, PFI-197).
 pub(crate) fn markdown_input(description: &str) -> Value {
     json!({"type": "object",
-           "description": format!("{description} Use markdown for Markdown source or plain for literal text. Legacy richtext is converted with a deprecation warning in v0.6."),
+           "description": format!("{description} Use markdown for Markdown source or plain for literal text."),
            "properties": {
-               "format": {"type": "string", "enum": ["markdown", "plain", "richtext"]},
-               "value": {"type": ["string", "object"], "description": "Text for markdown or plain, a legacy document object for richtext."}
+               "format": {"type": "string", "enum": ["markdown", "plain"]},
+               "value": {"type": "string", "description": "The text: Markdown source for markdown, literal text for plain."}
            },
            "required": ["format", "value"], "additionalProperties": false})
 }

@@ -52,6 +52,8 @@ Where file uploads are available, choose the attachment button, paste a file fro
 
 In a document, an uploaded file can appear in the body at the cursor. Its Markdown link is inserted after the upload finishes. A picture, video, or sound goes in as a paragraph of its own, and several files go in the order you chose them. In chat, uploaded files appear as attachments on the message. Wait for uploads to finish before saving or sending. Readers need permission to open the attached file.
 
+A PDF opens in a viewer on the page instead of downloading: choose **Preview** on the attachment, or its name in a Markdown link. The viewer loads only the pages near the one you are reading. Type a page number, use the arrow buttons, or zoom with **Zoom in** and **Zoom out**; **Fit width** is the starting size on a phone and **Fit page** on a larger screen. **Esc** (or **Back** on a phone) closes it and returns you to the attachment. **Download** keeps the original file. If you lose access to the file while it is open, the viewer says so and stops showing it; a password-protected PDF cannot be previewed, but it can be downloaded. Text in a PDF cannot be selected or searched in the viewer yet.
+
 ## Edit text with restricted references
 
 **Restricted** in Preview or the saved text means you lack access to the target. In **Write**, leave its placeholder intact to keep the reference while editing the surrounding text. Delete the whole placeholder if you want to remove the reference. The placeholder belongs to that revision of the text, so keep it in the original edit.

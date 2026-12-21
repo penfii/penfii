@@ -11,7 +11,10 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{Actor, Body, MdBody, Q, Renamed, optional_idempotency_key, present_or_null};
+use crate::extract::{
+    Actor, Body, MdBody, OptionalBody, Q, RecentActor, Renamed, optional_idempotency_key,
+    present_or_null,
+};
 
 use axum::Router;
 use axum::routing::{delete, get, patch, post, put};
@@ -40,6 +43,12 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/v1/docs/{id}/move", post(move_doc))
         .route("/v1/docs/{id}/move-preview", post(preview_move_doc))
+        .route("/v1/docs/{id}/delete-preview", get(delete_doc_preview))
+        .route("/v1/workspaces/{id}/docs/trash", get(list_doc_trash))
+        .route("/v1/docs/{id}/restore-places", get(doc_restore_places))
+        .route("/v1/docs/{id}/restore", post(restore_doc))
+        .route("/v1/docs/{id}/purge-preview", get(purge_doc_preview))
+        .route("/v1/docs/{id}/purge", post(purge_doc))
         .route("/v1/workspaces/{id}/docs/home", get(doc_home))
         .route("/v1/workspaces/{id}/docs/recent", get(doc_recent))
         .route("/v1/workspaces/{id}/docs/activity", get(doc_activity))
@@ -538,6 +547,8 @@ async fn set_doc_participants(
     Ok(Json(result?).into_response())
 }
 
+/// Moves the page, and the pages below it that the person manages, to the trash (it stays there until it is restored or
+/// erased). `204`.
 async fn delete_doc(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -545,6 +556,105 @@ async fn delete_doc(
 ) -> Result<Response, ApiError> {
     docs::delete(&state.pool, user, id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// What the confirmation of the move to the trash shows: the pages that go with the page and the ones that go up.
+async fn delete_doc_preview(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    Ok(Json(docs::trash_preview(&state.pool, user, id).await?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrashListQuery {
+    project_id: Option<Uuid>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+/// The pages of a Workspace that are in the trash and that this person may read, newest first.
+async fn list_doc_trash(
+    State(state): State<AppState>,
+    Path(workspace_id): Path<Uuid>,
+    Q(query): Q<TrashListQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    Ok(Json(
+        docs::trash::list(
+            &state.pool,
+            user,
+            workspace_id,
+            query.project_id,
+            query.cursor,
+            query.limit,
+        )
+        .await?,
+    )
+    .into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct PlacesQuery {
+    q: Option<String>,
+}
+
+/// The places a page in the trash can be restored to, for the person who restores it.
+async fn doc_restore_places(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Q(query): Q<PlacesQuery>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    Ok(
+        Json(docs::trash::restore_places(&state.pool, user, id, query.q.as_deref()).await?)
+            .into_response(),
+    )
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RestoreDocBody {
+    /// Absent: the place the page was in. A page id: under that page. `null`: the top of the tree.
+    #[serde(default, deserialize_with = "present_or_null")]
+    parent_id: Option<Option<Uuid>>,
+}
+
+/// Restores a page from the trash, with the pages that went with it, and answers the page as it is now.
+async fn restore_doc(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+    OptionalBody(body): OptionalBody<RestoreDocBody>,
+) -> Result<Response, ApiError> {
+    let place = match body.parent_id {
+        None => docs::trash::Place::Original,
+        Some(parent) => docs::trash::Place::Parent(parent),
+    };
+    let mut restored = docs::trash::restore(&state.pool, user, id, place).await?;
+    restored["doc"] = docs::get(&state.pool, user, id).await?;
+    Ok(Json(restored).into_response())
+}
+
+/// What erasing the page would remove and keep, for the confirmation.
+async fn purge_doc_preview(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+) -> Result<Response, ApiError> {
+    Ok(Json(docs::trash::purge_preview(&state.pool, user, id).await?).into_response())
+}
+
+/// Erases a page in the trash for good. Needs a recent sign-in (`403 reauth_required` otherwise) and is not offered over
+/// MCP (`web_only`).
+async fn purge_doc(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    RecentActor(user): RecentActor,
+) -> Result<Response, ApiError> {
+    Ok(Json(docs::trash::purge(&state.pool, user, id).await?).into_response())
 }
 
 #[derive(serde::Deserialize)]

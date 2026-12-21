@@ -103,14 +103,27 @@ describe('a file link written in a message', () => {
   })
   it('of an earlier version opens through the message\'s files without listing them again', async () => {
     localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
+    const notes: MessageAttachment = { ...attached, filename: 'report.txt', mime: 'text/plain' }
+    const view = render(
+      <I18nProvider>
+        <MessageBody message={{ deleted: false, bodyMd: `was [x](penfii:file/${FILE_ID})` }} linkFiles={[notes]} />
+      </I18nProvider>,
+    )
+    await view.findByText(/was/)
+    await waitFor(() => expect(view.container.querySelector('.md-body a')).not.toBeNull())
+    expect(view.container.querySelector('.md-body a')!.getAttribute('href')).toBe(`/v1/attachments/${notes.id}/content`)
+    expect(view.queryByRole('link', { name: /^Download: / })).toBeNull()
+  })
+  it('of a PDF keeps the message\'s route for the link and for the download beside it, which the viewer opened by the link does not replace', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'en-US')
     const view = render(
       <I18nProvider>
         <MessageBody message={{ deleted: false, bodyMd: `was [x](penfii:file/${FILE_ID})` }} linkFiles={[attached]} />
       </I18nProvider>,
     )
     await view.findByText(/was/)
-    await waitFor(() => expect(view.container.querySelector('.md-body a')).not.toBeNull())
-    expect(view.container.querySelector('.md-body a')!.getAttribute('href')).toBe(`/v1/attachments/${attached.id}/content`)
-    expect(view.queryByRole('link', { name: /^Download: / })).toBeNull()
+    await waitFor(() => expect(view.container.querySelector('.md-body a.md-file')).not.toBeNull())
+    expect(view.container.querySelector('.md-body a.md-file')!.getAttribute('href')).toBe(`/v1/attachments/${attached.id}/content`)
+    expect(view.getByRole('link', { name: 'Download: report.pdf' }).getAttribute('href')).toBe(`/v1/attachments/${attached.id}/content`)
   })
 })

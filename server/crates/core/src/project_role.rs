@@ -13,6 +13,8 @@
 //! Roles are `ADMIN` > `EDITOR` > `VIEWER`. A direct grant may still be stored as the legacy `OWNER`, which
 //! means `ADMIN`: [`normalize`] and [`rank_sql`] are the only places that say so.
 
+use std::collections::HashMap;
+
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
@@ -71,16 +73,10 @@ pub(crate) async fn project_role_in_trash(
     Ok((workspace_id, role))
 }
 
-async fn project_role_sources_in(
-    conn: &mut PgConnection,
-    project_id: Uuid,
-    user_id: Uuid,
-    with_trashed: bool,
-) -> Result<(Uuid, Option<String>, Vec<&'static str>), CoreError> {
-    // Each source yields its best rank, or NULL when the person has no role from it.
-    let row = sqlx::query(&format!(
-        "SELECT p.workspace_id, p.trashed_at IS NOT NULL AS trashed,
-          (SELECT {direct} FROM penfii.project_user_grants g
+/// Each source yields its best rank, or NULL. Both the individual and Space reads apply this rule.
+fn rank_columns() -> String {
+    format!(
+        "(SELECT {direct} FROM penfii.project_user_grants g
             WHERE g.project_id=p.id AND g.user_id=$2) AS direct_rank,
           (SELECT max({group})
              FROM penfii.project_group_grants g
@@ -90,14 +86,51 @@ async fn project_role_sources_in(
              WHERE g.project_id=p.id AND (gm.user_id=$2 OR tm.user_id=$2)) AS group_rank,
           (SELECT max({team})
              FROM penfii.project_teams pt JOIN penfii.team_members tm ON tm.team_id=pt.team_id
-             WHERE pt.project_id=p.id AND pt.access_role IS NOT NULL AND tm.user_id=$2) AS team_rank,
-          wm.state='ACTIVE' AS active
-         FROM penfii.projects p
-         LEFT JOIN penfii.workspace_members wm ON wm.workspace_id=p.workspace_id AND wm.user_id=$2
-         WHERE p.id=$1",
+             WHERE pt.project_id=p.id AND pt.access_role IS NOT NULL AND tm.user_id=$2) AS team_rank",
         direct = rank_sql("g.role"),
         group = rank_sql("g.role"),
         team = rank_sql("pt.access_role"),
+    )
+}
+
+/// Read the effective role in every accessible Project of a Workspace in one query.
+pub(crate) async fn workspace_project_roles(
+    conn: &mut PgConnection,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> Result<HashMap<Uuid, &'static str>, CoreError> {
+    let ranks = rank_columns();
+    let rows = sqlx::query_as::<_, (Uuid, Option<i32>)>(&format!(
+        "SELECT p.id, GREATEST(r.direct_rank, r.group_rank, r.team_rank)
+         FROM penfii.projects p
+         JOIN penfii.workspace_members wm
+           ON wm.workspace_id=p.workspace_id AND wm.user_id=$2 AND wm.state='ACTIVE'
+         CROSS JOIN LATERAL (SELECT {ranks}) r
+         WHERE p.workspace_id=$1 AND p.trashed_at IS NULL",
+    ))
+    .bind(workspace_id)
+    .bind(user_id)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, rank)| rank.and_then(role_of_rank).map(|role| (id, role)))
+        .collect())
+}
+
+async fn project_role_sources_in(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+    with_trashed: bool,
+) -> Result<(Uuid, Option<String>, Vec<&'static str>), CoreError> {
+    let ranks = rank_columns();
+    let row = sqlx::query(&format!(
+        "SELECT p.workspace_id, p.trashed_at IS NOT NULL AS trashed,
+          {ranks}, wm.state='ACTIVE' AS active
+         FROM penfii.projects p
+         LEFT JOIN penfii.workspace_members wm ON wm.workspace_id=p.workspace_id AND wm.user_id=$2
+         WHERE p.id=$1",
     ))
     .bind(project_id)
     .bind(user_id)

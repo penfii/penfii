@@ -176,6 +176,10 @@ pub struct Project {
     /// takes part and reads, but is refused when creating, so a picker of Projects for a new Ticket leaves it out.
     #[serde(default)]
     pub can_edit: bool,
+    /// Up to three contactable Project admins to ask about taking part, for a Project the person does not take part in
+    /// and that has any (PFI-171). Display name and avatar only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_contacts: Option<ProjectJoinContacts>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1423,6 +1427,8 @@ pub struct ProjectView {
     /// already the one that falls back to the default grouping, and this names the group that is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_label_group_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_planning_ids: Vec<Uuid>,
     pub version: i64,
     pub can_edit: bool,
     pub created_at: DateTime<Utc>,
@@ -2123,9 +2129,14 @@ pub struct TrashedTicket {
     /// When the automatic purge takes it; none when the automatic purge is off.
     #[serde(default)]
     pub purge_at: Option<DateTime<Utc>>,
-    /// `children` or `dependencies` while either keeps it from being purged, automatically or by hand.
+    /// `project_archived`, `children` or `dependencies` while one keeps it from being purged, automatically or by hand.
     #[serde(default)]
     pub purge_blocked: Option<String>,
+    /// The Ticket's Project, for the Workspace lists that hold Tickets of several Projects.
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub project_name: Option<String>,
 }
 
 /// A Ticket in a Project's archive: kept for the record, readable, not editable.
@@ -2141,6 +2152,11 @@ pub struct ArchivedTicket {
     pub archived_by_name: Option<String>,
     /// The Ticket was also moved to the trash; it must be restored from there first.
     pub trashed: bool,
+    /// The Ticket's Project, for the Workspace lists that hold Tickets of several Projects.
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub project_name: Option<String>,
 }
 
 /// One page of a Project's archive. `total` counts every archived Ticket the reader may see, `matched` those that
@@ -2198,8 +2214,12 @@ pub struct AutomationRuleSummary {
     pub owner_name: String,
     /// `DRAFT`, `ACTIVE`, `DISABLED` or `SUSPENDED`.
     pub state: String,
-    /// `APPROVAL_LOST`, `REPEATED_FAILURES` or `SCOPE_INVALID` while suspended.
+    /// `APPROVAL_LOST`, `TARGET_ARCHIVED`, `REPEATED_FAILURES`, `SCOPE_INVALID` or `TRANSITION_REMOVED` while suspended.
+    /// `TARGET_ARCHIVED` is not a loss of authority: a channel the rule writes to was archived or put in the trash
+    /// (PFI-178). Restoring the channel neither starts the rule nor sends what was queued; a person approves it again.
     pub suspended_reason: Option<String>,
+    /// The channel that stopped the rule, for `TARGET_ARCHIVED`; absent for every other reason.
+    pub suspended_target: Option<AutomationSuspendedTarget>,
     /// The published version that runs, if any.
     pub active_version_no: Option<i32>,
     /// `EVENT`, `SCHEDULE`, `DUE_DATE` or `MANUAL` (of the active version, else of the draft).
@@ -2210,6 +2230,17 @@ pub struct AutomationRuleSummary {
     /// Runs that ended in a result that needs action in the last 7 days (PFI-128).
     pub recent_problems: AutomationRecentProblems,
     pub updated_at: DateTime<Utc>,
+}
+
+/// What stopped a rule that names a target (PFI-178).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationSuspendedTarget {
+    /// `CHANNEL`.
+    pub kind: String,
+    pub id: Uuid,
+    /// The channel's name; absent when the viewer may not read the channel (a channel in the trash, or a private one).
+    pub name: Option<String>,
 }
 
 /// What a rule's list row says about its recent runs. The same definition as the run log's `PROBLEMS` result filter:
@@ -2579,12 +2610,52 @@ pub struct TrashedSpace {
     pub trashed_by_name: String,
     /// `ACTIVE`, or `ARCHIVED` when it was archived before it was moved to the trash.
     pub restores_to: String,
+    /// When the Workspace's automatic clean-up deletes it: `trashedAt` plus the period. None while the clean-up is off, so
+    /// no date is promised that nothing will keep. Only the Workspace's list carries it.
+    #[serde(default)]
+    pub purge_at: Option<DateTime<Utc>>,
+    /// Why this person cannot delete it for good now (`workspace_admin_required`, `channel_manager_required`), so the
+    /// screen says so before the confirmation opens. None when they may. Only the Workspace's list carries it.
+    #[serde(default)]
+    pub purge_refusal: Option<String>,
+    /// Why nobody can delete it, by hand or by the clean-up, until something else is dealt with
+    /// (`has_bound_tickets`: a private channel that still has Tickets made in it). Only the Workspace's list carries it.
+    #[serde(default)]
+    pub purge_blocked: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceTrash {
     pub items: Vec<TrashedSpace>,
+}
+
+/// A Project or a channel that is archived (not in the trash), as the people who run it see it in the Workspace's archive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedSpace {
+    /// `PROJECT` or `CHANNEL`.
+    pub kind: String,
+    pub id: Uuid,
+    pub name: String,
+    pub ticket_prefix: Option<String>,
+    /// A channel's visibility, `PUBLIC` or `PRIVATE`.
+    pub visibility: Option<String>,
+    pub project_id: Option<Uuid>,
+    pub project_name: Option<String>,
+    /// A channel's Project is archived too: the channel is read-only because of it as well as by its own mark.
+    pub project_archived: bool,
+    /// A Project's Tickets that are neither purged nor in the trash.
+    pub ticket_count: Option<i64>,
+    pub archived_at: DateTime<Utc>,
+    pub archived_by: Option<Uuid>,
+    pub archived_by_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceArchive {
+    pub items: Vec<ArchivedSpace>,
 }
 
 /// What a link to a Project or a channel shows to someone who may restore it while it is in the trash: its name, when it
@@ -2600,24 +2671,143 @@ pub struct SpaceLifecycleState {
     pub trashed: Option<TrashedSpace>,
 }
 
-/// One person a member who cannot enter a Project may ask how to take part: a Workspace owner or admin (PFI-124).
+/// The request to delete a Project or channel in the trash for good (PFI-170). The name is typed by the person in the
+/// confirmation (a channel's with or without its `#`); `expectedTrashedAt` is the time the confirmation was opened for, so a
+/// Project or channel that was restored and trashed again since is not deleted on the strength of the old confirmation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpacePurgeRequest {
+    pub confirm_name: String,
+    #[serde(default)]
+    pub expected_trashed_at: Option<DateTime<Utc>>,
+}
+
+/// What a permanent deletion removes, counted over what the person asking may read. A kind that holds content the person
+/// cannot read (a private channel they are not in) is named in `restricted` and left out of the counts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpacePurgeCounts {
+    pub channels: i64,
+    pub tickets: i64,
+    pub docs: i64,
+    pub messages: i64,
+    pub files: i64,
+}
+
+/// The confirmation of a permanent deletion: who may run it, what goes and what stays. Read-only and never a proof of
+/// anything: the deletion itself checks everything again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpacePurgeImpact {
+    /// `PROJECT` or `CHANNEL`.
+    pub kind: String,
+    pub id: Uuid,
+    pub name: String,
+    pub ticket_prefix: Option<String>,
+    pub trashed_at: DateTime<Utc>,
+    /// The person may delete it for good now. When false, `refusal` says why.
+    pub can_purge: bool,
+    /// `workspace_admin_required`, `project_admin_required` or `channel_manager_required`; a blocker (`has_bound_tickets`).
+    pub refusal: Option<String>,
+    pub counts: SpacePurgeCounts,
+    /// Kinds of content the person cannot read that are deleted too (`CHANNEL`), without a count.
+    pub restricted: Vec<String>,
+    /// How long a sign-in counts as recent for this action, in seconds.
+    pub reauth_window_seconds: i64,
+    /// The person's session is recent enough now.
+    pub recently_authenticated: bool,
+}
+
+/// The answer to a permanent deletion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpacePurgeResult {
+    pub kind: String,
+    pub id: Uuid,
+    pub name: String,
+    pub ticket_prefix: Option<String>,
+    pub counts: SpacePurgeCounts,
+    pub purged_at: DateTime<Utc>,
+}
+
+/// The Workspace's setting of the automatic clean-up of the trash (PFI-195), as the people who may read it see it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashSettings {
+    /// Projects and channels in the trash are deleted for good after `spaceCleanupDays`. Off until an owner or admin
+    /// turns it on.
+    pub space_cleanup_enabled: bool,
+    pub space_cleanup_days: i32,
+    /// For `expectedVersion` of the next save; 0 until the first save.
+    pub version: i64,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_by: Option<Uuid>,
+    /// The person may change the setting (Workspace owner or admin).
+    pub can_manage: bool,
+    /// Days a Ticket stays in the trash before the server deletes it, from the server's own setting; 0 when it is off.
+    /// Read-only here.
+    pub ticket_retention_days: i64,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub last_run_purged: Option<i32>,
+    pub last_run_held: Option<i32>,
+    pub last_run_failed: Option<i32>,
+}
+
+/// A save of the setting. `confirmEligible` is the person's yes to the items that the new setting makes due at once: a save
+/// that would delete something at the next pass is refused (409 `cleanup_would_delete`, with the counts) until it is given.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrashSettingsUpdate {
+    pub space_cleanup_enabled: bool,
+    pub space_cleanup_days: i32,
+    pub expected_version: i64,
+    #[serde(default)]
+    pub confirm_eligible: bool,
+}
+
+/// One person a member who cannot enter a Project may ask how to take part (PFI-124, PFI-171): a contactable Project
+/// admin (a display name and an avatar, nothing else) or, when the Project has none, a Workspace owner or admin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JoinGuideContact {
     pub user_id: Uuid,
     pub display_name: String,
-    pub role: String,
+    /// Only on a Workspace fallback contact (`OWNER` or `ADMIN`); a Project contact carries no role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub has_avatar: bool,
 }
 
 /// What the screen of a Project the person cannot enter shows: the Project's name, whether it is archived, and up to three
-/// Workspace owners and admins to ask (the owner first, then by name; the person themself and accounts that are
-/// disabled are left out). Nothing of the Project's own people, roles, counts or content.
+/// people to ask (PFI-171). `contactScope` says who they are: `PROJECT_ADMINS` (contactable admins of the Project, directly
+/// granted ones first, then by name) or `WORKSPACE_ADMINS` (the Workspace owner first, then admins, when the Project has no
+/// contactable admin; the person themself and disabled accounts are left out in both). Nothing of the Project's other
+/// people, roles, counts or content.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectJoinGuide {
     pub project_id: Uuid,
     pub name: String,
     pub archived: bool,
+    pub contact_scope: String,
     pub contacts: Vec<JoinGuideContact>,
+}
+
+/// The contactable Project admins a Space list carries for a Project the person does not take part in, so that its row can
+/// show who to ask without a request of its own (PFI-171). Absent when the Project has none (the guide then falls back to
+/// the Workspace's admins) and for a Project the person takes part in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectJoinContacts {
+    pub contact_scope: String,
+    pub contacts: Vec<JoinGuideContact>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanningDeletePreview {
+    pub version: i64,
+    pub linked_count: i64,
+    pub done: i64,
+    pub canceled: i64,
+    pub unfinished: i64,
 }

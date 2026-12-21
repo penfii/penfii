@@ -16,6 +16,12 @@ import { refreshOwn } from '../work/ownWrites'
  * hold), whether it was archived, restore, and purge for good (`canPurge`: the server lets only the Project's admin do it). The server
  * searches, filters, sorts and counts the whole trash and hands it out a page at a time.
  */
+/** The words for why a trashed Ticket cannot be purged yet (PFI-192). */
+function blockedText(reason: 'project_archived' | 'children' | 'dependencies'): 'admin.trash.projectArchived' | 'admin.trash.hasChildren' | 'admin.trash.hasDependencies' {
+  if (reason === 'project_archived') return 'admin.trash.projectArchived'
+  return reason === 'children' ? 'admin.trash.hasChildren' : 'admin.trash.hasDependencies'
+}
+
 export function TrashSection({ projectId, canPurge }: { projectId: string; canPurge: boolean }) {
   const { t, locale } = useI18n()
   const queryClient = useQueryClient()
@@ -79,11 +85,13 @@ export function TrashSection({ projectId, canPurge }: { projectId: string; canPu
                 <small className="hint">{t('admin.trash.by', { name: ticket.trashedByName ?? '', when: formatStamp(ticket.trashedAt, locale) })}</small>
                 {ticket.purgeBlocked ? (
                   <small className="board-error trash-held">
-                    {ticket.purgeAt ? `${t('admin.trash.held')}: ` : ''}{t(ticket.purgeBlocked === 'children' ? 'admin.trash.hasChildren' : 'admin.trash.hasDependencies')}
+                    {ticket.purgeAt ? `${t('admin.trash.held')}: ` : ''}{t(blockedText(ticket.purgeBlocked))}
                   </small>
                 ) : ticket.purgeAt ? (
                   <small className="hint">{t('admin.trash.purgeAt', { when: formatStamp(ticket.purgeAt, locale) })}</small>
-                ) : null}
+                ) : (
+                  <small className="hint">{t('admin.trash.noAuto')}</small>
+                )}
                 {ticket.archived ? <small className="hint">{t('admin.trash.archivedNote')}</small> : null}
                 <Button variant="secondary" disabled={busy} aria-label={`${t('admin.trash.restore')} ${ticket.key}`} onClick={() => void perform(() => api.restoreTicketFromTrash(ticket.id), refresh)}>
                   {t('admin.trash.restore')}
@@ -92,7 +100,7 @@ export function TrashSection({ projectId, canPurge }: { projectId: string; canPu
                   <Button
                     variant="ghost"
                     disabled={busy || Boolean(ticket.purgeBlocked)}
-                    title={ticket.purgeBlocked ? t(ticket.purgeBlocked === 'children' ? 'admin.trash.hasChildren' : 'admin.trash.hasDependencies') : undefined}
+                    title={ticket.purgeBlocked ? t(blockedText(ticket.purgeBlocked)) : undefined}
                     aria-label={`${t('admin.trash.purge')} ${ticket.key}`}
                     onClick={() => {
                       void confirm({ title: t('admin.trash.purge'), body: t('admin.trash.purgeConfirm', { key: ticket.key }), confirmLabel: t('admin.trash.purge') }).then((ok) => {

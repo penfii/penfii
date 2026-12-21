@@ -30,7 +30,7 @@ import { renderWithProviders } from '../../test/renderWithProviders'
 
 const summary = (over: Record<string, unknown> = {}) => ({
   id: 'r1', workspaceId: 'w', scopeKind: 'PROJECT', projectId: 'p1', name: 'Escalate', description: null, ownerUserId: 'u', ownerName: 'Owner',
-  state: 'DRAFT', suspendedReason: null, activeVersionNo: null, triggerKind: 'EVENT', draftRevision: 1, hasUnpublishedChanges: false, recentProblems: { count: 0, windowDays: 7, since: '2026-12-02T00:00:00Z', latestAt: null, lastFinishedState: null }, updatedAt: '2026-12-09T00:00:00Z', ...over,
+  state: 'DRAFT', suspendedReason: null, suspendedTarget: null, activeVersionNo: null, triggerKind: 'EVENT', draftRevision: 1, hasUnpublishedChanges: false, recentProblems: { count: 0, windowDays: 7, since: '2026-12-02T00:00:00Z', latestAt: null, lastFinishedState: null }, updatedAt: '2026-12-09T00:00:00Z', ...over,
 })
 const detail = (over: Record<string, unknown> = {}) => ({
   ...summary(over),
@@ -78,6 +78,18 @@ describe('Automation rule list', () => {
     expect(await screen.findByText('Escalate')).toBeTruthy()
     expect(screen.getAllByText('Suspended').some((el) => el.classList.contains('badge'))).toBe(true)
     expect(screen.getByText(/the approver lost the authority/)).toBeTruthy()
+  })
+
+  it('says a rule stopped by an archived channel in its own words, names the channel only when the server did, and never says the approver lost the authority (PFI-178)', async () => {
+    api.listAutomationRules.mockResolvedValue({ rules: [
+      summary({ id: 'r1', name: 'Announce', state: 'SUSPENDED', suspendedReason: 'TARGET_ARCHIVED', suspendedTarget: { kind: 'CHANNEL', id: 'c1', name: 'release-notice' } }),
+      summary({ id: 'r2', name: 'Announce more', state: 'SUSPENDED', suspendedReason: 'TARGET_ARCHIVED', suspendedTarget: { kind: 'CHANNEL', id: 'c2', name: null } }),
+    ] })
+    renderAt('/w/w/automation')
+    expect(await screen.findByText(/The rule stopped because its channel #release-notice was archived\./)).toBeTruthy()
+    expect(screen.getByText(/The rule stopped because a channel it writes to is archived or in the trash\./)).toBeTruthy()
+    expect(screen.getAllByText(/Runs that were waiting are not sent/)).toHaveLength(2)
+    expect(screen.queryByText(/approver lost the authority/)).toBeNull()
   })
 
   it('says in words how many runs of the last 7 days failed or were blocked, and links to exactly those runs (PFI-128)', async () => {

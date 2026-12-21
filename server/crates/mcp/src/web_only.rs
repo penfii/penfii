@@ -72,6 +72,24 @@ pub const ENTRIES: &[Entry] = &[
         where_in_web: "Project > Trash",
     },
     Entry {
+        action: "Delete a Project or a channel in the trash for good",
+        handlers: &["purge_project", "purge_channel"],
+        why: "Irreversible; it needs a recent sign-in and both roles (the Project's admin or the channel's manager, and a Workspace owner or admin). Archive, trash and restore are available in MCP.",
+        where_in_web: "Settings > Workspace > Archive & trash (설정 > 작업공간 > 보관함·휴지통)",
+    },
+    Entry {
+        action: "Turn the automatic permanent deletion of the trash on or off, or change its period",
+        handlers: &[],
+        why: "It authorizes the server to delete Projects and channels for good on its own schedule; only the Workspace's owners and admins decide it, in the web app.",
+        where_in_web: "Settings > Workspace > Archive & trash > Automatic clean-up",
+    },
+    Entry {
+        action: "Erase a Doc in the trash for good",
+        handlers: &["purge_doc"],
+        why: "Irreversible; needs a recent sign-in. Moving to the trash and restoring are available in MCP.",
+        where_in_web: "Docs trash",
+    },
+    Entry {
         action: "Create or rotate a Channel webhook",
         handlers: &["create_webhook", "rotate_webhook"],
         why: "The answer carries the webhook's secret; needs a recent sign-in. Listing and revoking webhooks are available in MCP.",
@@ -105,6 +123,11 @@ pub const FORBIDDEN_OPERATIONS: &[&str] = &[
     "policy.set",
     "workspace.set_mcp_policy",
     "ticket.purge",
+    "project.purge",
+    "channel.purge",
+    "space.purge",
+    "trash.settings_set",
+    "doc.purge",
     "webhook.create",
     "webhook.rotate",
     "project.admin_recovery",
@@ -139,6 +162,10 @@ mod tests {
         (
             "routes/tickets.rs",
             include_str!("../../http-api/src/routes/tickets.rs"),
+        ),
+        (
+            "routes/lifecycle.rs",
+            include_str!("../../http-api/src/routes/lifecycle.rs"),
         ),
         (
             "routes/project.rs",

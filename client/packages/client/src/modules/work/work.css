@@ -52,6 +52,7 @@
 .progress-mini { display: inline-block; width: 28px; height: 4px; border-radius: 2px; background: var(--bg-sunken); overflow: hidden; }
 .progress-mini span { display: block; height: 100%; background: var(--accent); }
 .avatar { display: inline-grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--bg-sunken); color: var(--text-secondary); font-size: .6rem; font-weight: 650; flex: none; }
+.avatar[data-initials]::before { content: attr(data-initials); }
 
 .kind-chip, .type-chip, .priority-chip, .label-chip, .state-chip, .current-chip { display: inline-flex; align-items: center; padding: 0 .4rem; border-radius: 999px; font-size: .68rem; line-height: 1.5; white-space: nowrap; background: var(--bg-sunken); color: var(--text-secondary); }
 .kind-epic { background: var(--epic-soft); color: var(--epic-text); }
@@ -124,6 +125,7 @@
 .prop-value { min-width: 0; }
 .prop-value select, .prop-value input[type="date"] { border-color: transparent; box-shadow: none; background-color: transparent; padding-block: .3rem; }
 .prop-value select:hover:not(:disabled), .prop-value input[type="date"]:hover:not(:disabled) { border-color: var(--border-strong); }
+.prop-frozen { display: block; padding: .3rem .5rem; overflow-wrap: anywhere; }
 .prop-value select:disabled, .prop-value input:disabled { opacity: 1; color: var(--text); cursor: default; }
 .prop-inline { display: flex; align-items: center; gap: var(--space-2); }
 .prop-inline input[type="date"] { width: auto; }
@@ -1262,7 +1264,8 @@ span.list-row-check { display: inline-block; }
 .add-existing-row:hover, .add-existing-row:focus-visible { background: var(--bg-muted); }
 .add-existing-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .add-existing-parent { color: var(--text-muted); white-space: nowrap; }
-.add-existing-actions, .add-existing-foot { display: flex; gap: 8px; justify-content: flex-end; }
+.add-existing-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.add-existing-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 
 .label-picker-grouped { display: grid; gap: 8px; }
 .label-section { border: 0; margin: 0; padding: 0; min-width: 0; }
@@ -1283,6 +1286,8 @@ span.list-row-check { display: inline-block; }
 .templates-list, .label-list, .conflict-list { list-style: none; margin: 0; padding: 0; display: grid; }
 .templates-row, .label-row, .conflict-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .templates-row-main { flex: 1; display: grid; gap: 2px; min-width: 0; }
+/* A grid item stretches to the row: the 'default' badge keeps the width of its text (PFI-178). */
+.templates-row-main > .state-chip { justify-self: start; }
 .label-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* The group picker keeps its own width; at the Select's default 100% it left the name no room and the name wrapped one letter per line. */
 .label-row select { width: auto; flex: 0 1 12rem; min-width: 7.5rem; }

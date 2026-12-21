@@ -26,13 +26,14 @@ export function isPenfiiUrl(value: string): boolean {
 
 /** What the app knows about a reference for this viewer now (CONTRACT 10.1). Never network inside render. */
 export type RefResolution =
-  | { state: 'ok'; label: string; href?: string; icon?: string }
+  /** `trashed`: a Doc in the trash that the reader may open (read-only); the chip says so instead of naming it. */
+  | { state: 'ok'; label: string; href?: string; icon?: string; trashed?: boolean }
   | { state: 'restricted' }
   | { state: 'missing' }
   | { state: 'loading' }
 
 export type FileResolution =
-  | { state: 'ok'; kind: 'image' | 'video' | 'audio' | 'file'; name: string; url: string; mime?: string; size?: number }
+  | { state: 'ok'; kind: 'image' | 'video' | 'audio' | 'pdf' | 'file'; name: string; url: string; mime?: string; size?: number }
   | { state: 'restricted' | 'missing' | 'loading' }
 
 /** Where a file's bytes are read from. The server checks the attachment relation and the viewer's access on every read. */

@@ -12,6 +12,8 @@ export const lifecycleKo = {
   'life.same.archived': '이미 같은 상태입니다. 현재 상태를 보여 드립니다.',
   'life.changed.state': '확인창을 연 뒤 상태가 달라져 실행하지 않았습니다. 바뀐 현재 상태를 보여 드립니다.',
   // Archived screens
+  'life.readOnly': '읽기 전용',
+  'life.project.unavailableNow': '이 프로젝트를 더 이상 열 수 없습니다. 휴지통으로 옮겨졌거나 접근 권한이 바뀌었을 수 있습니다.',
   'life.badge.archived': '보관됨',
   'life.banner.project': '보관된 프로젝트입니다. 읽을 수만 있습니다.',
   'life.banner.projectBy': '{date} {name} 님이 보관 · 자동화와 예약이 멈춰 있습니다.',
@@ -37,7 +39,7 @@ export const lifecycleKo = {
   // Sidebar group
   'life.sidebar.archivedChannels': '보관된 채널',
   // Trash screen
-  'life.trash.title': '프로젝트·채널 휴지통',
+  'life.trash.title': '보관함·휴지통',
   // Lists and search
   'life.list.showArchived': '보관된 프로젝트 보기',
   'life.list.trashLink': '휴지통',
@@ -45,7 +47,16 @@ export const lifecycleKo = {
   'life.search.archivedProject': '보관된 프로젝트',
   'life.search.archivedChannel': '보관된 채널',
   // Access guide (PFI-124)
-  'guide.admins': '작업공간 관리자',
+  'guide.admins': '프로젝트 관리자',
+  'guide.workspaceAdmins': '작업공간 관리자',
+  'guide.workspaceIntro': '이 프로젝트에 연락할 수 있는 관리자가 없어 작업공간 관리자를 안내합니다.',
+  'guide.hint': '메시지 창에 문의 문구를 넣어 둡니다. 직접 확인하고 보내기를 눌러야 전송됩니다.',
+  'guide.stackLabel': '관리자',
+  'guide.howToShort': '참여 요청',
+  'guide.nowMember': '이제 이 프로젝트에 참여하고 있습니다.',
+  'guide.openProject': '프로젝트 열기',
+  'guide.noticeInserted': '프로젝트 참여 문의 문구를 넣어 두었습니다. 내용을 확인하고 직접 보내 주세요.',
+  'guide.noticeKept': '쓰던 초안이 있어 문의 문구를 넣지 않았습니다. 필요하면 직접 덧붙여 주세요.',
   'guide.role.OWNER': '작업공간 소유자',
   'guide.role.ADMIN': '작업공간 관리자',
   'guide.message': '메시지 보내기',

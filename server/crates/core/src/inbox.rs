@@ -524,6 +524,32 @@ async fn decorate(
             }
         }
     }
+    // A rule that a closed channel stopped names the channel (PFI-178), but only to a person who may read it now: the name
+    // was kept when the item was made, and reading access can change after that.
+    let named_channels: Vec<Uuid> = out
+        .iter()
+        .filter_map(|item| {
+            item.params.get("targetName").filter(|n| !n.is_null())?;
+            item.params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .and_then(|c| Uuid::parse_str(c).ok())
+        })
+        .collect();
+    if !named_channels.is_empty() {
+        let readable = crate::visibility::channels(conn, actor, &named_channels).await?;
+        for item in &mut out {
+            let readable_here = item
+                .params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .and_then(|c| Uuid::parse_str(c).ok())
+                .is_some_and(|c| readable.contains(&c));
+            if !readable_here && let Some(map) = item.params.as_object_mut() {
+                map.remove("targetName");
+            }
+        }
+    }
     Ok(out)
 }
 

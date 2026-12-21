@@ -8,6 +8,7 @@ import { Button } from '../../design/ui'
 import { notify } from '../../design/notices'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useI18n } from '../../i18n/I18nProvider'
+import { koreanParticle } from '../../i18n/koreanParticle'
 import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
@@ -15,6 +16,11 @@ import { refreshTicketChanges } from './refresh'
 import { errorCode } from './ticketModel'
 
 const SEARCH_DELAY_MS = 200
+
+/** A Ticket named in a sentence: its key and its title, so two Tickets with similar keys are not confused (PFI-178). */
+const named = (ticket: { key: string; title: string }) => `${ticket.key} “${ticket.title}”`
+/** The sentence's values for a Ticket that is moved or added: the name, and the Korean particles that follow it and the Ticket it goes to. */
+const particlesOf = (moved: { title: string }, destination?: { title: string }) => ({ object: koreanParticle(moved.title, 'object'), direction: koreanParticle(destination?.title ?? '', 'direction') })
 
 /** Why an add was refused, as the sentence the picker shows next to the list. */
 function addErrorKey(cause: unknown): { key: MessageKey; gone: boolean } {
@@ -109,7 +115,7 @@ export function AddExistingChild({
       // One read of each query for the Tickets that changed (the child, its new parent and the parent it left): two calls would
       // each read the Board again and the second would cancel the first.
       await refreshTicketChanges(queryClient, parent.projectId, [{ ticketId: candidate.id }, { ticketId: parent.id }, ...(candidate.currentParent ? [{ ticketId: candidate.currentParent.id }] : [])])
-      notify({ kind: 'success', message: t(`work.children.existing.added.${kind}`, { key: candidate.key }) })
+      notify({ kind: 'success', message: t(`work.children.existing.added.${kind}`, { moved: named(candidate), ...particlesOf(candidate) }) })
       onAdded(candidate.id)
       close()
     } catch (cause) {
@@ -130,9 +136,9 @@ export function AddExistingChild({
       {chosen ? (
         <div className="add-existing-confirm" role="group" aria-label={t('work.children.existing.confirm')}>
           {chosen.currentParent ? (
-            <p>{t('work.children.existing.move', { key: chosen.key, from: chosen.currentParent.key, to: parent.key })}</p>
+            <p>{t('work.children.existing.move', { moved: named(chosen), from: named(chosen.currentParent), to: named(parent), ...particlesOf(chosen, parent) })}</p>
           ) : (
-            <p>{t(`work.children.existing.addTo.${kind}`, { key: chosen.key })}</p>
+            <p>{t(`work.children.existing.addTo.${kind}`, { moved: named(chosen), ...particlesOf(chosen) })}</p>
           )}
           {chosen.sprintChange ? (
             <p>{t('work.children.existing.sprint', { from: chosen.sprintChange.from ?? t('work.children.existing.noSprint'), to: chosen.sprintChange.to ?? t('work.children.existing.noSprint') })}</p>
@@ -193,8 +199,12 @@ export function AddExistingChild({
           <Sheet open title={t(`work.children.addExisting.${kind}`)} onClose={close}>{body}</Sheet>
         ) : (
           <div className="add-existing-popover" role="dialog" aria-label={t(`work.children.addExisting.${kind}`)}>
+            {/* The way out is in the header, where the dialog starts, not under a list that can be long (PFI-178). */}
+            <div className="add-existing-head">
+              <strong>{t(`work.children.addExisting.${kind}`)}</strong>
+              <Button type="button" variant="secondary" onClick={close}>{t('close')}</Button>
+            </div>
             {body}
-            <div className="add-existing-foot"><Button type="button" variant="secondary" onClick={close}>{t('close')}</Button></div>
           </div>
         )
       ) : null}

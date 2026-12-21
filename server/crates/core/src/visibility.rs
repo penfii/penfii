@@ -461,9 +461,35 @@ pub async fn doc_rights(
     actor: Uuid,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, DocRights>, CoreError> {
+    doc_rights_in(conn, actor, ids, false).await
+}
+
+/// What a person may do with a Doc page that is in the trash (not erased). The share rules are those of the live page, so
+/// whoever could read it can read it in the trash and whoever managed it manages it there (restore and purge are
+/// decided from `manage`). Nobody edits a page in the trash: `edit` is always false. A page in an archived or trashed
+/// Project keeps its `manage`: restoring it is refused for that reason by the restore itself, with its own answer.
+pub async fn trashed_doc_rights(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, DocRights>, CoreError> {
+    doc_rights_in(conn, actor, ids, true).await
+}
+
+async fn doc_rights_in(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+    trashed: bool,
+) -> Result<HashMap<Uuid, DocRights>, CoreError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+    let state = if trashed {
+        "p.deleted_at IS NOT NULL AND p.purged_at IS NULL"
+    } else {
+        "p.deleted_at IS NULL"
+    };
     let rows = sqlx::query(&format!(
         "SELECT p.id, p.visibility, p.created_by, wm.role AS workspace_role, pp.access_role,
                 {DOC_READABLE} AS can_read,
@@ -473,7 +499,7 @@ pub async fn doc_rights(
          JOIN penfii.workspace_members wm
            ON wm.workspace_id = p.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
          LEFT JOIN penfii.doc_page_participants pp ON pp.page_id = p.id AND pp.user_id = $2
-         WHERE p.id = ANY($1) AND p.deleted_at IS NULL",
+         WHERE p.id = ANY($1) AND {state}",
     ))
     .bind(ids)
     .bind(actor)
@@ -499,7 +525,10 @@ pub async fn doc_rights(
         // with the Project's people is not, `penfii.in_share_scope`). Nobody edits or manages it until the Project is back.
         if row.try_get::<bool, _>("project_closed")? {
             rights.edit = false;
-            rights.manage = false;
+            rights.manage = rights.manage && trashed;
+        }
+        if trashed {
+            rights.edit = false;
         }
         out.insert(id, rights);
     }
@@ -520,7 +549,7 @@ pub async fn docs(
         .collect())
 }
 
-/// Files that Docs make readable: a File attached to a live Doc page the person can read.
+/// Files that Docs make readable: a File attached to a Doc page the person can read, live or in the trash.
 pub async fn doc_files(
     conn: &mut PgConnection,
     actor: Uuid,
@@ -542,7 +571,15 @@ pub async fn doc_files(
         .iter()
         .map(|r| r.try_get("page_id"))
         .collect::<Result<_, _>>()?;
-    let readable = docs(conn, actor, &pages).await?;
+    let mut readable = docs(conn, actor, &pages).await?;
+    // A page in the trash is read-only for whoever could read it, so the pictures and files in it stay readable too.
+    readable.extend(
+        trashed_doc_rights(conn, actor, &pages)
+            .await?
+            .into_iter()
+            .filter(|(_, rights)| rights.read)
+            .map(|(id, _)| id),
+    );
     let mut out = HashSet::new();
     for row in rows {
         let page: Uuid = row.try_get("page_id")?;

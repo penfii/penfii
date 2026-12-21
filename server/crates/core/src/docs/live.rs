@@ -26,6 +26,8 @@ const KINDS: &[&str] = &[
     "doc.participants_changed",
     "doc.version_created",
     "doc.deleted",
+    "doc.restored",
+    "doc.purged",
     "doc.comment_created",
     "doc.comment_edited",
     "doc.comment_deleted",

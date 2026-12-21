@@ -37,8 +37,17 @@ function FieldSelect({ draft, value, onChoose, ...rest }: Omit<SelectHTMLAttribu
   return <ChosenSelect {...rest} value={value} holdChosen onChoose={onChoose} />
 }
 
-export function PriorityField({ value, onChange, disabled, draft }: { value: string | null; onChange: (value: string | null) => void; disabled: boolean; draft?: boolean }) {
+/**
+ * A value of a Project that is read-only (archived, PFI-178): the text itself, with no picker and no arrow, so nothing looks
+ * as if it could be pressed. Its name is the row's label next to it.
+ */
+function Frozen({ text }: { text: string }) {
+  return <span className="prop-frozen">{text}</span>
+}
+
+export function PriorityField({ value, onChange, disabled, draft, frozen }: { value: string | null; onChange: (value: string | null) => void; disabled: boolean; draft?: boolean; frozen?: boolean }) {
   const { t } = useI18n()
+  if (frozen) return <Frozen text={isPriority(value) ? t(`work.priority.${value}`) : t('work.priority.none')} />
   return (
     <FieldSelect draft={draft} aria-label={t('work.field.priority')} value={isPriority(value) ? value : ''} onChoose={(next) => onChange(next || null)} disabled={disabled}>
       <option value="">{t('work.priority.none')}</option>
@@ -50,9 +59,10 @@ export function PriorityField({ value, onChange, disabled, draft }: { value: str
 }
 
 /** Who asked for the work. A person is always named (the creator until changed); it gives no access. */
-export function RequesterField({ value, fallbackName, members, onChange, disabled, describedBy, draft }: { value: string | null; fallbackName?: string | null; members: ProjectMember[]; onChange: (value: string) => void; disabled: boolean; describedBy?: string; draft?: boolean }) {
+export function RequesterField({ value, fallbackName, members, onChange, disabled, describedBy, draft, frozen }: { value: string | null; fallbackName?: string | null; members: ProjectMember[]; onChange: (value: string) => void; disabled: boolean; describedBy?: string; draft?: boolean; frozen?: boolean }) {
   const { t } = useI18n()
   const known = members.some((member) => member.userId === value)
+  if (frozen) return <Frozen text={members.find((member) => member.userId === value)?.displayName ?? fallbackName ?? ''} />
   return (
     <FieldSelect draft={draft} aria-label={t('work.field.requester')} aria-describedby={describedBy} value={value ?? ''} onChoose={(next) => { if (next) onChange(next) }} disabled={disabled}>
       {!known && value ? <option value={value}>{fallbackName ?? value}</option> : null}
@@ -70,6 +80,7 @@ export function AssigneeField({
   onChange,
   disabled,
   draft,
+  frozen,
 }: {
   value: string | null
   fallbackName?: string | null
@@ -78,9 +89,12 @@ export function AssigneeField({
   disabled: boolean
   /** In a form that a button saves: a plain select. */
   draft?: boolean
+  /** The Project is read-only: the name as text. */
+  frozen?: boolean
 }) {
   const { t } = useI18n()
   const known = members.some((member) => member.userId === value)
+  if (frozen) return <Frozen text={value ? (members.find((member) => member.userId === value)?.displayName ?? fallbackName ?? '') : t('work.assignee.none')} />
   return (
     <FieldSelect draft={draft} aria-label={t('work.field.assignee')} value={value ?? ''} onChoose={(next) => onChange(next || null)} disabled={disabled}>
       <option value="">{t('work.assignee.none')}</option>
@@ -92,8 +106,9 @@ export function AssigneeField({
   )
 }
 
-export function TypeField({ value, types, onChange, disabled, draft }: { value: string | null; types: TicketType[]; onChange: (value: string | null) => void; disabled: boolean; draft?: boolean }) {
+export function TypeField({ value, types, onChange, disabled, draft, frozen }: { value: string | null; types: TicketType[]; onChange: (value: string | null) => void; disabled: boolean; draft?: boolean; frozen?: boolean }) {
   const { t } = useI18n()
+  if (frozen) return <Frozen text={types.find((type) => type.id === value)?.name ?? t('work.type.none')} />
   return (
     <FieldSelect draft={draft} aria-label={t('work.field.type')} value={value ?? ''} onChoose={(next) => onChange(next || null)} disabled={disabled}>
       <option value="">{t('work.type.none')}</option>

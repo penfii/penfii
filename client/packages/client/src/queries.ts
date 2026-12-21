@@ -4,6 +4,7 @@ import { withSignal } from '@penfii/api-client'
 import { api } from './api'
 import { queryKeys } from './queryKeys'
 import { readFilled } from './modules/docs/feedPages'
+import { waitForProjectRestore } from './modules/spaces/projectRestore'
 
 const SCHEDULE_PAGES_MAX = 5
 
@@ -60,7 +61,13 @@ export const queries = {
   // No abort signal: a place archived, trashed or restored makes the command's own refresh and the server's `space.changed` ask for the
   // Space in the same moment, and the second invalidation would cancel the first read on the wire (WebKit: "Load request cancelled").
   // A read that is superseded finishes and its answer is dropped.
-  space: (workspaceId: string) => queryOptions({ queryKey: queryKeys.space(workspaceId), queryFn: () => api.getSpace(workspaceId) }),
+  // The shell already watches Space. Adding a panel or a lazy-loaded sidebar should use that answer;
+  // socket invalidation, focus and reconnect still refresh the shared query.
+  space: (workspaceId: string) => queryOptions({
+    queryKey: queryKeys.space(workspaceId),
+    queryFn: () => api.getSpace(workspaceId),
+    refetchOnMount: (query) => query.getObserversCount() <= 1,
+  }),
   spaceTrash: (workspaceId: string) => queryOptions({ queryKey: queryKeys.spaceTrash(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.listSpaceTrash(workspaceId)), retry: false }),
   projectLifecycle: (projectId: string) => queryOptions({ queryKey: queryKeys.projectLifecycle(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectLifecycle(projectId)), retry: false }),
   channelLifecycle: (channelId: string) => queryOptions({ queryKey: queryKeys.channelLifecycle(channelId), queryFn: ({ signal }) => withSignal(signal, () => api.getChannelLifecycle(channelId)), retry: false }),
@@ -94,7 +101,12 @@ export const queries = {
   // No abort signal on the favorites and the saved-for-later list, for the reason given at `space`: a screen that mounts late (the
   // side list's Docs, a moment after the first reads) reads them again, and the change batch of a Project that comes in the same
   // moment marks them old once more; the second invalidation would cancel the read on the wire. The superseded read finishes.
-  favorites: (workspaceId: string) => queryOptions({ queryKey: queryKeys.favorites(workspaceId), queryFn: () => api.getFavorites(workspaceId) }),
+  // A list that mounts while another one already watches the favorites uses that answer, as `space` does (PFI-176).
+  favorites: (workspaceId: string) => queryOptions({
+    queryKey: queryKeys.favorites(workspaceId),
+    queryFn: () => api.getFavorites(workspaceId),
+    refetchOnMount: (query) => query.getObserversCount() <= 1,
+  }),
   favoriteFolders: (workspaceId: string) => queryOptions({ queryKey: queryKeys.favoriteFolders(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getFavoriteFolders(workspaceId)) }),
   later: (workspaceId: string, state: LaterState) => queryOptions({ queryKey: queryKeys.later(workspaceId, state), queryFn: () => api.getLater(workspaceId, state) }),
 
@@ -164,8 +176,26 @@ export const queries = {
 
   // Docs
   docTree: (workspaceId: string, projectId?: string | null) =>
-    queryOptions({ queryKey: queryKeys.docTree(workspaceId, projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocTree(workspaceId, projectId ?? undefined)) }),
+    queryOptions({
+      queryKey: queryKeys.docTree(workspaceId, projectId),
+      queryFn: async ({ client, signal }) => {
+        if (projectId) await waitForProjectRestore(client, projectId, signal)
+        return withSignal(signal, () => api.getDocTree(workspaceId, projectId ?? undefined))
+      },
+      // A Project's side list starts this read before its Docs chunk is there (PFI-176) and watches it as long as the Project is open;
+      // the tree it then mounts uses that answer, unless the read was marked old. The Workspace's tree has no such watcher: what is
+      // in the cache may come from a screen that was still mounted while the next one loaded (the Doc home, then the Docs list on a
+      // phone) and from before a page was made, so every list that mounts reads it again.
+      refetchOnMount: projectId ? (query) => query.getObserversCount() <= 1 || query.state.isInvalidated : true,
+    }),
   doc: (docId: string) => queryOptions({ queryKey: queryKeys.doc(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDoc(docId)) }),
+  /** The Workspace's Doc trash: the pages the person may read that were moved there. */
+  docTrash: (workspaceId: string, projectId?: string | null) =>
+    queryOptions({ queryKey: queryKeys.docTrash(workspaceId, projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocTrash(workspaceId, { projectId: projectId ?? undefined })) }),
+  docRestorePlaces: (docId: string, q: string) =>
+    queryOptions({ queryKey: queryKeys.docRestorePlaces(docId, q), queryFn: ({ signal }) => withSignal(signal, () => api.getDocRestorePlaces(docId, q || undefined)) }),
+  docPurgePreview: (docId: string) =>
+    queryOptions({ queryKey: queryKeys.docPurgePreview(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocPurgePreview(docId)), gcTime: 0 }),
   docVersion: (docId: string, versionNo: number) => queryOptions({ queryKey: queryKeys.docVersion(docId, versionNo), queryFn: ({ signal }) => withSignal(signal, () => api.getDocVersion(docId, versionNo)) }),
   docParticipants: (docId: string) => queryOptions({ queryKey: queryKeys.docParticipants(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocParticipants(docId)) }),
   docComments: (docId: string) => queryOptions({ queryKey: queryKeys.docComments(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocComments(docId)) }),

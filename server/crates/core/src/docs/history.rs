@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::{DocRights, clean_title, emit_doc, load_page, lock_readable, page_json, time};
+use super::{
+    DocRights, clean_title, emit_doc, load_page, load_page_in, lock_readable, page_json, time,
+};
 use crate::error::CoreError;
 use crate::events;
 use crate::knowledge::KnowledgeConfig;
@@ -539,10 +541,8 @@ pub async fn list_versions(
     limit: Option<i64>,
 ) -> Result<Value, CoreError> {
     let mut conn = pool.acquire().await?;
-    if !super::rights_of(&mut conn, actor, page_id).await?.read {
-        return Err(CoreError::NotFound);
-    }
-    load_page(&mut conn, page_id).await?;
+    let trashed = super::trash::reads_trashed(&mut conn, actor, page_id).await?;
+    load_page_in(&mut conn, page_id, trashed).await?;
     let limit = crate::paging::clamp_limit(limit, DEFAULT_LIMIT, MAX_LIMIT);
     let rows = sqlx::query(
         "SELECT v.version_no, v.title, v.content_md, v.content_hash, v.source_revision_no, v.created_by,
@@ -579,9 +579,7 @@ pub async fn get_version(
     version_no: i32,
 ) -> Result<Value, CoreError> {
     let mut conn = pool.acquire().await?;
-    if !super::rights_of(&mut conn, actor, page_id).await?.read {
-        return Err(CoreError::NotFound);
-    }
-    load_page(&mut conn, page_id).await?;
+    let trashed = super::trash::reads_trashed(&mut conn, actor, page_id).await?;
+    load_page_in(&mut conn, page_id, trashed).await?;
     version_json(&mut conn, actor, page_id, version_no, true).await
 }

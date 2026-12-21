@@ -197,7 +197,12 @@ case "$CMD" in
     sed -i "s/^PENFII_S3_ACCESS_KEY=CHANGE_ME/PENFII_S3_ACCESS_KEY=root$(rnd)/; s/^PENFII_S3_APP_ACCESS_KEY=CHANGE_ME/PENFII_S3_APP_ACCESS_KEY=app$(rnd)/" "$DIR/.env"
     sed -i "s#^PENFII_HTTP_PORT=.*#PENFII_HTTP_PORT=$PORT#; s#^PENFII_PUBLIC_URL=.*#PENFII_PUBLIC_URL=$URL#" "$DIR/.env"
     printf '\nPENFII_FRONTEND_SUBNET=%s\n' "$SUBNET" >> "$DIR/.env"
-    printf 'networks:\n  data:\n    ipam:\n      config:\n        - subnet: %s\n' "$DATA_SUBNET" > "$NETWORKS"
+    if [ -f "$DIR/compose.data-subnet.yaml" ]; then
+      printf 'PENFII_DATA_SUBNET=%s\n' "$DATA_SUBNET" >> "$DIR/.env"
+      cp "$DIR/compose.data-subnet.yaml" "$NETWORKS"
+    else
+      printf 'networks:\n  data:\n    ipam:\n      config:\n        - subnet: %s\n' "$DATA_SUBNET" > "$NETWORKS"
+    fi
     ! grep -q '^[^#]*CHANGE_ME' "$DIR/.env" || die "a CHANGE_ME is left in .env"
     ok ".env written (project $P, $URL, frontend subnet $SUBNET, data subnet $DATA_SUBNET)";;
   up)

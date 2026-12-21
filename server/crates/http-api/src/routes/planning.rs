@@ -57,7 +57,14 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/views/{id}", patch(update_view).delete(delete_view))
         .route("/v1/projects/{id}/planning", get(project_planning))
         .route("/v1/projects/{id}/sprints", post(create_sprint))
-        .route("/v1/sprints/{id}", patch(update_sprint))
+        .route(
+            "/v1/sprints/{id}",
+            patch(update_sprint).delete(delete_sprint),
+        )
+        .route(
+            "/v1/sprints/{id}/delete-preview",
+            get(sprint_delete_preview),
+        )
         .route("/v1/sprints/{id}/close-preview", get(sprint_close_preview))
         .route("/v1/sprints/{id}/results", get(sprint_results))
         .route("/v1/sprints/{id}/commands/{command}", post(sprint_command))
@@ -68,7 +75,78 @@ pub(super) fn routes() -> Router<AppState> {
                 .delete(cancel_archive),
         )
         .route("/v1/projects/{id}/milestones", post(create_milestone))
-        .route("/v1/milestones/{id}", patch(update_milestone))
+        .route(
+            "/v1/milestones/{id}",
+            patch(update_milestone).delete(delete_milestone),
+        )
+        .route(
+            "/v1/milestones/{id}/delete-preview",
+            get(milestone_delete_preview),
+        )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PlanningDeleteBody {
+    expected_version: i64,
+    reassign_to: Option<Uuid>,
+    expected_linked_count: Option<i64>,
+}
+
+async fn sprint_delete_preview(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(actor): Actor,
+) -> Result<Response, ApiError> {
+    Ok(Json(planning::sprint_delete_preview(&state.pool, actor, id).await?).into_response())
+}
+
+async fn milestone_delete_preview(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(actor): Actor,
+) -> Result<Response, ApiError> {
+    Ok(Json(planning::milestone_delete_preview(&state.pool, actor, id).await?).into_response())
+}
+
+async fn delete_sprint(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(actor): Actor,
+    Body(body): Body<PlanningDeleteBody>,
+) -> Result<StatusCode, ApiError> {
+    state.publish(
+        planning::delete_sprint(
+            &state.pool,
+            actor,
+            id,
+            body.expected_version,
+            body.reassign_to,
+            body.expected_linked_count,
+        )
+        .await?,
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_milestone(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(actor): Actor,
+    Body(body): Body<PlanningDeleteBody>,
+) -> Result<StatusCode, ApiError> {
+    state.publish(
+        planning::delete_milestone(
+            &state.pool,
+            actor,
+            id,
+            body.expected_version,
+            body.reassign_to,
+            body.expected_linked_count,
+        )
+        .await?,
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // Order, Views, dependencies, Sprints, Milestones -------------------------

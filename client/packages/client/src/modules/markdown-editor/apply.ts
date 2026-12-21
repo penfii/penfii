@@ -25,5 +25,5 @@ export function applyState(textarea: HTMLTextAreaElement, next: EditState): void
     else textarea.value = next.value
     textarea.dispatchEvent(new Event('input', { bubbles: true }))
   }
-  textarea.setSelectionRange(next.start, next.end)
+  textarea.setSelectionRange(next.start, next.end, next.direction)
 }

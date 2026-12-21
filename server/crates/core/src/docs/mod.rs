@@ -13,6 +13,7 @@ pub mod live;
 pub mod project_conflicts;
 pub mod recovery;
 pub mod ticket_source;
+pub mod trash;
 mod write;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -83,11 +84,18 @@ async fn rights_of(
         .unwrap_or_default())
 }
 
-/// Whether the person can read the page now. A deleted page, or one they have lost, is not readable. Used by the live
-/// socket of an open page, which does not lock anything.
+/// Whether the person can read the page now: live, or in the trash where it is read-only (the page then answers with its
+/// `trash` block). An erased page, or one they have lost, is not readable. Used by the live socket of an open page, which
+/// only tells the page to be read again and does not lock anything.
 pub async fn readable(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<bool, CoreError> {
     let mut conn = pool.acquire().await?;
-    Ok(rights_of(&mut conn, actor, page_id).await?.read)
+    if rights_of(&mut conn, actor, page_id).await?.read {
+        return Ok(true);
+    }
+    Ok(visibility::trashed_doc_rights(&mut conn, actor, &[page_id])
+        .await?
+        .get(&page_id)
+        .is_some_and(|rights| rights.read))
 }
 
 /// Locks the page row and returns its Workspace. A page the person cannot read is not found.
@@ -96,13 +104,15 @@ pub(super) async fn lock_readable(
     actor: Uuid,
     page_id: Uuid,
 ) -> Result<(Uuid, DocRights), CoreError> {
-    let workspace: Uuid = sqlx::query_scalar(
+    let Some(workspace) = sqlx::query_scalar::<_, Uuid>(
         "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(page_id)
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or(CoreError::NotFound)?;
+    else {
+        return Err(trash::write_refusal(conn, actor, page_id).await?);
+    };
     let rights = rights_of(conn, actor, page_id).await?;
     if !rights.read {
         return Err(CoreError::NotFound);
@@ -220,11 +230,25 @@ struct PageRow {
 }
 
 async fn load_page(conn: &mut PgConnection, page_id: Uuid) -> Result<PageRow, CoreError> {
-    let row = sqlx::query(
+    load_page_in(conn, page_id, false).await
+}
+
+/// The page row of a live page, or (`trashed`) of a page in the trash that was not erased.
+async fn load_page_in(
+    conn: &mut PgConnection,
+    page_id: Uuid,
+    trashed: bool,
+) -> Result<PageRow, CoreError> {
+    let state = if trashed {
+        "deleted_at IS NOT NULL AND purged_at IS NULL"
+    } else {
+        "deleted_at IS NULL"
+    };
+    let row = sqlx::query(&format!(
         "SELECT id,workspace_id,project_id,parent_id,title,visibility,scope_project_id,scope_team_id,position,content_md,revision_no,
                 materialized_at,updated_by,updated_at,created_by,full_width
-         FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
-    )
+         FROM penfii.doc_pages WHERE id=$1 AND {state}"
+    ))
     .bind(page_id)
     .fetch_optional(&mut *conn)
     .await?
@@ -255,6 +279,15 @@ async fn page_json(
     page: PageRow,
 ) -> Result<Value, CoreError> {
     let rights = rights_of(conn, actor, page.id).await?;
+    page_json_with(conn, actor, page, rights).await
+}
+
+async fn page_json_with(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    page: PageRow,
+    rights: DocRights,
+) -> Result<Value, CoreError> {
     let role: Option<String> = sqlx::query_scalar(
         "SELECT access_role FROM penfii.doc_page_participants WHERE page_id=$1 AND user_id=$2",
     )
@@ -314,7 +347,9 @@ pub async fn get(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, Cor
     let mut conn = pool.acquire().await?;
     let rights = rights_of(&mut conn, actor, page_id).await?;
     if !rights.read {
-        return Err(CoreError::NotFound);
+        // A page in the trash is read-only for whoever could read it, with a `trash` block that says so; for anyone
+        // else it is as missing as a page that never was.
+        return trash::get_trashed(&mut conn, actor, page_id).await;
     }
     let page = load_page(&mut conn, page_id).await?;
     page_json(&mut conn, actor, page).await
@@ -577,6 +612,11 @@ pub async fn create_once(
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or_else(|| CoreError::Internal("doc.create receipt without an id".into()))?;
             let mut page = get(pool, actor, id).await?;
+            // A page that was moved to the trash since is not the page the retry made: the retry neither shows it nor
+            // makes it again (it is restored or erased from the trash, not re-created).
+            if page.get("trash").is_some() {
+                return Err(CoreError::NotFound);
+            }
             page["createdRevisionNo"] = made.get("revisionNo").cloned().unwrap_or(json!(1));
             return Ok(page);
         }
@@ -1101,13 +1141,16 @@ async fn move_in(
         before_id,
         project,
     } = placement;
-    let workspace: Uuid = sqlx::query_scalar(
+    let Some(workspace) = sqlx::query_scalar::<_, Uuid>(
         "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(page_id)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or(CoreError::NotFound)?;
+    else {
+        // A page in the trash is not moved: a reader is told so, anyone else gets not found.
+        return Err(trash::write_refusal(tx, actor, page_id).await?);
+    };
     // One tree edit at a time per Workspace: two moves that are fine alone could close a loop.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
         .bind(workspace)
@@ -1470,12 +1513,42 @@ pub async fn set_participants(
     Ok(value)
 }
 
-/// Soft-deletes a page and the pages below it that the person may manage, in one transaction.
-/// A page below it that the person may not manage (a restricted page they were never given) is
-/// not deleted and not revealed: it moves up to the deleted page's parent. Returns every page
-/// that was deleted so rooms can be closed.
-pub async fn delete(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Vec<Uuid>, CoreError> {
-    let mut tx = pool.begin().await?;
+/// What moving a page to the trash does: the pages that go with it and the ones that stay. One rule for the confirmation
+/// ([`trash_preview`]) and for the move itself ([`delete`]).
+pub(super) struct TrashPlan {
+    pub workspace: Uuid,
+    /// The parent of the page: where a page that stays and hung below it goes up to.
+    pub parent: Option<Uuid>,
+    pub tree: Vec<(Uuid, Option<Uuid>)>,
+    /// The page and every page below it that the person may manage, and that does not hang below one they may not.
+    pub moving: Vec<Uuid>,
+    /// Pages that stay: what the person may not manage and what hangs below it.
+    pub kept: HashSet<Uuid>,
+    pub rights: HashMap<Uuid, DocRights>,
+}
+
+impl TrashPlan {
+    /// The pages that stay whose parent moves: they go up to the parent of the page.
+    pub(super) fn lifted(&self) -> Vec<Uuid> {
+        let moving: HashSet<Uuid> = self.moving.iter().copied().collect();
+        self.tree
+            .iter()
+            .filter(|(id, parent_of)| {
+                self.kept.contains(id) && parent_of.is_some_and(|p| moving.contains(&p))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+}
+
+/// Works out what moving the page to the trash does. With `lock` it takes the Workspace's tree lock and the rows of the
+/// subtree (the move itself); without it only reads (the confirmation).
+pub(super) async fn plan_trash(
+    tx: &mut PgConnection,
+    actor: Uuid,
+    page_id: Uuid,
+    lock: bool,
+) -> Result<TrashPlan, CoreError> {
     let workspace: Uuid = sqlx::query_scalar(
         "SELECT workspace_id FROM penfii.doc_pages WHERE id=$1 AND deleted_at IS NULL",
     )
@@ -1483,11 +1556,19 @@ pub async fn delete(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Vec<Uui
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(CoreError::NotFound)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
-        .bind(workspace)
-        .execute(&mut *tx)
-        .await?;
-    let (_, rights) = lock_readable(&mut tx, actor, page_id).await?;
+    let rights = if lock {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('doc-tree:' || $1::text, 0))")
+            .bind(workspace)
+            .execute(&mut *tx)
+            .await?;
+        lock_readable(&mut *tx, actor, page_id).await?.1
+    } else {
+        let rights = rights_of(&mut *tx, actor, page_id).await?;
+        if !rights.read {
+            return Err(CoreError::NotFound);
+        }
+        rights
+    };
     if !rights.manage {
         return Err(CoreError::forbidden("you cannot delete this page"));
     }
@@ -1510,13 +1591,15 @@ pub async fn delete(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Vec<Uui
     .into_iter()
     .map(|r| Ok((r.try_get("id")?, r.try_get("parent_id")?)))
     .collect::<Result<_, sqlx::Error>>()?;
-    // Lock the whole subtree so a concurrent materialization or edit sees it settled.
     let ids: Vec<Uuid> = tree.iter().map(|(id, _)| *id).collect();
-    sqlx::query("SELECT id FROM penfii.doc_pages WHERE id = ANY($1) ORDER BY id FOR UPDATE")
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await?;
-    let rights_all = visibility::doc_rights(&mut tx, actor, &ids).await?;
+    if lock {
+        // Lock the whole subtree so a concurrent materialization or edit sees it settled.
+        sqlx::query("SELECT id FROM penfii.doc_pages WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await?;
+    }
+    let rights_all = visibility::doc_rights(&mut *tx, actor, &ids).await?;
     // Keep what the person may not manage, together with what hangs below it.
     let mut kept: HashSet<Uuid> = HashSet::new();
     loop {
@@ -1536,42 +1619,75 @@ pub async fn delete(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Vec<Uui
         }
     }
     tree.sort_by_key(|(id, _)| *id);
-    let mut deleted = Vec::new();
-    for (id, _) in &tree {
-        if kept.contains(id) {
-            continue;
-        }
-        deleted.push(*id);
-    }
-    // Pages kept whose parent is deleted move up to the deleted page's parent.
-    for (id, parent_of) in &tree {
-        if kept.contains(id)
-            && let Some(p) = parent_of
-            && deleted.contains(p)
-        {
-            sqlx::query("UPDATE penfii.doc_pages SET parent_id=$2, updated_at=now() WHERE id=$1")
-                .bind(id)
-                .bind(parent)
-                .execute(&mut *tx)
-                .await?;
-        }
+    let moving = tree
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| !kept.contains(id))
+        .collect();
+    Ok(TrashPlan {
+        workspace,
+        parent,
+        tree,
+        moving,
+        kept,
+        rights: rights_all,
+    })
+}
+
+/// What the confirmation of "move to trash" shows, read without changing anything: how many pages below this one go
+/// with it, and how many that the person can read stay and go up one level. Pages the person cannot read are not
+/// counted and not named (they go up as well).
+pub async fn trash_preview(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, CoreError> {
+    let mut tx = pool.begin().await?;
+    let plan = plan_trash(&mut tx, actor, page_id, false).await?;
+    tx.rollback().await?;
+    let moves_up = plan
+        .lifted()
+        .iter()
+        .filter(|id| plan.rights.get(id).is_some_and(|r| r.read))
+        .count();
+    Ok(json!({
+        "descendants": plan.moving.len().saturating_sub(1),
+        "movesUp": moves_up,
+    }))
+}
+
+/// Moves a page and the pages below it that the person may manage to the trash, in one transaction. The pages are not
+/// erased: they keep their text, Versions, comments, files and place, are hidden from the tree, search and links, and
+/// can be restored (as one subtree) or erased by a manager. A page below it that the person may not manage (a
+/// restricted page they were never given) does not go to the trash and is not revealed: it moves up to the page's parent.
+/// Returns every page that went to the trash so rooms can be closed.
+pub async fn delete(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Vec<Uuid>, CoreError> {
+    let mut tx = pool.begin().await?;
+    let plan = plan_trash(&mut tx, actor, page_id, true).await?;
+    // Pages kept whose parent goes to the trash move up to the parent of the page.
+    for id in plan.lifted() {
+        sqlx::query("UPDATE penfii.doc_pages SET parent_id=$2, updated_at=now() WHERE id=$1")
+            .bind(id)
+            .bind(plan.parent)
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query(
-        "UPDATE penfii.doc_pages SET deleted_at=now(), updated_at=now() WHERE id = ANY($1)",
+        "UPDATE penfii.doc_pages
+         SET deleted_at=now(), updated_at=now(), trashed_by=$2, trash_batch_id=$3
+         WHERE id = ANY($1)",
     )
-    .bind(&deleted)
+    .bind(&plan.moving)
+    .bind(actor)
+    .bind(Uuid::new_v4())
     .execute(&mut *tx)
     .await?;
-    drop_stale_doc_pins(&mut tx, &deleted).await?;
-    for id in &deleted {
+    drop_stale_doc_pins(&mut tx, &plan.moving).await?;
+    for id in &plan.moving {
         events::emit(
             &mut tx,
-            emit_doc(workspace, *id, None, "doc.deleted", actor, json!({})),
+            emit_doc(plan.workspace, *id, None, "doc.deleted", actor, json!({})),
         )
         .await?;
     }
     tx.commit().await?;
-    Ok(deleted)
+    Ok(plan.moving)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2460,6 +2576,31 @@ pub async fn resolve_references(
             found.insert(("DOC".into(), id), json!({"title": row.try_get::<String, _>("title")?}));
         }
     }
+    // A page in the trash is named, and marked, only for a person who could read it; for anyone else it is as
+    // unavailable as a page that never was.
+    let trashed_readable: Vec<Uuid> = visibility::trashed_doc_rights(&mut conn, actor, &docs)
+        .await?
+        .into_iter()
+        .filter(|(_, rights)| rights.read)
+        .map(|(id, _)| id)
+        .collect();
+    if !trashed_readable.is_empty() {
+        for row in sqlx::query(
+            "SELECT id, title FROM penfii.doc_pages
+             WHERE id = ANY($1) AND workspace_id=$2 AND deleted_at IS NOT NULL AND purged_at IS NULL",
+        )
+        .bind(&trashed_readable)
+        .bind(workspace_id)
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            let id: Uuid = row.try_get("id")?;
+            found.insert(
+                ("DOC".into(), id),
+                json!({"title": row.try_get::<String, _>("title")?, "trashed": true}),
+            );
+        }
+    }
     let users = ids_of("USER");
     if !users.is_empty() {
         for row in sqlx::query(
@@ -2520,6 +2661,7 @@ pub async fn resolve_references(
                     "context",
                     "projectId",
                     "archived",
+                    "trashed",
                     "filename",
                     "mime",
                     "fileKind",

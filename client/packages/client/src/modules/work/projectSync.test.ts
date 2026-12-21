@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { queryKeys } from '../../queryKeys'
 import { FakeWebSocket, installFakeWebSocket } from '../../test/fakeWebSocket'
 import { acquireProjectLive, closeAllProjectLive } from './live'
+import { clearProjectGone } from './projectGone'
 import { noteOwnChange } from './refresh'
 import { BATCH_MS, handleProjectFrame, helloFor, newSyncState } from './projectSync'
 
@@ -210,7 +211,7 @@ describe('the shared Project socket', () => {
     release()
   })
 
-  it('reads the Project again when the server ends it because the person lost the Project, so an open Ticket finds out at once', () => {
+  it('reads the Project again when the server ends it because the person lost the Project, so an open Ticket finds out at once', async () => {
     const { client, keys, reset } = spy()
     client.setQueryData(queryKeys.ticket('t1'), { id: 't1', projectId: 'p', parentId: null })
     acquireProjectLive(client, 'p')
@@ -220,11 +221,34 @@ describe('the shared Project socket', () => {
     socket.receive({ type: 'project.ready', projectId: 'p', headSeq: 3 })
     reset()
     socket.end(4404)
+    // No Space has been read here, so nothing says the Project is gone: it is read again as it always was, after the Space is asked.
+    await vi.advanceTimersByTimeAsync(0)
     // The Tickets are read again (one now answers "not found": the panel turns into the access-ended view with the person's text).
     expect(keys()).toContain(key(queryKeys.all.ticket))
     expect(keys()).toContain(key(queryKeys.projectBoard('p')))
     vi.advanceTimersByTime(60000)
     expect(sockets, 'no new attempt: the server said this person may not open it').toHaveLength(1)
+  })
+
+  it('asks the Space first when the server ends it as "not found", and does not read a Project the Space no longer lists (PFI-178)', async () => {
+    const { client, keys, reset } = spy()
+    client.setQueryData(queryKeys.space('w'), { teams: [], projects: [{ id: 'q' }], channels: [], dms: [] })
+    client.setQueryData(queryKeys.ticket('t1'), { id: 't1', projectId: 'p', parentId: null })
+    acquireProjectLive(client, 'p')
+    vi.advanceTimersByTime(1)
+    const socket = sockets[0] as FakeWebSocket
+    socket.open()
+    socket.receive({ type: 'project.ready', projectId: 'p', headSeq: 3 })
+    reset()
+    socket.end(4404)
+    await vi.advanceTimersByTimeAsync(0)
+    // The Space was asked; the Project's own reads were only marked old (no read is made: none answers "not found").
+    expect(keys()).toContain(key(queryKeys.all.space))
+    const board = client.getQueryCache().find({ queryKey: queryKeys.projectBoard('p') })
+    expect(board === undefined || board.state.fetchStatus === 'idle').toBe(true)
+    // An open Ticket of it is still read again, so it finds out.
+    expect(keys()).toContain(key(queryKeys.ticket('t1')))
+    clearProjectGone('p')
   })
 
   it('stops reconnecting when it is closed for good', () => {

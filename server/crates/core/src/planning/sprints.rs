@@ -2,7 +2,8 @@
 
 use chrono::NaiveDate;
 use penfii_contracts::{
-    Sprint, SprintClosePreview, SprintResult, SprintResults, SprintTarget, Ticket, TicketRef,
+    PlanningDeletePreview, Sprint, SprintClosePreview, SprintResult, SprintResults, SprintTarget,
+    Ticket, TicketRef,
 };
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
@@ -142,8 +143,21 @@ async fn locked_sprint(
     actor_id: Uuid,
     sprint_id: Uuid,
 ) -> Result<(sqlx::postgres::PgRow, Uuid), CoreError> {
+    let (row, project_id) = locked_sprint_even_if_deleted(tx, actor_id, sprint_id).await?;
+    if row.try_get::<bool, _>("deleted")? {
+        return Err(CoreError::NotFound);
+    }
+    Ok((row, project_id))
+}
+
+async fn locked_sprint_even_if_deleted(
+    tx: &mut PgConnection,
+    actor_id: Uuid,
+    sprint_id: Uuid,
+) -> Result<(sqlx::postgres::PgRow, Uuid), CoreError> {
     let row = sqlx::query(&format!(
-        "SELECT {SPRINT_COLUMNS},workspace_id FROM penfii.sprints WHERE id=$1 FOR UPDATE"
+        "SELECT {SPRINT_COLUMNS},workspace_id,deleted_at IS NOT NULL AS deleted
+         FROM penfii.sprints WHERE id=$1 FOR UPDATE"
     ))
     .bind(sprint_id)
     .fetch_optional(&mut *tx)
@@ -152,6 +166,104 @@ async fn locked_sprint(
     let project_id: Uuid = row.try_get("project_id")?;
     require_admin(tx, project_id, actor_id).await?;
     Ok((row, project_id))
+}
+
+fn check_deletable_sprint(row: &sqlx::postgres::PgRow) -> Result<(), CoreError> {
+    let state: String = row.try_get("state")?;
+    if !matches!(state.as_str(), "PLANNED" | "CANCELED") {
+        return Err(CoreError::conflict(
+            "invalid_sprint_state",
+            format!("this Sprint is {state}"),
+        ));
+    }
+    Ok(())
+}
+
+async fn sprint_links(
+    tx: &mut PgConnection,
+    id: Uuid,
+) -> Result<Vec<super::DeleteLink>, CoreError> {
+    Ok(sqlx::query_as(
+        "SELECT t.id AS ticket_id,t.channel_id,t.trashed_at IS NOT NULL AS trashed,w.category
+         FROM penfii.sprint_assignments a JOIN penfii.tickets t ON t.id=a.ticket_id
+         JOIN penfii.workflow_statuses w ON w.id=t.status_id
+         WHERE a.sprint_id=$1 AND a.ended_at IS NULL ORDER BY t.id",
+    )
+    .bind(id)
+    .fetch_all(tx)
+    .await?)
+}
+
+pub async fn sprint_delete_preview(
+    pool: &PgPool,
+    actor: Uuid,
+    id: Uuid,
+) -> Result<PlanningDeletePreview, CoreError> {
+    let mut tx = pool.begin().await?;
+    let (row, _) = locked_sprint(&mut tx, actor, id).await?;
+    check_deletable_sprint(&row)?;
+    let links = sprint_links(&mut tx, id).await?;
+    let preview = super::delete_preview(&mut tx, actor, row.try_get("version")?, &links).await?;
+    tx.commit().await?;
+    Ok(preview)
+}
+
+pub async fn delete_sprint(
+    pool: &PgPool,
+    actor: Uuid,
+    id: Uuid,
+    expected_version: i64,
+    reassign_to: Option<Uuid>,
+    expected_linked_count: Option<i64>,
+) -> Result<Vec<ChangeNotice>, CoreError> {
+    let mut tx = pool.begin().await?;
+    let (row, project) = locked_sprint_even_if_deleted(&mut tx, actor, id).await?;
+    if row.try_get::<bool, _>("deleted")? {
+        return Ok(Vec::new());
+    }
+    check_deletable_sprint(&row)?;
+    let version: i64 = row.try_get("version")?;
+    if version != expected_version {
+        return Err(version_conflict(version));
+    }
+    lock_project(&mut tx, project).await?;
+    let target = carry_target(&mut tx, project, id, reassign_to).await?;
+    let links = sprint_links(&mut tx, id).await?;
+    super::check_delete_impact(&mut tx, actor, version, &links, expected_linked_count).await?;
+    let name: String = row.try_get("name")?;
+    let mut notices = release_assignments(
+        &mut tx,
+        ReleasedFrom {
+            actor_id: actor,
+            project_id: project,
+            sprint_id: id,
+            sprint_name: &name,
+            disposition: ReleaseDisposition::Delete,
+        },
+        target.as_ref(),
+    )
+    .await?;
+    sqlx::query("UPDATE penfii.sprints SET deleted_at=now(),version=version+1 WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    crate::admin::audit(
+        &mut tx,
+        row.try_get("workspace_id")?,
+        Some(actor),
+        "sprint.deleted",
+        "SPRINT",
+        id,
+        json!({"projectId":project,"name":name,"reassignTo":reassign_to}),
+    )
+    .await?;
+    notices.push(ChangeNotice::Project {
+        project_id: project,
+        change_seq: None,
+        write_id: None,
+    });
+    tx.commit().await?;
+    Ok(notices)
 }
 
 pub async fn update_sprint(
@@ -359,7 +471,11 @@ pub async fn sprint_command(
                 project_id,
                 sprint_id,
                 sprint_name: &sprint_name,
-                complete: command == SprintCommand::Complete,
+                disposition: if command == SprintCommand::Complete {
+                    ReleaseDisposition::Complete
+                } else {
+                    ReleaseDisposition::Cancel
+                },
             },
             target.as_ref(),
         )
@@ -433,7 +549,7 @@ async fn carry_target(
         ));
     }
     let target = sqlx::query(
-        "SELECT id,name FROM penfii.sprints WHERE id=$1 AND project_id=$2 AND state IN ('PLANNED','ACTIVE')",
+        "SELECT id,name FROM penfii.sprints WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL AND state IN ('PLANNED','ACTIVE')",
     )
     .bind(target_id)
     .bind(project_id)
@@ -488,8 +604,14 @@ struct ReleasedFrom<'a> {
     project_id: Uuid,
     sprint_id: Uuid,
     sprint_name: &'a str,
-    /// Complete (true) or cancel (false).
-    complete: bool,
+    disposition: ReleaseDisposition,
+}
+
+#[derive(Clone, Copy)]
+enum ReleaseDisposition {
+    Complete,
+    Cancel,
+    Delete,
 }
 
 /// Ends every open assignment of a Sprint that is being completed or canceled, inside that
@@ -506,13 +628,14 @@ async fn release_assignments(
         project_id,
         sprint_id,
         sprint_name,
-        complete,
+        disposition,
     } = sprint;
     let mut notices = Vec::new();
-    let reason = if complete {
-        "SPRINT_COMPLETED"
-    } else {
-        "SPRINT_CANCELED"
+    let reason = match disposition {
+        ReleaseDisposition::Complete => "SPRINT_COMPLETED",
+        ReleaseDisposition::Cancel => "SPRINT_CANCELED",
+        ReleaseDisposition::Delete if target.is_some() => "REASSIGNED",
+        ReleaseDisposition::Delete => "REMOVED",
     };
     let open = sqlx::query(
         "SELECT a.id, a.ticket_id, s.category
@@ -531,7 +654,12 @@ async fn release_assignments(
         let ticket_id: Uuid = entry.try_get("ticket_id")?;
         let category: String = entry.try_get("category")?;
         let outcome = outcome_of(&category);
-        let ticket = load_live_ticket(&mut *tx, ticket_id, true).await.ok();
+        let deleting = matches!(disposition, ReleaseDisposition::Delete);
+        let ticket = match load_live_ticket(&mut *tx, ticket_id, !deleting).await {
+            Ok(ticket) => Some(ticket),
+            Err(CoreError::NotFound) => None,
+            Err(error) => return Err(error),
+        };
         let unfinished = outcome == "NOT_DONE";
         let seen = match &ticket {
             Some(t) => channel_allowed(&mut *tx, t.channel_id, actor_id).await?,
@@ -539,7 +667,16 @@ async fn release_assignments(
         };
         // A Task the admin cannot see is released, never moved on their behalf, and flagged for its
         // editors. A Task that was trashed meanwhile is released quietly.
-        let carry = if unfinished && seen { target } else { None };
+        let carry = if (deleting || unfinished) && seen {
+            target
+        } else {
+            None
+        };
+        let reason = if deleting && carry.is_none() {
+            "REMOVED"
+        } else {
+            reason
+        };
         sqlx::query(
             "UPDATE penfii.sprint_assignments
              SET ended_at=now(), end_reason=$2, outcome=$3, carried_to_sprint_id=$4, needs_next_assignment=$5
@@ -674,7 +811,7 @@ pub async fn sprint_close_preview(
     }
     let targets = sqlx::query(
         "SELECT id,name,state,starts_on FROM penfii.sprints
-         WHERE project_id=$1 AND id<>$2 AND state IN ('PLANNED','ACTIVE')
+         WHERE project_id=$1 AND id<>$2 AND deleted_at IS NULL AND state IN ('PLANNED','ACTIVE')
          ORDER BY starts_on, created_at, id",
     )
     .bind(project_id)
@@ -712,7 +849,7 @@ pub async fn sprint_results(
 ) -> Result<SprintResults, CoreError> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query(&format!(
-        "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE id=$1"
+        "SELECT {SPRINT_COLUMNS} FROM penfii.sprints WHERE id=$1 AND deleted_at IS NULL"
     ))
     .bind(sprint_id)
     .fetch_optional(&mut *tx)
@@ -881,7 +1018,7 @@ pub async fn assign_sprint(
         let target = match sprint_id {
             Some(id) => {
                 let row = sqlx::query(
-                    "SELECT id,name FROM penfii.sprints WHERE id=$1 AND project_id=$2 AND state IN ('PLANNED','ACTIVE')",
+                    "SELECT id,name FROM penfii.sprints WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL AND state IN ('PLANNED','ACTIVE')",
                 )
                 .bind(id)
                 .bind(ticket.project_id)

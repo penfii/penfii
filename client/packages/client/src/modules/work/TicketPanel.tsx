@@ -463,6 +463,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
             ticket={ticket}
             ctx={ctx}
             canEdit={canEdit}
+            frozen={projectArchived}
             busy={editor.busy}
             onSave={(patch, revisionNo) => void editor.save(patch, revisionNo)}
             onStatus={(statusId) => void editor.changeStatus(statusId)}
@@ -538,7 +539,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
           {scroll.scrolled ? <button type="button" className="to-top" onClick={scroll.toTop}>↑ {t('work.panel.toTop')}</button> : null}
         </div>
       ) : null}
-      {tab === 'comments' && !ticket.archivedAt && !projectArchived ? <Suspense fallback={null}><CommentComposer ticketId={ticket.id} workspaceId={ticket.workspaceId} /></Suspense> : null}
+      {tab === 'comments' && !ticket.archivedAt && !projectArchived ? <Suspense fallback={null}><CommentComposer ticketId={ticket.id} workspaceId={ticket.workspaceId} projectId={ticket.projectId} /></Suspense> : null}
     </>
   )
 }

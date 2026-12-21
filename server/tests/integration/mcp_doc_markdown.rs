@@ -45,16 +45,36 @@ async fn writes_require_a_wrapper_and_report_legacy_conversion(pool: PgPool) {
         "content_format_required"
     );
 
+    // A legacy rich text is refused since v0.7.0 (PFI-197): no Doc is made.
+    let docs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.doc_pages")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        mcp_err(
+            &env,
+            &token,
+            "doc_create",
+            json!({"workspaceId": env.workspace_id, "title": "Legacy",
+                   "content": {"format": "richtext", "value": legacy}}),
+        )
+        .await,
+        "content_format_removed"
+    );
+    let docs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.doc_pages")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(docs_after, docs_before);
     let page = mcp_ok(
         &env,
         &token,
         "doc_create",
         json!({"workspaceId": env.workspace_id, "title": "Legacy",
-               "content": {"format": "richtext", "value": legacy}}),
+               "content": {"format": "markdown", "value": "green"}}),
     )
     .await;
-    assert_eq!(page["warnings"], json!(["richtext_deprecated"]));
-    assert_eq!(page["losses"], json!([{"kind": "textColor", "count": 1}]));
+    assert!(page.get("warnings").is_none(), "{page}");
     assert_eq!(page["content"], "green");
     let id = &page["id"];
     let plain = mcp_ok(

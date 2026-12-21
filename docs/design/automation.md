@@ -38,7 +38,7 @@ automation_rules (identity, owner, scope, state)      one row per rule
   stays as the base for the next edit. The old active version keeps serving running runs; queued runs created from it still execute with
   *their* version (they are bound at enqueue time). Rollback = "restore version as draft" (no silent re-activation).
 * **States** (`automation_rules.state`): `DRAFT` (never activated), `ACTIVE`, `DISABLED` (by a person), `SUSPENDED` (by the system:
-  `APPROVAL_LOST`, `REPEATED_FAILURES`, `SCOPE_INVALID`) with `suspended_reason`, `DELETED` (soft). Only ACTIVE rules enqueue runs.
+  `APPROVAL_LOST`, `TARGET_ARCHIVED`, `REPEATED_FAILURES`, `SCOPE_INVALID`, `TRANSITION_REMOVED`) with `suspended_reason`, `DELETED` (soft). Only ACTIVE rules enqueue runs.
 * **Disable/delete** **[decided]**: queued (not started) runs become `CANCELED(RULE_DISABLED)`; a running run finishes its *current step*
   and stops (`CANCELED`), already-successful steps are never undone. History stays readable until retention. Delete is soft; the rule
   name remains in history.
@@ -140,6 +140,7 @@ the guard in §6 applies. Own-rule re-entry is always blocked (lineage contains 
   each approved channel exists and is not archived. Evaluated (a) at activation, (b) at the start of every run, (c) before each step (cheap, same query), (d) by a sweep when
   `member.removed|role_changed`, `project.grant_set|removed`, `project.team_*`, `team.member_*` events arrive (consumer enqueues a re-check of the rules approved by that user).
 * **Loss** → rule `SUSPENDED(APPROVAL_LOST)`; the run that noticed it is `BLOCKED_PERMISSION` (steps already succeeded stay); nothing else is lost; owner and workspace admins get an Inbox item.
+* **A closed target** (PFI-178): when the approver still holds the authority but a channel in the approved scope is archived or in the trash, the rule is `SUSPENDED(TARGET_ARCHIVED)` (`suspended_target_kind`/`suspended_target_id` name the channel) and the run that noticed it is `CANCELED(target_archived)`, not `BLOCKED_PERMISSION`. The sweep (once a minute) finds it without a run. The list and the Inbox item say so, and name the channel only to a person who may read it. Restoring the channel does not reactivate the rule and sends nothing that was queued (queued runs were cancelled when the rule stopped): a person approves it again. A lost approval wins when both are true. A project that is archived or in the trash does not suspend its rules: its runs are cancelled and the rules wait (PFI-156).
 * **Re-approval**: only a person who currently has the authority, through `POST …/reapprove`: server returns the scope + diff (`GET`), the caller confirms (`confirmScopeHash`), a new `automation_approvals`
   row is written (approver = session user; no free input), rule returns to `ACTIVE` with the *same* version. History of previous approvals is kept, runs reference the approval id used.
 * Changing the approved scope or the definition ⇒ new version ⇒ new approval.

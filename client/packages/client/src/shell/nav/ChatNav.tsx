@@ -13,6 +13,7 @@ pruneSections,
 renameSection,
 reorderSections,
 saveSections,
+CHANNEL_PREVIEW,
 visibleSlice,
 type ChatSection,
 type ChatSections,
@@ -299,9 +300,10 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
         )
       })}
       <Fold id={`${workspaceId}:channels`} title={t('shell.chat.channels')} add={channelAdd} current={openChannelIn(freeChannels)} badge={freeChannels.reduce((sum, channel) => sum + channel.unreadCount, 0)}>
-        {freeChannels.length === 0 ? <p className="tree-empty">{t('tree.emptyChannels')}</p> : null}
+        {freeChannels.length === 0 && archivedChannels.length === 0 ? <p className="tree-empty">{t('tree.emptyChannels')}</p> : null}
         <ChannelList
           channels={freeChannels}
+          currentId={openId}
           expanded={expandedLists.channels === true}
           onMore={() => setExpandedLists((current) => ({ ...current, channels: !current.channels }))}
           render={(channel) => (
@@ -316,6 +318,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
         <Fold id={`${workspaceId}:projects`} title={t('shell.chat.projectChannels')} current={openChannelIn(freeProjects, (channel) => projectName(channel.projectId))} badge={freeProjects.reduce((sum, channel) => sum + channel.unreadCount, 0)}>
           <ChannelList
             channels={freeProjects}
+            currentId={openId}
             expanded={expandedLists.projects === true}
             onMore={() => setExpandedLists((current) => ({ ...current, projects: !current.projects }))}
             render={(channel) => (
@@ -409,24 +412,85 @@ function ConversationSlot({
   )
 }
 
+/** The rows of an expanded list that are drawn while a filter or the scroll is at work: the list is bounded, not the number of rows. */
 function ChannelList({
   channels,
   expanded,
   onMore,
   render,
+  currentId,
 }: {
   channels: Channel[]
   expanded: boolean
   onMore: () => void
   render: (channel: Channel) => ReactNode
+  /** The conversation that is open: kept in view when the list is folded, and scrolled to when it is opened. */
+  currentId?: string | null
 }) {
   const { t } = useI18n()
-  const slice = visibleSlice(channels, expanded, (channel) => channel.unreadCount > 0)
+  const [filter, setFilter] = useState('')
+  const box = useRef<HTMLInputElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const asked = useRef(false)
+  const slice = visibleSlice(channels, expanded, (channel) => channel.unreadCount > 0, undefined, (channel) => channel.conversationId === currentId)
+  const searchable = expanded && channels.length > CHANNEL_PREVIEW
+  const needle = searchable ? filter.trim().toLocaleLowerCase() : ''
+  const rows = needle ? slice.shown.filter((channel) => channel.name.toLocaleLowerCase().includes(needle)) : slice.shown
+  // Opening the whole list takes the focus to its filter and brings the open channel into view; folding it clears the filter.
+  useEffect(() => {
+    if (!expanded) {
+      setFilter('')
+      if (asked.current) asked.current = false
+      return
+    }
+    if (!asked.current) return
+    asked.current = false
+    box.current?.focus({ preventScroll: true })
+    list.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+  }, [expanded])
   return (
     <>
-      <ul>{slice.shown.map((channel) => render(channel))}</ul>
-      {slice.more > 0 || (expanded && channels.length > 10) ? (
-        <button type="button" className="tree-more" onClick={onMore}>{expanded ? t('shell.chat.less') : t('shell.chat.more')}</button>
+      {searchable ? (
+        <input
+          ref={box}
+          type="search"
+          className="tree-filter"
+          value={filter}
+          placeholder={t('shell.chat.filter', { total: String(channels.length) })}
+          aria-label={t('shell.chat.filter', { total: String(channels.length) })}
+          onChange={(event) => setFilter(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && filter !== '') {
+              // The first Esc empties the filter and is the box's own; with it empty the key is left to whoever is above.
+              event.preventDefault()
+              event.stopPropagation()
+              setFilter('')
+            } else if (event.key === 'ArrowDown') {
+              const first = list.current?.querySelector<HTMLElement>('a')
+              if (first) {
+                event.preventDefault()
+                first.focus()
+              }
+            }
+          }}
+        />
+      ) : null}
+      <div ref={list} className={searchable ? 'tree-bounded' : undefined}>
+        <ul>{rows.map((channel) => render(channel))}</ul>
+        {searchable && needle && rows.length === 0 ? <p className="tree-empty" role="status">{t('shell.chat.noMatch')}</p> : null}
+      </div>
+      {slice.pinned ? <ul className="tree-pinned">{render(slice.pinned)}</ul> : null}
+      {slice.more > 0 || (expanded && channels.length > CHANNEL_PREVIEW) ? (
+        <button
+          type="button"
+          className="tree-more"
+          onClick={() => {
+            asked.current = !expanded
+            onMore()
+          }}
+        >
+          {expanded ? t('shell.chat.less') : t('shell.chat.moreCount', { n: String(slice.more) })}
+        </button>
       ) : null}
     </>
   )

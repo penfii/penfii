@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use penfii_contracts::{
-    SpaceLifecycle, SpaceLifecycleRequest, SpaceLifecycleState, SpaceTrash, TrashedSpace,
+    ArchivedSpace, SpaceArchive, SpaceLifecycle, SpaceLifecycleRequest, SpaceLifecycleState,
+    SpaceTrash, TrashedSpace,
 };
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
@@ -118,15 +119,15 @@ fn state_word(archived: bool, trashed: bool) -> &'static str {
 }
 
 /// What the row says before a command.
-struct Marks {
-    workspace_id: Uuid,
-    name: String,
-    visibility: Option<String>,
-    project_id: Option<Uuid>,
-    archived_at: Option<DateTime<Utc>>,
-    archived_by: Option<Uuid>,
-    trashed_at: Option<DateTime<Utc>>,
-    trashed_by: Option<Uuid>,
+pub(crate) struct Marks {
+    pub(crate) workspace_id: Uuid,
+    pub(crate) name: String,
+    pub(crate) visibility: Option<String>,
+    pub(crate) project_id: Option<Uuid>,
+    pub(crate) archived_at: Option<DateTime<Utc>>,
+    pub(crate) archived_by: Option<Uuid>,
+    pub(crate) trashed_at: Option<DateTime<Utc>>,
+    pub(crate) trashed_by: Option<Uuid>,
 }
 
 impl Marks {
@@ -189,7 +190,10 @@ const WRITES_LOCK_WAIT: Duration = Duration::from_secs(5);
 /// write to the Project's content), to the end of the transaction. Writers that are under way finish first; writers
 /// that start later see the new state. It asks again after a short pause instead of queuing, like the permission
 /// gate of an Automation step, so a writer is never queued behind this request.
-async fn lock_project_writes(conn: &mut PgConnection, project_id: Uuid) -> Result<(), CoreError> {
+pub(crate) async fn lock_project_writes(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<(), CoreError> {
     let started = Instant::now();
     let mut pause = Duration::from_millis(2);
     loop {
@@ -391,7 +395,7 @@ async fn record(
 /// people of the Project and its channels (their open pages and sockets check again), `Project` for an open board.
 /// This is the one place a lifecycle write tells anybody; the per-user access version of PFI-137 is one more line here and
 /// in [`channel_notices`].
-async fn project_notices(
+pub(crate) async fn project_notices(
     conn: &mut PgConnection,
     project_id: Uuid,
     workspace_id: Uuid,
@@ -527,11 +531,14 @@ pub async fn channel_command(
 }
 
 /// Locks the channel row and reads its marks; a channel that does not exist is not found.
-async fn lock_channel(conn: &mut PgConnection, channel_id: Uuid) -> Result<Marks, CoreError> {
+pub(crate) async fn lock_channel(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+) -> Result<Marks, CoreError> {
     read_channel(conn, channel_id, true).await
 }
 
-async fn read_channel(
+pub(crate) async fn read_channel(
     conn: &mut PgConnection,
     channel_id: Uuid,
     lock: bool,
@@ -560,19 +567,21 @@ async fn read_channel(
 }
 
 /// What the person is to a channel, for the lifecycle commands and the trash lists.
-struct ChannelAuthority {
+pub(crate) struct ChannelAuthority {
     /// The person runs the channel: its manager, its Project's admin, or a Workspace owner or admin for a public
     /// Workspace-wide channel.
-    runs: bool,
+    pub(crate) runs: bool,
+    /// The person is the channel's own manager (a Project's admin or a Workspace admin is not, by that).
+    pub(crate) manager: bool,
     /// The person could read the channel if it were not in the trash.
-    could_read: bool,
-    project_trashed: bool,
+    pub(crate) could_read: bool,
+    pub(crate) project_trashed: bool,
 }
 
 impl ChannelAuthority {
     /// Someone who does not run the channel and could not read it does not learn that it exists; a channel in the trash is
     /// known only to the people who run it.
-    fn check(&self, marks: &Marks) -> Result<(), CoreError> {
+    pub(crate) fn check(&self, marks: &Marks) -> Result<(), CoreError> {
         if self.runs {
             return Ok(());
         }
@@ -584,7 +593,7 @@ impl ChannelAuthority {
     }
 }
 
-async fn channel_authority(
+pub(crate) async fn channel_authority(
     conn: &mut PgConnection,
     actor: Uuid,
     channel_id: Uuid,
@@ -625,13 +634,14 @@ async fn channel_authority(
         && workspace_admin;
     Ok(ChannelAuthority {
         runs: manager || project_admin || global_public,
+        manager,
         could_read,
         project_trashed,
     })
 }
 
 /// Who looks again after a channel command: the channel's people, or for a public channel everybody who sees it listed.
-async fn channel_notices(
+pub(crate) async fn channel_notices(
     conn: &mut PgConnection,
     channel_id: Uuid,
     marks: &Marks,
@@ -714,6 +724,9 @@ pub async fn project_state(
                 .try_get::<Option<String>, _>("trashed_by_name")?
                 .unwrap_or_default(),
             restores_to: restores_to(archived_at.is_some()).into(),
+            purge_at: None,
+            purge_refusal: None,
+            purge_blocked: None,
         }),
         _ => None,
     };
@@ -792,6 +805,9 @@ async fn trashed_channel(
         trashed_by: by,
         trashed_by_name: by_name.unwrap_or_default(),
         restores_to: restores_to(marks.archived_at.is_some()).into(),
+        purge_at: None,
+        purge_refusal: None,
+        purge_blocked: None,
     })
 }
 
@@ -807,6 +823,17 @@ pub async fn space_trash(
     let mut conn = pool.acquire().await?;
     let workspace_role = access::require_member(&mut conn, workspace_id, actor).await?;
     let workspace_admin = workspace_role == "OWNER" || workspace_role == "ADMIN";
+    // The period of the automatic clean-up while it is on; none promises no date.
+    let cleanup_days: Option<i32> = sqlx::query_scalar(
+        "SELECT space_cleanup_days FROM penfii.workspace_trash_settings
+         WHERE workspace_id = $1 AND space_cleanup_enabled",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let purge_at = |trashed_at: DateTime<Utc>| {
+        cleanup_days.map(|days| trashed_at + chrono::Duration::days(i64::from(days)))
+    };
     let mut items: Vec<TrashedSpace> = Vec::new();
     let projects = sqlx::query(
         "SELECT p.id, p.name, p.ticket_prefix, p.archived_at, p.trashed_at, p.trashed_by,
@@ -824,6 +851,7 @@ pub async fn space_trash(
         if !role.as_deref().is_some_and(project_role::can_manage) {
             continue;
         }
+        let trashed_at: DateTime<Utc> = row.try_get("trashed_at")?;
         items.push(TrashedSpace {
             kind: "PROJECT".into(),
             id,
@@ -832,7 +860,10 @@ pub async fn space_trash(
             visibility: None,
             project_id: None,
             project_name: None,
-            trashed_at: row.try_get("trashed_at")?,
+            purge_at: purge_at(trashed_at),
+            purge_refusal: (!workspace_admin).then(|| "workspace_admin_required".to_owned()),
+            purge_blocked: None,
+            trashed_at,
             trashed_by: row.try_get("trashed_by")?,
             trashed_by_name: row
                 .try_get::<Option<String>, _>("trashed_by_name")?
@@ -877,15 +908,27 @@ pub async fn space_trash(
         if !(manager || project_admin || global_public) {
             continue;
         }
+        let id: Uuid = row.try_get("id")?;
+        let trashed_at: DateTime<Utc> = row.try_get("trashed_at")?;
+        let blocked = crate::space_purge::channel_hold(&mut conn, id, &visibility).await?;
         items.push(TrashedSpace {
             kind: "CHANNEL".into(),
-            id: row.try_get("id")?,
+            id,
             name: row.try_get("name")?,
             ticket_prefix: None,
             visibility: Some(visibility),
             project_id,
             project_name: row.try_get("project_name")?,
-            trashed_at: row.try_get("trashed_at")?,
+            purge_at: purge_at(trashed_at),
+            purge_refusal: if !manager {
+                Some("channel_manager_required".to_owned())
+            } else if !workspace_admin {
+                Some("workspace_admin_required".to_owned())
+            } else {
+                None
+            },
+            purge_blocked: blocked.map(str::to_owned),
+            trashed_at,
             trashed_by: row.try_get("trashed_by")?,
             trashed_by_name: row
                 .try_get::<Option<String>, _>("trashed_by_name")?
@@ -899,6 +942,106 @@ pub async fn space_trash(
     }
     items.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at).then(a.id.cmp(&b.id)));
     Ok(SpaceTrash { items })
+}
+
+/// The Workspace's archive: the archived Projects and channels (not those in the trash) that the person runs, newest first.
+/// The same people see a Project or a channel here as in the trash: a Project's admins, a channel's manager, its Project's
+/// admin, and a Workspace owner or admin for a public Workspace-wide channel. A channel that is archived only because its
+/// Project is archived has no mark of its own and is not listed; one with its own mark is listed whatever its Project's state
+/// (`projectArchived` says so), and unarchiving it is the channel's own command.
+pub async fn space_archive(
+    pool: &PgPool,
+    actor: Uuid,
+    workspace_id: Uuid,
+) -> Result<SpaceArchive, CoreError> {
+    let mut conn = pool.acquire().await?;
+    let workspace_role = access::require_member(&mut conn, workspace_id, actor).await?;
+    let workspace_admin = workspace_role == "OWNER" || workspace_role == "ADMIN";
+    let mut items: Vec<ArchivedSpace> = Vec::new();
+    let projects = sqlx::query(
+        "SELECT p.id, p.name, p.ticket_prefix, p.archived_at, p.archived_by,
+                (SELECT u.display_name FROM penfii.users u WHERE u.id = p.archived_by) AS archived_by_name,
+                (SELECT count(*) FROM penfii.tickets t
+                  WHERE t.project_id = p.id AND t.purged_at IS NULL AND t.trashed_at IS NULL) AS ticket_count
+         FROM penfii.projects p
+         WHERE p.workspace_id = $1 AND p.archived_at IS NOT NULL AND p.trashed_at IS NULL
+         ORDER BY p.archived_at DESC, p.id",
+    )
+    .bind(workspace_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in projects {
+        let id: Uuid = row.try_get("id")?;
+        let (_, role) = project_role::project_role_in_trash(&mut conn, id, actor).await?;
+        if !role.as_deref().is_some_and(project_role::can_manage) {
+            continue;
+        }
+        items.push(ArchivedSpace {
+            kind: "PROJECT".into(),
+            id,
+            name: row.try_get("name")?,
+            ticket_prefix: Some(row.try_get("ticket_prefix")?),
+            visibility: None,
+            project_id: None,
+            project_name: None,
+            project_archived: false,
+            ticket_count: Some(row.try_get("ticket_count")?),
+            archived_at: row.try_get("archived_at")?,
+            archived_by: row.try_get("archived_by")?,
+            archived_by_name: row.try_get("archived_by_name")?,
+        });
+    }
+    let channels = sqlx::query(&format!(
+        "SELECT ch.id, ch.name, ch.visibility, ch.project_id, ch.archived_at, ch.archived_by,
+                (SELECT u.display_name FROM penfii.users u WHERE u.id = ch.archived_by) AS archived_by_name,
+                (SELECT p.name FROM penfii.projects p WHERE p.id = ch.project_id) AS project_name,
+                EXISTS (SELECT 1 FROM penfii.projects p WHERE p.id = ch.project_id AND p.archived_at IS NOT NULL) AS project_archived,
+                COALESCE({role} = 'MANAGER', false) AS manager
+         FROM penfii.channels ch
+         JOIN penfii.conversations c ON c.id = ch.id
+         LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
+         WHERE c.workspace_id = $1 AND ch.archived_at IS NOT NULL AND ch.trashed_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM penfii.projects p WHERE p.id = ch.project_id AND p.trashed_at IS NOT NULL)
+         ORDER BY ch.archived_at DESC, ch.id",
+        role = access::CHANNEL_ROLE,
+    ))
+    .bind(workspace_id)
+    .bind(actor)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in channels {
+        let project_id: Option<Uuid> = row.try_get("project_id")?;
+        let visibility: String = row.try_get("visibility")?;
+        let manager: bool = row.try_get("manager")?;
+        let project_admin = match project_id {
+            Some(project_id) => {
+                let (_, role) =
+                    project_role::project_role_in_trash(&mut conn, project_id, actor).await?;
+                role.as_deref().is_some_and(project_role::can_manage)
+            }
+            None => false,
+        };
+        let global_public = project_id.is_none() && visibility != "PRIVATE" && workspace_admin;
+        if !(manager || project_admin || global_public) {
+            continue;
+        }
+        items.push(ArchivedSpace {
+            kind: "CHANNEL".into(),
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            ticket_prefix: None,
+            visibility: Some(visibility),
+            project_id,
+            project_name: row.try_get("project_name")?,
+            project_archived: row.try_get("project_archived")?,
+            ticket_count: None,
+            archived_at: row.try_get("archived_at")?,
+            archived_by: row.try_get("archived_by")?,
+            archived_by_name: row.try_get("archived_by_name")?,
+        });
+    }
+    items.sort_by(|a, b| b.archived_at.cmp(&a.archived_at).then(a.id.cmp(&b.id)));
+    Ok(SpaceArchive { items })
 }
 
 /// Whether the person has anything to restore or may restore something at all: the Workspace owners and admins, and
@@ -931,10 +1074,64 @@ pub async fn can_open_trash(
     .await?)
 }
 
-/// The way in for a Workspace member who sees a Project exists but cannot enter it (PFI-124): who to ask. It answers only
-/// someone who is an active member of the Workspace and has no role in the Project, for a Project that is not in the trash;
-/// for anything else it is "not found", so the page of a Project that is theirs, one in the trash or one that does not
-/// exist all look alike. The contacts are Workspace owners and admins, never the Project's own admins.
+/// How many people the way in names: the same for a Project's admins and for the Workspace's fallback.
+const JOIN_CONTACTS: i64 = 3;
+
+/// The contactable admins of each of these Projects, at most three each, for a person who takes part in none of them
+/// (PFI-171). Contactable is what the DM allows: an `ACTIVE` member of the Workspace whose account is not disabled (the one
+/// definition of an active admin, [`project_access::ACTIVE_ADMIN_SOURCES`]), other than the asking person. A person who is
+/// an admin by several sources counts once. Admins granted directly come first, then those by a Team or a Group; each
+/// group by display name. Only the display name and whether there is an avatar are read.
+pub(crate) async fn project_admin_contacts(
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    project_ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Vec<penfii_contracts::JoinGuideContact>>, CoreError> {
+    let mut out: std::collections::HashMap<Uuid, Vec<penfii_contracts::JoinGuideContact>> =
+        std::collections::HashMap::new();
+    if project_ids.is_empty() {
+        return Ok(out);
+    }
+    let rows = sqlx::query(&format!(
+        "SELECT r.project_id, r.user_id, r.display_name, r.has_avatar
+         FROM (
+             SELECT a.project_id, u.id AS user_id, u.display_name,
+                    u.avatar_object_key IS NOT NULL AS has_avatar,
+                    row_number() OVER (PARTITION BY a.project_id
+                                       ORDER BY min(CASE a.source WHEN 'DIRECT' THEN 0 ELSE 1 END),
+                                                u.display_name, u.id) AS n
+             FROM {} a
+             JOIN penfii.users u ON u.id = a.user_id
+             WHERE a.project_id = ANY($1) AND a.user_id <> $2
+             GROUP BY a.project_id, u.id, u.display_name, u.avatar_object_key
+         ) r
+         WHERE r.n <= $3
+         ORDER BY r.project_id, r.n",
+        crate::project_access::ACTIVE_ADMIN_SOURCES
+    ))
+    .bind(project_ids)
+    .bind(actor)
+    .bind(JOIN_CONTACTS)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in rows {
+        out.entry(row.try_get("project_id")?).or_default().push(
+            penfii_contracts::JoinGuideContact {
+                user_id: row.try_get("user_id")?,
+                display_name: row.try_get("display_name")?,
+                role: None,
+                has_avatar: row.try_get("has_avatar")?,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The way in for a Workspace member who sees a Project exists but cannot enter it (PFI-124, PFI-171): who to ask. It
+/// answers only someone who is an active member of the Workspace and has no role in the Project, for a Project that is not
+/// in the trash; for anything else it is "not found", so the page of a Project that is theirs, one in the trash or one that
+/// does not exist all look alike. The contacts are up to three contactable admins of the Project (display name and avatar,
+/// `contactScope` `PROJECT_ADMINS`); when it has none, the Workspace owners and admins (`WORKSPACE_ADMINS`, with their role).
 pub async fn join_guide(
     pool: &PgPool,
     actor: Uuid,
@@ -955,31 +1152,40 @@ pub async fn join_guide(
     if role.is_some() {
         return Err(CoreError::NotFound);
     }
-    let contacts = sqlx::query(
-        "SELECT u.id, u.display_name, wm.role, u.avatar_object_key IS NOT NULL AS has_avatar
-         FROM penfii.workspace_members wm
-         JOIN penfii.users u ON u.id = wm.user_id AND u.disabled_at IS NULL
-         WHERE wm.workspace_id = $1 AND wm.state = 'ACTIVE' AND wm.role IN ('OWNER', 'ADMIN') AND wm.user_id <> $2
-         ORDER BY (wm.role = 'OWNER') DESC, u.display_name, u.id
-         LIMIT 3",
-    )
-    .bind(workspace_id)
-    .bind(actor)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut out = Vec::with_capacity(contacts.len());
-    for contact in contacts {
-        out.push(penfii_contracts::JoinGuideContact {
-            user_id: contact.try_get("id")?,
-            display_name: contact.try_get("display_name")?,
-            role: contact.try_get("role")?,
-            has_avatar: contact.try_get("has_avatar")?,
-        });
+    let mut contacts = project_admin_contacts(&mut conn, actor, &[project_id])
+        .await?
+        .remove(&project_id)
+        .unwrap_or_default();
+    let mut scope = "PROJECT_ADMINS";
+    if contacts.is_empty() {
+        scope = "WORKSPACE_ADMINS";
+        let rows = sqlx::query(
+            "SELECT u.id, u.display_name, wm.role, u.avatar_object_key IS NOT NULL AS has_avatar
+             FROM penfii.workspace_members wm
+             JOIN penfii.users u ON u.id = wm.user_id AND u.disabled_at IS NULL
+             WHERE wm.workspace_id = $1 AND wm.state = 'ACTIVE' AND wm.role IN ('OWNER', 'ADMIN') AND wm.user_id <> $2
+             ORDER BY (wm.role = 'OWNER') DESC, u.display_name, u.id
+             LIMIT $3",
+        )
+        .bind(workspace_id)
+        .bind(actor)
+        .bind(JOIN_CONTACTS)
+        .fetch_all(&mut *conn)
+        .await?;
+        for contact in rows {
+            contacts.push(penfii_contracts::JoinGuideContact {
+                user_id: contact.try_get("id")?,
+                display_name: contact.try_get("display_name")?,
+                role: Some(contact.try_get("role")?),
+                has_avatar: contact.try_get("has_avatar")?,
+            });
+        }
     }
     Ok(penfii_contracts::ProjectJoinGuide {
         project_id,
         name: row.try_get("name")?,
         archived: row.try_get("archived")?,
-        contacts: out,
+        contact_scope: scope.to_owned(),
+        contacts,
     })
 }

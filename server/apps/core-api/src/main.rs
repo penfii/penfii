@@ -193,6 +193,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             pool.clone(),
             objects.clone(),
         ));
+        workers.push(penfii_core::space_purge::spawn_space_sweeper(
+            pool.clone(),
+            Some(changes.clone()),
+        ));
         workers.push(penfii_core::recent::spawn_sweeper(pool.clone()));
         if let Some(engine) = &search {
             workers.push(penfii_core::search::spawn_maintenance(engine.clone()));

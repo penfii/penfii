@@ -7,13 +7,15 @@
 //
 // Budgets sit about 15% above the measured size (2026-11-13: initial 689,795 B raw / 200,854 B gzip; the larger
 // catalog 38,090 B gzip). Raise them on purpose, with the reason in the commit; do not let them creep.
+// 2026-12-18 (PFI-193, Doc trash): 45 new Korean texts (+635 B gzip in the catalog) and the trash calls of the API client
+// took the first load with a catalog to 275,215 B; the last limit rose from 275,000 B to 276,000 B for that and nothing else.
 import { readFileSync, readdirSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'web', 'dist')
-const BUDGET = { initialRaw: 800_000, initialGzip: 235_000, withCatalogGzip: 275_000 }
+const BUDGET = { initialRaw: 800_000, initialGzip: 235_000, withCatalogGzip: 276_000 }
 // Code that must not be in the first load. Each pattern is a string that library carries in its own source.
 const KEEP_OUT = {
   'tiptap / ProseMirror (message and ticket editor)': /prosemirror/i,
@@ -21,6 +23,7 @@ const KEEP_OUT = {
   'BlockNote (doc editor)': /blocknote/i,
   'Markdown renderer and Mermaid (load with the first Markdown body)': /md-body|mermaid/i,
   'Docs tree and its dialogs (load where a side list shows Docs)': /doc-tree-wrap/,
+  'PDF.js (loads when a PDF preview is opened)': /GlobalWorkerOptions|pdfjs-dist|getDocument\(/,
 }
 
 const html = readFileSync(join(dist, 'index.html'), 'utf8')

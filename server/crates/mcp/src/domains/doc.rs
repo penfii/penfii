@@ -19,8 +19,8 @@ use crate::catalog::{
 };
 use crate::content_input::{self, ContentInput, Limits, Target};
 use crate::tools::{
-    Done, Failure, done, idempotency, int_arg, limit_arg, markdown_output, nullable, parse_uuid,
-    revision_arg, string_arg, uuid_arg,
+    Done, Failure, done, idempotency, int_arg, limit_arg, markdown_output, nullable, optional_uuid,
+    parse_uuid, revision_arg, string_arg, uuid_arg,
 };
 
 fn doc_id() -> Value {
@@ -428,7 +428,7 @@ pub static OPS: &[Operation] = &[
         || {
             object_schema(
                 json!({"docId": doc_id(),
-            "body": markdown_input("Comment body in Markdown or plain text. Legacy richtext is converted with a deprecation warning."),
+            "body": markdown_input("Comment body in Markdown or plain text."),
             "fileIds": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 20,
                         "description": "Files already uploaded (file_* tools, file_upload_start) by the connected person and not yet attached elsewhere; attached to the comment. A file that is not yours, is gone or is already attached is refused."},
             "idempotencyKey": idempotency_key_property()}),
@@ -450,7 +450,7 @@ pub static OPS: &[Operation] = &[
             object_schema(
                 json!({"docId": doc_id(), "commentId": uuid_property("Comment id."),
             "expectedVersion": {"type": "integer", "minimum": 1, "description": "Version from doc_comment_list. Required when preserving restricted placeholders."},
-            "body": markdown_input("Replacement comment body in Markdown or plain text. Legacy richtext is converted with a deprecation warning."),
+            "body": markdown_input("Replacement comment body in Markdown or plain text."),
             "fileIds": {"type": "array", "items": {"type": "string", "format": "uuid"}, "maxItems": 20, "description": "Files to add to the comment: uploads (file_* tools, file_upload_start) by the connected person not yet attached elsewhere. The comment's own files stay and need not be named. A file that is not yours, is gone or is attached elsewhere is refused."}}),
                 &["docId", "commentId", "body"],
             )
@@ -727,12 +727,63 @@ pub static OPS: &[Operation] = &[
         Toolset::Doc,
         "doc.delete",
         "doc_delete",
-        "Delete a Doc",
-        "Delete a Doc and, in the same step, the pages below it that the person may manage (restricted pages they were never given move up and are not revealed). The product has no undo for this. Needs the doc:delete scope and a Workspace administrator who allowed destructive MCP actions.",
+        "Move a Doc to the trash",
+        "Move a Doc and, in the same step, the pages below it that the person may manage to the trash (restricted pages they were never given stay where they are, go up one level and are not revealed). Nothing is erased: the pages keep their text, Versions, comments and files, are hidden from the tree, search and links, and stay in the trash until a manager restores them (doc_restore) or erases them in the web app (Docs trash; erasing is not available here). Needs the doc:delete scope and a Workspace administrator who allowed destructive MCP actions.",
         &["doc:delete"],
         RiskClass::Destructive,
         resolve::DOC,
         || object_schema(json!({"docId": doc_id()}), &["docId"]),
+    ),
+    Operation::new(
+        Toolset::Doc,
+        "doc.trash_list",
+        "doc_trash_list",
+        "List Docs in the trash",
+        "List the pages of the Workspace that are in the trash and that the person may read, newest first, one row for each delete (pages that went with it are counted in `pages`). Each row says whether the person may restore it (`canRestore`, via doc_restore) or erase it (`canPurge`, in the web app only). Docs are never removed automatically (`purgeAt` is null). Pass projectId for one Project's pages. Cursor paging.",
+        &["doc:read"],
+        RiskClass::Read,
+        WorkspaceResolver::Argument,
+        || {
+            object_schema(
+                json!({"workspaceId": workspace_id_property(),
+            "projectId": uuid_property("Only this Project's pages."),
+            "cursor": {"type": "string"}, "limit": limit_property()}),
+                &["workspaceId"],
+            )
+        },
+    ),
+    Operation::new(
+        Toolset::Doc,
+        "doc.restore_places",
+        "doc_restore_places",
+        "Where a Doc in the trash can be restored",
+        "List the places a page in the trash can be restored to, for a manager of the page: `top` says whether the top of the tree (of its Project) is allowed, `items` are the live pages under which the person may add pages. Use it when doc_restore answers restore_place_required. It never names the place the page was in. `query` narrows the pages by title.",
+        &["doc:read"],
+        RiskClass::Read,
+        resolve::DOC,
+        || {
+            object_schema(
+                json!({"docId": doc_id(), "query": {"type": "string", "maxLength": 200}}),
+                &["docId"],
+            )
+        },
+    ),
+    Operation::new(
+        Toolset::Doc,
+        "doc.restore",
+        "doc_restore",
+        "Restore a Doc from the trash",
+        "Restore a page from the trash, for a manager of the page, with the pages that went to the trash together with it (the same delete) that are still there and that the person may manage; pages another delete moved stay. Without parentId the page goes back where it was when that place still works; otherwise nothing changes and the answer is restore_place_required (choose a place: doc_restore_places, then call again with parentId, null for the top of the tree) or no_restore_place. Answers the page, with `restore` listing the pages that came back.",
+        &["doc:write"],
+        RiskClass::Write,
+        resolve::DOC,
+        || {
+            object_schema(
+                json!({"docId": doc_id(),
+            "parentId": {"type": ["string", "null"], "format": "uuid", "description": "Restore under this page; null: at the top of the tree. Omit to restore where the page was."}}),
+                &["docId"],
+            )
+        },
     ),
 ];
 
@@ -868,6 +919,12 @@ fn edit_failure(error: EditError) -> Failure {
 }
 
 fn edit_base(page: &Value, expected: i64) -> Result<(&str, &str), Failure> {
+    if page.get("trash").is_some() {
+        return Err(Failure::new(
+            "doc_in_trash",
+            "the page is in the trash and takes no changes; restore it first",
+        ));
+    }
     if page["rights"]["edit"] != true {
         return Err(Failure::new("forbidden", "you cannot edit this page"));
     }
@@ -1474,6 +1531,36 @@ async fn execute(
             Ok(done(
                 docs::resolve_references(pool, user, workspace_id, items).await?,
             ))
+        }
+        "doc.trash_list" => {
+            let workspace_id = uuid_arg(args, "workspaceId")?;
+            let list = docs::trash::list(
+                pool,
+                user,
+                workspace_id,
+                optional_uuid(args, "projectId")?,
+                string_arg(args, "cursor").map(str::to_string),
+                limit_or_none(args)?,
+            )
+            .await?;
+            Ok(done(list))
+        }
+        "doc.restore_places" => {
+            let id = uuid_arg(args, "docId")?;
+            Ok(done(
+                docs::trash::restore_places(pool, user, id, string_arg(args, "query")).await?,
+            ))
+        }
+        "doc.restore" => {
+            let id = uuid_arg(args, "docId")?;
+            let place = match nullable(args, "parentId", parse_uuid)? {
+                None => docs::trash::Place::Original,
+                Some(parent) => docs::trash::Place::Parent(parent),
+            };
+            let restored = docs::trash::restore(pool, user, id, place).await?;
+            let mut page = docs::get(pool, user, id).await?;
+            page["restore"] = restored;
+            Ok(doc_done("doc", id, page))
         }
         "doc.delete" => {
             let id = uuid_arg(args, "docId")?;

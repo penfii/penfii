@@ -306,7 +306,7 @@ describe('file sharing presentation', () => {
   it('shows each type the way it should and never inlines active content', async () => {
     const { previewKind } = await import('./kind')
     expect(['image/png', 'image/webp', 'video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'text/csv', 'application/pdf', 'text/html', 'image/svg+xml', null].map(previewKind))
-      .toEqual(['image', 'image', 'video', 'video', 'audio', 'audio', 'csv', 'file', 'file', 'file', 'file'])
+      .toEqual(['image', 'image', 'video', 'video', 'audio', 'audio', 'csv', 'pdf', 'file', 'file', 'file'])
   })
 
   it('puts several images in a grid, a video behind a poster with a play button, audio in a player and the rest in cards', () => {

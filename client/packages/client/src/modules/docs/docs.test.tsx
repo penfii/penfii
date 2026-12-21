@@ -231,11 +231,11 @@ describe('Doc tree', () => {
   it('asks before deleting, says what goes with the page, and deletes only after checking', async () => {
     api.deleteDoc.mockResolvedValue(undefined)
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
-    fireEvent.click(await screen.findByRole('button', { name: /삭제: 루트/ }))
-    expect(await screen.findByText('“루트”와(과) 하위 문서 1개를 삭제합니다.')).toBeTruthy()
-    expect(screen.getByText('삭제한 문서는 지금 제품에서 되살릴 수 없습니다.')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /휴지통으로 보내기: 루트/ }))
+    expect(await screen.findByText('“루트”와(과) 하위 문서 1개를 휴지통으로 옮깁니다.')).toBeTruthy()
+    expect(screen.getByText('휴지통에서 복원하거나 영구 삭제할 수 있습니다. 자동으로 지워지지 않습니다.')).toBeTruthy()
     expect(api.deleteDoc).not.toHaveBeenCalled()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '삭제' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '휴지통으로 이동' }))
     await waitFor(() => expect(api.deleteDoc).toHaveBeenCalledWith('a'))
   })
 })
@@ -251,7 +251,7 @@ describe('Doc tree actions follow the rights of each page', () => {
     await screen.findByRole('link', { name: /관리/ })
     const actions = (title: string) => ({
       move: screen.queryByRole('button', { name: `이동: ${title}` }) !== null,
-      remove: screen.queryByRole('button', { name: `삭제: ${title}` }) !== null,
+      remove: screen.queryByRole('button', { name: `휴지통으로 보내기: ${title}` }) !== null,
     })
     expect([actions('관리').move, actions('관리').remove]).toEqual([true, true])
     expect([actions('편집').move, actions('편집').remove]).toEqual([true, false])
@@ -1367,7 +1367,7 @@ describe('The page itself offers what the tree offers (PR-25)', () => {
     const openMenu = async () => fireEvent.click(await screen.findByRole('button', { name: '더보기' }))
 
     await openMenu()
-    const items = ['이동', '하위 페이지 추가', '링크 복사', '삭제']
+    const items = ['이동', '하위 페이지 추가', '링크 복사', '휴지통으로 이동']
     for (const name of items) expect(await screen.findByRole('button', { name })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '이동' }))
     expect(await screen.findByRole('dialog', { name: '문서 이동' })).toBeTruthy()
@@ -1379,8 +1379,8 @@ describe('The page itself offers what the tree offers (PR-25)', () => {
     expect(await screen.findByText('링크를 복사했습니다.')).toBeTruthy()
 
     await openMenu()
-    fireEvent.click(await screen.findByRole('button', { name: '삭제' }))
-    expect(await screen.findByRole('dialog', { name: '문서 삭제' })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: '휴지통으로 이동' }))
+    expect(await screen.findByRole('dialog', { name: '문서를 휴지통으로 이동' })).toBeTruthy()
   })
 
   it('offers only what the person may do: a reader gets Copy link alone', async () => {
@@ -1389,6 +1389,6 @@ describe('The page itself offers what the tree offers (PR-25)', () => {
     mount(<DocPageView workspaceId="w" docId="p1" />)
     fireEvent.click(await screen.findByRole('button', { name: '더보기' }))
     expect(await screen.findByRole('button', { name: '링크 복사' })).toBeTruthy()
-    for (const name of ['이동', '하위 페이지 추가', '삭제']) expect(screen.queryByRole('button', { name })).toBeNull()
+    for (const name of ['이동', '하위 페이지 추가', '휴지통으로 이동']) expect(screen.queryByRole('button', { name })).toBeNull()
   })
 })

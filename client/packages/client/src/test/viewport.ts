@@ -9,7 +9,7 @@ const original = Object.getOwnPropertyDescriptor(window, 'matchMedia')
 /**
  * Makes `window.matchMedia` answer `(max-width: Npx)` and `(min-width: Npx)` for a window of `width`
  * pixels, as a browser would, so a component that asks `useIsMobile()` takes its phone or its desktop
- * path. jsdom has no `matchMedia`; without this every test runs the desktop path.
+ * path. Without this the tests run on the baseline of test/setupDom.ts, where no query matches (the desktop path).
  * Call it in the test (or `beforeEach`); the original is put back after each test.
  */
 export function setViewport(width: number): void {

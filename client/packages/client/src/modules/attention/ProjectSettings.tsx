@@ -64,7 +64,7 @@ export function ProjectSettings({ workspaceId, projectId }: { workspaceId: strin
         <h2>{t('projectSettings.title')}</h2>
         {archived ? <ArchivedSettingsNote /> : null}
         <div className="project-settings-columns">
-          <LabelsCard workspaceId={workspaceId} projectId={projectId} canEdit={board.data.canEdit && !archived} />
+          <LabelsCard workspaceId={workspaceId} projectId={projectId} canEdit={board.data.canEdit && !archived} readOnly={archived} />
         </div>
       </div>
     )
@@ -81,10 +81,10 @@ export function ProjectSettings({ workspaceId, projectId }: { workspaceId: strin
       </div>
       <div className="project-settings-columns">
         <div className="life-frozen" inert={archived}>
-          <TicketTemplatesCard projectId={projectId} />
-          <LabelsCard workspaceId={workspaceId} projectId={projectId} canEdit={!archived} />
-          <EstimateUnitSection projectId={projectId} unit={board.data.estimateUnit ?? 'NONE'} />
-          <CalendarSection projectId={projectId} />
+          <TicketTemplatesCard projectId={projectId} readOnly={archived} />
+          <LabelsCard workspaceId={workspaceId} projectId={projectId} canEdit={!archived} readOnly={archived} />
+          <EstimateUnitSection projectId={projectId} unit={board.data.estimateUnit ?? 'NONE'} readOnly={archived} />
+          <CalendarSection projectId={projectId} readOnly={archived} />
         </div>
         <Permissions workspaceId={workspaceId} projectId={projectId} />
         <ProjectPrivateChannels workspaceId={workspaceId} projectId={projectId} />

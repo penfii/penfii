@@ -5,6 +5,7 @@ import type { SpaceLifecycle, SpaceLifecycleCommand, SpaceLifecycleExpected } fr
 import { api } from '../../api'
 import { queryKeys } from '../../queryKeys'
 import { lifecycleFailure, type LifecycleFailure } from './lifecycle'
+import { runProjectRestore } from './projectRestore'
 
 export type SpaceKind = 'PROJECT' | 'CHANNEL'
 export type CommandResult = { ok: true; state: SpaceLifecycle } | { ok: false; failure: LifecycleFailure }
@@ -48,7 +49,13 @@ export function useSpaceCommand(workspaceId: string) {
       const idempotencyKey = keys.current.get(intent) ?? newIdempotencyKey()
       keys.current.set(intent, idempotencyKey)
       try {
-        const state = await (kind === 'PROJECT' ? api.projectLifecycle(id, command, { expectedState: expected, idempotencyKey }) : api.channelLifecycle(id, command, { expectedState: expected, idempotencyKey }))
+        const options = { expectedState: expected, idempotencyKey }
+        const request = () => kind === 'PROJECT'
+          ? api.projectLifecycle(id, command, options)
+          : api.channelLifecycle(id, command, options)
+        const state = await (kind === 'PROJECT' && command === 'restore-from-trash'
+          ? runProjectRestore(queryClient, id, request)
+          : request())
         keys.current.delete(intent)
         onApplied?.()
         await refresh(kind, id, command)
@@ -61,7 +68,7 @@ export function useSpaceCommand(workspaceId: string) {
         return { ok: false, failure }
       }
     },
-    [refresh],
+    [queryClient, refresh],
   )
 
   return { run, refresh }

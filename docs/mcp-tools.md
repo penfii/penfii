@@ -72,11 +72,12 @@ Send an object with `format` and `value` in `description` (tickets), `body` (mes
 |---|---|---|
 | `markdown` | String | Stores Markdown source, preserving whitespace and line endings. The server normalizes internal reference labels and IDs. |
 | `plain` | String | Escapes Markdown punctuation so the text displays literally. A newline in a Doc becomes a hard break. |
-| `richtext` | Legacy document object | Converts to Markdown and returns `warnings: ["richtext_deprecated"]` on writes. Supported during v0.6. |
 
 Send the wrapper for every text field. A bare string, bare legacy object or the retired top-level
 `markdown` argument of `doc_create` returns `content_format_required` with a migration hint.
 Both wrapper keys are required and `value` must be present with the correct type.
+`{"format": "richtext", ...}`, accepted with the warning `richtext_deprecated` during v0.6, is refused from
+v0.7.0 on with `content_format_removed` and the same hint; nothing is written. Convert such a text to Markdown first.
 
 **Short fields** (`sprint_create`/`sprint_update` `goal`, `milestone_create`/`milestone_update` `description`, `team_create`/`team_update` `description`, `channel_create`/`channel_update` `description`, and `reason` of `ticket_change_status` and `ticket_move`) take either the wrapper above or, as before, a bare string. A bare string here is plain text and is escaped, so it shows as typed; send `{"format": "markdown", "value": "..."}` for Markdown. `null` clears a field that can be cleared. Limits (characters, markup included): goal 500, milestone description 500, Team and channel description 2000, reason 500. These fields are read back as Markdown.
 
@@ -272,12 +273,13 @@ from the server: reconnect it, or re-list the tools in the client. Every answer 
 
 ### Catalog size
 
-The full catalog under the standard Workspace policy is 253 tools and 290,746 bytes as a compact JSON
-array (roughly 72,686 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer).
-Descriptions are 58,134 bytes, input schemas 131,954, and the rest is annotations, security schemes and
+The full catalog under the standard Workspace policy is 261 tools and 296,260 bytes as a compact JSON
+array (roughly 74,065 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
+measured 2026-12-21 with `measure_catalog` on the v0.7.0 release branch).
+Descriptions are 60,390 bytes, input schemas 131,999, and the rest is annotations, security schemes and
 `_meta`. The Automation tools (PFI-072, with the parity tools after it) are 19 of them under the standard
 policy (23 when administrative and destructive tools are allowed: activating, enabling, re-approving and
-deleting a rule are hidden by default) and 20,822 bytes, 7.2% of the catalog (measured 2026-12-16).
+deleting a rule are hidden by default) and 20,822 bytes, 7.1% of the catalog (measured 2026-12-18).
 From the repository root, `tools/mcp-bench/response-sizes.sh` starts a throwaway PostgreSQL server on a
 random loopback port and prints the measurement. The direct command,
 `cargo test --test integration -- measure_catalog --ignored --nocapture` in `server/`, also needs
@@ -663,7 +665,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `doc_comment_edit` | `doc:write` | write | Replace the whole body of a comment the person wrote (comment id from doc_comment_list); body as {"format":"markdown","value":"..."} using the format wrapper |
 | `doc_comment_list` | `doc:read` | read | List the comments of a Doc, oldest first, with cursor paging (limit 1 to 50) |
 | `doc_create` | `doc:write` | write | Create a Doc page in a Workspace |
-| `doc_delete` | `doc:delete` | destructive | Delete a Doc and, in the same step, the pages below it that the person may manage (restricted pages they were never given move up and are not revealed) |
+| `doc_delete` | `doc:delete` | destructive | Move a Doc, and in the same step the pages below it that the person may manage, to the trash (restricted pages they were never given stay live and go up one level, not revealed). Nothing is erased; erasing for good is web-only |
 | `doc_file_attach` | `doc:write` | write | Attach a file the person uploaded (finished, not yet used by a message) to a Doc page so Markdown can reference it as penfii:file/<fileId> |
 | `doc_get` | `doc:read` | read | Read viewer Markdown, revisionNo and metadata, or just metadata |
 | `doc_home` | `doc:read` | read | The doc home counts and key pages per Project (the pages you can read), or of one Project |
@@ -675,6 +677,8 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `doc_recent_list` | `doc:read` | read | Your own recently opened, edited or commented pages (opening is recorded by the web app only), paged by cursor |
 | `doc_references` | `doc:read` | read | List the Docs that reference this Doc (only sources the person can read), with cursor paging |
 | `doc_resolve_references` | `doc:read ticket:read` | read | Resolve Ticket/Doc/person ids to titles and places for the ones the person may see (what a chip in a page shows) |
+| `doc_restore` | `doc:write` | write | Restore a page from the trash (a page manager), with the pages that went to the trash with it; without `parentId` it goes back where it was, otherwise the answer says `restore_place_required` (see `doc_restore_places`) or `no_restore_place` |
+| `doc_restore_places` | `doc:read` | read | The places a page in the trash can be restored to (the top of the tree and the pages the person may add pages under); it never names the old place |
 | `doc_save` | `doc:write` | write | Replace the title and the whole content of a Doc with the given content if expectedRevision is current |
 | `doc_set_participants` | `doc:write` | write | Replace the participant list of a Doc (the whole list; read doc_participants first) |
 | `doc_set_visibility` | `doc:write` | write | Set a Doc's visibility to WORKSPACE, PROJECT (with scopeProjectId, optionally scopeTeamId) or RESTRICTED (only participants, see doc_set_participants) |
@@ -684,6 +688,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `doc_template_list` | `doc:read` | read | List the Doc templates of a Workspace (id, name, version) for doc_create |
 | `doc_template_update` | `doc:write` | write | Rename a Doc template or replace its content (its creator or an admin), from the version `doc_template_list` gave |
 | `doc_text_edit` | `doc:write` | write | Apply ordered edits to viewer Markdown at `expectedRevision` and return the resulting revision, hash and changed ranges |
+| `doc_trash_list` | `doc:read` | read | The pages of the Workspace that are in the trash and that the person may read, newest first, with whether they may restore each (`canRestore`); Docs are never removed automatically |
 | `doc_tree` | `doc:read` | read | List the Doc pages of a Workspace as a tree (id, title, parentId, projectId, visibility) that the person may see; restricted pages they cannot read are absent |
 | `doc_update` | `doc:write` | write | Change a Doc's title and/or the Project it belongs to (projectId null removes it from its Project) |
 | `doc_version_create` | `doc:write` | write | Freeze the saved Doc as the next Version (needs the current revisionNo) |
@@ -775,6 +780,8 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `dependency_waive` | `plan:write` | write | Let the blocked Ticket proceed although its blocker is open; a reason is recorded in history |
 | `milestone_create` | `plan:write` | write | Create a Milestone in a Project |
 | `milestone_update` | `plan:write` | write | Change name, description, target date or state (OPEN, REACHED, CANCELED) of a Milestone |
+| `milestone_delete_preview` | `plan:read` | read | Read the visible linked Ticket counts and version for a canceled Milestone |
+| `milestone_delete` | `plan:write` | write | Delete a canceled Milestone, keeping its Tickets and optionally relinking them |
 | `plan_get` | `plan:read` | read | Sprints (newest first; with their ids, dates, state and `version`) and Milestones of a Project: the starting point for every other planning tool; Sprints newest first, Milestones in the web app's order, paged with `limit` (up to 100) and `cursor` (`totals`, `nextCursor`), nothing cut |
 | `plan_schedule` | `plan:read` | read | Tickets of a Project with their start/due schedule and the blocking dependencies between them, paged with `cursor` |
 | `report_project_activity` | `plan:read` | read | Latest Ticket activity of a Project, newest first (limit up to 50; the server keeps the latest 100) |
@@ -784,6 +791,8 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `sprint_archive_reschedule` | `plan:write` | write | Set the future time at which a closed Sprint's finished work is archived |
 | `sprint_archive_schedule` | `plan:read` | read | The scheduled archive of a closed Sprint's finished work (or none), with its `version` |
 | `sprint_cancel` | `plan:write` | write | Cancel a Sprint that has not been closed; its Tickets return to the backlog per Core's rules |
+| `sprint_delete_preview` | `plan:read` | read | Read the visible linked Ticket counts and version for a planned or canceled Sprint |
+| `sprint_delete` | `plan:write` | write | Delete a planned or canceled Sprint, keeping its Tickets and existing historical results |
 | `sprint_close_preview` | `plan:read` | read | What closing the Sprint would do: finished and unfinished Tasks and the Sprints that could take the rest; every list paged with `limit` (up to 100) and `cursor` (`totals`, `nextCursor`), so unfinished Tasks are never cut |
 | `sprint_complete` | `plan:write` | write | Close an ACTIVE Sprint: the results are frozen, unfinished Tasks go to carryToSprintId or the backlog, optionally archive the finished work |
 | `sprint_create` | `plan:write` | write | Create a Sprint in a Project (dates are inclusive, startsOn <= endsOn) |
@@ -819,6 +828,7 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | `project_get` | `project:read` | read | Read one Project: name, ticket prefix, estimate unit, its workflow states (with the workflow version), labels and ticket types |
 | `project_grant_remove` | `project:manage` | administrative | Remove a person's direct Project role (Project admins) |
 | `project_grant_set` | `project:manage` | administrative | Give a person a direct role (ADMIN, EDITOR, VIEWER) in a Project, or change it |
+| `project_join_guide` | `project:read` | read | For a Project you can see but do not take part in: up to 3 people to ask (contactScope PROJECT_ADMINS: admins, display name only; WORKSPACE_ADMINS: Workspace owners and admins when it has none) |
 | `project_members_list` | `project:read` | read | List the active people a Ticket in this Project can be assigned to (Project participants) |
 | `project_permissions_get` | `project:read` | read | Read the Project's access: direct grants, Team participation and designations |
 | `project_pin_add` | `project:write` | write | Pin a Ticket or a link to the Project (people allowed to manage pins) |

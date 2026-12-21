@@ -1,5 +1,5 @@
-import { LazyDocTree as DocTree } from '../../modules/docs/LazyDocTree'
-import { useState } from 'react'
+import { LazyDocTree as DocTree, preloadDocTree } from '../../modules/docs/LazyDocTree'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Channel, Project } from '@penfii/contracts'
 import { Link, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
@@ -121,6 +121,12 @@ export function ProjectNav({
   const { conversationId } = useParams()
   const docsHere = location.pathname.includes(`/projects/${projectId}/docs`)
   const [channelsExpanded, setChannelsExpanded] = useState(false)
+  // The Docs tree is a chunk of its own: its read and its code start here, together, instead of one after the other (PFI-176).
+  const docsListed = listed && participating
+  useQuery({ ...queries.docTree(workspaceId, projectId), enabled: docsListed })
+  useEffect(() => {
+    if (docsListed) preloadDocTree()
+  }, [docsListed])
   // While the Project is archived every channel of it is read-only and none is "active": all of them are in the archived group.
   const projectArchived = isArchived(projectRecord)
   const allProjectChannels = channels.filter((channel) => channel.projectId === projectId)
@@ -172,21 +178,29 @@ export function ProjectNav({
             badge={unread}
             add={canCreate ? { label: t('shell.channel.create'), items: [{ id: 'channel', label: t('shell.channel.create'), run: () => open('channel', projectId) }] } : undefined}
             current={openChannel ? channelRow(openChannel) : undefined}
-            state={projectChannels.length === 0 ? { kind: 'empty', message: t('shell.project.noChannels') } : undefined}
+            // "No channels you can see" is false while archived channels are listed right below: the group says what there is (PFI-178).
+            state={projectChannels.length === 0 && archivedProjectChannels.length === 0 ? { kind: 'empty', message: t('shell.project.noChannels') } : undefined}
           >
-            <ul>
-              {visibleSlice(projectChannels, channelsExpanded, (channel) => channel.unreadCount > 0).shown.map((channel) => (
+            {(() => {
+              const slice = visibleSlice(projectChannels, channelsExpanded, (channel) => channel.unreadCount > 0, undefined, (channel) => channel.id === openChannel?.id)
+              const row = (channel: (typeof projectChannels)[number]) => (
                 <li key={channel.id}>
                   {channelRow(channel)}
                   <FavoriteButton workspaceId={workspaceId} kind="CHANNEL" targetId={channel.id} label={`# ${channel.name}`} className="icon-add tree-favorite" />
                 </li>
-              ))}
-            </ul>
-            {projectChannels.length > 10 ? (
-              <button type="button" className="tree-more" onClick={() => setChannelsExpanded((value) => !value)}>
-                {channelsExpanded ? t('shell.chat.less') : t('shell.chat.more')}
-              </button>
-            ) : null}
+              )
+              return (
+                <>
+                  <ul>{slice.shown.map(row)}</ul>
+                  {slice.pinned ? <ul className="tree-pinned">{row(slice.pinned)}</ul> : null}
+                  {slice.more > 0 || (channelsExpanded && projectChannels.length > 10) ? (
+                    <button type="button" className="tree-more" onClick={() => setChannelsExpanded((value) => !value)}>
+                      {channelsExpanded ? t('shell.chat.less') : t('shell.chat.moreCount', { n: String(slice.more) })}
+                    </button>
+                  ) : null}
+                </>
+              )
+            })()}
           </SidebarSection>
           <ArchivedChannelsGroup
             workspaceId={workspaceId}

@@ -56,6 +56,10 @@ files = {
 for script in ("backup.sh", "restore-rehearsal.sh"):
     with open(f"{docker}/scripts/{script}", "rb") as f:
         files[f"penfii/scripts/{script}"] = (f.read(), 0o755)
+network_overlay = f"{src}/docker/compose.data-subnet.yaml"
+if os.path.isfile(network_overlay):
+    with open(network_overlay, "rb") as f:
+        files["penfii/compose.data-subnet.yaml"] = (f.read(), 0o644)
 path = f"{out}/penfii-{tag}-docker.zip"
 with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for name in sorted(files):

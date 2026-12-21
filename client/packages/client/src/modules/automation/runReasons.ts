@@ -33,6 +33,6 @@ const FIELDS: Record<string, string> = {
 const SIMPLE = new Set([
   'forbidden', 'not_found', 'target_not_in_scope', 'project_not_in_scope', 'channel_not_in_scope', 'disclosure_not_approved', 'mirror_not_found',
   'no_target_ticket', 'db_unavailable', 'internal', 'unfinished_subtasks', 'parent_archived', 'dependency_blocked', 'required_input_missing',
-  'rule_inactive', 'approval_lost', 'definition_invalid', 'target_hidden', 'audience_cannot_read', 'approver_cannot_read',
+  'rule_inactive', 'approval_lost', 'target_archived', 'definition_invalid', 'target_hidden', 'audience_cannot_read', 'approver_cannot_read',
   'assignee_not_member', 'assignee_not_in_project', 'assignee_no_channel_access',
 ])

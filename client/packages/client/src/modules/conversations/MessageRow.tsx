@@ -4,6 +4,7 @@ import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, isNotFound, isVersionConflict, newIdempotencyKey } from '@penfii/api-client'
 import { api } from '../../api'
+import { useTargetMark } from './useTargetMark'
 import { canDeleteMessage } from '../spaces/capabilities'
 import { queries } from '../../queries'
 import { formatDate, formatMessageTime, formatStamp } from '../../format'
@@ -111,6 +112,7 @@ export function MessageRow({
   const referenceUrl = useReferenceText('url')
   const searchMentions = useContext(MentionSearchContext)
   const ref = useShown(scrollRoot, message.streamSeq, onVisible)
+  const mark = useTargetMark(ref, targeted)
   const [editText, setEditText] = useState<string | null>(null)
   const noFilesInEdit = useMemo<FileProvider>(() => ({ canAttach: { reason: t('edit.noFiles') }, upload: () => Promise.reject(new Error(t('edit.noFiles'))) }), [t])
   const editBox = useRef<HTMLDivElement>(null)
@@ -574,8 +576,9 @@ export function MessageRow({
   return (
     <article
       ref={ref}
-      className={[compact ? 'message compact' : 'message group-start', threadActive ? 'thread-active' : '', targeted ? 'message-target' : ''].filter(Boolean).join(' ')}
+      className={[compact ? 'message compact' : 'message group-start', threadActive ? 'thread-active' : '', mark.marked ? 'message-target' : ''].filter(Boolean).join(' ')}
       aria-current={targeted ? 'location' : undefined}
+      onAnimationEnd={(event) => { if (event.target === event.currentTarget) mark.onAnimationEnd() }}
       aria-label={t('message.rowLabel', { name: authorName, time: formatStamp(message.createdAt, locale) })}
       tabIndex={rowTabbable ? 0 : -1}
       data-density={density}

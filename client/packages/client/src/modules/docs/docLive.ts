@@ -66,8 +66,9 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
         live = connect()
       }
       // The tree shows the title, the place (Project and parent) and who may read a page; History lists the Versions; references follow the content.
-      if (before && after && (before.revisionNo !== after.revisionNo || before.title !== after.title || before.visibility !== after.visibility || before.projectId !== after.projectId || before.parentId !== after.parentId || before.latestVersionNo !== after.latestVersionNo)) {
+      if (before && after && (before.revisionNo !== after.revisionNo || before.title !== after.title || before.visibility !== after.visibility || before.projectId !== after.projectId || before.parentId !== after.parentId || before.latestVersionNo !== after.latestVersionNo || (before.trash === undefined) !== (after.trash === undefined))) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTrash(workspaceId) })
         void queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) })
         void queryClient.invalidateQueries({ queryKey: queryKeys.all.docReferences })
       }

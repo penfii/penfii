@@ -93,6 +93,16 @@ describe('the end of a session in this tab (M53, M62)', () => {
     expect(keptDrafts()).toEqual({ docs: 1, tickets: 0, comments: 1 })
   })
 
+  it('a browser that never had a session is sent to the plain sign-in page, not told its session expired (PFI-177)', async () => {
+    localStorage.removeItem('penfii.lastUserId')
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{"code":"unauthenticated","message":"x"}', { status: 401 }))))
+    mount()
+    await act(async () => { await createPenfiiClient().me().catch(() => undefined) })
+    expect(await screen.findByText('sign-in page')).toBeTruthy()
+    expect(sessionExpired()).toBe(false)
+    expect(signedOutNotice()).toBe(false)
+  })
+
   it('a refused request after a sign-out elsewhere (no storage event seen) is a sign-out, not an expiry', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{"code":"unauthenticated","message":"x"}', { status: 401 }))))
     mount()

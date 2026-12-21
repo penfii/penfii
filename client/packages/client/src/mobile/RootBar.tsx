@@ -21,7 +21,7 @@ export function RootBar({ workspaceId, area, title }: { workspaceId: string; are
           <IconSearch />
         </NavLink>
         <NavLink to={`/w/${workspaceId}/settings`} className="mobile-bar-button" aria-label={t('account.title')} aria-current={area === 'settings' ? 'page' : undefined}>
-          <Avatar name={user?.displayName || t('account.title')} userId={user?.id} hasAvatar={user?.hasAvatar} />
+          <Avatar asIcon name={user?.displayName || t('account.title')} userId={user?.id} hasAvatar={user?.hasAvatar} />
         </NavLink>
       </div>
     </header>

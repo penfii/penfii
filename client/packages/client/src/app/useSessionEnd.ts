@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { setUnauthorizedHandler } from '@penfii/api-client'
 import { rememberReturn } from './returnTo'
 import { markSessionExpired, markSignedOut } from './sessionExpiry'
-import { completeUserSessionClear, endUserSession, onSignOutElsewhere, purgeUserStorage, signedOutByAnotherTab, signedOutInThisBrowser } from './userBoundary'
+import { completeUserSessionClear, endUserSession, lastUserId, onSignOutElsewhere, purgeUserStorage, signedOutByAnotherTab, signedOutInThisBrowser } from './userBoundary'
 
 /**
  * How this tab learns that its session is over and what it then keeps (M53, M62):
@@ -42,10 +42,12 @@ export function useSessionEnd(): void {
         return
       }
       // The session is over: nothing it fetched may reach whoever signs in next. What the person saved stays for their own return.
+      // PFI-177: a browser that never had a session (a first visit, a link opened signed out) was not "expired": it gets the plain sign-in.
+      const hadSession = lastUserId() !== null
       rememberReturn(path + searchRef.current)
       endUserSession(queryClient, { forget: false, deferClear: true })
       // M53: the sign-in page says the session expired; a draft being left is kept, so nothing asks to save it first.
-      markSessionExpired()
+      if (hadSession) markSessionExpired()
       void navigate('/login', { replace: true })
     }
     setUnauthorizedHandler(ended)

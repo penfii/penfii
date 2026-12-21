@@ -275,7 +275,7 @@ function UserMenu({
           setOpen(true)
         }}
       >
-        <Avatar name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} />
+        <Avatar asIcon name={name || t('account.title')} userId={userId} hasAvatar={hasAvatar} />
       </button>
       {open ? (
         <div ref={panel} className="popover-panel" style={style}>

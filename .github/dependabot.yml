@@ -1,9 +1,14 @@
 version: 2
+# One ecosystem a day, so the pull requests of a week do not start their CI together. Cargo and npm group minor and patch
+# updates; a major update is always its own pull request, so a failure names its cause.
+# After a pull request that changes Cargo.lock or package-lock.json, regenerate the notices (`make notices` at the repository
+# root) and push them to the branch: both notices checks fail until then (docs/development.md, Dependency updates).
 updates:
   - package-ecosystem: cargo
     directory: /server
     schedule:
       interval: weekly
+      day: monday
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
@@ -12,18 +17,31 @@ updates:
     directory: /client
     schedule:
       interval: weekly
+      day: tuesday
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+    # The Node line is one decision for the web image, CI and these types (scripts/ci/common.sh); a new major line is taken by
+    # changing them together, not by a pull request that moves one of them.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: wednesday
     open-pull-requests-limit: 5
   # The base images of docker/server, docker/web and docker/opensearch.
   - package-ecosystem: docker
     directories: [/docker/server, /docker/web, /docker/opensearch]
     schedule:
       interval: weekly
+      day: thursday
+    # The Node image of the web build stage stays on the line CI runs (see the npm entry): its minor and patch releases come
+    # as pull requests, a new major line does not.
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5

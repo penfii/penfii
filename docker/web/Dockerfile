@@ -1,4 +1,4 @@
-FROM node:22.23.3-bookworm-slim AS build
+FROM node:22.24.0-bookworm-slim AS build
 WORKDIR /src
 COPY client/package.json client/package-lock.json client/tsconfig.base.json ./
 COPY client/apps/web/package.json ./apps/web/
@@ -24,7 +24,9 @@ RUN printf '%s\n' 'package main' '' 'import (' \
     && go mod init penfii/caddy \
     && go get "github.com/caddyserver/caddy/v2@v${CADDY_VERSION}" golang.org/x/net@v0.64.0 github.com/klauspost/compress@v1.20.2 \
     && go mod tidy \
-    && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/caddyserver/caddy/v2.CustomVersion=v${CADDY_VERSION}" -o /caddy .
+    && go mod verify \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/caddyserver/caddy/v2.CustomVersion=v${CADDY_VERSION}" -o /caddy . \
+    && { sha256sum go.mod go.sum; go version -m /caddy; } > /caddy-modules.txt
 
 FROM caddy:2.11.9-alpine
 # The base's Alpine packages lag the repository of its own Alpine release between base releases (zlib, OpenSSL,
@@ -36,6 +38,7 @@ RUN apk upgrade --no-cache
 # The base image gives its caddy binary the file capability to bind ports below 1024. The binary built above has none, and
 # this container listens on 8080 as an unprivileged user.
 COPY --from=caddy-build /caddy /usr/bin/caddy
+COPY --from=caddy-build /caddy-modules.txt /usr/share/doc/penfii/caddy-modules.txt
 COPY docker/web/Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /src/apps/web/dist /srv
 # Not root: an unprivileged user, so the port is 8080, and Caddy's state directories point at /tmp (a tmpfs

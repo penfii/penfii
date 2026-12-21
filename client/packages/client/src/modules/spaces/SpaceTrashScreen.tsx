@@ -1,25 +1,38 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { isApiError } from '@penfii/api-client'
 import type { TrashedSpace } from '@penfii/contracts'
-import { Button } from '../../design/ui'
+import { api } from '../../api'
+import { Button, Tabs, useConfirm } from '../../design/ui'
 import { notify } from '../../design/notices'
-import { formatStamp } from '../../format'
 import { useI18n, CatalogPart } from '../../i18n/I18nProvider'
-import { queries } from '../../queries'
 import { useIsMobile } from '../../design/useIsMobile'
+import { queryKeys } from '../../queryKeys'
+import { LoadMore } from '../work/LoadMore'
+import { useAdminAction } from '../admin/useAdminAction'
 import { useSpaceCommand } from './useSpaceCommand'
+import { usePurgeDoc, useRestoreDoc } from '../docs/DocTrash'
+import { SpacePurgeDialog } from './SpacePurgeDialog'
+import { TrashCleanupSettings } from './TrashCleanupSettings'
+import { LifecycleRowView, type RowState } from './LifecycleRowView'
+import { lifecycleKeys } from './lifecycleQueries'
+import { purgeQueries } from './purgeQueries'
+import { rowKey, rowLabel, rowPlace, rowProjectId, type LifecycleRow, type RowKind } from './lifecycleRows'
+import { useLifecycleLists, type LifecycleFilters, type LifecycleMode } from './useLifecycleLists'
 import './lifecycle.css'
 
-type KindFilter = 'all' | 'PROJECT' | 'CHANNEL'
-type Sort = 'recent' | 'name'
-const keyOf = (item: Pick<TrashedSpace, 'kind' | 'id'>) => `${item.kind}:${item.id}`
+type Action = 'restore' | 'unarchive' | 'trash'
 
 /**
- * Settings > Workspace > Project and channel trash (PFI-156): what the person may restore, found in one place. The list is
- * what the server gives this person (each sees only what they run); names, who moved it and when, the state a restore returns
- * it to, never the content. Search, kind and sort work on the list; several can be chosen and restored at once, item by item:
- * those that fail stay chosen. A restore runs without asking.
+ * Settings > Workspace > Archive and trash (PFI-156, PFI-170, PFI-194): what the person may restore or unarchive, found in
+ * one place, in two tabs. The trash holds what was moved there (hidden from lists, search and links, kept until it is restored or
+ * deleted for good); the archive holds what is kept read-only. Projects and channels are listed with Tickets, each with the actions
+ * its kind supports and nothing else: restore, delete for good (a confirmation that says what goes and asks for the name, or for a
+ * Ticket a plain one), unarchive, move to the trash. A row never promises a date nothing will keep: the automatic deletion shows
+ * the server's date only while the clean-up is on. Several rows can be chosen and restored (or unarchived) at once, item by
+ * item: those that fail stay chosen. Below the trash sits the Workspace's clean-up setting (PFI-195). A new kind of row (Docs) is
+ * added in `lifecycleRows.ts` and `useLifecycleLists.ts`; nothing here is specific to a kind except the three action calls below.
  */
 export function SpaceTrashScreen(props: Parameters<typeof SpaceTrashScreenBody>[0]) {
   // The screen's texts are a catalog part (`lifecycle`): nothing is drawn until they are in.
@@ -27,95 +40,220 @@ export function SpaceTrashScreen(props: Parameters<typeof SpaceTrashScreenBody>[
 }
 
 function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
   const navigate = useNavigate()
   const mobile = useIsMobile()
-  const trash = useQuery({ ...queries.spaceTrash(workspaceId), placeholderData: (previous) => previous })
+  const queryClient = useQueryClient()
   const { run } = useSpaceCommand(workspaceId)
-  const [query, setQuery] = useState('')
-  const [kind, setKind] = useState<KindFilter>('all')
-  const [sort, setSort] = useState<Sort>('recent')
+  const { perform: performAdmin, dialog: reauthDialog } = useAdminAction()
+  const { confirm, dialog: confirmDialog } = useConfirm()
+  // A Doc the person restores or erases here leaves the list by their own doing: not announced as changed elsewhere.
+  const restoreDoc = useRestoreDoc(workspaceId, (docId) => void navigate(`/w/${workspaceId}/docs/${docId}`), (docId) => own.current.add(rowKey('DOC', docId)))
+  const purgeDoc = usePurgeDoc(workspaceId, (docId) => own.current.add(rowKey('DOC', docId)))
+  const cleanup = useQuery(purgeQueries.settings(workspaceId))
+  const [mode, setMode] = useState<LifecycleMode>('trash')
+  const [filters, setFilters] = useState<LifecycleFilters>({ text: '', kind: 'all', projectId: '', sort: 'recent' })
+  const [purgeItem, setPurgeItem] = useState<TrashedSpace | null>(null)
+  const [working, setWorking] = useState<ReadonlyMap<string, RowState>>(new Map())
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [selecting, setSelecting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [announce, setAnnounce] = useState('')
   const list = useRef<HTMLUListElement>(null)
+  const search = useRef<HTMLInputElement>(null)
   const focusAt = useRef<number | null>(null)
+  const own = useRef(new Set<string>())
 
-  const all = useMemo(() => trash.data ?? [], [trash.data])
-  const shown = useMemo(() => {
-    const text = query.trim().toLowerCase()
-    const found = all.filter((item) => (kind === 'all' || item.kind === kind) && (text === '' || item.name.toLowerCase().includes(text)))
-    return [...found].sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name) : Date.parse(b.trashedAt) - Date.parse(a.trashedAt)))
-  }, [all, query, kind, sort])
+  const data = useLifecycleLists(workspaceId, mode, filters)
+  const rows = data.rows
+  const filtering = filters.text.trim() !== '' || filters.kind !== 'all' || filters.projectId !== ''
+  const checkboxes = !mobile || selecting
+  const sorted = filters.sort
 
-  // After a restore the focus moves on to the row that took its place.
+  const patch = (change: Partial<LifecycleFilters>) => setFilters((current) => ({ ...current, ...change }))
+  const clearFilters = () => {
+    setFilters((current) => ({ ...current, text: '', kind: 'all', projectId: '' }))
+    // The focus goes to the search field: the empty state it was on is gone.
+    setTimeout(() => search.current?.focus(), 0)
+  }
+  const changeTab = (next: string) => {
+    if (next !== 'trash' && next !== 'archive') return
+    setMode(next)
+    setChosen(new Set())
+    setSelecting(false)
+    setMessage(null)
+  }
+
+  // After a row is taken, the focus moves on to the row that took its place.
   useEffect(() => {
     if (focusAt.current === null) return
     const buttons = list.current?.querySelectorAll<HTMLButtonElement>('button[data-restore]')
     const target = buttons?.[Math.min(focusAt.current, (buttons?.length ?? 1) - 1)]
     if (target) target.focus()
     focusAt.current = null
-  }, [shown])
+  }, [rows])
 
-  // What is no longer in the trash is no longer chosen.
+  // What is no longer listed is no longer chosen.
   useEffect(() => {
-    const present = new Set(all.map(keyOf))
+    const present = new Set(rows.map((row) => row.key))
     setChosen((current) => (current.size === 0 || [...current].every((key) => present.has(key)) ? current : new Set([...current].filter((key) => present.has(key)))))
-  }, [all])
+  }, [rows])
 
-  const place = (item: TrashedSpace): string =>
-    item.kind === 'PROJECT'
-      ? `/w/${workspaceId}/projects/${item.id}`
-      : item.projectId
-        ? `/w/${workspaceId}/projects/${item.projectId}/chat/${item.id}`
-        : `/w/${workspaceId}/c/${item.id}`
-
-  const restored = (item: TrashedSpace) => {
-    const name = item.kind === 'CHANNEL' ? `#${item.name}` : item.name
-    notify({
-      message: t(item.restoresTo === 'ARCHIVED' ? 'life.trash.restoredArchived' : 'life.trash.restored', { name }),
-      action: { label: t('life.open'), run: () => void navigate(place(item)) },
-    })
-  }
-
-  const restore = async (items: TrashedSpace[]) => {
-    if (items.length === 0 || busy) return
-    setBusy(true)
-    setMessage(null)
-    const failed: TrashedSpace[] = []
-    let done = 0
-    for (const item of items) {
-      const result = await run(item.kind, item.id, 'restore-from-trash', 'TRASHED')
-      if (result.ok) {
-        done += 1
-        if (items.length === 1) restored(item)
-      } else {
-        failed.push(item)
+  // A row that leaves the list without this person's doing (another admin restored it, the clean-up took it) is announced
+  // politely; the focus stays where it was. A change of the tools is not a removal.
+  const seen = useRef<{ mode: LifecycleMode; signature: string; rows: Map<string, string> } | null>(null)
+  useEffect(() => {
+    const signature = JSON.stringify([filters.text, filters.kind, filters.projectId])
+    const now = new Map(rows.map((row) => [row.key, rowLabel(row)] as const))
+    const before = seen.current
+    if (before && before.mode === mode && before.signature === signature && !data.pending && !data.fetching) {
+      for (const [key, label] of before.rows) {
+        if (now.has(key)) continue
+        if (own.current.delete(key)) continue
+        setAnnounce(t('life.removed', { name: label }))
       }
     }
-    setBusy(false)
-    if (items.length === 1 && failed.length === 1) {
-      setMessage(t('life.trash.failedOne', { name: failed[0]?.name ?? '' }))
-    } else if (items.length > 1) {
-      if (failed.length === 0) notify({ message: t('life.trash.restored', { name: String(done) }) })
-      else setMessage(t('life.trash.partial', { total: String(items.length), ok: String(done), names: failed.map((item) => item.name).join(', ') }))
-    }
-    // Those that did not come back stay chosen; the rest leave the list.
-    setChosen(new Set(failed.map(keyOf)))
+    if (!data.pending && !data.fetching) seen.current = { mode, signature, rows: now }
+    else if (before && (before.mode !== mode || before.signature !== signature)) seen.current = null
+  }, [rows, mode, filters.text, filters.kind, filters.projectId, data.pending, data.fetching, t])
+
+  const touchTickets = (row: LifecycleRow) => {
+    const project = rowProjectId(row)
+    const keys: Array<readonly unknown[]> = [lifecycleKeys.ticketTrash(workspaceId), lifecycleKeys.ticketArchive(workspaceId)]
+    if (project) keys.push(queryKeys.projectTrash(project), queryKeys.projectArchive(project), queryKeys.projectBoard(project))
+    return Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })))
   }
 
-  const toggle = (item: TrashedSpace) =>
+  /** One call; true when the server did it. A ticket's refusal says which of the two screens it belongs to. */
+  const apply = async (action: Action, row: LifecycleRow): Promise<{ ok: true } | { ok: false; text: string }> => {
+    if (row.kind === 'TICKET') {
+      try {
+        if (action === 'restore') await api.restoreTicketFromTrash(row.id)
+        else if (action === 'unarchive') await api.unarchiveTicket(row.id)
+        else await api.trashTicket(row.id)
+        await touchTickets(row)
+        return { ok: true }
+      } catch (caught) {
+        await touchTickets(row)
+        const code = isApiError(caught) ? caught.code : ''
+        if (code === 'ticket_trashed') return { ok: false, text: t('life.archive.error.ticketTrashed') }
+        if (code === 'not_trashed' || code === 'not_archived' || (isApiError(caught) && caught.status === 404)) return { ok: false, text: t('life.error.changed') }
+        if (isApiError(caught) && caught.status === 403) return { ok: false, text: t('life.error.forbidden') }
+        return { ok: false, text: t('life.error.generic', { name: rowLabel(row) }) }
+      }
+    }
+    const kind = row.kind
+    if (kind === 'DOC') return { ok: false, text: t('life.error.generic', { name: rowLabel(row) }) }
+    const result = await (action === 'restore' ? run(kind, row.id, 'restore-from-trash', 'TRASHED') : action === 'unarchive' ? run(kind, row.id, 'unarchive', 'ARCHIVED') : run(kind, row.id, 'trash', 'ARCHIVED'))
+    await queryClient.invalidateQueries({ queryKey: lifecycleKeys.archive(workspaceId) })
+    if (result.ok) return { ok: true }
+    if (result.failure === 'changed' || result.failure === 'same' || result.failure === 'gone') return { ok: false, text: t('life.error.changed') }
+    if (result.failure === 'forbidden') return { ok: false, text: t('life.error.forbidden') }
+    if (result.failure === 'trashed') return { ok: false, text: t('life.archive.error.trashed') }
+    return { ok: false, text: t('life.error.generic', { name: rowLabel(row) }) }
+  }
+
+  const done = (action: Action, row: LifecycleRow) => {
+    const name = rowLabel(row)
+    if (action === 'restore') {
+      const archived = row.kind === 'DOC' ? false : row.kind === 'TICKET' ? 'archived' in row.ticket && row.ticket.archived : 'restoresTo' in row.space && row.space.restoresTo === 'ARCHIVED'
+      notify({ message: t(archived ? 'life.trash.restoredArchived' : 'life.trash.restored', { name }), action: { label: t('life.open'), run: () => void navigate(rowPlace(workspaceId, row)) } })
+    } else if (action === 'unarchive') {
+      notify({ message: t('life.archive.unarchived', { name }), action: { label: t('life.open'), run: () => void navigate(rowPlace(workspaceId, row)) } })
+    } else {
+      notify({ message: t('life.archive.trashed', { name }) })
+    }
+  }
+
+  const act = async (action: Action, items: LifecycleRow[], index?: number) => {
+    if (items.length === 0 || busy) return
+    // A Doc's restore may ask for a place and its own dialogs run it: it is never part of a bulk action.
+    const doc = items.length === 1 ? items[0] : undefined
+    if (doc?.kind === 'DOC' && action === 'restore') {
+      restoreDoc.restore({ id: doc.id, title: doc.doc.title })
+      return
+    }
+    setBusy(true)
+    setMessage(null)
+    setWorking(new Map(items.map((row) => [row.key, 'restoring' as RowState])))
+    if (index !== undefined) focusAt.current = index
+    const failed: Array<{ row: LifecycleRow; text: string }> = []
+    let finished = 0
+    for (const row of items) {
+      own.current.add(row.key)
+      const result = await apply(action, row)
+      if (result.ok) {
+        finished += 1
+        if (items.length === 1) done(action, row)
+      } else {
+        own.current.delete(row.key)
+        failed.push({ row, text: result.text })
+      }
+    }
+    setWorking(new Map())
+    setBusy(false)
+    if (items.length === 1 && failed.length === 1) {
+      focusAt.current = null
+      setMessage(failed[0]?.text ?? null)
+    } else if (items.length > 1) {
+      // Several at once: how many went (the one-item messages name the item, so a count read as a name: "Restored '3'.").
+      if (failed.length === 0) notify({ message: t(action === 'restore' ? 'life.trash.restoredCount' : action === 'unarchive' ? 'life.archive.unarchivedCount' : 'life.archive.trashedCount', { count: String(finished) }) })
+      else setMessage(t('life.trash.partial', { total: String(items.length), ok: String(finished), names: failed.map((item) => rowLabel(item.row)).join(', ') }))
+    }
+    // Those that did not go stay chosen; the rest leave the list.
+    setChosen(new Set(failed.map((item) => item.row.key)))
+  }
+
+  const purgeTicket = async (row: LifecycleRow) => {
+    if (row.kind !== 'TICKET') return
+    const ok = await confirm({ title: t('life.purge.ticketTitle', { key: row.ticket.key }), body: t('life.purge.ticketBody', { key: row.ticket.key }), confirmLabel: t('life.purge.confirm') })
+    if (!ok) return
+    own.current.add(row.key)
+    setWorking(new Map([[row.key, 'purging']]))
+    const done = await performAdmin(() => api.purgeTicket(row.id), () => touchTickets(row))
+    setWorking(new Map())
+    if (done) notify({ message: t('life.purge.done', { name: row.ticket.key }) })
+    else {
+      own.current.delete(row.key)
+      setMessage(t('life.error.generic', { name: row.ticket.key }))
+      await touchTickets(row)
+    }
+  }
+
+  const purgeDone = (item: TrashedSpace, finished: boolean) => {
+    setWorking(new Map())
+    // Whatever the answer, the lists are read again: a refusal means the item is not what the person saw.
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.spaceTrash(workspaceId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.all.favorites }),
+    ])
+    if (finished) {
+      setPurgeItem(null)
+      focusAt.current = 0
+      own.current.add(`${item.kind}:${item.id}`)
+      notify({ message: t('life.purge.done', { name: item.kind === 'CHANNEL' ? `#${item.name}` : item.name }) })
+    }
+  }
+
+  const toggle = (row: LifecycleRow) =>
     setChosen((current) => {
       const next = new Set(current)
-      if (next.has(keyOf(item))) next.delete(keyOf(item))
-      else next.add(keyOf(item))
+      if (next.has(row.key)) next.delete(row.key)
+      else next.add(row.key)
       return next
     })
 
-  const choose = shown.filter((item) => chosen.has(keyOf(item)))
-  const filtering = query.trim() !== '' || kind !== 'all'
-  const checkboxes = !mobile || selecting
+  const choose = rows.filter((row) => chosen.has(row.key))
+  const primary: Action = mode === 'trash' ? 'restore' : 'unarchive'
+  const tabs = [
+    { id: 'trash', label: t('life.tab.trash'), count: data.counts.trash, countMore: data.counts.trashMore },
+    { id: 'archive', label: t('life.tab.archive'), count: data.counts.archive },
+  ]
+  const empty = !data.pending && !data.failed && data.unfiltered === 0
+  const kinds: RowKind[] = ['PROJECT', 'CHANNEL', 'TICKET', 'DOC']
+  const idPrefix = 'life-panel'
 
   return (
     <div className="page-scroll life-trash">
@@ -123,80 +261,110 @@ function SpaceTrashScreenBody({ workspaceId }: { workspaceId: string }) {
         <h1>{t('life.trash.title')}</h1>
         <p>{t('life.trash.lead')}</p>
       </header>
-      <p className="board-note" role="note">{t('life.trash.keep')}</p>
-      {trash.isError && !trash.data ? (
-        <p className="board-error" role="alert">
-          {t('life.trash.loadError')} <Button type="button" variant="secondary" onClick={() => void trash.refetch()}>{t('life.trash.retry')}</Button>
+      <Tabs tabs={tabs} value={mode} onChange={changeTab} idPrefix={idPrefix} />
+      <div className="life-trash-body" role="tabpanel" id={`${idPrefix}-${mode}`} aria-labelledby={`${idPrefix}-tab-${mode}`}>
+        <p className="board-note" role="note">
+          {mode === 'archive' ? t('life.archive.note') : cleanup.data?.spaceCleanupEnabled ? t('life.trash.keepAuto') : t('life.trash.keep')}
         </p>
-      ) : null}
-      {trash.isPending ? <p className="hint" role="status">{t('life.trash.loading')}</p> : null}
-      {trash.data && all.length === 0 ? (
-        <section className="empty-state">
-          <h2>{t('life.trash.empty')}</h2>
-          <p>{t('life.trash.emptyBody')}</p>
-        </section>
-      ) : null}
-      {all.length > 0 ? (
-        <>
-          <div className="list-tools">
-            <input type="search" aria-label={t('life.trash.search')} placeholder={t('life.trash.search')} value={query} onChange={(event) => setQuery(event.target.value)} />
-            <select aria-label={t('life.trash.kind')} value={kind} onChange={(event) => setKind(event.target.value as KindFilter)}>
-              <option value="all">{t('life.trash.kind.all')}</option>
-              <option value="PROJECT">{t('life.trash.kind.PROJECT')}</option>
-              <option value="CHANNEL">{t('life.trash.kind.CHANNEL')}</option>
-            </select>
-            <select aria-label={t('life.trash.sort')} value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
-              <option value="recent">{t('life.trash.sort.recent')}</option>
-              <option value="name">{t('life.trash.sort.name')}</option>
-            </select>
-            <small className="field-hint" role="status">{t('life.trash.count', { count: String(shown.length) })}</small>
-            {mobile ? <Button type="button" variant="secondary" aria-pressed={selecting} onClick={() => { setSelecting((on) => !on); setChosen(new Set()) }}>{t('life.trash.select')}</Button> : null}
-          </div>
-          {message ? <p className="board-error" role="alert">{message}</p> : null}
-          {choose.length > 0 ? (
-            <div className="life-trash-bar" role="group" aria-label={t('life.trash.selected', { count: String(choose.length) })}>
-              <strong>{t('life.trash.selected', { count: String(choose.length) })}</strong>
-              <span className="row-actions">
-                <Button type="button" variant="secondary" disabled={busy} onClick={() => setChosen(new Set())}>{t('life.trash.clearSelection')}</Button>
-                <Button type="button" disabled={busy} onClick={() => void restore(choose)}>{t('life.trash.restore')}</Button>
-              </span>
+        {data.failed ? (
+          <p className="board-error" role="alert">
+            {t(mode === 'trash' ? 'life.trash.loadError' : 'life.archive.loadError')} <Button type="button" variant="secondary" onClick={data.retry}>{t('life.trash.retry')}</Button>
+          </p>
+        ) : null}
+        {!data.failed && data.refreshFailed ? (
+          <p className="board-error" role="alert">
+            {t('life.trash.staleError')} <Button type="button" variant="secondary" onClick={data.retry}>{t('life.trash.retry')}</Button>
+          </p>
+        ) : null}
+        {data.pending ? <p className="hint" role="status">{t('life.trash.loading')}</p> : null}
+        {empty ? (
+          <section className="empty-state">
+            <h2>{t(mode === 'trash' ? 'life.trash.empty' : 'life.archive.empty')}</h2>
+            <p>{t(mode === 'trash' ? 'life.trash.emptyBody' : 'life.archive.emptyBody')}</p>
+          </section>
+        ) : null}
+        {!empty && !data.failed && !data.pending ? (
+          <>
+            <div className="list-tools">
+              <input ref={search} type="search" aria-label={t('life.trash.search')} placeholder={t('life.trash.search')} value={filters.text} onChange={(event) => patch({ text: event.target.value })} />
+              <select aria-label={t('life.trash.kind')} value={filters.kind} onChange={(event) => patch({ kind: event.target.value as LifecycleFilters['kind'] })}>
+                <option value="all">{t('life.trash.kind.all')}</option>
+                {kinds.filter((kind) => kind !== 'DOC' || mode === 'trash').map((kind) => <option key={kind} value={kind}>{t(`life.trash.kind.${kind}`)}</option>)}
+              </select>
+              <select aria-label={t('life.trash.project')} value={filters.projectId} onChange={(event) => patch({ projectId: event.target.value })}>
+                <option value="">{t('life.trash.project.all')}</option>
+                {data.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+              </select>
+              <select aria-label={t('life.trash.sort')} value={sorted} onChange={(event) => patch({ sort: event.target.value as LifecycleFilters['sort'] })}>
+                <option value="recent">{t(mode === 'trash' ? 'life.trash.sort.recent' : 'life.archive.sort.recent')}</option>
+                <option value="name">{t('life.trash.sort.name')}</option>
+              </select>
+              <small className="field-hint" role="status">{t(data.more.hasNextPage ? 'life.trash.countMore' : 'life.trash.count', { count: String(rows.length) })}</small>
+              {mobile ? <Button type="button" variant="secondary" aria-pressed={selecting} onClick={() => { setSelecting((on) => !on); setChosen(new Set()) }}>{t('life.trash.select')}</Button> : null}
             </div>
-          ) : null}
-          {shown.length === 0 && filtering ? (
-            <section className="empty-state">
-              <h2>{t('life.trash.noMatch')}</h2>
-              <div className="empty-actions"><Button type="button" variant="secondary" onClick={() => { setQuery(''); setKind('all') }}>{t('life.trash.clearFilters')}</Button></div>
-            </section>
-          ) : null}
-          <ul ref={list} className="life-trash-list" aria-busy={trash.isFetching || undefined}>
-            {shown.map((item, index) => {
-              const label = item.kind === 'CHANNEL' ? `# ${item.name}` : item.name
-              const where =
-                item.kind === 'PROJECT'
-                  ? [item.ticketPrefix, item.restoresTo === 'ARCHIVED' ? t('life.trash.restoresArchived') : null].filter(Boolean).join(' · ')
-                  : [item.projectName ? t('life.trash.channelIn', { project: item.projectName }) : item.visibility === 'PRIVATE' ? t('life.trash.channelPrivate') : t('life.trash.channelPublic'), item.restoresTo === 'ARCHIVED' ? t('life.trash.restoresArchived') : null].filter(Boolean).join(' · ')
-              const isChosen = chosen.has(keyOf(item))
-              return (
-                <li key={keyOf(item)} className={['life-trash-row', isChosen ? 'is-selected' : '', checkboxes ? 'is-selecting' : ''].filter(Boolean).join(' ')}>
-                  {checkboxes ? <input type="checkbox" checked={isChosen} aria-label={t('life.trash.selectItem', { name: label })} onChange={() => toggle(item)} /> : <span aria-hidden="true" />}
-                  <span className="life-trash-name">
-                    <strong>{label}</strong>
-                    {where ? <small>{where}</small> : null}
-                  </span>
-                  <span className="life-trash-kind">{t(`life.trash.kind.${item.kind}`)}</span>
-                  <span className="life-trash-meta">
-                    <span>{t('life.trash.by', { name: item.trashedByName, date: formatStamp(item.trashedAt, locale) })}</span>
-                  </span>
-                  <Button type="button" variant="secondary" data-restore="" disabled={busy} aria-label={t('life.trash.restoreItem', { name: label })} onClick={() => { focusAt.current = index; void restore([item]) }}>
-                    {t('life.trash.restore')}
-                  </Button>
-                </li>
-              )
-            })}
-          </ul>
-          <p className="hint">{t('life.trash.sizeHint')}</p>
-        </>
+            {message ? <p className="board-error" role="alert">{message}</p> : null}
+            {choose.length > 0 ? (
+              <div className="life-trash-bar" role="group" aria-label={t('life.trash.selected', { count: String(choose.length) })}>
+                <strong>{t('life.trash.selected', { count: String(choose.length) })}</strong>
+                <span className="row-actions">
+                  <Button type="button" variant="secondary" disabled={busy} onClick={() => setChosen(new Set())}>{t('life.trash.clearSelection')}</Button>
+                  <Button type="button" disabled={busy} onClick={() => void act(primary, choose)}>{t(mode === 'trash' ? 'life.trash.restore' : 'life.archive.unarchive')}</Button>
+                </span>
+              </div>
+            ) : null}
+            {rows.length === 0 && filtering ? (
+              <section className="empty-state">
+                <h2>{t('life.trash.noMatch')}</h2>
+                <p>{[filters.text.trim() ? `'${filters.text.trim()}'` : null, filters.kind !== 'all' ? t('life.trash.noMatch.kind', { kind: t(`life.trash.kind.${filters.kind}`) }) : null, filters.projectId ? t('life.trash.noMatch.project', { project: data.projects.find((project) => project.id === filters.projectId)?.name ?? '' }) : null].filter(Boolean).join(' · ')}</p>
+                <div className="empty-actions"><Button type="button" variant="secondary" onClick={clearFilters}>{t('life.trash.clearFilters')}</Button></div>
+              </section>
+            ) : null}
+            <ul ref={list} className="life-trash-list" aria-busy={data.fetching || undefined}>
+              {rows.map((row, index) => (
+                <LifecycleRowView
+                  key={row.key}
+                  mode={mode}
+                  row={row}
+                  selecting={checkboxes}
+                  chosen={chosen.has(row.key)}
+                  state={working.get(row.key) ?? 'idle'}
+                  locked={busy}
+                  handlers={{
+                    toggle: () => toggle(row),
+                    primary: () => void act(primary, [row], index),
+                    open: () => void navigate(rowPlace(workspaceId, row)),
+                    toTrash: () => void act('trash', [row], index),
+                    audit: () => void navigate(`/w/${workspaceId}/settings/admin/audit`),
+                    purge: () => {
+                      if (row.kind === 'DOC') purgeDoc.purge({ id: row.id, title: row.doc.title })
+                      else if (row.kind === 'TICKET') void purgeTicket(row)
+                      else if ('trashedAt' in row.space) setPurgeItem(row.space)
+                    },
+                  }}
+                />
+              ))}
+            </ul>
+            <LoadMore list={data.more} labels={{ more: t('life.trash.more'), loading: t('life.trash.loadingMore'), error: t('life.trash.moreError'), retry: t('life.trash.retry') }} />
+            <p className="hint">{t('life.trash.sizeHint')}</p>
+          </>
+        ) : null}
+        {/* A removal this person did not make is said here, politely: nothing moves and the focus stays. */}
+        <p className="hint life-trash-announce" role="status" aria-live="polite">{announce}</p>
+      </div>
+      {mode === 'trash' ? <TrashCleanupSettings workspaceId={workspaceId} /> : null}
+      {purgeItem ? (
+        <SpacePurgeDialog
+          key={`${purgeItem.kind}:${purgeItem.id}`}
+          item={purgeItem}
+          onClose={() => setPurgeItem(null)}
+          onStart={() => setWorking(new Map([[`${purgeItem.kind}:${purgeItem.id}`, 'purging']]))}
+          onDone={(finished) => purgeDone(purgeItem, finished)}
+        />
       ) : null}
+      {reauthDialog}
+      {restoreDoc.dialogs}
+      {purgeDoc.dialogs}
+      {confirmDialog}
     </div>
   )
 }

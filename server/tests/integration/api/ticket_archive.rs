@@ -89,6 +89,8 @@ async fn archive_is_admin_only_read_only_and_independent_of_the_trash(pool: PgPo
         (StatusCode::CONFLICT, Some("open_children")),
         "{body}"
     );
+    // The refusal says how many unfinished children there are (PFI-192), for the disabled menu entry and the confirmation.
+    assert_eq!(body["openChildren"], 1, "{body}");
     // Only the Project admin archives; an editor is refused and the anonymous caller is not signed in.
     assert_eq!(
         command(world, &editor, &child, "archive", "ar-2").await.0,
@@ -2378,4 +2380,292 @@ async fn a_purge_empties_the_description_every_comment_and_the_revision_snapshot
     let after = stored(snapshots).await;
     assert!(!after.is_empty());
     assert!(after.iter().all(|s| !s.contains("quartz")), "{after:?}");
+}
+
+/// PFI-192: the trash keeps a Ticket's State, its parent link, its archive flag and its mirror placements, and a restore
+/// returns all four. A child can be restored while its parent is still in the trash (the link stays), and the trash list
+/// says the automatic purge waits while the Project is archived.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_restore_returns_state_parent_link_archive_flag_and_mirrors_and_an_archived_project_holds_the_purge(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let owner = world.owner_cookie.clone();
+    let (project, workflow) = new_project(world, ws, "Keep").await;
+    let (other, other_flow) = new_project(world, ws, "Elsewhere").await;
+    let done = state_id(&workflow, "DONE");
+    let parent = ticket(
+        world,
+        &project,
+        "rs-p",
+        json!({"title":"Parent","hierarchyKind":"TASK"}),
+    )
+    .await;
+    let child = ticket(
+        world,
+        &project,
+        "rs-c",
+        json!({"title":"Child","hierarchyKind":"SUBTASK","parentId":parent}),
+    )
+    .await;
+    let (_, detail) = get_as(world, &owner, &format!("/v1/tickets/{child}")).await;
+    set_state(
+        world,
+        &child,
+        &done,
+        detail["revisionNo"].as_i64().unwrap(),
+        "rs-done",
+    )
+    .await;
+    let initial = other_flow["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["isInitial"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, mirror) = post_as(
+        world,
+        &owner,
+        &format!("/v1/tickets/{child}/mirrors"),
+        "rs-mirror",
+        json!({"projectId": other, "statusId": initial}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mirror}");
+    // The child is archived and then both go to the trash, the parent first.
+    assert_eq!(
+        command(world, &owner, &child, "archive", "rs-a").await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        command(world, &owner, &parent, "trash", "rs-t1").await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        command(world, &owner, &child, "trash", "rs-t2").await.0,
+        StatusCode::NO_CONTENT
+    );
+    // A trashed Ticket's placement is hidden on the other Project's board, not removed.
+    let placements = |ticket: String| {
+        let pool = world.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM penfii.ticket_mirrors WHERE ticket_id = $1",
+            )
+            .bind(Uuid::parse_str(&ticket).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(placements(child.clone()).await, 1);
+    let (_, board) = get_as(world, &owner, &format!("/v1/projects/{other}/board")).await;
+    assert!(
+        !board.to_string().contains(&child),
+        "a trashed Ticket is not on the other board: {board}"
+    );
+
+    // The child comes back while its parent is still in the trash, archived as it was, in its State, with its link and mirror.
+    let (status, body) = command(world, &owner, &child, "restore-from-trash", "rs-r").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(
+        archived_at(world, &child).await.is_some(),
+        "restore returns it archived; unarchiving is a separate step"
+    );
+    let row: (Option<Uuid>, Uuid, bool) = sqlx::query_as(
+        "SELECT parent_id, status_id, trashed_at IS NULL FROM penfii.tickets WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&child).unwrap())
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            Some(Uuid::parse_str(&parent).unwrap()),
+            Uuid::parse_str(&done).unwrap(),
+            true
+        )
+    );
+    assert_eq!(placements(child.clone()).await, 1);
+    // Restored but still archived: it is a read-only record, so it is on no board yet.
+    let (_, board) = get_as(world, &owner, &format!("/v1/projects/{other}/board")).await;
+    assert!(
+        !board.to_string().contains(&child),
+        "an archived Ticket is on no board: {board}"
+    );
+    // Restoring before unarchiving is the only order. Unarchiving brings the placement back.
+    let (status, _) = command(world, &owner, &child, "unarchive", "rs-u").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(archived_at(world, &child).await.is_none());
+    let (_, board) = get_as(world, &owner, &format!("/v1/projects/{other}/board")).await;
+    assert!(
+        board.to_string().contains(&child),
+        "its placement is back on the other board: {board}"
+    );
+
+    // With the Project archived, the trash list says the purge is held for that reason, whatever else holds it.
+    let (s, list) = get_as(world, &owner, &format!("/v1/projects/{project}/trash")).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list["items"][0]["purgeBlocked"], "children", "{list}");
+    let (status, _, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/projects/{project}/commands/archive"),
+        Some(&owner),
+        Some("rs-project"),
+        Some(json!({})),
+    )
+    .await;
+    assert!(status.is_success());
+    let (s, list) = get_as(world, &owner, &format!("/v1/projects/{project}/trash")).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(
+        list["items"][0]["purgeBlocked"], "project_archived",
+        "{list}"
+    );
+}
+
+/// PFI-173 item 3: the one full read of a Project that is left after a Sprint's scheduled archive is the notice of the
+/// sweep, and it is sent only when the sweep archived Tickets, once for the Project however many it archived.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_scheduled_sprint_archive_tells_open_boards_once_and_only_when_it_archived_something(
+    pool: PgPool,
+) {
+    let world = &World::new(pool).await;
+    let (project_id, workflow) = new_project(world, world.workspace_id, "SweepNotice").await;
+    let (done, doing) = (
+        state_id(&workflow, "DONE"),
+        state_id(&workflow, "IN_PROGRESS"),
+    );
+    let owner = world.owner_cookie.clone();
+    let project = Uuid::parse_str(&project_id).unwrap();
+    let mut sprints = Vec::new();
+    for (n, (start, end)) in [("2026-11-02", "2026-11-13"), ("2026-11-16", "2026-11-27")]
+        .into_iter()
+        .enumerate()
+    {
+        let (s, v, _) = call(
+            &world.app,
+            "POST",
+            &format!("/v1/projects/{project_id}/sprints"),
+            Some(&owner),
+            Some(&format!("sn-s{n}")),
+            Some(json!({"name":format!("N{n}"),"startsOn":start,"endsOn":end})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        sprints.push(v["id"].as_str().unwrap().to_owned());
+    }
+    // Sprint 0 holds two finished Tickets, sprint 1 one that is reopened before its schedule runs.
+    let mut tickets = Vec::new();
+    for (n, sprint) in [0, 0, 1].into_iter().enumerate() {
+        let id = ticket(
+            world,
+            &project_id,
+            &format!("sn-t{n}"),
+            json!({"title":format!("N{n}"),"hierarchyKind":"TASK"}),
+        )
+        .await;
+        let (s, v) = post_as(
+            world,
+            &owner,
+            &format!("/v1/tickets/{id}/commands/assign-sprint"),
+            &format!("sn-as{n}"),
+            json!({"sprintId":sprints[sprint]}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        tickets.push(id);
+    }
+    // Only one Sprint can run: the first is started, its work finished and the Sprint completed before the second starts.
+    let (s, b) = post_as(
+        world,
+        &owner,
+        &format!("/v1/sprints/{}/commands/start", sprints[0]),
+        "sn-start0",
+        json!({"expectedVersion":1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    for (t, id) in tickets.iter().take(2).enumerate() {
+        set_state(world, id, &done, 1, &format!("sn-d{t}")).await;
+    }
+    let at = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let (s, b) = post_as(
+        world,
+        &owner,
+        &format!("/v1/sprints/{}/commands/complete", sprints[0]),
+        "sn-c0",
+        json!({"expectedVersion":2,"archive":"AT","archiveAt":at}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = post_as(
+        world,
+        &owner,
+        &format!("/v1/sprints/{}/commands/start", sprints[1]),
+        "sn-start1",
+        json!({"expectedVersion":1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    set_state(world, &tickets[2], &done, 1, "sn-d2").await;
+    set_state(world, &tickets[2], &doing, 2, "sn-d2-reopen").await;
+    let at = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let (s, b) = post_as(
+        world,
+        &owner,
+        &format!("/v1/sprints/{}/commands/complete", sprints[1]),
+        "sn-c1",
+        json!({"expectedVersion":2,"archive":"AT","archiveAt":at}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    // Not due yet: nothing handled, nothing announced.
+    let (handled, notices) = penfii_core::planning::run_due_notices(&world.pool, 10)
+        .await
+        .unwrap();
+    assert_eq!((handled, notices.len()), (0, 0));
+
+    // The schedule of sprint 1 runs first and archives nothing (its only Ticket is open again): handled, not announced.
+    sqlx::query("UPDATE penfii.sprint_archive_schedules SET due_at = now() - interval '1 hour' WHERE sprint_id=$1")
+        .bind(Uuid::parse_str(&sprints[1]).unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (handled, notices) = penfii_core::planning::run_due_notices(&world.pool, 10)
+        .await
+        .unwrap();
+    assert_eq!(handled, 1);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(archived_at(world, &tickets[2]).await.is_none());
+
+    // Sprint 0 archives two Tickets: one notice, for this Project, not one per Ticket.
+    sqlx::query("UPDATE penfii.sprint_archive_schedules SET due_at = now() - interval '1 hour' WHERE sprint_id=$1")
+        .bind(Uuid::parse_str(&sprints[0]).unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let (handled, notices) = penfii_core::planning::run_due_notices(&world.pool, 10)
+        .await
+        .unwrap();
+    assert_eq!(handled, 1);
+    assert!(archived_at(world, &tickets[0]).await.is_some());
+    assert!(archived_at(world, &tickets[1]).await.is_some());
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        matches!(&notices[0], penfii_core::ChangeNotice::Project { project_id, .. } if *project_id == project),
+        "{notices:?}"
+    );
+    // Run again: nothing is due, nothing is announced.
+    let (handled, notices) = penfii_core::planning::run_due_notices(&world.pool, 10)
+        .await
+        .unwrap();
+    assert_eq!((handled, notices.len()), (0, 0));
 }

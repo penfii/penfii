@@ -39,6 +39,7 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('Planning on a phone', () => {
+  const BACK = 'View planning'
   beforeEach(() => setViewport(PHONE))
 
   it('opens a Sprint as its own screen: a pushed address, no Sprint/Milestone tabs, one Sprint shown', async () => {
@@ -59,9 +60,12 @@ describe('Planning on a phone', () => {
     expect(screen.queryByText('Sprint One')).toBeNull()
   })
 
-  it('shows the normal list, with its tabs, for a Sprint id that is not this Project\'s', async () => {
+  it('says a Sprint id that is not this Project\'s is no longer in the plan, and goes back to the normal list', async () => {
     mount('?sprintDetail=nope')
+    expect(await screen.findByText('This sprint is no longer available in the plan.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: BACK }))
     expect(await screen.findByText('Sprint One')).toBeTruthy()
+    expect(screen.getByTestId('where').textContent).toBe('')
     expect(screen.getByText('Sprint Two')).toBeTruthy()
     expect(screen.getByRole('tab', { name: 'Milestones' })).toBeTruthy()
     expect(screen.getAllByRole('button', { name: 'Show report' })).toHaveLength(2)
@@ -73,6 +77,8 @@ describe('Planning on a phone', () => {
     expect(screen.queryByRole('tab', { name: 'Sprints' })).toBeNull()
     api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [sprint('s1', 'Sprint One', 'COMPLETED')], milestones: [] })
     await view.client.invalidateQueries()
+    expect(await screen.findByText('This sprint is no longer available in the plan.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: BACK }))
     expect(await screen.findByRole('tab', { name: 'Sprints' })).toBeTruthy()
     expect(screen.getByText('Sprint One')).toBeTruthy()
   })

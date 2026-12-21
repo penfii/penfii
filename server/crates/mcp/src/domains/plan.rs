@@ -70,6 +70,29 @@ fn schema_project() -> Value {
 fn schema_sprint() -> Value {
     object_schema(json!({"sprintId": sprint_id_prop()}), &["sprintId"])
 }
+fn schema_milestone() -> Value {
+    object_schema(
+        json!({"milestoneId": uuid_property("Milestone id from plan_get.")}),
+        &["milestoneId"],
+    )
+}
+fn schema_planning_delete(id: &str, property: Value) -> Value {
+    object_schema(
+        json!({
+            (id): property,
+            "expectedVersion": version_prop(),
+            "expectedLinkedCount": {"type": "integer", "minimum": 0, "description": "The visible count from the delete preview, if confirmed."},
+            "reassignTo": uuid_property("A valid target in the same Project. Omit to remove the link only.")
+        }),
+        &[id, "expectedVersion"],
+    )
+}
+fn schema_sprint_delete() -> Value {
+    schema_planning_delete("sprintId", sprint_id_prop())
+}
+fn schema_milestone_delete() -> Value {
+    schema_planning_delete("milestoneId", uuid_property("Milestone id from plan_get."))
+}
 /// The two arguments that page the lists of an answer (see [`page_lists`]).
 fn paging_properties() -> (Value, Value) {
     (
@@ -530,6 +553,28 @@ pub static OPS: &[Operation] = &[
     .dedupe(Dedupe::CoreKey),
     Operation::new(
         Toolset::Plan,
+        "sprint.delete_preview",
+        "sprint_delete_preview",
+        "Preview Sprint deletion",
+        "Read the visible linked Ticket counts and version for a planned or canceled Sprint. Project admin only.",
+        PLAN_R,
+        RiskClass::Read,
+        resolve::SPRINT,
+        schema_sprint,
+    ),
+    Operation::new(
+        Toolset::Plan,
+        "sprint.delete",
+        "sprint_delete",
+        "Delete a planned or canceled Sprint",
+        "Remove a planned or canceled Sprint. Its Tickets remain and go to the backlog unless reassignTo names a planned or active Sprint in the same Project. Project admin only.",
+        PLAN_W,
+        RiskClass::Write,
+        resolve::SPRINT,
+        schema_sprint_delete,
+    ),
+    Operation::new(
+        Toolset::Plan,
         "sprint.archive_reschedule",
         "sprint_archive_reschedule",
         "Reschedule a Sprint archive",
@@ -572,6 +617,28 @@ pub static OPS: &[Operation] = &[
         RiskClass::Write,
         MILESTONE,
         schema_milestone_update,
+    ),
+    Operation::new(
+        Toolset::Plan,
+        "milestone.delete_preview",
+        "milestone_delete_preview",
+        "Preview Milestone deletion",
+        "Read the visible linked Ticket counts and version for a canceled Milestone. Project admin only.",
+        PLAN_R,
+        RiskClass::Read,
+        MILESTONE,
+        schema_milestone,
+    ),
+    Operation::new(
+        Toolset::Plan,
+        "milestone.delete",
+        "milestone_delete",
+        "Delete a canceled Milestone",
+        "Remove a canceled Milestone. Its Tickets remain. Omit reassignTo to remove the links, or name an open Milestone in the same Project. Project admin only.",
+        PLAN_W,
+        RiskClass::Write,
+        MILESTONE,
+        schema_milestone_delete,
     ),
     Operation::new(
         Toolset::Plan,
@@ -908,6 +975,38 @@ async fn run_plan(
                 args,
             )?;
             Ok(Done::about(value, "sprint", sprint_id))
+        }
+        "sprint.delete_preview" | "milestone.delete_preview" => {
+            let (kind, arg) = if op.id == "sprint.delete_preview" {
+                ("sprint", "sprintId")
+            } else {
+                ("milestone", "milestoneId")
+            };
+            let id = uuid_arg(args, arg)?;
+            let impact = if kind == "sprint" {
+                planning::sprint_delete_preview(pool, user, id).await?
+            } else {
+                planning::milestone_delete_preview(pool, user, id).await?
+            };
+            Ok(Done::about(to_value(&impact)?, kind, id))
+        }
+        "sprint.delete" | "milestone.delete" => {
+            let (kind, arg) = if op.id == "sprint.delete" {
+                ("sprint", "sprintId")
+            } else {
+                ("milestone", "milestoneId")
+            };
+            let id = uuid_arg(args, arg)?;
+            let version = version_arg(args)?;
+            let target = crate::tools::optional_uuid(args, "reassignTo")?;
+            let count = args.get("expectedLinkedCount").and_then(Value::as_i64);
+            let changes = if kind == "sprint" {
+                planning::delete_sprint(pool, user, id, version, target, count).await?
+            } else {
+                planning::delete_milestone(pool, user, id, version, target, count).await?
+            };
+            announce(ctx, changes);
+            Ok(Done::about(json!({"deleted": true}), kind, id))
         }
         "sprint.archive_schedule" => {
             let sprint_id = uuid_arg(args, "sprintId")?;
