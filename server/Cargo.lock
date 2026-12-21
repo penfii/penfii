@@ -1925,7 +1925,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hex",
  "hmac 0.12.1",
  "http",
