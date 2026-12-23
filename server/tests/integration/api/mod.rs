@@ -20,11 +20,13 @@ mod doc_home;
 mod doc_place_review;
 mod doc_project_tree;
 mod doc_realtime;
+mod doc_sharing;
 mod doc_trash;
 mod docs;
 mod estimates;
 mod event_claims;
 mod events;
+mod heartbeat;
 mod inbox;
 mod markdown_integrity;
 mod markdown_migration;
@@ -58,6 +60,7 @@ mod ticket_transfer;
 mod tickets;
 mod worker_failures;
 mod workflow_transitions;
+mod write_races;
 
 use search::SearchWorld;
 

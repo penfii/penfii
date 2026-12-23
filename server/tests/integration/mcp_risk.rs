@@ -309,7 +309,8 @@ async fn doc_access_changes_follow_core_manage_rights_and_report_what_widened(po
         &env,
         &mia,
         "doc_set_participants",
-        json!({"docId": did, "participants": [{"userId": mia_id, "role": "MANAGER"}, {"userId": ben_id, "role": "VIEWER"}]}),
+        json!({"docId": did, "participants": [{"userId": mia_id, "role": "MANAGER"}, {"userId": ben_id, "role": "VIEWER"}],
+               "expectedParticipants": [{"userId": mia_id, "role": "MANAGER"}]}),
     )
     .await;
     assert_eq!(
@@ -346,7 +347,7 @@ async fn doc_access_changes_follow_core_manage_rights_and_report_what_widened(po
         &env,
         &mia,
         "doc_set_visibility",
-        json!({"docId": did, "visibility": "WORKSPACE"}),
+        json!({"docId": did, "visibility": "WORKSPACE", "expected": {"visibility": "RESTRICTED"}}),
     )
     .await;
     assert_eq!(widened["change"]["widened"], true, "{widened}");
@@ -377,7 +378,8 @@ async fn doc_access_changes_follow_core_manage_rights_and_report_what_widened(po
         &env,
         &mia,
         "doc_set_participants",
-        json!({"docId": did, "participants": [{"userId": mia_id, "role": "MANAGER"}, {"userId": stranger, "role": "VIEWER"}]}),
+        json!({"docId": did, "participants": [{"userId": mia_id, "role": "MANAGER"}, {"userId": stranger, "role": "VIEWER"}],
+               "expectedParticipants": [{"userId": mia_id, "role": "MANAGER"}, {"userId": ben_id, "role": "VIEWER"}]}),
     )
     .await;
     assert!(

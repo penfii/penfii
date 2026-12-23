@@ -71,16 +71,16 @@ describe('catalog parts', () => {
 
   it('are fetched when a screen asks, merged into the language, and a screen draws once they are in', async () => {
     vi.resetModules()
-    const [{ I18nProvider, useCatalogPart, useI18n }, catalog] = await Promise.all([import('./I18nProvider'), import('./catalog')])
+    const [{ I18nProvider, CatalogPart, useI18n }, catalog] = await Promise.all([import('./I18nProvider'), import('./catalog')])
     await catalog.loadCatalog('ko-KR')
     expect(catalog.partLoaded('ko-KR', 'webhookGuide')).toBe(false)
     function Screen() {
       const { t } = useI18n()
-      const ready = useCatalogPart('webhookGuide')
-      return <p>{ready ? t('channel.webhooks.guide.title') : 'waiting'}</p>
+      return <p>{t('channel.webhooks.guide.title')}</p>
     }
-    render(<I18nProvider><Screen /></I18nProvider>)
-    expect(screen.getByText('waiting')).toBeTruthy()
+    render(<I18nProvider><p>around</p><CatalogPart name="webhookGuide"><Screen /></CatalogPart></I18nProvider>)
+    // Nothing of the screen is drawn until its texts are in.
+    expect(screen.getByText('around').nextSibling).toBeNull()
     await waitFor(() => expect(screen.getByText('수신 웹훅 연동 가이드')).toBeTruthy())
     expect(catalog.partLoaded('ko-KR', 'webhookGuide')).toBe(true)
     expect(catalog.partLoaded('en-US', 'webhookGuide')).toBe(false)

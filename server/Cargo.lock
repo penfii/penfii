@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "admin-cli"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "clap",
  "libc",
@@ -495,7 +495,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "core-api"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "penfii-contracts"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "chrono",
  "serde",
@@ -2070,7 +2070,7 @@ dependencies = [
 
 [[package]]
 name = "penfii-core"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2106,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "penfii-http-api"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "axum",
  "chrono",
@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "penfii-mcp"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
+import { passwordReasonKey } from './passwordReason'
 import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -94,7 +95,8 @@ export function ResetPasswordForm() {
       if (isApiError(caught) && caught.status === 409) setState('invalid')
       else {
         setState('idle')
-        setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+        const reason = passwordReasonKey(caught)
+        setError(reason ? t(reason) : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
       }
     }
   }

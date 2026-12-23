@@ -2,8 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { adminKo } from './messages'
-import { adminEn } from './messages.en'
+import { auditScreenKo } from './auditScreenMessages'
+import { auditScreenEn } from './auditScreenMessages.en'
 
 // The scanner: the audit actions the server can write, read from its source. The server has no list of them (each audit call
 // passes a literal), so the three ways an action reaches the audit table are read: the arguments of an `audit…(…)` call, an
@@ -65,8 +65,8 @@ describe.skipIf(!existsSync(serverCrates))('audit action labels', () => {
     expect(actions).toContain('project.team_linked')
     expect(actions).toContain('project.designation.set')
   })
-  it.each([['ko', adminKo as Record<string, string>], ['en', adminEn as Record<string, string>]])('has a %s label for every audit action the server writes', (_language, catalog) => {
+  it.each([['ko', auditScreenKo as Record<string, string>], ['en', auditScreenEn as Record<string, string>]])('has a %s label for every audit action the server writes', (_language, catalog) => {
     const missing = actions.filter((action) => !catalog[`admin.audit.action.${action}`])
-    expect(missing, `add 'admin.audit.action.<action>' to modules/admin/messages.ts and messages.en.ts for: ${missing.join(', ')}`).toEqual([])
+    expect(missing, `add 'admin.audit.action.<action>' to modules/admin/auditScreenMessages.ts and auditScreenMessages.en.ts for: ${missing.join(', ')}`).toEqual([])
   })
 })

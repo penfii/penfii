@@ -456,6 +456,101 @@ fn share_rights(
     }
 }
 
+/// What a page is shared with: its visibility and, for `PROJECT`, the scope that goes with it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Share {
+    pub visibility: String,
+    pub scope_project_id: Option<Uuid>,
+    pub scope_team_id: Option<Uuid>,
+}
+
+impl Share {
+    /// Whether going from this share to `to` opens the page to people it did not reach: a wider visibility, or
+    /// inside `PROJECT` another Project or Team. Naming a Team inside the same Project is the one change there
+    /// that only narrows.
+    pub fn widens_to(&self, to: &Share) -> bool {
+        let rank = |visibility: &str| match visibility {
+            "WORKSPACE" => 2,
+            "PROJECT" => 1,
+            _ => 0,
+        };
+        rank(&to.visibility) > rank(&self.visibility)
+            || (self.visibility == "PROJECT"
+                && to.visibility == "PROJECT"
+                && (self.scope_project_id != to.scope_project_id
+                    || (self.scope_team_id.is_some() && self.scope_team_id != to.scope_team_id)))
+    }
+}
+
+/// Whether anybody who is on one of the two participant lists can read, edit or manage the page afterwards where
+/// they could not before. The rules are [`share_rights`] and `penfii.in_share_scope`, as for reading. The list
+/// decides it and not its shape: taking a `VIEWER` row off a page shared with the Workspace gives editing back.
+///
+/// Someone who is on neither list has no participant row either time, so only the visibility and scope decide what
+/// they get: that is [`Share::widens_to`], which a caller asks as well.
+///
+/// A person who is no longer a member has nothing now. One who is still on the list (removal keeps the row of a page's
+/// creator) is passed over, so that row never stands in the way of a revocation. A list that newly names one is judged
+/// as if they were a member, so a stale list that brings them back counts as giving access.
+pub(crate) async fn share_gives_more(
+    conn: &mut PgConnection,
+    workspace_id: Uuid,
+    creator: Uuid,
+    before: (&Share, &HashMap<Uuid, String>),
+    after: (&Share, &HashMap<Uuid, String>),
+) -> Result<bool, CoreError> {
+    let people: Vec<Uuid> = before.1.keys().chain(after.1.keys()).copied().collect();
+    let rows = sqlx::query(
+        "SELECT u.id, wm.role,
+                penfii.in_share_scope($3, $4, u.id) AS in_before,
+                penfii.in_share_scope($5, $6, u.id) AS in_after
+         FROM unnest($2::uuid[]) AS u(id)
+         LEFT JOIN penfii.workspace_members wm
+           ON wm.workspace_id = $1 AND wm.user_id = u.id AND wm.state = 'ACTIVE'",
+    )
+    .bind(workspace_id)
+    .bind(&people)
+    .bind(before.0.scope_project_id)
+    .bind(before.0.scope_team_id)
+    .bind(after.0.scope_project_id)
+    .bind(after.0.scope_team_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in rows {
+        let person: Uuid = row.try_get("id")?;
+        let role: Option<String> = row.try_get("role")?;
+        if role.is_none() && before.1.contains_key(&person) {
+            continue;
+        }
+        let rights = |share: &Share, participant: Option<&String>, in_scope: bool| {
+            let read = share.visibility == "WORKSPACE"
+                || participant.is_some()
+                || (share.visibility == "PROJECT" && in_scope);
+            share_rights(
+                &share.visibility,
+                creator,
+                person,
+                role.as_deref().unwrap_or("MEMBER"),
+                participant.map(String::as_str),
+                read,
+            )
+        };
+        let old = match role {
+            Some(_) => rights(before.0, before.1.get(&person), row.try_get("in_before")?),
+            None => DocRights::default(),
+        };
+        let new = match (&role, after.1.get(&person)) {
+            (None, None) => DocRights::default(),
+            (_, participant) => rights(after.0, participant, row.try_get("in_after")?),
+        };
+        if (new.read && !old.read) || (new.edit && !old.edit) || (new.manage && !old.manage) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub async fn doc_rights(
     conn: &mut PgConnection,
     actor: Uuid,
@@ -651,6 +746,24 @@ pub async fn knowledge_files(
     doc_files(conn, actor, ids).await
 }
 
+/// Whether the scope fields fit the `visibility`, without looking anything up.
+pub(crate) fn check_share_shape(
+    visibility: &str,
+    project: Option<Uuid>,
+    team: Option<Uuid>,
+) -> Result<(), CoreError> {
+    if visibility != "PROJECT" {
+        if project.is_some() || team.is_some() {
+            return Err(CoreError::validation(
+                "a Project or Team scope goes with visibility PROJECT only",
+            ));
+        }
+    } else if project.is_none() {
+        return Err(CoreError::validation("visibility PROJECT needs a Project"));
+    }
+    Ok(())
+}
+
 /// Checks the scope fields that go with a share `visibility` and returns them as they are stored.
 /// `PROJECT` needs a Project of the Workspace; a Team may be named only if it is one of that Project's
 /// Teams (it narrows the Project's people). The other scopes carry neither. Sharing into a Project is
@@ -663,16 +776,9 @@ pub async fn check_share_scope(
     project: Option<Uuid>,
     team: Option<Uuid>,
 ) -> Result<(Option<Uuid>, Option<Uuid>), CoreError> {
-    if visibility != "PROJECT" {
-        if project.is_some() || team.is_some() {
-            return Err(CoreError::validation(
-                "a Project or Team scope goes with visibility PROJECT only",
-            ));
-        }
-        return Ok((None, None));
-    }
+    check_share_shape(visibility, project, team)?;
     let Some(project) = project else {
-        return Err(CoreError::validation("visibility PROJECT needs a Project"));
+        return Ok((None, None));
     };
     let found: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM penfii.projects WHERE id=$1 AND workspace_id=$2)",

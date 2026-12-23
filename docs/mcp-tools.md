@@ -273,10 +273,10 @@ from the server: reconnect it, or re-list the tools in the client. Every answer 
 
 ### Catalog size
 
-The full catalog under the standard Workspace policy is 261 tools and 296,556 bytes as a compact JSON
-array (roughly 74,139 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
-measured 2026-12-22 with `measure_catalog` on the v0.7.1 release branch).
-Descriptions are 60,551 bytes, input schemas 132,134, and the rest is annotations, security schemes and
+The full catalog under the standard Workspace policy is 261 tools and 298,164 bytes as a compact JSON
+array (roughly 74,541 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
+measured 2026-12-23 with `measure_catalog` on the v0.7.2 release branch).
+Descriptions are 61,018 bytes, input schemas 133,275, and the rest is annotations, security schemes and
 `_meta`. The Automation tools (PFI-072, with the parity tools after it) are 19 of them under the standard
 policy (23 when administrative and destructive tools are allowed: activating, enabling, re-approving and
 deleting a rule are hidden by default) and 20,818 bytes, 7.0% of the catalog.
@@ -407,7 +407,11 @@ messages stay). Changing who can read a Doc (`doc_set_visibility`, `doc_set_part
 members and creating Projects are **Write**, as in the web app, where Core's manage rights and
 self-promotion rules apply unchanged. Because showing a page to more people cannot be taken back, the
 answer of `doc_set_visibility` and `doc_set_participants` has a `change` object (what was added,
-removed or widened). Making a private channel public is **Administrative**. A tool that returns a list
+removed or widened). A call that gives anyone more access must also say what it read: `expected`
+(`visibility`, `scopeProjectId`, `scopeTeamId` from `doc_get`) for `doc_set_visibility`,
+`expectedParticipants` (`userId` and `role` from `doc_participants`) for `doc_set_participants`. Without it,
+or when it is no longer current, the answer is `version_conflict` and nothing changes. Removing access needs
+no read ([the rule](api.md#sharing-a-doc)). Making a private channel public is **Administrative**. A tool that returns a list
 returns it as `{"items": [...]}`, since MCP structured results are objects.
 
 ## Files

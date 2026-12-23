@@ -1,4 +1,5 @@
 import { focusFirstOver } from '../../ui/countedInput'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey, type TicketTemplateBody } from '@penfii/api-client'
@@ -13,6 +14,9 @@ import { queries } from '../../queries'
 import { queryKeys } from '../../queryKeys'
 import { errorCode, errorDetails } from './ticketModel'
 import { ReadOnlyBadge } from './ReadOnlyBadge'
+import { mergeUnits, sameValue, useVersionedDraft, type Versioned } from '../../app/useVersionedDraft'
+import { AccessEnded } from '../../ui/AccessEnded'
+import { DraftNotice } from '../../ui/DraftNotice'
 
 const NAME_MAX = 80
 const SUMMARY_MAX = 200
@@ -49,7 +53,16 @@ function toDraft(template: TicketTemplate): Draft {
   }
 }
 
-const same = (a: Draft, b: Draft) => JSON.stringify(a) === JSON.stringify(b)
+/** Each field is one item. */
+const merge = mergeUnits<Draft>((Object.keys(blank) as Array<keyof Draft>).map((key) => ({ key, pick: (draft) => draft[key], put: (into, from) => ({ ...into, [key]: from[key] }) })))
+
+const versioned = (template: TicketTemplate): Versioned<Draft> => ({ value: toDraft(template), version: template.version })
+
+const LABELS: Record<keyof Draft, MessageKey> = {
+  name: 'templates.field.name', summary: 'templates.field.summary', title: 'templates.field.title', descriptionMd: 'templates.field.description',
+  typeId: 'work.field.type', priority: 'work.field.priority', assigneeId: 'work.field.assignee', labelIds: 'work.field.labels',
+  estimate: 'templates.field.estimate', isDefault: 'templates.field.default',
+}
 
 function toBody(draft: Draft): TicketTemplateBody {
   return {
@@ -154,7 +167,7 @@ function TicketTemplatesCardBody({ projectId, readOnly = false }: { projectId: s
           ))}
         </ul>
       ) : null}
-      {editing ? <TemplateDialog projectId={projectId} start={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload() }} onChanged={() => void reload()} /> : null}
+      {editing ? <TemplateDialog projectId={projectId} start={editing} listed={templates.data?.find((item) => item.id === editing.template?.id)} readAt={templates.dataUpdatedAt} listError={templates.error} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload() }} onChanged={() => void reload()} /> : null}
       {confirmDialog}
     </section>
   )
@@ -163,12 +176,19 @@ function TicketTemplatesCardBody({ projectId, readOnly = false }: { projectId: s
 function TemplateDialog({
   projectId,
   start,
+  listed,
+  readAt,
+  listError,
   onClose,
   onSaved,
   onChanged,
 }: {
   projectId: string
   start: { template: TicketTemplate | null; draft: Draft }
+  /** The edited template as the list now has it: an untouched form follows it. */
+  listed: TicketTemplate | undefined
+  readAt: number
+  listError: unknown
   onClose: () => void
   onSaved: () => void
   onChanged: () => void
@@ -179,17 +199,22 @@ function TemplateDialog({
   const labels = useQuery(queries.projectLabels(projectId))
   const board = useQuery(queries.projectBoard(projectId))
   const { confirm, dialog: confirmDialog } = useConfirm()
-  const [template, setTemplate] = useState(start.template)
-  const [saved, setSaved] = useState(start.draft)
-  const [draft, setDraft] = useState(start.draft)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<MessageKey | null>(null)
   const [nameTaken, setNameTaken] = useState(false)
   // The choose-one group whose labels were chosen twice: the refusal is said under the labels.
   const [singleGroup, setSingleGroup] = useState<string | null>(null)
-  const [conflict, setConflict] = useState(false)
-  const dirty = !same(draft, saved)
-  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }))
+  const template = start.template
+  const form = useVersionedDraft<Draft>({
+    id: template?.id ?? 'new',
+    // The list can still hold the version from before the dialog opened; the hook ignores an older one.
+    latest: listed ? { ...versioned(listed), readAt } : { value: start.draft, version: template?.version ?? 0 },
+    error: listError,
+    merge,
+  })
+  const draft = form.value ?? start.draft
+  const dirty = template ? form.dirty : !sameValue(draft, start.draft)
+  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => form.edit((current) => ({ ...current, [key]: value }))
   const showsEstimate = (board.data?.estimateUnit ?? 'NONE') !== 'NONE'
 
   async function close() {
@@ -204,15 +229,17 @@ function TemplateDialog({
     setNameTaken(false)
     setSingleGroup(null)
     try {
-      if (template) await api.updateTicketTemplate(template.id, { ...toBody(draft), expectedVersion: template.version })
+      if (template) await api.updateTicketTemplate(template.id, { ...toBody(draft), expectedVersion: form.baseVersion })
       else await api.createTicketTemplate(projectId, toBody(draft), newIdempotencyKey())
       onSaved()
     } catch (cause) {
       const failure = saveErrorKey(cause)
       if (failure === 'name') setNameTaken(true)
       else if (failure === 'templates.error.single' && typeof errorDetails(cause).groupName === 'string') setSingleGroup(errorDetails(cause).groupName as string)
-      else if (failure === 'conflict') setConflict(true)
-      else if (failure === 'deleted') {
+      else if (failure === 'conflict') {
+        form.conflict()
+        onChanged()
+      } else if (failure === 'deleted') {
         setNotice('templates.error.deleted')
         onChanged()
       } else setNotice(failure)
@@ -221,41 +248,32 @@ function TemplateDialog({
     }
   }
 
-  /** Somebody saved first: what they saved replaces the form, and the version to write against is theirs. */
-  async function loadLatest() {
-    if (!template) return
+  async function reread() {
     try {
-      const latest = await api.getTicketTemplate(template.id)
-      setTemplate(latest)
-      const next = toDraft(latest)
-      setSaved(next)
-      setDraft(next)
-      setConflict(false)
-      onChanged()
-    } catch {
-      setConflict(false)
-      setNotice('templates.error.deleted')
-      onChanged()
+      return versioned(await api.getTicketTemplate(template!.id))
+    } catch (cause) {
+      if (errorCode(cause) === 'not_found') {
+        setNotice('templates.error.deleted')
+        onChanged()
+      }
+      throw cause
     }
   }
 
-  /** Keeps what was typed and writes it over the newer version. */
-  async function keepMine() {
-    if (!template) return
-    try {
-      const latest = await api.getTicketTemplate(template.id)
-      setTemplate(latest)
-      setConflict(false)
-    } catch {
-      setConflict(false)
-      setNotice('templates.error.deleted')
-      onChanged()
-    }
+  if (form.closed) {
+    const lost = form.lost
+    const typed = (key: 'name' | 'title' | 'descriptionMd', part: 'name' | 'title' | 'description') => (lost && lost.value[key] !== lost.base[key] ? [{ part, text: lost.value[key] }] : [])
+    return (
+      <Dialog open title={t('templates.dialog.edit')} onClose={onClose} size="lg">
+        <AccessEnded title={t('draft.closed.title')} body={t('draft.closed.body')} texts={[...typed('name', 'name'), ...typed('title', 'title'), ...typed('descriptionMd', 'description')]} />
+      </Dialog>
+    )
   }
-
   const deleted = notice === 'templates.error.deleted'
   return (
     <Dialog open title={template ? t('templates.dialog.edit') : t('templates.dialog.new')} onClose={() => void close()} size="lg">
+      {/* × and Esc ask by themselves (`close`); this is for Back and links. */}
+      {dirty ? <ShortLeaveGuard active /> : null}
       <form
         className="template-form"
         onSubmit={(event) => {
@@ -264,13 +282,6 @@ function TemplateDialog({
           void save()
         }}
       >
-        {conflict ? (
-          <div className="board-error" role="alert">
-            <p>{t('templates.error.conflict')}</p>
-            <Button type="button" variant="secondary" onClick={() => void loadLatest()}>{t('templates.conflict.latest')}</Button>
-            <Button type="button" variant="secondary" onClick={() => void keepMine()}>{t('templates.conflict.mine')}</Button>
-          </div>
-        ) : null}
         <Field label={t('templates.field.name')} need="required" error={nameTaken ? t('templates.error.name') : null} limit={{ value: draft.name, max: NAME_MAX }}>
           <input value={draft.name} required onChange={(event) => set('name', event.target.value)} data-autofocus />
         </Field>
@@ -320,10 +331,25 @@ function TemplateDialog({
         <label className="check-row">
           <input type="checkbox" checked={draft.isDefault} onChange={(event) => set('isDefault', event.target.checked)} /> {t('templates.field.default')}
         </label>
+        <DraftNotice
+          draft={form}
+          reread={reread}
+          describe={(key, latest) => {
+            const field = key as keyof Draft
+            const value = latest[field]
+            const named = field === 'typeId' ? types.data?.find((type) => type.id === value)?.name
+              : field === 'assigneeId' ? members.data?.find((member) => member.userId === value)?.displayName
+              : field === 'labelIds' ? (value as string[]).map((id) => labels.data?.find((label) => label.id === id)?.name ?? '').filter(Boolean).join(', ')
+              : field === 'priority' && value ? t(`work.priority.${value as 'LOW'}`)
+              : field === 'isDefault' ? t(value ? 'draft.on' : 'draft.off')
+              : (value as string)
+            return { name: t(LABELS[field]), latest: named || t('draft.none') }
+          }}
+        />
         {notice ? <p className="board-error" role="alert">{t(notice)}</p> : null}
         <div className="dialog-actions">
           <Button type="button" variant="secondary" onClick={() => void close()}>{deleted ? t('close') : t('cancel')}</Button>
-          {deleted ? null : <Button type="submit" disabled={busy || conflict || !draft.name.trim() || (template !== null && !dirty)}>{t('templates.save')}</Button>}
+          {deleted ? null : <Button type="submit" disabled={busy || form.applying || !draft.name.trim() || (template !== null && !dirty)}>{t('templates.save')}</Button>}
         </div>
       </form>
       {confirmDialog}

@@ -4,13 +4,13 @@ import './knowledge.css'
 import { useLocation, useParams, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import type { DocActivityKind } from '@penfii/contracts'
-import { Button, Dialog } from '../../design/ui'
+import { Button, Dialog, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { hasFreshQueryResult } from '../../queryRead'
 import { DocFeedView, DocHome } from './DocHome'
 import { DocPageView } from './DocPageView'
-import { clearNewDocAttempt, clearNewDocDraft, readNewDocDraft } from './newDocDraft'
+import { discardNewDocDraft, findNewDocDraft, readNewDocDraft, takeNewDocDraft, type FoundNewDocDraft } from './newDocDraft'
 import { useSession } from '../identity/useSession'
 import { DocTree } from './DocTree'
 import { DraftDoc } from './DraftDoc'
@@ -38,7 +38,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
   const draftParent = params.get('parent')
   const feedOpen = params.get('feed') === '1'
   const userId = useSession().data?.id
-  const [, bump] = useState(0)
+  const [draftTick, setDraftTick] = useState(0)
   const commands = useDocTreeCommands(workspaceId)
   const tree = useDocTree(workspaceId, projectId ?? null)
   // "Create the first page" is only true once the list has loaded and is empty; while it loads or failed, nothing is known about the pages.
@@ -48,7 +48,13 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
   const [creating, setCreating] = useState<{ templateId?: string; defaultTitle?: string } | null>(null)
   const [managingTemplates, setManagingTemplates] = useState(false)
   // Starting a new page while this browser holds an unsaved one asks first; a draft whose place is gone asks what to do.
-  const [askDraft, setAskDraft] = useState<{ parentId: string | null } | null>(null)
+  const [askDraft, setAskDraft] = useState<{ parentId: string | null; found: FoundNewDocDraft } | null>(null)
+  const [draftProblem, setDraftProblem] = useState<'docs.edit.draftNotTaken' | 'docs.draft.openFailed' | null>(null)
+  // The draft screen opens only once it is known that no other draft has to be asked about first.
+  const draftScope = `${userId ?? ''}:${workspaceId}`
+  const [admittedFor, setAdmittedFor] = useState<string | null>(null)
+  const admitted = drafting && admittedFor === draftScope
+  const { confirm, dialog: confirmDialog } = useConfirm()
   // Why a saved draft cannot simply be resumed: its place is gone, or its parent page is now shared differently.
   const [recover, setRecover] = useState<null | { reason: 'place' } | { reason: 'sharing'; parentId: string }>(null)
   const [checkingDraft, setCheckingDraft] = useState(false)
@@ -66,7 +72,8 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
     else next.delete('edit')
     setParams(next)
   }
-  const startDraft = (parentId: string | null) => {
+  /** `fresh`: the person chose a new draft, so drafts of closed tabs are not asked about. */
+  const startDraft = (parentId: string | null, fresh = false) => {
     const next = new URLSearchParams(params)
     next.delete('doc')
     next.delete('edit')
@@ -75,19 +82,33 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
     next.set('draft', '1')
     if (parentId) next.set('parent', parentId)
     else next.delete('parent')
-    setParams(next)
+    setParams(next, fresh ? { state: { freshDraft: true } } : undefined)
   }
-  const savedDraft = () => (userId ? readNewDocDraft(userId, workspaceId) : null)
-  const discardDraft = () => {
-    if (!userId) return
-    clearNewDocAttempt(userId, workspaceId)
-    clearNewDocDraft(userId, workspaceId)
-    bump((n) => n + 1)
+  const discardDraft = async (found: Pick<FoundNewDocDraft, 'from' | 'raw'> & { oldFormat?: boolean }) => {
+    if (!userId) return false
+    if (found.oldFormat && !await confirm({ title: t('docs.draft.oldFormatDiscardTitle'), body: t('docs.draft.oldFormatDiscard'), confirmLabel: t('docs.home.draft.discard') })) return false
+    // False leaves it (its tab is open, or it changed): the offer is looked up again and says what there is now.
+    await discardNewDocDraft(userId, workspaceId, found)
+    setDraftTick((n) => n + 1)
+    return true
   }
-  /** Resumes the saved draft where it was started, if that place is still there; otherwise asks. */
-  const continueDraft = async () => {
-    if (checkingDraft) return
-    const saved = savedDraft()
+  const offered = (found: FoundNewDocDraft) => ({ from: found.from, raw: found.raw, oldFormat: found.draft.oldFormat })
+  const discardOwnDraft = () => discardDraft({ from: 'own', raw: '', oldFormat: userId ? readNewDocDraft(userId, workspaceId)?.oldFormat : false })
+  /** Resumes the offered draft (taking it over first) where it was started, if that place is still there; otherwise asks. */
+  const continueDraft = async (found: FoundNewDocDraft) => {
+    if (checkingDraft || !userId) return
+    setDraftProblem(null)
+    const taken = await takeNewDocDraft(userId, workspaceId, found)
+    if (activeLocation.current !== location) return
+    // The draft screen is mounted anew for a draft that just became this tab's. Not for its own: what is on screen may
+    // be newer than what storage could keep.
+    if (found.from !== 'own' || !admitted) setDraftTick((n) => n + 1)
+    if (!taken) {
+      setDraftProblem('docs.edit.draftNotTaken')
+      if (drafting && !admitted) select(null)
+      return
+    }
+    const saved = readNewDocDraft(userId, workspaceId)
     const parent = saved?.context?.parentId ?? null
     const draftProject = saved?.context?.projectId ?? null
     const projectChanged = saved?.context !== undefined && draftProject !== (projectId ?? null)
@@ -100,7 +121,13 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
       const previousUpdatedAt = tree.dataUpdatedAt
       const latest = await tree.refetch({ cancelRefetch: false })
       setCheckingDraft(false)
-      if (activeLocation.current !== location || !hasFreshQueryResult(latest, previousUpdatedAt) || !latest.isSuccess) return
+      if (activeLocation.current !== location) return
+      if (!hasFreshQueryResult(latest, previousUpdatedAt) || !latest.isSuccess) {
+        // Where it belongs cannot be checked: the draft (now this tab's) stays, and is offered again from the home.
+        setDraftProblem('docs.draft.openFailed')
+        if (drafting && !admitted) select(null)
+        return
+      }
       const node = latest.data.find((item) => item.id === parent)
       if (!node || !node.rights.edit) {
         setRecover({ reason: 'place' })
@@ -116,9 +143,37 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
     startDraft(parent)
   }
   /** "New document": with a saved draft in this browser the person chooses to continue it or to discard it first. */
-  const requestDraft = (parentId: string | null) => {
-    if (savedDraft()) setAskDraft({ parentId })
-    else startDraft(parentId)
+  const requestDraft = async (parentId: string | null) => {
+    const found = userId ? await findNewDocDraft(userId, workspaceId) : null
+    if (activeLocation.current !== location) return
+    if (found) setAskDraft({ parentId, found })
+    else startDraft(parentId, true)
+  }
+  const fresh = (location.state as { freshDraft?: boolean } | null)?.freshDraft === true
+  // Opening the draft address: this tab's own draft opens at once; a draft left elsewhere is asked about first.
+  useEffect(() => {
+    if (!drafting || admitted || !userId) return
+    if (fresh || readNewDocDraft(userId, workspaceId)) {
+      setAdmittedFor(draftScope)
+      return
+    }
+    let live = true
+    void findNewDocDraft(userId, workspaceId).then((found) => {
+      if (!live) return
+      if (found) setAskDraft({ parentId: draftParent, found })
+      else setAdmittedFor(draftScope)
+    })
+    return () => { live = false }
+    // Once for each visit of the address.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drafting, userId, workspaceId, location.key])
+  useEffect(() => {
+    if (!drafting) setAdmittedFor(null)
+  }, [drafting])
+  /** Leaves the question unanswered: nothing of a closed tab is taken, and no empty draft opens in its place. */
+  const leaveQuestion = () => {
+    setAskDraft(null)
+    if (drafting && !admitted) select(null)
   }
   const onEditStarted = useCallback(() => {
     setParams((current) => {
@@ -151,8 +206,15 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
     select(page.id, { edit: true })
   }
 
-  const content = drafting ? (
+  const leaveRecover = () => {
+    setRecover(null)
+    if (drafting && !admitted) select(null)
+  }
+  const content = drafting && !admitted ? (
+    <p className="hint" role="status">{t('loading')}</p>
+  ) : drafting ? (
     <DraftDoc
+      key={draftTick}
       workspaceId={workspaceId}
       projectId={projectId ?? null}
       parentId={draftParent}
@@ -185,9 +247,10 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
       workspaceId={workspaceId}
       projectId={projectId ?? null}
       checkingDraft={checkingDraft}
-      onNew={() => requestDraft(null)}
-      onContinueDraft={() => void continueDraft()}
-      onDiscardDraft={discardDraft}
+      draftTick={draftTick}
+      onNew={() => void requestDraft(null)}
+      onContinueDraft={(found) => void continueDraft(found)}
+      onDiscardDraft={(found) => void discardDraft(offered(found))}
       onMore={() => {
         const next = new URLSearchParams(params)
         next.set('feed', '1')
@@ -196,6 +259,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
       header={
         <>
           {tree.isError ? <QueryError query={tree} /> : null}
+          {draftProblem ? <p className="doc-banner is-warning" role="alert">{t(draftProblem)}</p> : null}
           <p className="hint">{noPagesYet ? t('docs.tree.empty') : t('docs.tree.pick')}</p>
           {templates.data && templates.data.length > 0 ? (
             <p className="doc-templates">
@@ -217,19 +281,34 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
   )
   const draftDialogs = (
     <>
-      <Dialog open={askDraft !== null} title={t('docs.draft.ask.title')} onClose={() => setAskDraft(null)}>
+      <Dialog open={askDraft !== null} title={t('docs.draft.ask.title')} onClose={leaveQuestion}>
         <p>{t('docs.draft.ask.body')}</p>
+        {askDraft?.found.draft.oldFormat ? <p className="hint">{t('docs.draft.oldFormat')}</p> : null}
+        {askDraft && askDraft.found.others > 0 ? <p className="hint">{t('docs.draft.others', { count: String(askDraft.found.others) })}</p> : null}
         <div className="dialog-actions">
-          <Button variant="ghost" onClick={() => setAskDraft(null)}>{t('docs.cancel')}</Button>
-          <Button variant="secondary" onClick={() => { const target = askDraft; setAskDraft(null); discardDraft(); if (target) startDraft(target.parentId) }}>{t('docs.home.draft.startNew')}</Button>
-          <Button onClick={() => { setAskDraft(null); void continueDraft() }}>{t('docs.home.draft.continue')}</Button>
+          <Button variant="ghost" onClick={leaveQuestion}>{t('docs.cancel')}</Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              const asked = askDraft
+              if (!asked) return
+              setAskDraft(null)
+              void discardDraft(offered(asked.found)).then((done) => {
+                if (done) startDraft(asked.parentId, true)
+                else if (drafting && !admitted) select(null)
+              })
+            }}
+          >
+            {t('docs.home.draft.startNew')}
+          </Button>
+          <Button onClick={() => { const asked = askDraft; setAskDraft(null); if (asked) void continueDraft(asked.found) }}>{t('docs.home.draft.continue')}</Button>
         </div>
       </Dialog>
-      <Dialog open={recover !== null} title={recover?.reason === 'sharing' ? t('docs.draft.recover.sharingTitle') : t('docs.draft.recover.title')} onClose={() => setRecover(null)}>
+      <Dialog open={recover !== null} title={recover?.reason === 'sharing' ? t('docs.draft.recover.sharingTitle') : t('docs.draft.recover.title')} onClose={leaveRecover}>
         <p>{recover?.reason === 'sharing' ? t('docs.draft.recover.sharingBody') : t('docs.draft.recover.body')}</p>
         <div className="dialog-actions">
-          <Button variant="ghost" onClick={() => setRecover(null)}>{t('docs.cancel')}</Button>
-          <Button variant="secondary" onClick={() => { setRecover(null); discardDraft() }}>{t('docs.home.draft.discard')}</Button>
+          <Button variant="ghost" onClick={leaveRecover}>{t('docs.cancel')}</Button>
+          <Button variant="secondary" onClick={() => { leaveRecover(); void discardOwnDraft() }}>{t('docs.home.draft.discard')}</Button>
           {recover?.reason === 'sharing' ? (
             <>
               <Button variant="secondary" onClick={() => { setRecover(null); startDraft(null) }}>{t('docs.draft.recover.topLevel')}</Button>
@@ -244,6 +323,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
   )
   const dialog = (
     <>
+      {confirmDialog}
       <NewDocDialog open={creating !== null} workspaceId={workspaceId} defaultTitle={creating?.defaultTitle} templateId={creating?.templateId} suggestedProjectId={projectId ?? null} place={{ projectId: projectId ?? null, underParent: false }} onCreate={create} onClose={() => setCreating(null)} />
       <TemplateManager
         workspaceId={workspaceId}
@@ -257,7 +337,7 @@ export function DocsScreen({ projectId, withTree = false }: { projectId?: string
   return (
     <div className="page-scroll doc-split">
       <aside className="doc-split-tree">
-        <DocTree workspaceId={workspaceId} projectId={projectId ?? null} selectedId={drafting || selected === 'new' ? null : selected} onSelect={select} onDraft={requestDraft} />
+        <DocTree workspaceId={workspaceId} projectId={projectId ?? null} selectedId={drafting || selected === 'new' ? null : selected} onSelect={select} onDraft={(parentId) => void requestDraft(parentId)} />
       </aside>
       <div className="doc-split-main">{content}</div>
       {dialog}

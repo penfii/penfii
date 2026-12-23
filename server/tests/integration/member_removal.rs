@@ -376,6 +376,21 @@ async fn repeated_and_concurrent_removals_leave_nothing_behind(pool: PgPool) {
             .unwrap();
         // While the person is being removed, grants and Team additions made in parallel are either
         // refused (not active) or swept up by the removal: none survives.
+        // What the sharing request has read: without it, adding a person would be refused before the race.
+        let read = penfii_core::docs::participants(&pool, w.buddy.id, w.shared_doc)
+            .await
+            .unwrap();
+        let read: Vec<(Uuid, String)> = read
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["userId"].as_str().unwrap().parse().unwrap(),
+                    p["role"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
         let (removed, grant, team, shared) = tokio::join!(
             admin::remove_member(&pool, env.owner.id, env.ws, w.pat.id),
             penfii_core::project_access::set_grant(
@@ -390,7 +405,8 @@ async fn repeated_and_concurrent_removals_leave_nothing_behind(pool: PgPool) {
                 &pool,
                 w.buddy.id,
                 w.shared_doc,
-                vec![(w.buddy.id, "MANAGER".into()), (w.pat.id, "EDITOR".into())]
+                vec![(w.buddy.id, "MANAGER".into()), (w.pat.id, "EDITOR".into())],
+                Some(read),
             ),
         );
         removed.unwrap();

@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 
 const api = vi.hoisted(() => ({
   listTeamMembers: vi.fn(),
@@ -7,6 +8,7 @@ const api = vi.hoisted(() => ({
   searchDirectory: vi.fn(),
   placeTeam: vi.fn(),
   updateDepartment: vi.fn(),
+  createDepartment: vi.fn(),
   listDepartments: vi.fn(),
   getSpace: vi.fn(),
 }))
@@ -65,6 +67,25 @@ describe('Staged organization editing', () => {
     // The parent choices of a department leave out itself and everything below it.
     const options = Array.from((screen.getByLabelText('Product: parent department') as HTMLSelectElement).options).map((option) => option.text)
     expect(options).toEqual(['Top level', 'Design'])
+  })
+
+  it('limits a department name as the server does, and says a refusal at the form that was sent', async () => {
+    api.createDepartment.mockRejectedValue(new ApiError(400, 'department_too_deep', 'too deep'))
+    api.updateDepartment.mockRejectedValue(new ApiError(400, 'validation', 'name'))
+    wrap(<Editor />)
+    const add = screen.getByLabelText('Department name') as HTMLInputElement
+    expect(add.maxLength).toBe(80)
+    fireEvent.change(add, { target: { value: 'QA' } })
+    fireEvent.submit(add.form!)
+    const said = await screen.findByRole('alert')
+    // Before the tree, not after it, where it is off the screen of a long organization.
+    expect(add.form!.nextElementSibling).toBe(said)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Department settings' })[0]!)
+    const rename = within(await screen.findByRole('dialog')).getByLabelText('Department name') as HTMLInputElement
+    expect(rename.maxLength).toBe(80)
+    fireEvent.change(rename, { target: { value: 'Other' } })
+    fireEvent.submit(rename.form!)
+    await waitFor(() => expect(rename.getAttribute('aria-invalid')).toBe('true'))
   })
 })
 

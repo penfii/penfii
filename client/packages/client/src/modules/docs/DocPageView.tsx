@@ -1,8 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { TypedDialog } from '../../ui/TypedDialog'
 import { DocDeleteEntry, DocPlaceDialogs, DocPlaceEntries, type PlaceAction } from './DocPlaceMenu'
 import { DocCrumb } from './DocCrumb'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { isApiError, isNotFound } from '@penfii/api-client'
+import { isApiError } from '@penfii/api-client'
+import { isAccessRefusal } from '../../app/accessRefusal'
 import type { DocPage, ReferenceKind } from '@penfii/contracts'
 import { formatMessageTime } from '../../format'
 import { api } from '../../api'
@@ -31,7 +33,7 @@ import { ResizablePanel } from '../../shell/ResizablePanel'
 import { useScopeLabel } from './useScopeLabel'
 import type { UploadSummary } from '../markdown-editor/types'
 import { DocMarkdown, headingInRide, headingTargetId, scrollToHeading } from './DocMarkdown'
-import { clearEditDraft, discardEditDraft, findEditDraft, ownEditDraft, takeEditDraft, writeEditDraft, type FoundEditDraft } from './editDraft'
+import { clearEditDraft, discardEditDraft, findEditDraft, ownEditDraft, settleEditDraft, takeEditDraft, writeEditDraft, type FoundEditDraft } from './editDraft'
 import { placeInView } from './docPlace'
 import { resolveDocReferences } from './markdownProviders'
 import { markdownHeadings, parseRefs } from '../../markdown/excerpt'
@@ -43,6 +45,9 @@ import { carryRestricted, reapplyKeepingRestricted } from '../markdown-editor/re
 import { FavoriteButton } from '../personal/SavedButtons'
 import { quoted, useRevealTarget } from './revealTarget'
 import './docReading.css'
+import { CountedInput } from '../../ui/countedInput'
+import { DOC_TITLE_MAX, TEMPLATE_NAME_MAX } from '../../ui/fieldLimits'
+import { shortLength } from '../markdown-editor/shortCount'
 
 // Only an editing session loads the editor.
 const DocEditor = lazy(() => import('./DocEditor'))
@@ -53,6 +58,8 @@ type Editing = {
   seed: number
   title: string
   contentMd: string
+  /** The saved title when this draft was first begun; kept with the stored draft (see `changedTitle`). */
+  baseTitle: string
   /** The page's `revisionNo` when the draft started; Save sends it back. */
   baseRevision: number
   /** The saved text at `baseRevision`: what "my changes" are measured from when someone else saved first (M51). */
@@ -76,6 +83,15 @@ function SavedAt({ text, time }: { text: string; time: string }) {
 }
 
 type Problem = 'conflict' | 'markers' | 'invalid' | 'error' | null
+
+/**
+ * Whether a draft's title is the person's own writing, and so may be shown where nothing of the page may: it differs from
+ * every saved title known. With none to compare with it is taken as unchanged.
+ */
+function changedTitle(title: string, ...saved: Array<string | undefined>): boolean {
+  const known = saved.filter((value) => value !== undefined)
+  return title.trim() !== '' && known.length > 0 && !known.includes(title)
+}
 
 /**
  * One page. Read: the saved document with Edit, Create Version and History. Edit: a draft with Save
@@ -112,7 +128,10 @@ export function DocPageView({
   const [placeAction, setPlaceAction] = useState<PlaceAction>(null)
   const page = useQuery({ ...queries.doc(docId), retry: false })
   // A page that can no longer be read leaves the tree too (SI-04), not only the main area.
-  const gone = page.isError && isNotFound(page.error)
+  // Refused now, or refused and being asked again: a refusal empties the query but not the time it was last read.
+  // A passing error after the refusal does not end it: only an answer does.
+  const refused = (page.isError && isAccessRefusal(page.error)) || (page.data === undefined && page.dataUpdatedAt > 0)
+  const gone = page.isError && isAccessRefusal(page.error)
   useEffect(() => {
     if (gone) void queryClient.invalidateQueries({ queryKey: queryKeys.all.docTree(workspaceId) })
   }, [gone, queryClient, workspaceId])
@@ -149,8 +168,11 @@ export function DocPageView({
     if (!opened) return
     void Promise.resolve().then(() => api.recordDocView(docId)).catch(() => undefined)
   }, [docId, opened])
+  // The saved title as last read, kept to compare a draft's title with once the page itself is gone from the cache.
+  const [lastRead, setLastRead] = useState<string>()
+  if (page.data && page.data.title !== lastRead) setLastRead(page.data.title)
   const [activeEdit, setEditing] = useState<Editing | null>(null)
-  const editing = page.data?.rights.edit && !(page.isError && isNotFound(page.error)) ? activeEdit : null
+  const editing = page.data?.rights.edit && !refused ? activeEdit : null
   const [titleDraft, setTitleDraft] = useState('')
   const [draft, setDraft] = useState('')
   const [uploads, setUploads] = useState<UploadSummary>({ uploading: 0, failed: 0 })
@@ -180,6 +202,14 @@ export function DocPageView({
   const seed = useRef(0)
   const started = useRef(false)
   const topbar = useRef<HTMLDivElement>(null)
+  // Set when the person asks to leave the editor (Esc, Done): the keyboard then goes back to where editing began.
+  const toEditButton = useRef(false)
+  useEffect(() => {
+    if (editing !== null || !toEditButton.current) return
+    toEditButton.current = false
+    // After the leave question, if there was one, has tried to give focus back to the editor that is gone.
+    setTimeout(() => topbar.current?.querySelector<HTMLElement>('[data-doc-edit]')?.focus(), 0)
+  }, [editing])
   // A draft of this page kept in this browser from an editing session that was not saved (a reload, a closed tab).
   const [draftTick, setDraftTick] = useState(0)
   const [stored, setStored] = useState<FoundEditDraft | null>(null)
@@ -187,7 +217,7 @@ export function DocPageView({
   const movedProject = (projectId: string | null) =>
     projectId ? (space.data?.projects.find((project) => project.id === projectId)?.name ?? t('docs.move.repair.someProject')) : t('docs.home.projects.none')
   const dirty = editing !== null && (draft !== editing.contentMd || titleDraft.trim() !== editing.title || editing.restoredFrom !== null)
-  const permissionLost = page.isError ? isNotFound(page.error) : page.data?.rights.edit === false
+  const permissionLost = refused || page.data?.rights.edit === false
   useEffect(() => {
     if (!activeEdit || !permissionLost) return
     setEditing(null)
@@ -202,7 +232,7 @@ export function DocPageView({
       clearEditDraft(viewer, docId)
       return
     }
-    writeEditDraft(viewer, docId, { markdown: draft, title: titleDraft, baseRevision: editing.baseRevision, baseMarkdown: editing.baseMd, restoredFrom: editing.restoredFrom, staleRestricted: 0, ...(markers ? { markers } : {}) })
+    writeEditDraft(viewer, docId, { markdown: draft, title: titleDraft, baseRevision: editing.baseRevision, baseTitle: editing.baseTitle, baseMarkdown: editing.baseMd, restoredFrom: editing.restoredFrom, staleRestricted: 0, ...(markers ? { markers } : {}) })
   }, [editing, viewer, permissionLost, dirty, docId, draft, titleDraft, markers])
 
   // The draft this tab would continue, shown on the page while it is read (M52: its own, else a closed tab's).
@@ -266,8 +296,15 @@ export function DocPageView({
         if (discardStored && viewer) clearEditDraft(viewer, docId)
         // M52: this tab's own draft, else the newest of a closed tab, which this tab takes over; others are counted.
         const found = !discardStored && viewer ? await findEditDraft(viewer, docId) : null
-        const savedDraft = found?.draft ?? null
-        if (viewer && found?.draft && found.tab !== null) takeEditDraft(viewer, docId, found.tab)
+        let savedDraft = found?.draft ?? null
+        if (viewer && found?.draft && found.tab !== null && !await takeEditDraft(viewer, docId, found.tab)) {
+          // Its tab came back, another tab took it, or storage refused: the draft stays where it is.
+          setNotice(t('docs.edit.draftNotTaken'))
+          setDraftTick((n) => n + 1)
+          return
+        }
+        // What moved may be newer than what was found: its tab can have written again and closed meanwhile.
+        if (viewer && savedDraft) savedDraft = ownEditDraft(viewer, docId) ?? savedDraft
         const tabs = [
           found && found.others > 0 ? t('docs.edit.otherDrafts', { count: String(found.others) }) : '',
           found && found.elsewhere > 0 ? t('docs.edit.otherTab') : '',
@@ -291,6 +328,7 @@ export function DocPageView({
         setEditing({
           seed: ++seed.current,
           title: fresh.title,
+          baseTitle: savedDraft?.baseTitle ?? fresh.title,
           contentMd: fresh.contentMd,
           baseRevision: savedDraft?.baseRevision ?? fresh.revisionNo,
           // A draft kept from before keeps the text it started from; an older draft without it is compared as a whole.
@@ -327,6 +365,23 @@ export function DocPageView({
     }
   }, [startEditing, page.data, beginEdit, onEditStarted])
 
+  const savingTemplate = useRef(false)
+  async function saveAsTemplate() {
+    const name = templateName.trim()
+    // Enter again while the first one is on its way would make a second template.
+    if (!name || shortLength(templateName) > TEMPLATE_NAME_MAX || savingTemplate.current) return
+    savingTemplate.current = true
+    try {
+      await api.createDocTemplate(workspaceId, name, docId)
+      await queryClient.invalidateQueries({ queryKey: queryKeys.docTemplates(workspaceId) })
+      setTemplateOpen(false)
+    } catch {
+      setNotice(t('docs.template.error'))
+    } finally {
+      savingTemplate.current = false
+    }
+  }
+
   /** Puts a Version back as a new revision, on the server (the same operation as the API and MCP). */
   async function restore(versionNo: number) {
     const base = queryClient.getQueryData<DocPage>(queryKeys.doc(docId))?.revisionNo ?? data.revisionNo
@@ -358,7 +413,7 @@ export function DocPageView({
   async function save(finish = false, overwrite?: { revisionNo: number; text: string }): Promise<boolean> {
     if (!editing || savingNow.current || (problem === 'conflict' && overwrite === undefined) || uploads.uploading > 0 || uploads.failed > 0 || !page.data?.rights.edit) return false
     const title = titleDraft.trim()
-    if (!title) return false
+    if (!title || shortLength(title) > DOC_TITLE_MAX) return false
     // A disagreement left marked in the text by "re-apply" is never saved as if it were content.
     const text = overwrite?.text ?? draft
     if (markers && hasMarkers(text, markers)) {
@@ -377,7 +432,7 @@ export function DocPageView({
         queryClient.invalidateQueries({ queryKey: queryKeys.docVersions(docId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.all.docReferences }),
       ])
-      if (viewer) clearEditDraft(viewer, docId)
+      if (viewer) settleEditDraft(viewer, docId)
       setLatest(null)
       setConflictAgain(false)
       setMarkers(null)
@@ -409,6 +464,7 @@ export function DocPageView({
 
   /** Finishing a draft with nothing changed just leaves; with changes it asks: save and finish, keep editing, or discard. */
   function finish() {
+    toEditButton.current = true
     if (dirty) setDiscardOpen(true)
     else leaveEditing()
   }
@@ -445,7 +501,7 @@ export function DocPageView({
     try {
       const fresh = await retryCancelledRead(() => queryClient.fetchQuery({ ...queries.doc(docId), staleTime: 0 }))
       if (!fresh.rights.edit) return
-      setEditing({ seed: ++seed.current, title: fresh.title, contentMd: fresh.contentMd, baseMd: fresh.contentMd, baseRevision: fresh.revisionNo, restoredFrom: null })
+      setEditing({ seed: ++seed.current, title: fresh.title, baseTitle: fresh.title, contentMd: fresh.contentMd, baseMd: fresh.contentMd, baseRevision: fresh.revisionNo, restoredFrom: null })
       setTitleDraft(fresh.title)
       setDraft(fresh.contentMd)
       setUploads({ uploading: 0, failed: 0 })
@@ -484,7 +540,7 @@ export function DocPageView({
     // L21: with parts to settle, the caret waits at the first one, a third down the window.
     const firstMark = merged.conflicts > 0 ? merged.text.indexOf(labels.mine) : -1
     const caret = firstMark >= 0 ? { offset: firstMark, y: Math.round(window.innerHeight / 3) } : undefined
-    setEditing({ seed: ++seed.current, title: latest.title, contentMd: latest.contentMd, baseMd: latest.contentMd, baseRevision: latest.revisionNo, restoredFrom: editing.restoredFrom, caret })
+    setEditing({ seed: ++seed.current, title: latest.title, baseTitle: latest.title, contentMd: latest.contentMd, baseMd: latest.contentMd, baseRevision: latest.revisionNo, restoredFrom: editing.restoredFrom, caret })
     setDraft(merged.text)
     setTitleDraft(title)
     setProblem(null)
@@ -597,7 +653,7 @@ export function DocPageView({
   }
 
   // Ctrl+S (⌘S) saves the draft, as the editor's shortcut list says; the browser's own "save page" never opens while editing.
-  const canSave = editing !== null && !saving && page.data?.rights.edit === true && uploads.uploading === 0 && uploads.failed === 0 && problem !== 'conflict' && titleDraft.trim().length > 0 && (dirty || problem !== null)
+  const canSave = editing !== null && !saving && page.data?.rights.edit === true && uploads.uploading === 0 && uploads.failed === 0 && problem !== 'conflict' && titleDraft.trim().length > 0 && shortLength(titleDraft) <= DOC_TITLE_MAX && (dirty || problem !== null)
   const latestSave = useRef(save)
   useEffect(() => { latestSave.current = save })
   useEffect(() => {
@@ -611,16 +667,16 @@ export function DocPageView({
     return () => document.removeEventListener('keydown', onKey)
   }, [editing, canSave])
 
-  if (page.isPending) return <p className="hint doc-page" role="status">{t('loading')}</p>
+  if (page.isPending && !refused) return <p className="hint doc-page" role="status">{t('loading')}</p>
   // A page that was read stays on screen when a later read fails for a passing reason (the network, the server); one the
   // person may no longer read (deleted, access taken away) is never shown from what was cached.
-  if (page.isError && (page.data === undefined || isNotFound(page.error))) {
+  if (refused || page.data === undefined) {
     // M53/SI-04: access ended (or the page went) while the person may have been writing. Their own draft, kept in this
     // browser, is shown read-only to copy; of the page itself nothing more (its saved title included) is shown.
-    const own = isNotFound(page.error) && viewer ? ownEditDraft(viewer, docId) : null
+    const own = refused && viewer ? ownEditDraft(viewer, docId) : null
     if (own) {
       const texts = [
-        ...(own.title.trim() !== '' && own.title !== page.data?.title ? [{ part: 'title' as const, text: own.title, kept: true }] : []),
+        ...(changedTitle(own.title, own.baseTitle, lastRead) ? [{ part: 'title' as const, text: own.title, kept: true }] : []),
         { part: 'body' as const, text: own.markdown, kept: true },
       ]
       return (
@@ -631,7 +687,7 @@ export function DocPageView({
     }
     return (
       <div className="doc-page">
-        <EmptyState title={t('docs.unavailable.title')} body={isNotFound(page.error) ? t('docs.unavailable.body') : t('docs.loadError')} />
+        <EmptyState title={t('docs.unavailable.title')} body={refused ? t('docs.unavailable.body') : t('docs.loadError')} />
       </div>
     )
   }
@@ -651,8 +707,8 @@ export function DocPageView({
         <DocCrumb workspaceId={workspaceId} docId={data.id} parentId={data.parentId} scopeProjectId={scopeProjectId} title={(editing ? titleDraft : data.title) || t('docs.untitled')} />
         {editing ? (
           <>
-            <span id="doc-edit-status" role={problem !== null && problem !== 'markers' ? 'alert' : 'status'} className={['doc-status', titleDraft.trim() && problem === null ? '' : 'is-warning'].filter(Boolean).join(' ')}>
-              {!titleDraft.trim() ? t('docs.save.needsTitle') : saving ? t('docs.edit.savingStatus') : problem !== null && problem !== 'markers' ? t('docs.edit.failedStatus') : dirty ? t('docs.edit.unsaved') : <SavedAt text={t('docs.edit.savedAt', { time: SAVED_AT_MARK })} time={formatMessageTime(data.updatedAt, locale)} />}
+            <span id="doc-edit-status" role={problem !== null && problem !== 'markers' ? 'alert' : 'status'} className={['doc-status', titleDraft.trim() && problem === null && uploads.failed === 0 ? '' : 'is-warning'].filter(Boolean).join(' ')}>
+              {!titleDraft.trim() ? t('docs.save.needsTitle') : saving ? t('docs.edit.savingStatus') : problem !== null && problem !== 'markers' ? t('docs.edit.failedStatus') : uploads.failed > 0 ? t('composer.failedBlocksSave') : dirty ? t('docs.edit.unsaved') : <SavedAt text={t('docs.edit.savedAt', { time: SAVED_AT_MARK })} time={formatMessageTime(data.updatedAt, locale)} />}
             </span>
             <span className="doc-actions">
               <Button variant="ghost" onClick={finish} disabled={saving}>{t('docs.edit.finish')}</Button>
@@ -682,7 +738,7 @@ export function DocPageView({
             {canEdit ? (
               <Button variant="secondary" disabled={!data.hasUnversionedChanges || !data.title.trim() || versioning} onClick={() => void createVersion()}>{t('docs.version.create')}</Button>
             ) : null}
-            {canEdit ? <Button onClick={() => void beginEdit()}>{t('docs.edit')}</Button> : null}
+            {canEdit ? <Button data-doc-edit onClick={() => void beginEdit()}>{t('docs.edit')}</Button> : null}
             {trash ? null : <Popover label={t('docs.more')} icon={<MoreIcon />} iconOnly align="end">
               {(close) => (
                 <div className="menu-list">
@@ -701,7 +757,8 @@ export function DocPageView({
       <div className="doc-head">
         {data.visibility === 'RESTRICTED' ? <span role="img" aria-label={t('docs.restricted')}>🔒</span> : null}
         {editing ? (
-          <input
+          <CountedInput
+            limit={DOC_TITLE_MAX}
             className="doc-title-input"
             aria-label={t('docs.title')}
             aria-invalid={!titleDraft.trim()}
@@ -769,7 +826,11 @@ export function DocPageView({
           <p>{t(localDraft.baseRevision === data.revisionNo ? 'docs.edit.draftKept' : 'docs.edit.draftKeptStale', { time: formatMessageTime(new Date(localDraft.savedAt).toISOString(), locale) })}</p>
           <div className="doc-banner-actions">
             <Button variant="secondary" onClick={() => void beginEdit()}>{t('docs.edit.draftContinue')}</Button>
-            <Button variant="ghost" onClick={() => { if (viewer && stored?.tab != null) discardEditDraft(viewer, docId, stored.tab); setDraftTick((n) => n + 1) }}>{t('docs.edit.draftDiscard')}</Button>
+            <Button variant="ghost" onClick={() => {
+              // Looked up again afterwards, whether or not it could be discarded.
+              const done = viewer && stored?.tab != null && stored.raw !== null ? discardEditDraft(viewer, docId, stored.tab, stored.raw) : Promise.resolve(false)
+              void done.then(() => setDraftTick((n) => n + 1))
+            }}>{t('docs.edit.draftDiscard')}</Button>
           </div>
         </div>
       ) : null}
@@ -843,35 +904,32 @@ export function DocPageView({
       </Dialog>
       <Dialog open={discardOpen} title={t('docs.edit.finish.title')} onClose={() => setDiscardOpen(false)}>
         <p>{t('docs.edit.finish.body')}</p>
+        {uploads.failed > 0 ? <p className="board-error">{t('composer.failedBlocksSave')}</p> : null}
         <div className="dialog-actions">
           <Button variant="ghost" onClick={() => setDiscardOpen(false)}>{t('docs.edit.keep')}</Button>
           <Button variant="secondary" onClick={leaveEditing}>{t('docs.edit.discardAndLeave')}</Button>
           <Button onClick={() => void saveAndFinish()} disabled={!canSave}>{t('docs.edit.saveAndFinish')}</Button>
         </div>
       </Dialog>
-      <Dialog open={templateOpen} title={t('docs.template.save')} onClose={() => setTemplateOpen(false)} presentation="full">
+      <TypedDialog open={templateOpen} title={t('docs.template.save')} onClose={() => setTemplateOpen(false)} presentation="full">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void saveAsTemplate()
+          }}
+        >
         <label className="field">
           <span>{t('docs.template.name')}</span>
-          <input value={templateName} onChange={(event) => setTemplateName(event.target.value)} />
+          <CountedInput value={templateName} limit={TEMPLATE_NAME_MAX} onChange={(event) => setTemplateName(event.target.value)} />
         </label>
         <p className="hint">{t('docs.template.hint')}</p>
         {data.visibility === 'RESTRICTED' ? <p className="doc-banner is-warning" role="note">{t('docs.template.restricted')}</p> : null}
         <div className="dialog-actions">
-          <Button variant="ghost" onClick={() => setTemplateOpen(false)}>{t('docs.cancel')}</Button>
-          <Button
-            disabled={!templateName.trim()}
-            onClick={() => {
-              void api
-                .createDocTemplate(workspaceId, templateName.trim(), docId)
-                .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.docTemplates(workspaceId) }))
-                .then(() => setTemplateOpen(false))
-                .catch(() => setNotice(t('docs.template.error')))
-            }}
-          >
-            {t('docs.template.create')}
-          </Button>
+          <Button type="button" variant="ghost" onClick={() => setTemplateOpen(false)}>{t('docs.cancel')}</Button>
+          <Button type="submit" disabled={!templateName.trim() || shortLength(templateName) > TEMPLATE_NAME_MAX}>{t('docs.template.create')}</Button>
         </div>
-      </Dialog>
+        </form>
+      </TypedDialog>
       <DocPlaceDialogs workspaceId={workspaceId} page={data} scopeProjectId={scopeProjectId} action={placeAction} onDone={() => setPlaceAction(null)} />
     </article>
   )

@@ -1,5 +1,6 @@
-import type { Query, QueryClient } from '@tanstack/react-query'
+import { partialMatchKey, type Query, type QueryClient } from '@tanstack/react-query'
 import { setWriteObserver } from '@penfii/api-client'
+import { restartFirstReads } from '../../app/firstReads'
 import { queryKeys } from '../../queryKeys'
 
 /**
@@ -18,6 +19,8 @@ import { queryKeys } from '../../queryKeys'
  * read that the refresh helpers start (`invalidateNoted`: a screen's own refresh or a frame's) notes its query and the
  * moment, so a read caused by another frame after the answer counts as well. Nothing here waits for time to pass:
  *  - a frame that comes before the answer is held until the write is answered and the screen's own read has started;
+ *  - a write that got no answer (network error, abort, timeout, 5xx) loses its mark: the server may still commit it after
+ *    this tab has read, so its frames are handled like anybody else's;
  *  - while a screen runs a command of several writes (`afterOwnWrite`), frames of this tab's writes are held until its
  *    read has started.
  */
@@ -51,18 +54,15 @@ export function noteWriteSent(writeId: string): void {
   }
 }
 
-/** Whether this mark is of a write this tab sent. */
-export function isOwnWrite(writeId: string | undefined): boolean {
-  return writeId !== undefined && writes.has(writeId)
-}
-
 /**
- * The write was answered (or failed). The screen that made it reads again in the same moment (in the code right after
- * its `await`), so the frames held for it are looked at once that has run: in a task of their own, after the current one.
+ * The write was answered (a refusal too), or not (`answered: false`), in which case its mark is forgotten. The screen that
+ * made it reads again in the same moment (in the code right after its `await`), so the frames held for it are looked at
+ * once that has run: in a task of their own, after the current one.
  */
-export function noteWriteSettled(writeId: string): void {
+export function noteWriteSettled(writeId: string, answered = true): void {
   if (!writes.has(writeId)) return
-  writes.set(writeId, ++tick)
+  if (answered) writes.set(writeId, ++tick)
+  else writes.delete(writeId)
   if (held.some((frame) => frame.writeIds.includes(writeId))) setTimeout(release, 0)
 }
 
@@ -74,6 +74,17 @@ function note(query: Query, at: number): void {
     if (oldest === undefined) break
     started.delete(oldest)
   }
+}
+
+/**
+ * A read on the wire that no screen watches (a prefetch, or a screen left while loading) is neither dropped nor read again
+ * here, and its success would take the "out of date" mark off an answer that may have left before the change. It is not
+ * noted as read, and is marked again once it is answered.
+ */
+function staleOnceAnswered(query: Query): void {
+  const mark = () => query.invalidate()
+  // The request already sent: `fetch` hands its promise out and starts no other.
+  void query.fetch().then(mark, mark)
 }
 
 /** The queries whose read started after every one of these writes was answered: such a read holds their changes. */
@@ -112,22 +123,29 @@ export function ownEcho(marks: unknown, run: Run): boolean {
 
 /**
  * Invalidates the queries under `queryKey` (less those `skip` names or `only` refuses) and notes, for each whose read
- * starts now, that it did. `refetchType: 'none'` marks them stale without reading, which is not noted.
+ * starts now, that it did. A first read still on the wire is asked anew first (restartFirstReads), so that what is noted
+ * is really a request sent now. `refetchType: 'none'` marks them stale without reading, which is neither.
  */
 export function invalidateNoted(queryClient: QueryClient, queryKey: Key, options: { skip?: Skip; only?: Skip; refetchType?: 'none' } = {}): Promise<unknown> {
   const at = ++tick
   const { skip, only, refetchType } = options
   // The filter is applied twice (to mark stale, then to read): each query is decided once, before it is noted.
   const decided = new Map<Query, boolean>()
+  const wanted = (query: Query) => !skip?.(query) && (!only || only(query))
+  // Only the queries on screen are read again below; a dropped read of another one would never be answered.
+  if (refetchType !== 'none') restartFirstReads(queryClient, (query) => partialMatchKey(query.queryKey, queryKey) && query.isActive() && wanted(query))
   return queryClient.invalidateQueries({
     queryKey,
     refetchType,
     predicate: (query) => {
       let chosen = decided.get(query)
       if (chosen === undefined) {
-        chosen = !skip?.(query) && (!only || only(query))
+        chosen = wanted(query)
         decided.set(query, chosen)
-        if (chosen && refetchType !== 'none') note(query, at)
+        if (chosen && refetchType !== 'none') {
+          if (!query.isActive() && query.state.fetchStatus === 'fetching') staleOnceAnswered(query)
+          else note(query, at)
+        }
       }
       return chosen
     },
@@ -146,17 +164,28 @@ export function refreshOwn(queryClient: QueryClient, keys: readonly Key[]): Prom
 }
 
 /**
+ * Frames of this tab's writes wait until the returned function is called: call it right after the command's reads have
+ * started. For a command that must not wait for those reads; the others use `afterOwnWrite`.
+ */
+export function holdOwnEchoes(): () => void {
+  running += 1
+  return () => {
+    running -= 1
+    release()
+  }
+}
+
+/**
  * Runs a command of this tab (one write or several) and then reads `keys` again, also when it failed. Frames of this
  * tab's writes wait until that read has started.
  */
 export async function afterOwnWrite<T>(queryClient: QueryClient, keys: readonly Key[], action: () => Promise<T>): Promise<T> {
-  running += 1
+  const done = holdOwnEchoes()
   try {
     return await action()
   } finally {
     const read = refreshOwn(queryClient, keys)
-    running -= 1
-    release()
+    done()
     await read
   }
 }
@@ -170,8 +199,8 @@ export async function afterOwnWrite<T>(queryClient: QueryClient, keys: readonly 
 export function watchOwnWrites(queryClient: QueryClient): () => void {
   setWriteObserver({
     sent: noteWriteSent,
-    settled: (writeId) => {
-      noteWriteSettled(writeId)
+    settled: (writeId, answered) => {
+      noteWriteSettled(writeId, answered)
       void queryClient.invalidateQueries({ type: 'inactive', refetchType: 'none', predicate: (query) => query.queryKey[0] !== queryKeys.me[0] })
     },
   })

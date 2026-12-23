@@ -53,9 +53,6 @@ test.describe('PFI-102 chat file links', () => {
     await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBe(1)
     expect(await page.content()).not.toContain(`/v1/files/${fileId}`)
 
-    // The unread mark goes when the message is read, and the list moves up by its height (PFI-242): a press before that and a
-    // release after it are not a click on the link.
-    await expect(page.locator('.unread-flag')).toHaveCount(0)
     const [download] = await Promise.all([page.waitForEvent('download'), link.click()])
     expect(await readFile(await download.path())).toEqual(notes)
   })

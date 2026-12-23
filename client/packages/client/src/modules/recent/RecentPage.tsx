@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { RecentVisit, RecentVisitKind } from '@penfii/contracts'
 import { isApiError } from '@penfii/api-client'
+import { isAccessRefusal } from '../../app/accessRefusal'
 import { api } from '../../api'
 import { CloseIcon } from '../../design/icons'
 import { notify } from '../../design/notices'
@@ -39,12 +40,13 @@ export function RecentPage() {
   const { clear, dialog } = useClearVisits(workspaceId)
   // Pages after the first, read by cursor; any new read of the first page starts them again.
   const [more, setMore] = useState<{ items: RecentVisit[]; cursor: string | null; failed: boolean; loading: boolean } | null>(null)
-  useEffect(() => setMore(null), [first.dataUpdatedAt, filter])
+  const held = first.data !== undefined
+  useEffect(() => setMore(null), [first.dataUpdatedAt, filter, held])
   // What the person removed or found closed, hidden at once, before the server's list is read again.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
-  const nextCursor = more ? more.cursor : first.data?.nextCursor ?? null
+  const nextCursor = !first.data ? null : more ? more.cursor : first.data.nextCursor
 
-  const visits = [...(first.data?.items ?? []), ...(more?.items ?? [])].filter((visit, index, all) => !hidden.has(visitKey(visit)) && all.findIndex((other) => visitKey(other) === visitKey(visit)) === index)
+  const visits = (first.data ? [...first.data.items, ...(more?.items ?? [])] : []).filter((visit, index, all) => !hidden.has(visitKey(visit)) && all.findIndex((other) => visitKey(other) === visitKey(visit)) === index)
 
   async function loadMore() {
     if (!nextCursor || more?.loading) return
@@ -52,7 +54,9 @@ export function RecentPage() {
     try {
       const page = await api.getRecentVisits(workspaceId, { kind: kind ?? undefined, cursor: nextCursor, limit: PAGE })
       setMore((current) => ({ items: [...(current?.items ?? []), ...page.items], cursor: page.nextCursor, failed: false, loading: false }))
-    } catch {
+    } catch (error) {
+      // Refused: the first page is asked too, and its refusal takes what is shown away.
+      if (isAccessRefusal(error)) void first.refetch()
       setMore((current) => ({ items: current?.items ?? [], cursor: nextCursor, failed: true, loading: false }))
     }
   }

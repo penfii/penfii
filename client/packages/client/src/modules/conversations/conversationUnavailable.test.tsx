@@ -1,15 +1,18 @@
 import { cleanup, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ getSpace: vi.fn(), getKeptDraftText: vi.fn() }))
+const api = vi.hoisted(() => ({ getSpace: vi.fn(), getKeptDraftText: vi.fn(), me: vi.fn() }))
 vi.mock('../../api', () => ({ api }))
 
 import { ConversationUnavailable } from './ConversationUnavailable'
 import { MessageUnavailable } from './MessageUnavailable'
 import { forgetUnsent, noteUnsent } from '../../app/unsent'
 import { renderWithProviders } from '../../test/renderWithProviders'
+import { claimTab } from '../../app/tabDrafts'
+import { unsavedKey, writeUnsaved } from './unsavedCopy'
 
 beforeEach(() => {
+  api.me.mockReturnValue(new Promise(() => undefined))
   localStorage.setItem('penfii.locale', 'ko-KR')
   api.getSpace.mockReturnValue(new Promise(() => undefined))
   api.getKeptDraftText.mockResolvedValue(null)
@@ -17,6 +20,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   forgetUnsent()
+  localStorage.clear()
 })
 
 describe('a conversation that ended while typing (SI-05, M53)', () => {
@@ -48,6 +52,15 @@ describe('a conversation that ended while typing (SI-05, M53)', () => {
     expect(mine.value).toBe('새로고침 전에 쓰던 말')
     expect(screen.getByRole('button', { name: '내가 쓴 메시지 복사' })).toBeTruthy()
     expect(api.getKeptDraftText).toHaveBeenCalledWith('CHANNEL_COMPOSE', 'c1')
+  })
+
+  it('after a reload, shows the text this tab could not save before anything the server holds (PFI-258)', async () => {
+    await claimTab()
+    writeUnsaved(unsavedKey('me', 'CHANNEL_COMPOSE', 'c1'), { generation: 'g', version: null, body: '저장하지 못한 말' })
+    api.me.mockResolvedValue({ id: 'me' })
+    api.getKeptDraftText.mockResolvedValue('서버의 옛 말')
+    renderWithProviders(<ConversationUnavailable workspaceId="w" conversationId="c1" />, { route: '/w/w/chat/c1' })
+    expect((await screen.findByDisplayValue<HTMLTextAreaElement>('저장하지 못한 말')).readOnly).toBe(true)
   })
 
   it('does not ask the server when the text is still in memory', async () => {

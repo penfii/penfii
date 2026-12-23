@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { TypedDialog } from '../../ui/TypedDialog'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import type { AutomationManualRule } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button, Dialog, Field } from '../../design/ui'
+import { Button, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { automationKeys } from './keys'
 
@@ -44,7 +45,7 @@ export function ManualRunDialog({ rule, projectId, ticketId, workspaceId, onClos
   useEffect(() => { if (run.isSuccess) result.current?.focus() }, [run.isSuccess])
   const missing = inputs.some((i) => i.required && !values[i.name])
   return (
-    <Dialog open title={rule.buttonLabel || rule.name} size="sm" onClose={onClose}>
+    <TypedDialog open title={rule.buttonLabel || rule.name} size="sm" onClose={onClose}>
       {run.isSuccess ? (
         <>
           <p role="status" tabIndex={-1} ref={result}>{t('automation.run.accepted')}</p>
@@ -73,7 +74,7 @@ export function ManualRunDialog({ rule, projectId, ticketId, workspaceId, onClos
           </div>
         </form>
       )}
-    </Dialog>
+    </TypedDialog>
   )
 }
 

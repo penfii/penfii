@@ -1,61 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import type { Page } from '@playwright/test'
+import type { APIRequestContext, Browser, Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA, accountB } from '../support/accounts'
-import { apiAs, logIn, type Api } from '../support/api'
+import { apiAs, logIn } from '../support/api'
+import { buildPdf, sendWith, upload } from '../support/pdf'
 
 // PFI-175: a PDF attachment opens in the page, read by range through the attachment's own route, with PDF.js drawing only the
 // pages near the view; the file's access is asked again by every read, so a removed message takes the pages away.
 
 const HEADERS = { 'x-penfii-client': '1' }
-
-/**
- * A real PDF: `count` pages that say which page they are, each with `marks` small squares so the file has some weight. The page
- * objects come first and the contents after them (the order of a linearized file), so that PDF.js, which looks at every page
- * object to count the pages, has no reason to read the contents of pages nobody asked for.
- */
-function buildPdf(count: number, marks: number): Buffer {
-  const objects: string[] = []
-  const pageOf = (index: number) => 4 + index
-  const contentOf = (index: number) => 4 + count + index
-  const kids = Array.from({ length: count }, (_, index) => `${String(pageOf(index))} 0 R`).join(' ')
-  objects[1] = '<< /Type /Catalog /Pages 2 0 R >>'
-  objects[2] = `<< /Type /Pages /Kids [${kids}] /Count ${String(count)} >>`
-  objects[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
-  for (let index = 0; index < count; index += 1) {
-    const squares = Array.from({ length: marks }, (_, mark) => `0.8 g ${String(40 + (mark % 50) * 10)} ${String(40 + Math.floor(mark / 50) * 4)} 6 3 re f`).join('\n')
-    const stream = `0 g\nBT /F1 64 Tf 72 700 Td (Page ${String(index + 1)}) Tj ET\n${squares}\n`
-    objects[pageOf(index)] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${String(contentOf(index))} 0 R >>`
-    objects[contentOf(index)] = `<< /Length ${String(Buffer.byteLength(stream))} >>\nstream\n${stream}endstream`
-  }
-  let body = '%PDF-1.4\n'
-  const offsets: number[] = []
-  for (let number = 1; number < objects.length; number += 1) {
-    offsets[number] = Buffer.byteLength(body)
-    body += `${String(number)} 0 obj\n${objects[number] ?? ''}\nendobj\n`
-  }
-  const xref = Buffer.byteLength(body)
-  body += `xref\n0 ${String(objects.length)}\n0000000000 65535 f \n`
-  for (let number = 1; number < objects.length; number += 1) body += `${String(offsets[number]).padStart(10, '0')} 00000 n \n`
-  body += `trailer\n<< /Size ${String(objects.length)} /Root 1 0 R >>\nstartxref\n${String(xref)}\n%%EOF\n`
-  return Buffer.from(body)
-}
-
-async function upload(api: Api, workspaceId: string, filename: string, content: Buffer): Promise<string> {
-  const created = await api.request.post(`/v1/workspaces/${workspaceId}/files`, { headers: HEADERS, data: { filename, byteSize: content.length } })
-  expect(created.status(), await created.text()).toBe(201)
-  const { id } = (await created.json()) as { id: string }
-  const put = await api.request.put(`/v1/files/${id}/content`, { headers: { ...HEADERS, 'content-type': 'application/octet-stream' }, data: content })
-  expect(put.status(), await put.text()).toBe(200)
-  expect(((await put.json()) as { state: string; mime: string }).mime).toBe('application/pdf')
-  return id
-}
-
-async function sendWith(api: Api, conversationId: string, fileId: string, text: string): Promise<{ id: string; attachments: Array<{ id: string }> }> {
-  const sent = await api.request.post(`/v1/conversations/${conversationId}/messages`, { headers: { ...HEADERS, 'idempotency-key': randomUUID() }, data: { bodyMd: text, fileIds: [fileId] } })
-  expect(sent.status(), await sent.text()).toBe(201)
-  return (await sent.json()) as { id: string; attachments: Array<{ id: string }> }
-}
 
 const pageNumbers = (page: Page) => page.evaluate(() => [...document.querySelectorAll('.pdf-page')].filter((element) => element.querySelector('canvas')).map((element) => Number(element.getAttribute('data-page'))))
 const inked = (page: Page, number: number) => page.evaluate((target) => {
@@ -71,6 +24,36 @@ const inked = (page: Page, number: number) => page.evaluate((target) => {
 // alone on an otherwise empty page gets it too, v0.7.0 did, and the pages are drawn (the pixels are read below). Only
 // this message, only here.
 const PDFJS_IN_FIREFOX = /^console\.warning: \[JavaScript Warning: "The execution of microtasks on this page was reordered to avoid unsafe execution\." \{file: "[^"]*" line: 0\}\]$/
+
+/** A private channel's PDF, open in the viewer of someone who is a member of the channel; a non-member was refused first. */
+async function memberReading(request: APIRequestContext, browser: Browser, { untold }: { untold: boolean }) {
+  const owner = await apiAs(request, accountA.email)
+  const workspaceId = await owner.workspaceId()
+  const channel = await owner.createChannel(workspaceId, `e2e-pdf-r-${randomUUID().slice(0, 6)}`, 'PRIVATE')
+  const fileId = await upload(owner, workspaceId, 'e2e-private.pdf', buildPdf(160, 1500))
+  const message = await sendWith(owner, channel.conversationId, fileId, 'private report')
+  const attachment = message.attachments[0]?.id ?? ''
+
+  // Somebody outside the channel cannot read it, whatever the viewer would do.
+  const outsider = await browser.newContext()
+  const stranger = await outsider.newPage()
+  await logIn(stranger, accountB.email)
+  const me = await stranger.request.get('/v1/me', { headers: HEADERS })
+  expect(me.status()).toBe(200)
+  const bravoId = ((await me.json()) as { id: string }).id
+  const refused = await stranger.request.get(`/v1/attachments/${attachment}/content`, { headers: { ...HEADERS, range: 'bytes=0-0' } })
+  expect([403, 404]).toContain(refused.status())
+
+  // The same person, once a member, reads it; then the membership is taken away while the viewer is open.
+  await owner.addChannelMember(channel.id, bravoId)
+  if (untold) await stranger.routeWebSocket((url) => url.pathname === '/v1/ws/user', () => undefined)
+  await stranger.setViewportSize({ width: 1280, height: 800 })
+  await stranger.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
+  await stranger.getByRole('button', { name: 'Preview: e2e-private.pdf' }).click()
+  const dialog = stranger.getByRole('dialog', { name: 'PDF viewer' })
+  await expect.poll(() => inked(stranger, 1), { timeout: 30_000 }).toBeGreaterThan(200)
+  return { owner, channel, bravoId, outsider, stranger, dialog }
+}
 
 test.describe('PFI-175: PDF preview', () => {
   test.beforeEach(({ browserName, allowProblem }) => {
@@ -215,34 +198,11 @@ test.describe('PFI-175: PDF preview', () => {
     expect(page.url()).toBe(url)
   })
 
+  // Only the user socket tells a tab that its access changed (PFI-241 then closes the viewer, see the next test). Here it
+  // stays silent, as while it is down: the viewer learns at the next page that needs the file.
   test('a member removed from the channel while reading loses the pages and the download at the next page that needs the file, and a stranger cannot read the bytes at all', async ({ request, browser }) => {
     test.setTimeout(240_000)
-    const owner = await apiAs(request, accountA.email)
-    const workspaceId = await owner.workspaceId()
-    const channel = await owner.createChannel(workspaceId, `e2e-pdf-r-${randomUUID().slice(0, 6)}`, 'PRIVATE')
-    const fileId = await upload(owner, workspaceId, 'e2e-private.pdf', buildPdf(160, 1500))
-    const message = await sendWith(owner, channel.conversationId, fileId, 'private report')
-    const attachment = message.attachments[0]?.id ?? ''
-
-    // Somebody outside the channel cannot read it, whatever the viewer would do.
-    const outsider = await browser.newContext()
-    const stranger = await outsider.newPage()
-    await logIn(stranger, accountB.email)
-    const me = await stranger.request.get('/v1/me', { headers: HEADERS })
-    expect(me.status()).toBe(200)
-    const bravoId = ((await me.json()) as { id: string }).id
-    const refused = await stranger.request.get(`/v1/attachments/${attachment}/content`, { headers: { ...HEADERS, range: 'bytes=0-0' } })
-    expect([403, 404]).toContain(refused.status())
-
-    // The same person, once a member, reads it; then the membership is taken away while the viewer is open.
-    await owner.addChannelMember(channel.id, bravoId)
-    await stranger.setViewportSize({ width: 1280, height: 800 })
-    await stranger.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
-    // The unread mark goes when the message is read, and the list moves up by its height (PFI-242).
-    await expect(stranger.locator('.unread-flag')).toHaveCount(0)
-    await stranger.getByRole('button', { name: 'Preview: e2e-private.pdf' }).click()
-    const dialog = stranger.getByRole('dialog', { name: 'PDF viewer' })
-    await expect.poll(() => inked(stranger, 1), { timeout: 30_000 }).toBeGreaterThan(200)
+    const { owner, channel, bravoId, outsider, stranger, dialog } = await memberReading(request, browser, { untold: true })
     await owner.removeChannelMember(channel.id, bravoId)
     const number = dialog.getByRole('textbox', { name: 'Page number' })
     await number.fill('150')
@@ -253,6 +213,17 @@ test.describe('PFI-175: PDF preview', () => {
     await expect(dialog.getByRole('toolbar')).toHaveCount(0)
     await dialog.getByRole('button', { name: 'Close' }).click()
     await expect(dialog).toHaveCount(0)
+    await outsider.close()
+  })
+
+  test('a member removed from the channel while reading has the viewer closed as soon as the tab is told, over a screen that says why', async ({ request, browser }) => {
+    test.setTimeout(240_000)
+    const { owner, channel, bravoId, outsider, stranger, dialog } = await memberReading(request, browser, { untold: false })
+    await owner.removeChannelMember(channel.id, bravoId)
+    await expect(dialog).toHaveCount(0)
+    await expect(stranger.locator('.pdf-page')).toHaveCount(0)
+    await expect(stranger.getByRole('link', { name: /Download/ })).toHaveCount(0)
+    await expect(stranger.getByRole('heading', { name: 'This conversation cannot be opened' })).toBeVisible()
     await outsider.close()
   })
 })

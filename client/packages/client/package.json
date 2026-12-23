@@ -2,7 +2,7 @@
   "name": "@penfii/client",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "type": "module",
   "sideEffects": [
     "**/*.css",
@@ -14,8 +14,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@penfii/api-client": "0.7.1",
-    "@penfii/contracts": "0.7.1",
+    "@penfii/api-client": "0.7.2",
+    "@penfii/contracts": "0.7.2",
     "@shikijs/langs": "4.6.1",
     "@shikijs/themes": "4.6.1",
     "@tanstack/react-query": "5.108.8",

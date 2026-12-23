@@ -4847,3 +4847,62 @@ async fn the_rule_list_counts_the_failures_and_blocks_of_the_last_seven_days(poo
     assert_eq!(row["recentProblems"]["count"], 7);
     assert_eq!(row["recentProblems"]["lastFinishedState"], "SUCCEEDED");
 }
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_status_name_variable_writes_the_name_and_the_status_variable_still_writes_the_id(
+    pool: PgPool,
+) {
+    use penfii_core::automation::history;
+    let world = &World::new(pool).await;
+    let (project, _) = new_project(world, world.workspace_id, "Status names").await;
+    let (todo, done) = (
+        status_of(world, &project, "NOT_STARTED").await,
+        status_of(world, &project, "DONE").await,
+    );
+    let name_of = async |id: Uuid| -> String {
+        sqlx::query_scalar("SELECT name FROM penfii.workflow_statuses WHERE id=$1")
+            .bind(id)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap()
+    };
+    let rule = active_rule(
+        world,
+        &project,
+        json!({
+            "schema": 1,
+            "trigger": {"kind": "EVENT", "eventKind": "ticket.status_changed"},
+            "branches": [{"actions": [{"kind": "comment", "params": {"text":
+                "{{ticket.statusName}}|{{event.before.statusName}}|{{event.after.statusName}}|{{ticket.status}}"}}]}],
+            "scope": {"projectIds": [project], "channelIds": []}
+        }),
+    )
+    .await;
+    let (ticket, _) = ticket_in(world, &project, "Named").await;
+
+    // A preview reads the ticket as it is, so before and after are its present status.
+    let preview = history::preview(&world.pool, world.owner_id, rule, Some(ticket), None)
+        .await
+        .unwrap();
+    let present = name_of(todo).await;
+    assert_eq!(
+        preview.actions[0].params.as_ref().unwrap()["text"],
+        json!(format!("{present}|{present}|{present}|{todo}"))
+    );
+
+    move_to(world, ticket, done).await;
+    settle(world).await;
+    assert_eq!(runs(world, rule).await, vec![("SUCCEEDED".into(), None)]);
+    let body: String =
+        sqlx::query_scalar("SELECT body_md FROM penfii.ticket_comments WHERE ticket_id=$1")
+            .bind(ticket)
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    // A plain comment is stored with Markdown characters escaped.
+    let expected = format!(
+        "{after}|{present}|{after}|{done}",
+        after = name_of(done).await
+    );
+    assert_eq!(body.replace('\\', ""), expected);
+}

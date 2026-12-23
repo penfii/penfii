@@ -17,7 +17,7 @@ import { QueryError } from '../../ui/QueryError'
 import { UnsavedBlocker, type UnsavedCopy } from '../../ui/UnsavedBlocker'
 import { ResizablePanel } from '../../shell/ResizablePanel'
 import { errorCode, errorDetails } from './ticketModel'
-import { StatePanel, StatesList, dirtyStates, sortStates, ticketCounts, useStateCommands, type StateEdits, type StateEdit } from './workflowStates'
+import { StatePanel, StatesList, dirtyStates, sortStates, ticketCounts, useStateCommands, nameTaken, type StateEdits, type StateEdit } from './workflowStates'
 import { MOBILE_MAX_WIDTH, STACKED_MAX_WIDTH } from '../../design/layout'
 import { markOwnRefresh, refreshOwn } from './ownWrites'
 import {
@@ -245,10 +245,13 @@ function WorkflowEditorBody({ workspaceId, projectId }: { workspaceId: string; p
   /** Leaving with "save first": the State edits are saved (each is a command), then the draft. */
   const saveEverything = useCallback(async (): Promise<boolean> => {
     if (locked) return false
+    // The names as they are after the saves made so far, so two edits cannot both take one.
+    let named = states
     for (const id of stateDirty) {
       const target = states.find((item) => item.id === id)
       const edit = edits[id]
-      if (!target || !edit || !edit.name.trim()) return false
+      if (!target || !edit || !edit.name.trim() || nameTaken(named, edit.name, target)) return false
+      named = named.map((item) => (item.id === id ? { ...item, name: edit.name.trim() } : item))
       const change = { ...(edit.name.trim() !== target.name ? { name: edit.name.trim() } : {}), ...(edit.category !== target.category ? { category: edit.category } : {}) }
       if (!(await commands.save(id, change))) return false
       setStateEdit(id, undefined)

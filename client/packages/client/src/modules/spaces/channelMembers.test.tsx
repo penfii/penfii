@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { createQueryClient } from '../../app/queryClient'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
@@ -180,5 +181,25 @@ describe('Running a private channel', () => {
     mount(true, false, { allowMemberInvites: true })
     await screen.findByText('Bob')
     expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+})
+
+describe('the people of a channel the person may no longer read (PFI-241)', () => {
+  it('leave the list, and the refusal is said instead of an empty channel', async () => {
+    const client = createQueryClient()
+    renderWithProviders(<ChannelMembersDialog open onClose={() => undefined} workspaceId="w" channelId="ch" canAdd={false} />, { client })
+    expect(await screen.findByText('Owner')).toBeTruthy()
+    api.getChannelMembers.mockRejectedValue(new ApiError(404, 'not_found', 'not found'))
+    await act(async () => { await client.invalidateQueries({ queryKey: ['channel-members', 'ch'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.queryByText('Owner')).toBeNull()
+    expect(screen.getByRole('alert')).toBeTruthy()
+  })
+})
+
+describe('the people of a channel while an emptied list is read again (PFI-241)', () => {
+  it('says it is loading rather than show an empty channel', async () => {
+    api.getChannelMembers.mockReturnValue(new Promise(() => undefined))
+    mount(false)
+    expect((await screen.findByRole('status')).textContent).toContain('Loading')
   })
 })

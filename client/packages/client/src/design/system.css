@@ -439,6 +439,11 @@ button.secondary.danger-outline { min-height: 36px; color: var(--danger); font-s
 
 .copy-fallback { display: grid; gap: 6px; margin-top: 8px; }
 .copy-fallback textarea { width: 100%; font: inherit; resize: vertical; }
+.draft-notice { display: grid; gap: var(--space-2); }
+.draft-notice:empty { display: none; }
+.draft-notice p { margin: 0; }
+.draft-notice ul { margin: 0; padding-left: var(--space-4); display: grid; gap: var(--space-1); }
+.draft-notice-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .access-ended { max-width: 640px; margin: var(--space-4) auto; padding: var(--space-4); display: grid; gap: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); }
 .access-ended h2 { margin: 0; font-size: 1.05rem; }
 .access-ended p { margin: 0; }

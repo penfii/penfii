@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { TypedDialog } from '../ui/TypedDialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, isNotFound, newIdempotencyKey } from '@penfii/api-client'
 import type { InvitationCreated, Space, Team, TeamRole } from '@penfii/contracts'
@@ -6,7 +7,7 @@ import { activeTeams } from '../modules/spaces/teamState'
 import { useNavigate } from 'react-router'
 import { useSession } from '../modules/identity'
 import { api } from '../api'
-import { Button, Dialog, Field, Select } from '../design/ui'
+import { Button, Field, Select } from '../design/ui'
 import { MultiSelect } from '../design/MultiSelect'
 import { useSubmitOnce } from '../design/useSubmitOnce'
 import { useI18n } from '../i18n/I18nProvider'
@@ -24,8 +25,10 @@ import { InviteResult } from '../modules/admin/InviteResult'
 import { ShortMarkdownField } from '../modules/markdown-editor/ShortField'
 import { shortLength, shortText } from '../modules/markdown-editor/shortCount'
 import type { MarkdownEditorHandle } from '../modules/markdown-editor/types'
+import { refreshTeamData } from '../modules/spaces/teamState'
 import { focusFirstOver } from '../ui/countedInput'
 import { TICKET_PREFIX_MAX } from '../ui/fieldLimits'
+import { LABEL_MAX } from '../ui/labelRule'
 
 export type CreateKind = 'team' | 'project' | 'channel' | 'dm' | 'group' | 'invite' | 'task' | 'document'
 
@@ -154,7 +157,7 @@ function CreateDialogs({
                   : ''
 
   return (
-    <Dialog open={kind != null} title={title} onClose={() => { if (!isWorking()) onClose() }} presentation="full">
+    <TypedDialog open={kind != null} title={title} guard={!busy} onClose={() => { if (!isWorking()) onClose() }} presentation="full">
       {notice ? <p className="form-error" role="alert">{notice}</p> : null}
       {unavailable ? (
         <>
@@ -167,7 +170,11 @@ function CreateDialogs({
       {kind === 'team' ? (
         <TeamDialog
           workspaceId={workspaceId}
-          onSubmit={(body) => void saved(() => api.createTeam(workspaceId, body).then(() => undefined))}
+          onSubmit={(body) => void saved(async () => {
+            await api.createTeam(workspaceId, body)
+            // The member counts of the Team lists come from the people list, not from the space.
+            await refreshTeamData(queryClient, workspaceId)
+          })}
         />
       ) : null}
       {kind === 'project' ? (
@@ -237,7 +244,7 @@ function CreateDialogs({
           }}
         />
       ) : null}
-    </Dialog>
+    </TypedDialog>
   )
 }
 
@@ -252,6 +259,7 @@ function TeamDialog({ workspaceId, onSubmit }: { workspaceId: string; onSubmit: 
     <form
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
+        if (focusFirstOver(event.currentTarget)) return
         if (members.some((member) => member.role === 'MANAGER')) {
           onSubmit({
             name: name.trim(),
@@ -261,7 +269,7 @@ function TeamDialog({ workspaceId, onSubmit }: { workspaceId: string; onSubmit: 
         }
       }}
     >
-      <Field label={t('workspaces.name')}>
+      <Field label={t('workspaces.name')} limit={{ value: name, max: LABEL_MAX }}>
         <input required value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
       <Field label={t('teams.description')}>
@@ -329,7 +337,7 @@ function ProjectDialog({
         if (prefix.usable) onSubmit(name.trim(), teamIds, prefix.value.trim().toUpperCase())
       }}
     >
-      <Field label={t('workspaces.name')} need="required">
+      <Field label={t('workspaces.name')} need="required" limit={{ value: name, max: LABEL_MAX }}>
         <input required value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
       <Field label={t('work.prefix.label')} hint={prefix.hint} need={prefix.need} limit={{ value: prefix.value, max: TICKET_PREFIX_MAX }}>
@@ -514,7 +522,7 @@ function PeopleDialog({
       }}
     >
       <Field label={t('shell.chat.search')}>
-        <input value={query} placeholder="bob" onChange={(event) => setQuery(event.target.value)} />
+        <input data-lookup value={query} placeholder="bob" onChange={(event) => setQuery(event.target.value)} />
       </Field>
       <ul className="directory-list">
         {people.map((person) => (

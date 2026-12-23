@@ -394,7 +394,7 @@ test.describe('FEA-227 and FEA-228: tablets', () => {
     const nav = page.locator('#workspace-nav')
     const toggle = nav.getByRole('button', { name: /^Documents:/ })
     await toggle.click()
-    const search = nav.getByRole('textbox', { name: 'Search documents' })
+    const search = nav.getByRole('textbox', { name: 'Search titles' })
     await expect(search).toBeInViewport({ ratio: 1 })
     await search.fill(title)
     await page.setViewportSize({ width: 900, height: 144 })

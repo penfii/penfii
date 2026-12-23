@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useLocation, useParams } from 'react-router'
+import { passwordReasonKey } from '../modules/identity/passwordReason'
 import { isApiError } from '@penfii/api-client'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
@@ -166,6 +167,7 @@ function AccountForm() {
         if (stillSignedIn) setError(t('account.wrongPassword'))
       }
       else if (isApiError(caught) && caught.code === 'account_exists') setError(t('account.exists'))
+      else if (passwordReasonKey(caught)) setError(t(passwordReasonKey(caught)!))
       else if (isApiError(caught) && caught.code === 'validation') setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
       else setError(t('error.generic'))
     } finally {

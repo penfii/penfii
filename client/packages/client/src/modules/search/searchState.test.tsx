@@ -173,3 +173,17 @@ describe('PFI-187: a Ticket found by an earlier number says so', () => {
     expect(screen.getAllByText(/Matched its previous number/)).toHaveLength(1)
   })
 })
+
+describe('a query longer than the API takes', () => {
+  it.each([['all', 200], ['person', 200], ['ticket', 512]])('cannot be typed into the box (%s)', (tab, limit) => {
+    mount(`/w/w/search?tab=${tab}`)
+    expect(field().maxLength).toBe(limit)
+  })
+
+  it('is said to be too long when the address carries it, and is not sent', async () => {
+    mount(`/w/w/search?q=${'x'.repeat(201)}`)
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toBe('The query is too long.')
+    expect(api.search).not.toHaveBeenCalled()
+  })
+})

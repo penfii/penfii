@@ -55,7 +55,8 @@ export function ProjectSettings({ workspaceId, projectId }: { workspaceId: strin
   const space = useQuery(queries.space(workspaceId))
   const archived = isArchived(space.data?.projects.find((project) => project.id === projectId))
   if (board.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (board.isError || !board.data) return <EmptyState title={t('projectSettings.title')} body={t('projectSettings.adminOnly')} />
+  // A read that fails for a while keeps the cards, and what is typed in them; a refused one has emptied the data.
+  if (!board.data) return <EmptyState title={t('projectSettings.title')} body={t('projectSettings.adminOnly')} />
   // Cards are shown by permission: a Project admin sees all, an editor the labels to edit, anyone else the labels to read.
   // `canEdit` is false for everyone while the Project is archived, so its labels are read-only there too.
   if (!managesProject(space.data?.projects, projectId, board.data.canManageWorkflow)) {

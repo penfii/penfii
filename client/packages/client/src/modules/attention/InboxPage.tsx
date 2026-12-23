@@ -17,7 +17,7 @@ import { messageHref } from '../conversations/messageHref'
 /** Where an Inbox item leads. */
 export function inboxHref(workspaceId: string, link: InboxLink): string | null {
   const base = `/w/${workspaceId}`
-  if (link.type === 'ticket') return link.projectId ? `${base}/projects/${link.projectId}/work?panel=ticket:${link.ticketId}` : null
+  if (link.type === 'ticket') return link.projectId ? `${base}/projects/${link.projectId}/work?panel=ticket:${link.ticketId}${link.commentId ? `&comment=${link.commentId}` : ''}` : null
   if (link.type === 'project') return `${base}/projects/${link.projectId}`
   if (link.type === 'doc') return `${base}/docs?doc=${link.docId}`
   if (!link.conversationId) return null

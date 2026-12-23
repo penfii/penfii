@@ -48,8 +48,9 @@ export type Screen = {
   title: TitleSpec | null
 }
 
+/** Docs and Teams fold their list behind a bar (`ContextSidebar`), so their root shows its page under it, as Home does. */
 export function showsPageOnPhone({ area, root }: Screen): boolean {
-  return !root || area === 'home' || area === 'docs'
+  return !root || area === 'home' || area === 'docs' || area === 'teams'
 }
 
 const SETTINGS_TITLES: Record<string, MessageKey> = {
@@ -66,6 +67,7 @@ const SETTINGS_TITLES: Record<string, MessageKey> = {
   '/settings/admin/recovery': 'admin.section.recovery',
   '/settings/admin/integrations': 'admin.section.integrations',
   '/settings/admin/audit': 'admin.section.audit',
+  '/settings/admin/ticketFields': 'admin.section.ticketFields',
 }
 
 export function resolveScreen(workspaceId: string, section: string, pathname: string, search: string): Screen {

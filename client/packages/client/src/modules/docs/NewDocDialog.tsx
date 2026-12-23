@@ -1,10 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
+import { TypedDialog } from '../../ui/TypedDialog'
 import { useQuery } from '@tanstack/react-query'
-import { Button, Dialog } from '../../design/ui'
+import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { ShareScopePicker, startScope, type ShareScope } from './ShareScopePicker'
 import { DocPlaceField, useDocPlace, type DocPlace } from './DocPlaceField'
+import { CountedInput, focusFirstOver } from '../../ui/countedInput'
+import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
 
 // The template preview parses Markdown; the dialog is reached from the sidebar's page tree, so the parser loads with
 // the first preview, not with every page (bundle budget, M8).
@@ -76,16 +79,16 @@ export function NewDocDialog({
   }
 
   return (
-    <Dialog open={open} title={t('docs.new.title')} onClose={onClose} presentation="full">
+    <TypedDialog open={open} title={t('docs.new.title')} onClose={onClose} presentation="full">
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          void submit()
+          if (!focusFirstOver(event.currentTarget)) void submit()
         }}
       >
         <label className="field">
           <span>{t('docs.new.name')}</span>
-          <input autoFocus required value={title} aria-invalid={!trimmed} onChange={(event) => setTitle(event.target.value)} />
+          <CountedInput autoFocus required value={title} limit={DOC_TITLE_MAX} aria-invalid={!trimmed} onChange={(event) => setTitle(event.target.value)} />
         </label>
         {templateId ? (
           <section className="doc-template-preview" aria-label={t('docs.template.preview')}>
@@ -108,6 +111,6 @@ export function NewDocDialog({
           <Button type="submit" disabled={!trimmed || busy}>{t('docs.new.create')}</Button>
         </div>
       </form>
-    </Dialog>
+    </TypedDialog>
   )
 }

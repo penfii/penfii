@@ -51,7 +51,10 @@ export function startAtMessage(scroller: HTMLElement, id: string): boolean {
   if (!node) return false
   const view = scroller.getBoundingClientRect()
   const box = node.getBoundingClientRect()
-  scroller.scrollTop = Math.max(0, box.top - view.top + scroller.scrollTop - 48)
+  // The unread line stands above its message: it must come to rest below whatever floats over the top of the list (the scroll padding).
+  const line = node.previousElementSibling?.classList.contains('unread-line') ? node.previousElementSibling : null
+  const above = line ? box.top - line.getBoundingClientRect().top + (parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0) : 0
+  scroller.scrollTop = Math.max(0, box.top - view.top + scroller.scrollTop - Math.max(48, above))
   return true
 }
 

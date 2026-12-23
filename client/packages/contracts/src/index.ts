@@ -1175,7 +1175,8 @@ export type InboxKind =
   | 'automation.rule_suspended'
   | 'automation.notice'
 export type InboxLink =
-  | { type: 'ticket'; ticketId: string; projectId: string | null }
+  /** `commentId`: a mention in a Ticket comment. */
+  | { type: 'ticket'; ticketId: string; projectId: string | null; commentId?: string }
   | { type: 'message'; messageId: string; conversationId: string | null; threadRootId: string | null }
   | { type: 'project'; projectId: string }
   | { type: 'doc'; docId: string; commentId: string | null }

@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
+import { TypedDialog } from '../../ui/TypedDialog'
 import type { MessageKey } from '../../i18n/messages'
 import { Link, useSearchParams } from 'react-router'
 import { useIsMobile } from '../../design/useIsMobile'
@@ -19,7 +20,6 @@ import { refreshTicket } from './refresh'
 import { SprintReportPanel, SprintSummaryStrip, VelocityPanel, velocityAverage } from './ReportPanels'
 import { errorCode } from './ticketModel'
 import { useNow } from '../../ui/useNow'
-import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
 import { ShortMarkdownEdit } from '../markdown-editor/ShortEdit'
 import { ShortMarkdownField, ShortMarkdownView } from '../markdown-editor/ShortField'
 import { shortLength, shortText } from '../markdown-editor/shortCount'
@@ -29,6 +29,9 @@ import { afterOwnWrite } from './ownWrites'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 import { useProjectBoard } from './useProjectBoard'
+import { isAccessRefusal } from '../../app/accessRefusal'
+import { noteUnsent, planningScope, unsentTextsUnder, type UnsentText } from '../../app/unsent'
+import { AccessEnded } from '../../ui/AccessEnded'
 
 type Mode = 'sprints' | 'milestones'
 type Failure = 'generic' | 'conflict' | 'state' | null
@@ -54,16 +57,8 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
   const planning = useQuery(queries.projectPlanning(projectId))
   useProjectLive(projectId)
 
-  /** What a Sprint or Milestone command changes; read again after it, also when it was refused. */
-  const shown = [
-    queryKeys.projectPlanning(projectId),
-    queryKeys.projectBoard(projectId),
-    queryKeys.all.sprintResults,
-    queryKeys.all.sprintReport,
-    queryKeys.projectVelocity(projectId),
-    queryKeys.projectStatusSummary(projectId),
-    queryKeys.projectViews(projectId),
-  ]
+  const shown = shownAfterPlanning(projectId)
+  const [, setDismissed] = useState(0)
 
   async function run(action: () => Promise<unknown>): Promise<boolean> {
     setFailure(null)
@@ -78,15 +73,27 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
     }
   }
 
-  if (planning.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (planning.isError) return <p className="board-error" role="alert">{t('planning.error.generic')}</p>
   const data = planning.data
+  // Refused, or refused and being asked again: nothing of the plan, only what the person typed and did not save.
+  if (planning.isError ? isAccessRefusal(planning.error) : !data && planning.dataUpdatedAt > 0) {
+    // With text to show, the words are about the text, as on the screen that takes this one's place when the Project closes.
+    const texts = unsentTextsUnder(planningScope(projectId, ''))
+    return <AccessEnded title={t(texts.length > 0 ? 'planning.unsent.title' : 'draft.closed.title')} body={t(texts.length > 0 ? 'planning.unsent.body' : 'draft.closed.body')} texts={texts} />
+  }
+  if (!data) {
+    return planning.isError ? <p className="board-error" role="alert">{t('planning.error.generic')}</p> : <p className="hint" role="status">{t('loading')}</p>
+  }
+  // Text that was being written for a Sprint or Milestone somebody else has deleted: its card is gone, the text is not.
+  const present = new Set([...data.sprints, ...data.milestones].map((item) => planningScope(projectId, item.id)))
+  const orphaned = unsentTextsUnder(planningScope(projectId, '')).filter((entry) => !present.has(entry.scope))
+  const gone = orphaned.length > 0 ? <DeletedDrafts texts={orphaned} onClose={() => { orphaned.forEach((entry) => noteUnsent(entry.scope, entry.part, null)); setDismissed((count) => count + 1) }} /> : null
   const detailId = search.get('sprintDetail')
   const linkedSprint = data.sprints.find((sprint) => sprint.id === detailId)
   const detail = mobile ? linkedSprint ?? null : null
   if (detailId && !linkedSprint) {
     return (
       <div className="planning-body">
+        {gone}
         <p role="status">{t('planning.delete.sprintUnavailable')}</p>
         <Button type="button" variant="secondary" onClick={() => setSearch((current) => {
           const updated = new URLSearchParams(current)
@@ -108,7 +115,9 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
           onChange={(id) => setMode(id as Mode)}
         />
       )}
+      {planning.isError ? <p className="board-error" role="alert">{t('draft.readFailed')}</p> : null}
       {failure ? <p className="board-error" role="alert">{t(failure === 'conflict' ? 'planning.error.conflict' : failure === 'state' ? 'planning.error.state' : 'planning.error.generic')}</p> : null}
+      {gone}
       {!data.canManage ? <p className="board-note" role="note">{t('planning.readOnly')}</p> : null}
       {mode === 'sprints' || detail ? (
         <SprintSection projectId={projectId} workspaceId={workspaceId} planning={data} run={run} detail={detail} />
@@ -123,6 +132,44 @@ function PlanningPageBody({ workspaceId, projectId }: { workspaceId: string; pro
 const SHORT_TEXT_MAX = 500
 
 type Run = (action: () => Promise<unknown>) => Promise<boolean>
+
+function DeletedDrafts({ texts, onClose }: { texts: UnsentText[]; onClose: () => void }) {
+  const { t } = useI18n()
+  return (
+    <AccessEnded title={t('draft.gone.title')} body={t('draft.gone.body')} texts={texts}>
+      <Button type="button" variant="secondary" onClick={onClose}>{t('close')}</Button>
+    </AccessEnded>
+  )
+}
+
+/** What a Sprint or Milestone command changes; read again after it, also when it was refused. */
+function shownAfterPlanning(projectId: string) {
+  return [
+    queryKeys.projectPlanning(projectId),
+    queryKeys.projectBoard(projectId),
+    queryKeys.all.sprintResults,
+    queryKeys.all.sprintReport,
+    queryKeys.projectVelocity(projectId),
+    queryKeys.projectStatusSummary(projectId),
+    queryKeys.projectViews(projectId),
+  ]
+}
+
+/** The writes of a Sprint goal or a Milestone description: the editor itself says that someone saved first. */
+function useShortWrite(projectId: string) {
+  const queryClient = useQueryClient()
+  return {
+    async write(action: () => Promise<unknown>): Promise<void | 'conflict'> {
+      try {
+        await afterOwnWrite(queryClient, shownAfterPlanning(projectId), action)
+      } catch (cause) {
+        if (errorCode(cause) === 'version_conflict') return 'conflict'
+        throw cause
+      }
+    },
+    planning: () => queryClient.fetchQuery({ ...queries.projectPlanning(projectId), staleTime: 0 }),
+  }
+}
 
 /** The Project's Tickets as the rows List shows, loaded once for every list on the page. */
 function useProjectRows(projectId: string, workspaceId: string) {
@@ -156,13 +203,16 @@ function SprintSection({ projectId, workspaceId, planning, run, detail }: { proj
     <div className="planning-body">
       {detail ? null : <VelocityPanel projectId={projectId} />}
       {shown.length === 0 ? <p className="hint" data-empty="sprints">{t(manage ? 'planning.sprint.empty' : 'planning.sprint.emptyReadOnly')}</p> : null}
-      {open.map((sprint) => (
-        <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => setStarting(sprint)} onClose={() => setClosing(sprint)} onCancel={() => setCanceling(sprint)} onRemove={() => setRemoving(sprint)} onDetail={openDetail} detail={detail !== null} />
-      ))}
-      {ended.length > 0 ? <h3 className="planning-ended">{t('planning.sprint.ended')}</h3> : null}
-      {ended.map((sprint) => (
-        <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => undefined} onClose={() => undefined} onCancel={() => undefined} onRemove={() => setRemoving(sprint)} onDetail={openDetail} detail={detail !== null} />
-      ))}
+      {/* One keyed list: a Sprint that ends moves below the heading without losing what is being typed in it. */}
+      {[
+        ...open.map((sprint) => (
+          <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => setStarting(sprint)} onClose={() => setClosing(sprint)} onCancel={() => setCanceling(sprint)} onRemove={() => setRemoving(sprint)} onDetail={openDetail} detail={detail !== null} />
+        )),
+        ended.length > 0 ? <h3 key="ended" className="planning-ended">{t('planning.sprint.ended')}</h3> : null,
+        ...ended.map((sprint) => (
+          <SprintCard key={sprint.id} sprint={sprint} projectId={projectId} workspaceId={workspaceId} manage={manage} run={run} activeSprint={activeSprint} onStart={() => undefined} onClose={() => undefined} onCancel={() => undefined} onRemove={() => setRemoving(sprint)} onDetail={openDetail} detail={detail !== null} />
+        )),
+      ]}
       {detail ? null : <small className="field-hint">{t('planning.sprint.hint')}</small>}
       {manage && !detail ? <Button type="button" onClick={() => setCreating(true)}>{t('planning.sprint.new')}</Button> : null}
       {creating ? <SprintCreateDialog projectId={projectId} startsAfter={lastEnd} run={run} onDone={() => setCreating(false)} /> : null}
@@ -186,6 +236,7 @@ function SprintSection({ projectId, workspaceId, planning, run, detail }: { proj
 
 function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint, onStart, onClose, onCancel, onRemove, onDetail, detail = false }: { sprint: Sprint; projectId: string; workspaceId: string; manage: boolean; run: Run; activeSprint: Sprint | null; onStart: () => void; onClose: () => void; onCancel: () => void; onRemove: () => void; onDetail?: (sprint: Sprint) => void; detail?: boolean }) {
   const { t } = useI18n()
+  const writes = useShortWrite(projectId)
   const [open, setOpen] = useState(sprint.state === 'ACTIVE')
   // A phone shows the tickets on the Sprint's own screen; the list keeps one summary card per Sprint.
   const expanded = detail || (!onDetail && open)
@@ -207,18 +258,19 @@ function SprintCard({ sprint, projectId, workspaceId, manage, run, activeSprint,
         )}
         <Link className="btn btn-ghost" to={`/w/${workspaceId}/projects/${projectId}/work?sprint=${sprint.id}&layout=board`}>{t('planning.sprint.board')}</Link>
       </div>
-      {sprint.goal || (manage && isOpen) ? (
-        <ShortMarkdownEdit
-          value={sprint.goal}
-          label={t('planning.sprint.goal')}
-          canEdit={manage && isOpen}
-          maxChars={SHORT_TEXT_MAX}
-          empty={t('planning.sprint.goalEmpty')}
-          editLabel={t('planning.sprint.goalEdit')}
-          save={async (goal) => { if (!(await run(() => api.updateSprint(sprint.id, { expectedVersion: sprint.version, goal })))) throw new Error('sprint goal not saved') }}
-          errorText={() => t('planning.sprint.goalFailed')}
-        />
-      ) : null}
+      <ShortMarkdownEdit
+        value={sprint.goal}
+        version={sprint.version}
+        label={t('planning.sprint.goal')}
+        canEdit={manage && isOpen}
+        maxChars={SHORT_TEXT_MAX}
+        empty={t('planning.sprint.goalEmpty')}
+        editLabel={t('planning.sprint.goalEdit')}
+        save={(goal, expectedVersion) => writes.write(() => api.updateSprint(sprint.id, { expectedVersion, goal }))}
+        reread={async () => { const latest = (await writes.planning()).sprints.find((item) => item.id === sprint.id)!; return { value: latest.goal, version: latest.version } }}
+        unsent={{ scope: planningScope(projectId, sprint.id), part: 'body' }}
+        errorText={() => t('planning.sprint.goalFailed')}
+      />
       {sprint.state === 'ACTIVE' ? <SprintSummaryStrip sprint={sprint} /> : null}
       {manage && isOpen ? (
         <div className="planning-actions">
@@ -419,7 +471,8 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
   const [unit, setUnit] = useState<'' | EstimateUnit>('')
   const [busy, setBusy] = useState(false)
   const keyFor = useRetryKey()
-  const ready = name.trim() !== '' && starts !== '' && ends !== '' && ends >= starts && shortLength(goal) <= SHORT_TEXT_MAX
+  const backwards = starts !== '' && ends !== '' && ends < starts
+  const ready = name.trim() !== '' && starts !== '' && ends !== '' && !backwards && shortLength(goal) <= SHORT_TEXT_MAX
 
   async function create(event: FormEvent) {
     event.preventDefault()
@@ -433,8 +486,7 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
   }
 
   return (
-    <Dialog open title={t('planning.sprint.new')} onClose={onDone} presentation="full">
-      <ShortLeaveGuard active={!busy && (name.trim() !== '' || goal.trim() !== '')} />
+    <TypedDialog open title={t('planning.sprint.new')} onClose={onDone} presentation="full">
       <form className="view-form planning-form" onSubmit={(event) => void create(event)}>
         <CountedInput aria-label={t('planning.sprint.name')} placeholder={t('planning.sprint.name')} value={name} limit={SHORT_NAME_MAX} autoFocus onChange={(event) => setName(event.target.value)} />
         <ShortMarkdownField label={t('planning.sprint.goal')} placeholder={t('planning.sprint.goal')} value={goal} maxChars={SHORT_TEXT_MAX} onChange={setGoal} />
@@ -449,8 +501,12 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
               {DURATIONS.map((count) => <option key={count} value={count}>{t('planning.sprint.weeks', { count: String(count) })}</option>)}
             </select>
           </label>
-          <label><span>{t('planning.sprint.ends')}</span><input type="date" value={ends} min={starts || undefined} onChange={(event) => setEnds(event.target.value)} /></label>
+          <label>
+            <span>{t('planning.sprint.ends')}</span>
+            <input type="date" value={ends} min={starts || undefined} aria-invalid={backwards || undefined} aria-describedby={backwards ? 'sprint-ends-error' : undefined} onChange={(event) => setEnds(event.target.value)} />
+          </label>
         </div>
+        {backwards ? <small id="sprint-ends-error" className="field-error" role="alert">{t('planning.sprint.endsBeforeStart')}</small> : null}
         {startsAfter ? <small className="field-hint">{t('planning.sprint.startFollows', { day: startsAfter })}</small> : null}
         <details className="planning-advanced">
           <summary>{t('planning.sprint.timeZone')} · {t('planning.sprint.estimateUnit')}</summary>
@@ -473,7 +529,7 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
           <Button type="submit" disabled={!ready || busy}>{t('planning.sprint.create')}</Button>
         </div>
       </form>
-    </Dialog>
+    </TypedDialog>
   )
 }
 
@@ -572,9 +628,10 @@ function SprintArchiveNote({ sprint, manage }: { sprint: Sprint; manage: boolean
 /** The one decision of closing: where the unfinished Tasks go. The preview is the place to turn back. */
 function CloseDialog({ sprint, run, onDone }: { sprint: Sprint; run: Run; onDone: () => void }) {
   const { t } = useI18n()
-  const preview = useQuery({ ...queries.sprintPreview(sprint.id), gcTime: 0 })
   const [choice, setChoice] = useState<string | null | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  // Not read while the Sprint is being completed: the server refuses a preview of a Sprint that is over (PFI-258).
+  const preview = useQuery({ ...queries.sprintPreview(sprint.id), gcTime: 0, enabled: !busy })
   const target = choice === undefined ? (preview.data?.defaultTargetId ?? null) : choice
   const zone = sprint.timeZone ?? browserZone()
   const [archiveMode, setArchiveMode] = useState<'NONE' | 'IMMEDIATE' | 'AT'>('NONE')
@@ -588,11 +645,11 @@ function CloseDialog({ sprint, run, onDone }: { sprint: Sprint; run: Run; onDone
     setBusy(true)
     const archive: SprintArchiveChoice = archiveMode === 'AT' && archiveInstant ? { mode: 'AT', at: archiveInstant } : { mode: archiveMode === 'IMMEDIATE' ? 'IMMEDIATE' : 'NONE' }
     const ok = await run(() => api.sprintCommand(sprint.id, 'complete', preview.data.sprintVersion, newIdempotencyKey(), target, archive))
-    setBusy(false)
     if (ok) onDone()
+    else setBusy(false)
   }
   return (
-    <Dialog open title={t('planning.close.title', { name: sprint.name })} onClose={onDone}>
+    <TypedDialog open title={t('planning.close.title', { name: sprint.name })} onClose={onDone}>
       {preview.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
       {preview.isError ? <p className="board-error" role="alert">{t('planning.error.generic')}</p> : null}
       {preview.data ? (
@@ -644,7 +701,7 @@ function CloseDialog({ sprint, run, onDone }: { sprint: Sprint; run: Run; onDone
           </div>
         </div>
       ) : null}
-    </Dialog>
+    </TypedDialog>
   )
 }
 
@@ -702,8 +759,7 @@ function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; 
     if (ok) onDone()
   }
   return (
-    <Dialog open title={t('planning.milestone.new')} onClose={onDone}>
-      <ShortLeaveGuard active={!busy && (name.trim() !== '' || description.trim() !== '')} />
+    <TypedDialog open title={t('planning.milestone.new')} onClose={onDone}>
       <form className="view-form planning-form" onSubmit={(event) => void create(event)}>
         <Field label={t('planning.milestone.name')} limit={{ value: name, max: SHORT_NAME_MAX }}><input autoFocus value={name} onChange={(event) => setName(event.target.value)} /></Field>
         <div className="field">
@@ -716,7 +772,7 @@ function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; 
           <Button type="submit" disabled={!name.trim() || busy}>{t('planning.milestone.create')}</Button>
         </div>
       </form>
-    </Dialog>
+    </TypedDialog>
   )
 }
 
@@ -734,6 +790,7 @@ function MilestoneCard({ milestone, projectId, workspaceId, manage, run, onRemov
   const { tickets } = useProjectRows(projectId, workspaceId)
   const now = useNow()
   const [expanded, setExpanded] = useState(false)
+  const writes = useShortWrite(projectId)
   const setState = (state: Milestone['state']) => void run(() => api.updateMilestone(milestone.id, { expectedVersion: milestone.version, state }))
   const linked = tickets.filter((ticket) => ticket.hierarchyKind !== 'EPIC' && ticket.milestones.some((item) => item.id === milestone.id) && ticket.stateCategory !== 'CANCELED')
   const done = linked.filter((ticket) => ticket.stateCategory === 'DONE').length
@@ -764,18 +821,19 @@ function MilestoneCard({ milestone, projectId, workspaceId, manage, run, onRemov
           {expanded ? t('planning.sprint.hideTickets') : t('planning.sprint.showTickets')}
         </button>
       </div>
-      {milestone.description || manage ? (
-        <ShortMarkdownEdit
-          value={milestone.description}
-          label={t('planning.milestone.description')}
-          canEdit={manage}
-          maxChars={SHORT_TEXT_MAX}
-          empty={t('planning.milestone.descriptionEmpty')}
-          editLabel={t('planning.milestone.descriptionEdit')}
-          save={async (description) => { if (!(await run(() => api.updateMilestone(milestone.id, { expectedVersion: milestone.version, description })))) throw new Error('milestone description not saved') }}
-          errorText={() => t('planning.milestone.descriptionFailed')}
-        />
-      ) : null}
+      <ShortMarkdownEdit
+        value={milestone.description}
+        version={milestone.version}
+        label={t('planning.milestone.description')}
+        canEdit={manage}
+        maxChars={SHORT_TEXT_MAX}
+        empty={t('planning.milestone.descriptionEmpty')}
+        editLabel={t('planning.milestone.descriptionEdit')}
+        save={(description, expectedVersion) => writes.write(() => api.updateMilestone(milestone.id, { expectedVersion, description }))}
+        reread={async () => { const latest = (await writes.planning()).milestones.find((item) => item.id === milestone.id)!; return { value: latest.description, version: latest.version } }}
+        unsent={{ scope: planningScope(projectId, milestone.id), part: 'description' }}
+        errorText={() => t('planning.milestone.descriptionFailed')}
+      />
       {manage ? (
         <div className="planning-actions">
           {milestone.state === 'OPEN' ? (
@@ -787,7 +845,7 @@ function MilestoneCard({ milestone, projectId, workspaceId, manage, run, onRemov
             <Button type="button" variant="ghost" onClick={() => setState('OPEN')}>{t('planning.milestone.reopen')}</Button>
           )}
           <Button type="button" variant="ghost" disabled={milestone.state !== 'CANCELED'} onClick={onRemove}>{t('planning.delete.action')}</Button>
-          {milestone.state !== 'CANCELED' ? <small className="field-hint">{t('planning.delete.cancelMilestone')}</small> : null}
+          {milestone.state !== 'CANCELED' ? <small className="field-hint">{t(milestone.state === 'REACHED' ? 'planning.delete.reopenMilestone' : 'planning.delete.cancelMilestone')}</small> : null}
         </div>
       ) : null}
       {expanded ? <MilestoneTickets milestone={milestone} projectId={projectId} workspaceId={workspaceId} /> : null}

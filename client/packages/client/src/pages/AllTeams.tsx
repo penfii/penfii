@@ -11,6 +11,7 @@ import { departmentPath, distinctPeople } from '../modules/spaces/orgTree'
 import { activeTeams, isArchivedTeam } from '../modules/spaces/teamState'
 import { useWorkspaceRole } from '../modules/spaces/useWorkspaceRole'
 import { queries } from '../queries'
+import { QueryError } from '../ui/QueryError'
 import { OpenCreate } from '../shell/WorkspaceShell'
 
 export type TeamScope = 'all' | 'mine' | 'unplaced'
@@ -78,7 +79,9 @@ export function AllTeams() {
     }, { replace: true })
   // The box owns what is typed; the address follows it (X2-02).
   const search = useUrlText(query, (q) => update({ q }))
-  const loading = space.isPending || departments.isPending
+  const loading = space.isPending || departments.isPending || people.isPending
+  // With one of the three missing, a count or "no Teams" would be a claim about what was not read.
+  const failed = [space, departments, people].find((read) => read.isError && !read.data)
   return (
     <div className="page-scroll teams-page">
       <header className="page-intro project-index-head">
@@ -108,9 +111,9 @@ export function AllTeams() {
         ) : null}
       </div>
       {loading ? <p className="hint" role="status">{t('loading')}</p> : null}
-      {space.isError || departments.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
-      {!loading ? <p className="hint" role="status">{t('teams.all.count', { shown: String(shown.length), total: String(base.length) })}</p> : null}
-      {!loading && base.length === 0 ? (
+      {failed ? <QueryError query={failed} /> : space.isError || departments.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
+      {failed ? null : !loading ? <p className="hint" role="status">{t('teams.all.count', { shown: String(shown.length), total: String(base.length) })}</p> : null}
+      {failed ? null : !loading && base.length === 0 ? (
         <EmptyState title={t('teams.all.empty')} body={t('teams.none')} />
       ) : !loading && shown.length === 0 ? (
         scope === 'mine' && query.trim() === '' ? (

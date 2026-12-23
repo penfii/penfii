@@ -13,6 +13,7 @@ import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { hasFreshQueryResult } from '../../queryRead'
 import { isApiError } from '@penfii/api-client'
+import { focusIsLost } from '../../design/focusMain'
 import { MarkdownEditor } from '../markdown-editor/MarkdownEditor'
 import type { MarkdownEditorHandle } from '../markdown-editor/types'
 import { useShortConflict } from '../markdown-editor/conflict'
@@ -104,6 +105,14 @@ export function DocComments({
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: queryKeys.docComments(docId) })
   }
+
+  // Ctrl+Enter keeps the keyboard in the box: the box is off while the comment is on its way, which drops focus.
+  const keyboardSent = useRef(false)
+  useEffect(() => {
+    if (busy || !keyboardSent.current) return
+    keyboardSent.current = false
+    if (focusIsLost()) composerRef.current?.focus({ immediate: true })
+  }, [busy])
 
   function submit() {
     if ((blank && readyIds.length === 0) || !markdownFits(draft, DOC_COMMENT_MAX_BYTES) || postingNow.current || blocking) return
@@ -245,7 +254,10 @@ export function DocComments({
           disabled={busy}
           value={draft}
           onChange={setDraft}
-          onSubmit={submit}
+          onSubmit={() => {
+            submit()
+            keyboardSent.current = postingNow.current
+          }}
           submit="mod-enter"
           mentions={mentions}
           maxBytes={DOC_COMMENT_MAX_BYTES}

@@ -123,6 +123,8 @@ export function ChannelMembersDialog({
     <Dialog open={open} title={t('channel.addPeople.title')} onClose={onClose} presentation="full">
       <p className="hint">{t('channel.addPeople.hint')}</p>
       <h3>{t('channel.addPeople.members')}</h3>
+      {!members.data && !members.isError ? <p className="hint" role="status">{t('loading')}</p> : null}
+      {members.isError && !members.data ? <p className="form-error" role="alert">{errorText(members.error, t('error.generic'), t('error.dbUnavailable'))}</p> : null}
       <ul className="directory-list" aria-label={t('channel.addPeople.members')}>
         {(members.data ?? []).map((member) => (
           <li key={member.userId} className="channel-member-row">

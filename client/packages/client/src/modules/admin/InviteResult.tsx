@@ -1,3 +1,4 @@
+import { mailReasonKey } from './mailReason'
 import { useState } from 'react'
 import type { InvitationCreated, InvitationLinkProblem } from '@penfii/contracts'
 import { Button } from '../../design/ui'
@@ -43,11 +44,15 @@ export function InviteResult({ invitation }: { invitation: InvitationCreated }) 
           ? ` ${t('admin.invite.expires', { date: formatDate(locale, { dateStyle: 'short', timeStyle: 'medium' }, expires) })}`
           : ''}
       </p>
-      <p className={invitation.emailStatus === 'FAILED' ? 'form-error' : 'hint'}>
-        {invitation.emailStatus === 'SENT' ? t('admin.invite.mail.SENT', { email: invitation.email }) : null}
-        {invitation.emailStatus === 'FAILED' ? t('admin.invite.mail.FAILED', { reason: invitation.emailError ?? '' }) : null}
-        {invitation.emailStatus === 'NOT_CONFIGURED' && link ? t('admin.invite.mail.NOT_CONFIGURED') : null}
-      </p>
+      {/* Without a link there is nothing to hand over: the reason below says what to set up. */}
+      {link && invitation.emailStatus ? (
+        <p className={invitation.emailStatus === 'FAILED' ? 'form-error' : 'hint'}>
+          {invitation.emailStatus === 'FAILED'
+            ? t('admin.invite.mail.FAILED', { reason: t(mailReasonKey(invitation.emailError)) })
+            : t(`admin.invite.mail.${invitation.emailStatus as 'SENT' | 'NOT_CONFIGURED'}`, { email: invitation.email })}
+        </p>
+      ) : null}
+      {!link && invitation.emailStatus === 'SENT' ? <p className="hint">{t('admin.invite.mail.SENT', { email: invitation.email })}</p> : null}
       {link ? (
         <div className="invite-link">
           <input readOnly aria-label={t('admin.invite.link')} value={link} onFocus={(event) => event.currentTarget.select()} />

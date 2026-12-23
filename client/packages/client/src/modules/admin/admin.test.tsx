@@ -1,4 +1,8 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within, render } from '@testing-library/react'
+import { createQueryClient } from '../../app/queryClient'
+import { I18nProvider } from '../../i18n/I18nProvider'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { RouterProvider, createMemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
@@ -753,5 +757,23 @@ describe('ticket trash', () => {
     await answer('Move to trash')
     await waitFor(() => expect(api.trashTicket).toHaveBeenCalledWith('t1'))
     await waitFor(() => expect(onDone).toHaveBeenCalled())
+  })
+})
+
+describe('leaving the Workspace name changed and not saved (PFI-258)', () => {
+  it('asks before a navigation takes the typed name away', async () => {
+    api.listWorkspaces.mockResolvedValue([{ id: W, name: 'W', timeZone: 'UTC', role: 'OWNER', createdAt: '2026-10-01T00:00:00Z' }])
+    const router = createMemoryRouter(
+      [{ path: '/general', element: <WorkspaceAdmin workspaceId={W} section="general" /> }, { path: '/other', element: <p>other page</p> }],
+      { initialEntries: ['/general'] },
+    )
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider><RouterProvider router={router} /></I18nProvider></QueryClientProvider>)
+    const name = await screen.findByDisplayValue('W')
+    fireEvent.change(name, { target: { value: 'W renamed' } })
+    await act(() => router.navigate('/other'))
+    expect(router.state.location.pathname).toBe('/general')
+    fireEvent.change(name, { target: { value: 'W' } })
+    await act(() => router.navigate('/other'))
+    expect(router.state.location.pathname).toBe('/other')
   })
 })

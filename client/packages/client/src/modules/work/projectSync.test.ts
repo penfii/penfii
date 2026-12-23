@@ -6,7 +6,7 @@ import { FakeWebSocket, installFakeWebSocket } from '../../test/fakeWebSocket'
 import { acquireProjectLive, closeAllProjectLive } from './live'
 import { clearProjectGone } from './projectGone'
 import { noteWriteSent, noteWriteSettled } from './ownWrites'
-import { noteOwnChange } from './refresh'
+import { refreshTicket } from './refresh'
 import { BATCH_MS, handleProjectFrame, helloFor, newSyncState } from './projectSync'
 
 function spy() {
@@ -315,19 +315,20 @@ describe('reading changes together', () => {
     expect(keys()).not.toContain(key(queryKeys.all.ticket))
   })
 
-  it('does not read again what this tab changed itself, but does read a comment of the same revision', () => {
-    // noteOwnChange is remembered for the whole module (as in the app's tab): this test's Ticket is its own, so no other
-    // test's change to a Ticket is taken for this tab's echo, whatever the order (PFI-121, found with --sequence.shuffle).
+  it('reads nothing again for the echo of what this tab read after its own write, and does read a later comment and change', async () => {
     const { client, invalidate, keys } = spy()
     const state = newSyncState()
     handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 0 })
-    invalidate.mockClear()
+    for (const queryKey of [queryKeys.ticket('own-t1'), queryKeys.projectBoard('p')]) client.setQueryData(queryKey, 'held')
     noteWriteSent('own-w1')
     noteWriteSettled('own-w1')
-    noteOwnChange('own-t1', 4)
+    await refreshTicket(client, 'own-t1', 'p')
+    invalidate.mockClear()
     handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 1, changeKind: 'ticket.status_changed', ticketRevisionNo: 4, writeId: 'own-w1' })
     vi.advanceTimersByTime(BATCH_MS)
-    expect(invalidate).not.toHaveBeenCalled()
+    const skipped = invalidate.mock.calls.flatMap(([filters]) => client.getQueryCache().findAll({ queryKey: filters?.queryKey }).filter((query) => filters?.predicate?.(query)))
+    expect(skipped, 'the echo picks no query this tab read after the answer').toEqual([])
+    invalidate.mockClear()
     handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 2, changeKind: 'ticket.commented', ticketRevisionNo: 4 })
     handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 3, changeKind: 'ticket.status_changed', ticketRevisionNo: 5 })
     vi.advanceTimersByTime(BATCH_MS)
@@ -335,13 +336,12 @@ describe('reading changes together', () => {
     expect(keys()).toContain(key(queryKeys.projectBoard('p')))
   })
 
-  // PFI-221 (221-A): a reorder keeps the Ticket's revision, so the revision of this tab's last edit says nothing about it.
+  // PFI-221 (221-A): a reorder keeps the Ticket's revision; nothing but a write's mark makes a frame an echo.
   it("reads another person's reorder of a Ticket this tab changed before", () => {
     const { client, keys, reset } = spy()
     const state = newSyncState()
     handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 0 })
     reset()
-    noteOwnChange('reordered-t1', 5)
     handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'reordered-t1', changeSeq: 1, changeKind: 'ticket.reordered', ticketRevisionNo: 5 })
     vi.advanceTimersByTime(BATCH_MS)
     expect(keys()).toContain(key(queryKeys.projectBoard('p')))

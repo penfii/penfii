@@ -227,11 +227,6 @@ function UserMenu({
   const [statusOpen, setStatusOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  // The menu item that opened a dialog is gone when the dialog closes, so focus goes back to the button that opened the menu.
-  const closeDialog = (close: () => void) => () => {
-    close()
-    trigger.current?.focus()
-  }
   const panel = useRef<HTMLDivElement>(null)
   const { style, placed } = useFloatingPanel(open, trigger, panel, () => railMenuPlacement('end'))
   useOutsideDismiss(open, (reason) => {
@@ -287,8 +282,9 @@ function UserMenu({
               {status ? <small className="hint">{status}</small> : null}
             </span>
           </div>
+          {/* The menu goes away with its items, so each gives the focus to the account button before it opens something: a closing dialog returns it there. */}
           <div ref={menu} role="menu" aria-label={name || t('account.title')} className="user-menu-items" onKeyDown={onMenuKey}>
-            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); setStatusOpen(true) }}>{t('menu.status')}</button>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); trigger.current?.focus(); setStatusOpen(true) }}>{t('menu.status')}</button>
             <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); trigger.current?.focus(); openSettings('') }}>{t('menu.profile')}</button>
             <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); trigger.current?.focus(); openSettings('/account') }}>{t('nav.settings')}</button>
             <button type="button" role="menuitem" tabIndex={-1} onClick={() => void snooze().then((saved) => saved && setOpen(false))}>{t('menu.dnd')}</button>
@@ -298,13 +294,13 @@ function UserMenu({
               </NavLink>
             )) : null}
             <LogoutButton menuItem />
-            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); setHelp(true) }}>{t('help.open')}</button>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(false); trigger.current?.focus(); setHelp(true) }}>{t('help.open')}</button>
           </div>
         </div>
       ) : null}
       <StatusDialog
         open={statusOpen}
-        onClose={closeDialog(() => setStatusOpen(false))}
+        onClose={() => setStatusOpen(false)}
         displayName={name}
         jobTitle={jobTitle}
         timeZone={timeZone}
@@ -312,7 +308,7 @@ function UserMenu({
         statusText={statusText}
         statusClearAt={statusClearAt}
       />
-      <HelpDialog open={help} onClose={closeDialog(() => setHelp(false))} />
+      <HelpDialog open={help} onClose={() => setHelp(false)} />
     </div>
   )
 }

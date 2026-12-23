@@ -65,7 +65,7 @@ export const layoutKo = {
   'planning.close.backlog': '백로그',
   'planning.close.next': '다음 스프린트',
   'planning.close.confirm': '스프린트 종료',
-  'planning.close.note': '종료는 되돌릴 수 없습니다. 티켓 상태는 바뀌지 않고 배정만 정리하며, 이 화면이 취소할 수 있는 마지막 단계입니다. 볼 수 없는 티켓은 백로그로 풀리고 담당 편집자에게 “차기 배정 필요”로 표시됩니다.',
+  'planning.close.note': '종료는 되돌릴 수 없습니다. 티켓 상태는 바뀌지 않고 배정만 정리합니다. 지금이 그만둘 수 있는 마지막 단계입니다. 볼 수 없는 티켓은 백로그로 풀리고 담당 편집자에게 “차기 배정 필요”로 표시됩니다.',
   'planning.milestone.noTickets': '이 마일스톤에 연결된 티켓이 없습니다.',
   'planning.outcome.DONE': '완료',
   'planning.outcome.CANCELED': '취소',

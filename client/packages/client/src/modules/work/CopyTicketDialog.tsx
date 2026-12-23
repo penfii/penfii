@@ -1,8 +1,9 @@
 import { useRef, useState, type FormEvent } from 'react'
+import { TypedDialog } from '../../ui/TypedDialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError, newIdempotencyKey } from '@penfii/api-client'
 import type { CopyExcluded, CopyInclude, CopyTicketResult, Ticket } from '@penfii/contracts'
-import { Button, Dialog, Field, Select } from '../../design/ui'
+import { Button, Field, Select } from '../../design/ui'
 import { focusFirstOver } from '../../ui/countedInput'
 import { TICKET_TITLE_MAX } from '../../ui/fieldLimits'
 import { notify } from '../../design/notices'
@@ -85,7 +86,7 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
   }
 
   return (
-    <Dialog open title={t('work.copy.title', { key: ticket.key })} onClose={onClose}>
+    <TypedDialog open title={t('work.copy.title', { key: ticket.key })} onClose={onClose}>
       {done ? (
         <div>
           <p role="status">{t('work.copy.done', { key: done.ticket.key })}</p>
@@ -135,6 +136,6 @@ export function CopyTicketDialog({ ticket, workspaceId, onClose }: { ticket: Tic
           </div>
         </form>
       )}
-    </Dialog>
+    </TypedDialog>
   )
 }

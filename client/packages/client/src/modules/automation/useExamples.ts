@@ -27,6 +27,8 @@ export function useExamples(workspaceId: string, projectIds: readonly string[]):
         person: t('automation.example.person'),
         actor: t('automation.example.actor'),
         list: [t('automation.example.first'), t('automation.example.second'), t('automation.example.third')],
+        status: t('automation.example.status'),
+        statusBefore: t('automation.example.statusBefore'),
       },
     },
     project: prefix && project ? project.name : null,

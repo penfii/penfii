@@ -116,8 +116,9 @@ describe('startDocLive', () => {
     hoisted.options?.onFrame(frame('doc.changed'))
     await settle()
     expect(client.getQueryData<DocPage>(queryKeys.doc('d1'))?.fullWidth).toBe(true)
-    // Only the comments are read again (a notice may be about one); the tree, the Versions and the references are not.
-    expect(invalidate.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey))).toEqual([JSON.stringify(queryKeys.docComments('d1'))])
+    // Only the comments and the participants are read again (a notice may be about either); the tree, the Versions and
+    // the references are not.
+    expect(invalidate.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey))).toEqual([queryKeys.docComments('d1'), queryKeys.docParticipants('d1')].map((key) => JSON.stringify(key)))
     // A Save by someone else.
     hoisted.getDoc.mockResolvedValue(page({ fullWidth: true, revisionNo: 2, title: 'New' }))
     hoisted.options?.onFrame(frame('doc.changed'))

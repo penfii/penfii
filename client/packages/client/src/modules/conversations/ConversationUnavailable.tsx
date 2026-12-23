@@ -8,6 +8,7 @@ import { queryKeys } from '../../queryKeys'
 import { unsentTexts } from '../../app/unsent'
 import { AccessEnded } from '../../ui/AccessEnded'
 import { MessageUnavailable } from './MessageUnavailable'
+import { readUnsaved, unsavedKey } from './unsavedCopy'
 
 /**
  * A conversation that cannot be opened: it was deleted, the person lost it, or it never was. The server says the same for
@@ -35,14 +36,18 @@ function ConversationClosed({ workspaceId, projectId, conversationId }: { worksp
   // M53: a message being typed when the person lost the conversation stays readable and copyable. After a reload it is no
   // longer in memory; the person's own draft is on the server, which gives it back as text alone (nothing of the channel).
   const inMemory = conversationId ? unsentTexts(`conversation:${conversationId}`) : []
+  // Text no save of which worked (PFI-258) is newer than anything the server holds: the tab's own copy comes first.
+  const me = useQuery(queries.me()).data?.id
+  const copy = me && conversationId ? readUnsaved(unsavedKey(me, 'CHANNEL_COMPOSE', conversationId))?.body : undefined
   const kept = useQuery({
     queryKey: queryKeys.keptDraft(conversationId ?? ''),
     queryFn: () => api.getKeptDraftText('CHANNEL_COMPOSE', conversationId ?? ''),
-    enabled: conversationId !== undefined && inMemory.length === 0,
+    enabled: conversationId !== undefined && inMemory.length === 0 && !copy,
     retry: false,
     staleTime: Infinity,
   })
-  const texts = inMemory.length > 0 ? inMemory : kept.data ? [{ part: 'message' as const, text: kept.data }] : []
+  const text = copy ?? kept.data
+  const texts = inMemory.length > 0 ? inMemory : text ? [{ part: 'message' as const, text, kept: copy !== undefined }] : []
   if (texts.length > 0) {
     return (
       <div className="page-scroll" data-state="conversation-unavailable">

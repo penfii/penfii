@@ -9,6 +9,8 @@ import { ShortMarkdownField } from '../markdown-editor/ShortField'
 import { shortLength, shortText } from '../markdown-editor/shortCount'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
+import { focusFirstOver } from '../../ui/countedInput'
+import { LABEL_MAX } from '../../ui/labelRule'
 
 /** Name and description of a Team; the description is Markdown in the short form of the shared Editor (PFI-106). */
 const TEAM_DESCRIPTION_MAX_CHARS = 2000
@@ -40,10 +42,10 @@ export function TeamInfoForm({ workspaceId, team }: { workspaceId: string; team:
     }
   }
   return (
-    <form className="card settings-card team-info-form" onSubmit={(event) => { event.preventDefault(); void save() }}>
+    <form className="card settings-card team-info-form" onSubmit={(event) => { event.preventDefault(); if (!focusFirstOver(event.currentTarget)) void save() }}>
       <ShortLeaveGuard active={!unchanged} />
       <h2>{t('teams.info')}</h2>
-      <Field label={t('teams.rename')}>
+      <Field label={t('teams.rename')} limit={{ value: name, max: LABEL_MAX }}>
         <input value={name} onChange={(event) => { setName(event.target.value); setSaved(false) }} />
       </Field>
       <div className="field short-markdown-host">

@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { UNSAFE_DataRouterContext, useBlocker, useNavigate, useParams } from 'react-router'
 import { useOpenEdit } from '../../app/openEdits'
 import { sessionIsOver } from '../../app/userBoundary'
@@ -16,11 +17,12 @@ import { ResizeHandle, type PaneControls } from '../../shell/ResizeHandle'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
+import { ownDraft } from '../../app/tabDrafts'
 import { AssigneeField, DueDateField, LabelField, ParentField, PriorityField, PropRow, RequesterField, TypeField } from './fields'
 import { CREATE_PANEL, setDocSourceParams, type CreateContext } from './panelParam'
 import { forgetDocSource, readCarried, withoutDerived } from './fromDoc'
 import { DocSourceBar, useDocDerived } from './DocSourceBar'
-import { clearTicketDraft, discardTicketDraft, findOtherTicketDraft, readTicketDraft, restorable, takeTicketDraft, ticketDraftKey, writeTicketDraft, type OtherTicketDraft, type TicketDraft } from './ticketDraft'
+import { clearTicketDraft, discardTicketDraft, findOtherTicketDraft, readTicketDraft, restorable, settleTicketDraft, takeTicketDraft, parseTicketDraft, ticketDraftKey, writeTicketDraft, type OtherTicketDraft, type TicketDraft } from './ticketDraft'
 import { isEstimateText, normalizeEstimateText } from './planValues'
 import { recallPrefill } from './fromChat'
 import { refreshTicket } from './refresh'
@@ -323,6 +325,8 @@ function CreateForm({
   const [confirm, setConfirm] = useState<'files' | 'noStorage' | null>(null)
   const [discarding, setDiscarding] = useState(false)
   const changed = formSignature(form, attachments) !== formSignature(baseline.current, 0)
+  const changedNow = useRef(changed)
+  changedNow.current = changed
   // A fresh form opens the editor on Write again and clears its upload error state.
   const [editorSeed, setEditorSeed] = useState(0)
   const reseed = useCallback(() => setEditorSeed((seed) => seed + 1), [])
@@ -429,20 +433,31 @@ function CreateForm({
   }
   closeGuard.current = requestClose
 
-  function takeOffered() {
-    if (!offered || !draftKey) return
-    takeTicketDraft(draftKey, offered.tab)
-    const next = restorable(offered.draft, validNow())
-    const nextForm = formFromDraft(next.draft)
-    savedSignature.current = formSignature(nextForm, 0)
-    setOffered(null)
-    setRestored(next)
-    setForm(nextForm)
-    setEditorSeed((seed) => seed + 1)
+  const taking = useRef(false)
+  async function takeOffered() {
+    if (!offered || !draftKey || taking.current) return
+    taking.current = true
+    // Not over what is typed while it changes hands; laid into the form in the same step as it becomes this tab's.
+    const taken = await takeTicketDraft(draftKey, offered.tab, {
+      onlyIf: () => !changedNow.current,
+      onTaken: (raw) => flushSync(() => {
+        const next = restorable(parseTicketDraft(raw) ?? offered.draft, validNow())
+        const nextForm = formFromDraft(next.draft)
+        savedSignature.current = formSignature(nextForm, 0)
+        setOffered(null)
+        setRestored(next)
+        setForm(nextForm)
+        setEditorSeed((seed) => seed + 1)
+      }),
+    })
+    taking.current = false
+    // Its tab came back, or another tab took it: offer what there is now.
+    if (!taken && !ownDraft(draftKey)) setOffered(await findOtherTicketDraft(draftKey))
   }
-  function discardOffered() {
-    if (offered && draftKey) discardTicketDraft(draftKey, offered.tab)
-    setOffered(null)
+  async function discardOfferedDraft() {
+    if (!offered || !draftKey) return
+    const removed = await discardTicketDraft(draftKey, offered.tab, offered.raw)
+    setOffered(removed ? null : await findOtherTicketDraft(draftKey))
   }
 
   function discard() {
@@ -615,7 +630,7 @@ function CreateForm({
       settle()
       inlineFiles.settle()
       // The Ticket exists: its draft is done with, wherever the form goes next.
-      if (draftKey) clearTicketDraft(draftKey)
+      if (draftKey) settleTicketDraft(draftKey)
       setRestored(null)
       if (another) {
         const next = { ...initialForm(context, ctx.board), kind: form.kind, parentId: form.parentId, channelId: form.channelId, assigneeId: form.assigneeId, priority: form.priority, typeId: form.typeId, labelIds: form.labelIds }
@@ -737,8 +752,8 @@ function CreateForm({
       {offered && !restored && !changed ? (
         <div className="draft-restored" role="status">
           <span>{t('work.draft.otherTab', { time: formatStamp(new Date(offered.draft.updatedAt).toISOString(), locale), title: offered.draft.title.trim() || '—' })}</span>
-          <button type="button" className="link-button" disabled={busy} onClick={takeOffered}>{t('work.draft.useOther')}</button>
-          <button type="button" className="link-button" disabled={busy} onClick={discardOffered}>{t('work.draft.discardOther')}</button>
+          <button type="button" className="link-button" disabled={busy} onClick={() => void takeOffered()}>{t('work.draft.useOther')}</button>
+          <button type="button" className="link-button" disabled={busy} onClick={() => void discardOfferedDraft()}>{t('work.draft.discardOther')}</button>
         </div>
       ) : null}
       {restored ? (
@@ -811,7 +826,7 @@ function CreateForm({
           </div>
         </div>
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
-        {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
+        {uploadFailed || inlineFiles.failed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
         <div className="attachment-actions"><AttachButton onFiles={addFiles} disabled={busy} /></div>
       </FileDropZone>
 

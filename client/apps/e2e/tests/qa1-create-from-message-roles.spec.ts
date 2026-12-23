@@ -30,8 +30,6 @@ test('a viewer is not offered a Project to create in; an editor who is not in th
   await logIn(page, person.email)
   await page.goto(`/w/${workspace}/c/${channel.conversationId}`)
   const message = page.locator('.message', { hasText: `role message ${tag}` })
-  // The unread mark goes when the message is read, and the list moves up by its height (PFI-242).
-  await expect(page.locator('.unread-flag')).toHaveCount(0)
   await message.hover()
   await message.getByRole('button', { name: 'Message actions' }).click()
   await page.getByRole('menuitem', { name: 'Create work' }).click()

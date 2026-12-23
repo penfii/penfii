@@ -1,5 +1,5 @@
 import type { HierarchyKind } from '@penfii/contracts'
-import { clearDraftOf, clearOwnDraft, findDraft, ownDraft, takeDraft, writeOwnDraft } from '../../app/tabDrafts'
+import { clearOwnDraft, discardOffered, dropDraft, findDraft, ownDraft, settleOwnDraft, takeDraft, writeOwnDraft } from '../../app/tabDrafts'
 import { decodeDraft, encodeDraft } from '../markdown-editor/draft'
 import { literalMarkdown } from './literalMarkdown'
 import { TEMPLATE_FIELDS, type TemplateField } from './templateFields'
@@ -65,7 +65,8 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 const nullable = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null)
 const fields = (value: unknown): TemplateField[] => (Array.isArray(value) ? value.filter((item): item is TemplateField => TEMPLATE_FIELDS.includes(item as TemplateField)) : [])
 
-function parse(raw: string): TicketDraft | null {
+/** A stored draft; null when it cannot be read. */
+export function parseTicketDraft(raw: string): TicketDraft | null {
   try {
     const data = JSON.parse(raw) as Record<string, unknown>
     if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
@@ -106,7 +107,7 @@ function parse(raw: string): TicketDraft | null {
 /** Parses a stored draft and drops it when it is older than 14 days; null for none, damaged or too old. */
 function usable(raw: string | null, now: number): TicketDraft | null {
   if (!raw) return null
-  const draft = parse(raw)
+  const draft = parseTicketDraft(raw)
   if (!draft || now - draft.updatedAt > DRAFT_TTL_MS || draft.updatedAt > now + DRAFT_TTL_MS) return null
   return draft
 }
@@ -131,33 +132,38 @@ export function writeTicketDraft(key: string, draft: TicketDraft): boolean {
   }
 }
 
-/** This tab's draft is done with: the form was created, or the person discarded it. */
+/** The form was created. */
+export function settleTicketDraft(key: string): void {
+  settleOwnDraft(key)
+}
+
+/** The person discarded this tab's draft, or the form is back at its start. */
 export function clearTicketDraft(key: string): void {
   clearOwnDraft(key)
 }
 
 /** A draft that a closed tab left, for a tab that has none of its own to offer (never taken without being asked). */
-export type OtherTicketDraft = { draft: TicketDraft; tab: string; others: number }
+export type OtherTicketDraft = { draft: TicketDraft; tab: string; raw: string; others: number }
 
 export async function findOtherTicketDraft(key: string, now = Date.now()): Promise<OtherTicketDraft | null> {
   const found = await findDraft(key, (raw) => usable(raw, now)?.updatedAt ?? 0)
   if (found.raw === null || found.tab === null) return null
   const draft = usable(found.raw, now)
   if (!draft) {
-    clearDraftOf(key, found.tab)
+    await dropDraft(key, found.tab, found.raw)
     return null
   }
-  return { draft, tab: found.tab, others: found.others }
+  return { draft, tab: found.tab, raw: found.raw, others: found.others }
 }
 
-/** This tab goes on with that draft: from now on it is this tab's own. */
-export function takeTicketDraft(key: string, tab: string): void {
-  takeDraft(key, tab)
+/** This tab goes on with that draft: from now on it is this tab's own. False when it could not be taken. */
+export function takeTicketDraft(key: string, tab: string, when: { onlyIf?: () => boolean; onTaken?: (raw: string) => void } = {}): Promise<boolean> {
+  return takeDraft(key, tab, when)
 }
 
-/** The person discards the draft that was offered (it may be another, closed tab's). */
-export function discardTicketDraft(key: string, tab: string): void {
-  clearDraftOf(key, tab)
+/** The person discards the draft that was offered (it may be another, closed tab's; see `discardOffered`). */
+export function discardTicketDraft(key: string, tab: string, raw: string): Promise<boolean> {
+  return discardOffered(key, tab, raw)
 }
 
 /** What the form may be restored with: ids that still exist where the form is opened. */

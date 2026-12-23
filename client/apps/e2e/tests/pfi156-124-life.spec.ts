@@ -202,6 +202,21 @@ test('A person who is not in a Project is told whom to ask, and the message to t
   }
 })
 
+test('All projects names the admins on the row of a Project the person is not in', async ({ browser, life }) => {
+  const project = await life.project('contacts')
+  const admin = await life.api.me()
+  const person = await life.api.newPerson(life.workspace, 'contact-asker')
+  const { context, page } = await signedInContext(browser, person.email, () => undefined)
+  try {
+    await page.goto(`/w/${life.workspace}/projects?browse=all`)
+    const row = page.getByRole('listitem').filter({ hasText: project.name })
+    await expect(row).toContainText('Join needed')
+    await expect(row.getByRole('list', { name: 'Admins' }).getByRole('listitem')).toContainText([admin.displayName])
+  } finally {
+    await context.close()
+  }
+})
+
 // A write from a screen that was opened before the Project was archived (nothing in the page has heard of it yet) is
 // refused by the server; the reason comes in the person's language, and what was typed stays in the box.
 for (const language of [

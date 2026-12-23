@@ -22,10 +22,27 @@ import { browserZone, timeZones } from '../work/zonedTime'
 import { emptyLeaf, missingForActivation, normalize, stepOf, variablesFor, type Branch, type Definition } from './model'
 import { focusFirstOver } from '../../ui/countedInput'
 import { RULE_DESCRIPTION_MAX, RULE_NAME_MAX } from '../../ui/fieldLimits'
+import { mergeUnits, useVersionedDraft, type Versioned } from '../../app/useVersionedDraft'
+import { AccessEnded } from '../../ui/AccessEnded'
+import { DraftNotice } from '../../ui/DraftNotice'
 
 const UNSAVED = { title: 'automation.unsaved.title', body: 'automation.unsaved.body', keep: 'automation.unsaved.keep', leave: 'automation.unsaved.leave', saveAndLeave: 'automation.unsaved.save' } as const
 
 type Props = { workspaceId: string; ruleId: string }
+
+/** The name, the description and the definition as one item each: nothing inside a definition is merged. */
+type Edited = { name: string; description: string; definition: Definition }
+
+const merge = mergeUnits<Edited>([
+  { key: 'name', pick: (form) => form.name, put: (into, from) => ({ ...into, name: from.name }) },
+  { key: 'description', pick: (form) => form.description, put: (into, from) => ({ ...into, description: from.description }) },
+  { key: 'definition', pick: (form) => form.definition, put: (into, from) => ({ ...into, definition: from.definition }) },
+])
+
+function versioned(rule: AutomationRuleDetail): Versioned<Edited> {
+  const draft = rule.draft as { scope?: { projectIds?: string[] } }
+  return { value: { name: rule.name, description: rule.description ?? '', definition: normalize(rule.draft as Record<string, unknown>, draft.scope?.projectIds ?? []) }, version: rule.draftRevision }
+}
 
 /**
  * The Rule Builder: WHEN (trigger) / IF (conditions and branches) / THEN (actions) as steps, with a sentence that reads the rule
@@ -51,8 +68,12 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const rule = detail.data
   const projectIds = useMemo(() => (rule ? [...((rule.draft as { scope?: { projectIds?: string[] } }).scope?.projectIds ?? [])] : []), [rule])
-  const [definition, setDefinition] = useState<Definition | null>(null)
-  const [name, setName] = useState('')
+  const latest = useMemo(() => (rule ? versioned(rule) : undefined), [rule])
+  const form = useVersionedDraft<Edited>({ id: ruleId, latest: latest ? { ...latest, readAt: detail.dataUpdatedAt } : undefined, error: detail.error, merge })
+  const definition = form.value?.definition ?? null
+  const name = form.value?.name ?? ''
+  const description = form.value?.description ?? ''
+  const dirty = form.dirty
   // The sentence names what a condition stores by id. Asked only for a field the rule uses, as the pickers do.
   const uses = useMemo(() => { const text = JSON.stringify(definition ?? {}); return (field: string) => text.includes(`"field":"${field}"`) }, [definition])
   const onlyProject = projectIds.length === 1 ? projectIds[0]! : ''
@@ -64,8 +85,6 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
     : field === 'labels' ? labels.data?.find((label) => label.id === id)?.name
     : field === 'assignee' || field === 'requester' ? people.data?.find((person) => person.userId === id)?.displayName
     : undefined
-  const [description, setDescription] = useState('')
-  const [dirty, setDirty] = useState(false)
   const [problems, setProblems] = useState<AutomationProblem[]>([])
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -74,15 +93,6 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
   const [searchParams] = useSearchParams()
   const [step, setStep] = useState<'when' | 'if' | 'then' | 'settings' | 'preview' | 'history'>(() => (searchParams.get('tab') === 'history' ? 'history' : 'when'))
 
-  const load = (next: AutomationRuleDetail) => {
-    setDefinition(normalize(next.draft as Record<string, unknown>, (next.draft as { scope?: { projectIds?: string[] } }).scope?.projectIds ?? []))
-    setName(next.name)
-    setDescription(next.description ?? '')
-    setDirty(false)
-  }
-  useEffect(() => {
-    if (rule && definition === null) load(rule)
-  }, [rule, definition])
   useEffect(() => {
     if (definition !== null && focusNameOnce.current) { focusNameOnce.current = false; nameInput.current?.focus() }
   }, [definition])
@@ -117,10 +127,28 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       if (!rule || !definition) throw new Error('not loaded')
       // A name or description over its limit stays as typed and nothing is sent; the person is taken to it (PFI-139, PFI-140).
       if (focusFirstOver(meta.current)) throw new OverLimit()
-      return api.updateAutomationRule(ruleId, { name, description: description || null, definition: definition as never, expectedDraftRevision: rule.draftRevision })
+      // The definition and the revision go with every save (only then does the server check the revision); a name or description only when
+      // the person changed it, so that one changed elsewhere (by the API or MCP, which moves no revision) is not put back.
+      const sent = form.value!
+      const from = form.baseValue!
+      const next = await api.updateAutomationRule(ruleId, {
+        ...(sent.name !== from.name ? { name: sent.name } : {}),
+        ...(sent.description !== from.description ? { description: sent.description || null } : {}),
+        definition: sent.definition as never,
+        expectedDraftRevision: form.baseVersion,
+      })
+      form.saved(sent, versioned(next))
+      return next
     },
-    onSuccess: (next) => { setError(null); setNotice(t('automation.saved')); refresh(next); load(next) },
-    onError: (caught) => { setNotice(null); failure(caught) },
+    onSuccess: (next) => { setError(null); setNotice(t('automation.saved')); refresh(next) },
+    onError: (caught) => {
+      setNotice(null)
+      if (isApiError(caught) && caught.code === 'version_conflict') {
+        setError(null)
+        form.conflict()
+        void queryClient.invalidateQueries({ queryKey: automationKeys.rule(ruleId) })
+      } else failure(caught)
+    },
   })
   const validate = useMutation({
     mutationFn: () => api.validateAutomationRule(ruleId),
@@ -129,7 +157,7 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
   })
   const activate = useMutation({
     mutationFn: (hash: string) => api.activateAutomationRule(ruleId, hash),
-    onSuccess: (next) => { setConfirm(null); setError(null); setNotice(t('automation.activated')); refresh(next); load(next) },
+    onSuccess: (next) => { setConfirm(null); setError(null); setNotice(t('automation.activated')); refresh(next) },
     onError: (caught) => { setConfirm(null); failure(caught) },
   })
   const toggle = useMutation({
@@ -153,24 +181,44 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       if (!result.valid) return setError(t('automation.error.invalid'))
       setConfirm(result)
     } catch (caught) {
-      failure(caught)
+      // A refused save has been said already.
+      if (!(isApiError(caught) && caught.code === 'version_conflict')) failure(caught)
     }
   }
 
+  const back = <Link className="btn btn-ghost" to={backTo} state={returnTo ? { returnTo } : undefined}>{t('automation.back')}</Link>
+  // Refused while open: the settings go, what the person wrote themselves stays to be copied.
+  if (form.closed && detail.dataUpdatedAt > 0) {
+    const lost = form.lost
+    return (
+      <div className="automation-closed">
+        <AccessEnded
+          title={t('automation.error.cannotOpen')}
+          body={t('draft.closed.body')}
+          texts={[
+            ...(lost && lost.value.name !== lost.base.name ? [{ part: 'name' as const, text: lost.value.name }] : []),
+            ...(lost && lost.value.description !== lost.base.description ? [{ part: 'description' as const, text: lost.value.description }] : []),
+          ]}
+        />
+        {back}
+      </div>
+    )
+  }
   // An error first: a rule that failed to load has no data, and the page said "loading" for ever (QA review). A rule the person
   // may not open (403) or that does not exist (404) is the same terminal answer, with the way back.
-  if (detail.isError) {
+  if (detail.isError && (!rule || !definition)) {
     const closed = isApiError(detail.error) && (detail.error.status === 403 || detail.error.status === 404)
     return (
       <div className="automation-closed">
         <p className={closed ? 'hint' : 'form-error'} role="alert">{t(closed ? 'automation.error.cannotOpen' : 'automation.error.generic')}</p>
-        <Link className="btn btn-ghost" to={backTo} state={returnTo ? { returnTo } : undefined}>{t('automation.back')}</Link>
+        {back}
       </div>
     )
   }
-  if (detail.isPending || !rule || !definition) return <p className="hint" role="status">{t('loading')}</p>
+  if (!rule || !definition) return <p className="hint" role="status">{t('loading')}</p>
 
-  const edit = (next: Definition) => { setDefinition(next); setDirty(true); setNotice(null) }
+  const change = (patch: Partial<Edited>) => { form.edit((value) => ({ ...value, ...patch })); setNotice(null) }
+  const edit = (next: Definition) => change({ definition: next })
   // Activation stays off until the rule says when it runs and does something (PR-20); the server checks the rest.
   const missing = missingForActivation(definition)
   const variables = variablesFor(definition.trigger, Boolean(definition.search))
@@ -211,9 +259,9 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
         </p>
       ) : null}
       <div ref={meta} className="automation-meta">
-        <Field label={t('automation.name')} error={fieldErrors.name} limit={{ value: name, max: RULE_NAME_MAX }}><input ref={nameInput} value={name} onChange={(event) => { setName(event.target.value); setDirty(true); setFieldErrors({}) }} /></Field>
+        <Field label={t('automation.name')} error={fieldErrors.name} limit={{ value: name, max: RULE_NAME_MAX }}><input ref={nameInput} value={name} onChange={(event) => { change({ name: event.target.value }); setFieldErrors({}) }} /></Field>
         <div className="automation-description">
-          <Field label={t('automation.description')} error={fieldErrors.description} limit={{ value: description, max: RULE_DESCRIPTION_MAX }}><textarea className="automation-description-input" rows={3} value={description} onChange={(event) => { setDescription(event.target.value); setDirty(true); setFieldErrors({}) }} /></Field>
+          <Field label={t('automation.description')} error={fieldErrors.description} limit={{ value: description, max: RULE_DESCRIPTION_MAX }}><textarea className="automation-description-input" rows={3} value={description} onChange={(event) => { change({ description: event.target.value }); setFieldErrors({}) }} /></Field>
         </div>
         <dl className="automation-facts">
           <dt>{t('automation.actor')}</dt><dd>{t('automation.actorName')}</dd>
@@ -329,6 +377,16 @@ export function RuleBuilder({ workspaceId, ruleId }: Props) {
       ) : null}
 
       <footer className="automation-builder-foot">
+        <DraftNotice
+          draft={form}
+          reread={async () => versioned((await detail.refetch({ throwOnError: true })).data!)}
+          readFailed={detail.isError}
+          describe={(key, value) => key === 'name'
+            ? { name: t('automation.name'), latest: value.name }
+            : key === 'description'
+              ? { name: t('automation.description'), latest: value.description || t('draft.none') }
+              : { name: t('automation.definition'), latest: describeRule(value.definition, t, nameOf) }}
+        />
         {error ? <p role="alert" className="form-error">{error}</p> : null}
         {notice ? <p role="status" className="hint">{notice}</p> : null}
         {/* aria-disabled, not disabled: after a save nothing is unsaved, and a disabled button would take the focus with it. */}

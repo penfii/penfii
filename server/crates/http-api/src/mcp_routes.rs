@@ -5,7 +5,7 @@
 //! `/oauth/register` and `/mcp` never read the session cookie; the consent decision
 //! and grant management do, and keep the CSRF header rule.
 
-use crate::extract::Path;
+use crate::extract::{Path, RawBytes};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, Form, FromRequestParts, State};
@@ -463,7 +463,7 @@ async fn mcp_post(
     Mcp(ctx): Mcp,
     request_id: Option<Extension<RequestId>>,
     headers: HeaderMap,
-    body: Bytes,
+    RawBytes(body): RawBytes,
 ) -> Response {
     // The id the server made for this request; the layer that makes it is outside every route.
     let request_id = request_id.map_or_else(Uuid::new_v4, |Extension(id)| id.0);
@@ -507,7 +507,13 @@ async fn mcp_post(
     };
     if body.len() > MAX_MCP_BODY_BYTES {
         return failed(
-            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            ApiError::coded_with(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "the request body is too large",
+                serde_json::json!({"limitBytes": MAX_MCP_BODY_BYTES}),
+            )
+            .into_response(),
             Stage::Protocol,
             "body_too_large",
         );

@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Button, Dialog } from '../../design/ui'
-import { useCatalogPart, useI18n } from '../../i18n/I18nProvider'
+import { CatalogPart, useI18n } from '../../i18n/I18nProvider'
 import { useClipboardCopy } from '../../ui/clipboard'
 import './webhookGuide.css'
 import { webhookExamples, type GuideFormat, type GuideMode } from './webhookExamples'
@@ -12,7 +12,12 @@ const ROWS = ['201', '400', '401', '409', '422', '429', '5xx'] as const
  * format only choose which example is shown: nothing here reads a secret, changes a webhook or sends a message.
  * Closing it returns to the management dialog that opened it.
  */
-export function WebhookGuide({ defaultMode, onClose }: { defaultMode: GuideMode; onClose: () => void }) {
+export function WebhookGuide(props: { defaultMode: GuideMode; onClose: () => void }) {
+  // The guide's texts are a catalog part of their own: the dialog opens when they are in.
+  return <CatalogPart name="webhookGuide"><GuideBody {...props} /></CatalogPart>
+}
+
+function GuideBody({ defaultMode, onClose }: { defaultMode: GuideMode; onClose: () => void }) {
   const { t } = useI18n()
   const [mode, setMode] = useState<GuideMode>(defaultMode)
   const [format, setFormat] = useState<GuideFormat>('plain')
@@ -21,8 +26,6 @@ export function WebhookGuide({ defaultMode, onClose }: { defaultMode: GuideMode;
   const example = webhookExamples(mode, format, window.location.origin)
   const modeId = useId()
   const formatId = useId()
-  // The guide's texts are a catalog part of their own: the dialog opens when they are in.
-  if (!useCatalogPart('webhookGuide')) return null
   return (
     <Dialog open title={t('channel.webhooks.guide.title')} onClose={onClose} closeWithBack={false}>
       <div className="webhook-guide">

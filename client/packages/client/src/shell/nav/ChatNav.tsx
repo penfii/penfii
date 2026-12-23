@@ -225,6 +225,7 @@ function ChatNavBody({ workspaceId, space }: { workspaceId: string; space: Space
         >
           <input
             aria-label={t('shell.chat.sectionName')}
+            placeholder={t('shell.chat.sectionName')}
             value={draftName}
             autoFocus
             onChange={(event) => setDraftName(event.target.value)}

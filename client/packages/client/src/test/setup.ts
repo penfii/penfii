@@ -1,4 +1,5 @@
-import { afterAll, afterEach } from 'vitest'
+import { afterAll, afterEach, beforeEach } from 'vitest'
+import { claimTab } from '../app/tabDrafts'
 import { loadCatalog, loadCatalogPart } from '../i18n/catalog'
 import { PART_NAMES } from './catalogParts'
 
@@ -16,6 +17,9 @@ console.error = (...args: unknown[]) => {
   if (/Query data cannot be undefined/.test(text)) unanswered.push(text.replace(/\s+/g, ' ').slice(0, 300))
   report(...args)
 }
+// The app claims the tab's draft id before its first render; a test that sets that id itself claims again.
+beforeEach(() => claimTab())
+
 // A browser tab's session (the Work place of a Project, a draft) belongs to one test: the next one opens a new tab.
 afterEach(() => {
   if (typeof sessionStorage !== 'undefined') sessionStorage.clear()

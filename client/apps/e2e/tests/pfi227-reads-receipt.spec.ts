@@ -4,6 +4,7 @@ import { accountA } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 import { userSocketReady } from '../support/multiUser'
 import { expect, test } from '../support/test'
+import { passTime, trackLiveSockets } from '../support/heartbeats'
 
 // PFI-227 (reads x message receipt): messages arrive while the same person reads in one tab, has the side list in a
 // second and another screen in a third. Reading, marking unread and a muted channel end with the counts, the tab title
@@ -57,7 +58,7 @@ test('messages while the person reads, marks unread and mutes: every tab ends as
     }
     /** What coming back to a tab does, after what it holds has stopped being fresh. */
     const comeBack = async (tab: Page) => {
-      await tab.clock.fastForward('00:40')
+      await passTime(tab, 40_000)
       await tab.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
       await tab.waitForLoadState('networkidle')
     }
@@ -68,6 +69,8 @@ test('messages while the person reads, marks unread and mutes: every tab ends as
       await tab.waitForLoadState('networkidle')
       return tab
     }
+    // The clock that the other tabs install is the context's: it moves this first tab too.
+    await trackLiveSockets(context)
     await logIn(page, reader.email)
     const reading = await open(page, `/w/${workspaceId}/c/${live.id}`)
     const tabWithClock = async (url: string) => {

@@ -2,7 +2,7 @@
 
 This page tells an integration developer where the API is described and what a first request needs. It is an entry point, not a reference: the reference is the OpenAPI description, and nothing here repeats it.
 
-Penfii is at v0.7.1, an early release. **The HTTP API can change between 0.x releases** and there is no compatibility guarantee; read the [changelog](../CHANGELOG.md) before you upgrade a client. See [Known limitations](known-limitations.md#stability).
+Penfii is at v0.7.2, an early release. **The HTTP API can change between 0.x releases** and there is no compatibility guarantee; read the [changelog](../CHANGELOG.md) before you upgrade a client. See [Known limitations](known-limitations.md#stability).
 
 ## Where the API is described
 
@@ -111,6 +111,8 @@ People, Tickets, Docs and files are written as Markdown links whose address is `
 | a file or picture | `[name](penfii:file/<id>)`, `![name](penfii:file/<id>)` | no |
 | something the reader may not see | `[restricted](penfii:restricted/<token>)` | no |
 
+A mention notifies in a message, a Doc comment and a Ticket comment (also the comment given with a status change), not in a Ticket description or a Doc body. In a Ticket comment a mention of someone who is not an active member is kept in the text and notifies nobody. Its Inbox item's `link` is the Ticket's with a `commentId`.
+
 `<id>` is a UUID. The label is never trusted: on every write the server replaces the label of a well-formed user, Ticket, Doc or record link by its neutral label (`@`, `#`, `doc`, `record`) and lower-cases its id. This is the only rewrite; a text without such links comes back byte for byte (no trimming, no newline or Unicode normalisation; CRLF stays). The reader resolves titles and names with its own permissions, through [`POST /v1/workspaces/{id}/references/resolve`](#resolving-references). Plain `@name` text is never a mention, and an ordinary `https://` link, even to a page of Penfii, is just a link.
 
 A `penfii:` address that is not well formed (an unknown kind, an extra segment, a query, a bad id), and a picture whose address is not a file, are refused with `422 reference_invalid` (`index` is the position of the link in the text, `reason` is `malformed` or `image_not_file`). Inside code nothing is checked. A text that names a Ticket, Doc or record the writer cannot read is refused with `422 reference_forbidden`.
@@ -144,6 +146,7 @@ Limits count the UTF-8 bytes of the stored text.
 | Status | Code | Meaning |
 |---|---|---|
 | `400` | `content_field_renamed` | An old field name was sent |
+| `413` | `body_too_large` | The request body as a whole is over what the route reads (`limitBytes`): three times `PENFII_DOC_MAX_CONTENT_BYTES` plus 64 KiB where a page's or template's text is sent, 1 MiB for Markdown conversion and `/mcp`, 2 MiB elsewhere |
 | `409` | `version_conflict` | The revision you edited from is not current (`currentRevision`, or `currentVersion` for a comment; for a message `version` and the current `bodyMd`) |
 | `422` | `body_too_large` | Over the limit (`limitBytes`) |
 | `422` | `body_empty` | A comment or message with no text and no files (a description or a page may be empty) |
@@ -176,9 +179,17 @@ An incoming webhook sends `{"text": "...", "format": "plain" | "markdown"}`; `fo
 
 ## The access version
 
-`GET /v1/me` returns the person and `accessVersion`, and the first frame of the user socket (`/v1/ws/user`) is `{"v":1,"type":"user.ready","accessVersion":"..."}`. The version is a digest of what decides who may read or write in every Workspace the person belongs to: roles and memberships of the Workspace, Teams, groups, channels and DMs, the grants and Teams of a Project, the archive of a Project, Team or channel, a channel's visibility, Project, Team and invitation switch (not its name, description or topic; likewise not the name of a Team or group), a Ticket's Project, channel or trash state, the participants and visibility of a Doc, and the account's disabled state. Every Workspace has a counter that goes up by one when a transaction that made such a change commits (one step however many rows it changed, none for a change that was rolled back), and the version is computed from the counters of the person's Workspaces, so a change of another Workspace does not move it. It is opaque and is only compared for equality: the same value at `/v1/me` and at `user.ready` means nothing that decides what the person may read changed between the two. The web app reads its access-dependent lists again (the Space, Tickets, Docs, My Work, favorites, search) only when the values differ or `user.ready` carries none; the version is read from the database, so it is right behind several instances as well. A change to someone's access also ends their sockets, as before.
+`GET /v1/me` returns the person and `accessVersion`, and the first frame of the user socket (`/v1/ws/user`) is `{"v":1,"type":"user.ready","accessVersion":"..."}`. The version is a digest of what decides who may read or write in every Workspace the person belongs to: roles and memberships of the Workspace, Teams, groups, channels and DMs, the grants and Teams of a Project, the archive of a Project, Team or channel, a channel's visibility, Project, Team and invitation switch (not its name, description or topic; likewise not the name of a Team or group), a Ticket's Project, channel or trash state, the participants and visibility of a Doc, and the account's disabled state. Every Workspace has a counter that goes up by one when a transaction that made such a change commits (one step however many rows it changed, none for a change that was rolled back), and the version is computed from the counters of the person's Workspaces, so a change of another Workspace does not move it. It is opaque and is only compared for equality: the same value at `/v1/me` and at `user.ready` means nothing that decides what the person may read changed between the two. On `user.ready` the web app reads its access-dependent lists again (the Space, Tickets, Docs, My Work, favorites, search) only when the values differ or the frame carries none; the version is read from the database, so it is right behind several instances as well. A change to someone's access also ends their sockets, as before.
+
+**Heartbeats.** Every open socket checks its session every 15 seconds, the first time after a random part of that, and sends a frame: `{"v":1,"type":"user.heartbeat","accessVersion":"...","heartbeatSec":15}` on the user socket, `{"v":1,"type":"heartbeat","heartbeatSec":15}` on the Project, Doc and conversation sockets. `user.ready`, `project.ready` and `doc.ready` carry `heartbeatSec` too. A client that was told the period may take a connection with no frame for twice that and 5 seconds as dead and open it again. `accessVersion` is left out when the server could not read it in time, which says nothing about access. When a heartbeat's version differs from the last one the client acted on, the web app reads what is on screen and depends on access again, after up to 5 seconds (a hidden tab only marks it out of date). That is how changes that end no socket arrive: a Ticket trashed, restored or moved, a change made by `admin-cli` or by another instance. Clients ignore frame types they do not know.
+
+**Unread counts.** The user socket sends `{"v":1,"type":"unread.changed","workspaceId":"...","conversationIds":[...]}` when messages came to conversations the person counts, one frame for each Workspace, at most about once a second. When the server cannot say which conversations changed, a single frame carries neither field, and the client counts everything again.
 
 A new kind of change that decides who may see something and is not one of the rows above (a new column, such as a trash state) has to call `platform::permission_change_gate` (or `platform::access_changed`) in its transaction; the migration 0009 triggers do it for the rows that the permission gate of migration 0008 already watches and for the Doc access list.
+
+## Quiet hours
+
+In `dnd.schedule` of the notification preferences, a `start` equal to `end` is accepted and is never in effect.
 
 ## Audit log
 
@@ -208,6 +219,22 @@ A page in the trash:
 `GET /v1/workspaces/{id}/docs/trash` (query `projectId`, `cursor`, `limit`, MCP `doc_trash_list`) lists, newest first, one row for each delete that the person may read: `id`, `title`, `projectId`, `trashedAt`, `trashedBy`, `pages` (the pages that went with it), `canRestore`, `canPurge`, `purgeAt`. A person with no right on a page is not told about it. **Restore** is for a manager of the page: `POST /v1/docs/{id}/restore` with no body puts it back under its old parent (or at the top where it was) when that place is live and the person may add pages there, together with the pages of the same delete that are still in the trash, hang below it and that the person may manage; pages another delete moved stay. Otherwise nothing changes and the answer is `409 restore_place_required` (it never says what became of the old place), or `409 no_restore_place` when the person has no place to offer. `GET /v1/docs/{id}/restore-places?q=` lists the places (`top`, `items`), and `{"parentId": <id or null>}` restores to one of them. `409 project_archived` while its Project is archived or trashed (erasing for good and its preview answer the same, and the page's `canPurge` is `false`), `409 not_trashed` when it is already back, `404` when it was erased, `403` for a reader who is not a manager. MCP: `doc_restore_places` and `doc_restore`.
 
 **Erasing for good** is web-only: `GET /v1/docs/{id}/purge-preview` says what goes and what stays, and `POST /v1/docs/{id}/purge` (managers only, `403 reauth_required` unless the sign-in is recent) erases the page's text, Versions, comments, collaboration state and list entries, and retires the files that nothing else names; an original shared with another page, a file a Ticket, message or other page still holds, every other page (also the trashed pages below it) and the audit entry stay. A marker row remains for the foreign keys; the page can no longer be read, restored or erased again (`404`).
+
+## Sharing a Doc
+
+Who may open a Doc page is its visibility and scope (`PUT /v1/docs/{id}/visibility`) and its participant list (`PUT /v1/docs/{id}/participants`, the whole list). `PUT /v1/docs/{id}/access` changes both in one transaction, all of it or nothing, and answers `204` without a body.
+
+**A change that gives anyone more access needs what you read.** "More" is any person getting read, edit or manage rights they did not have. It is judged by the effect, not by the shape of the list: taking a `VIEWER` row off a page shared with the Workspace gives that person editing back. A wider visibility, another Project or Team, and dropping a Team are more as well; naming a Team inside the same Project is not.
+
+| Route | What you read, in the request | From |
+|---|---|---|
+| `visibility` | `expected: {visibility, scopeProjectId, scopeTeamId}` | `GET /v1/docs/{id}` |
+| `participants` | `expectedParticipants: [{userId, role}]` (any order) | `GET /v1/docs/{id}/participants` |
+| `access` | `expected: {visibility, scopeProjectId, scopeTeamId, participants}`, always required | both |
+
+- What is asked for is already so: success, and nothing happens (a retry after a lost answer is safe).
+- What you read is no longer current: `409 version_conflict`, nothing changes. Read again, and decide again.
+- A change that only takes access away needs no read, so revoking always works. A change that gives more without it is `409 version_conflict`.
 
 ## Label groups
 

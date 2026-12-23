@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectBoard, ProjectCalendarView } from '@penfii/contracts'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
@@ -17,6 +17,7 @@ import { ProjectSettings } from '../attention/ProjectSettings'
 import { Work } from './Work'
 import { DetailPanelHost } from './testHost'
 import { renderWithProviders } from '../../test/renderWithProviders'
+import { queryKeys } from '../../queryKeys'
 
 const BOARD_PATH = '/w/w/projects/p/work'
 
@@ -371,7 +372,20 @@ describe('Project settings: estimate unit and work calendar', () => {
     mountSettings()
     fireEvent.change(await screen.findByLabelText('Time zone'), { target: { value: 'Asia/Tokyo' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save calendar' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('Someone changed the calendar first')
+    expect((await screen.findByRole('alert')).textContent).toContain('Someone else saved first')
+  })
+
+  it('keeps the calendar being typed when a later Board read fails for a while', async () => {
+    api.getProjectBoard.mockResolvedValue(board('POINTS', []))
+    api.getProjectCalendar.mockResolvedValue(seoulCalendar)
+    const { client } = mountSettings()
+    const to = (await screen.findByLabelText('Fri To')) as HTMLInputElement
+    fireEvent.change(to, { target: { value: '12:00' } })
+    api.getProjectBoard.mockRejectedValue(Object.assign(new Error('down'), { status: 500 }))
+    await act(() => client.invalidateQueries({ queryKey: queryKeys.projectBoard('p') }))
+    await act(() => new Promise((done) => setTimeout(done, 0)))
+    expect(screen.getByLabelText('Fri To')).toBe(to)
+    expect(to.value).toBe('12:00')
   })
 
   it('shows someone who cannot manage the Project only the cards they may use, and nothing of the calendar', async () => {

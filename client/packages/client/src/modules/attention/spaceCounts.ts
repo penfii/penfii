@@ -69,11 +69,13 @@ const listedIn = (space: Space) => new Set([...space.channels, ...space.dms].map
 /**
  * Messages came to conversations this person counts. `ids` names them; without it, any may have changed. A Space that
  * lists them counts them again. A conversation that no held Space lists (a channel made since, a first message of a new
- * DM) is only found by reading the Space.
+ * DM) is only found by reading the Space. `workspaceId` says whose they are, so no other Workspace's Space is touched;
+ * a server that does not send it may mean any.
  */
-export function unreadChanged(queryClient: QueryClient, ids: readonly string[] | undefined): void {
-  if (!ids) return void readAgain(queryClient, queryKeys.all.space)
-  const spaces = queryClient.getQueriesData<Space>({ queryKey: queryKeys.all.space }).map(([queryKey, space]) => ({ queryKey, listed: space ? listedIn(space) : null }))
+export function unreadChanged(queryClient: QueryClient, ids: readonly string[] | undefined, workspaceId?: string): void {
+  const queryKey = workspaceId === undefined ? queryKeys.all.space : queryKeys.space(workspaceId)
+  if (!ids) return void readAgain(queryClient, queryKey)
+  const spaces = queryClient.getQueriesData<Space>({ queryKey }).map(([queryKey, space]) => ({ queryKey, listed: space ? listedIn(space) : null }))
   // Listed by some Space held: then it is that Workspace's, not news to the others.
   const unknown = ids.filter((id) => !spaces.some((space) => space.listed?.has(id)))
   for (const { queryKey, listed } of spaces) {

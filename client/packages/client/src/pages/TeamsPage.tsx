@@ -8,8 +8,11 @@ import { Badge, Button, Select, Tabs, useConfirm } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
 import { PersonButton } from '../modules/people/PersonButton'
+import { useAdminAction } from '../modules/admin/useAdminAction'
+import { AddImpact } from '../modules/spaces/AddImpact'
 import { BatchAssignDialog } from '../modules/spaces/BatchAssignDialog'
 import { OrgStructureEditor } from '../modules/spaces/OrgStructureEditor'
+import { ShortLeaveGuard } from '../modules/markdown-editor/ShortLeaveGuard'
 import { branchCounts, departmentPath, distinctPeople, matchOrg, subtreeIds, type OrgMove } from '../modules/spaces/orgTree'
 import { TeamArchiveSection, RestoreTeamButton } from '../modules/spaces/TeamArchiveSection'
 import { TeamChannelsTab } from '../modules/spaces/TeamChannelsTab'
@@ -165,6 +168,8 @@ function OrgList() {
           <Button type="button" variant="secondary" onClick={endFocus}>{t('org.focus.end')}</Button>
         </div>
       ) : null}
+      {/* Staged moves are only on this screen: leaving or reloading asks first. */}
+      <ShortLeaveGuard active={moves.length > 0} onDiscard={() => setMoves([])} />
       {editing ? (
         <OrgStructureEditor workspaceId={workspaceId} departments={tree} teams={liveTeams} moves={moves} onMoves={setMoves} />
       ) : (
@@ -414,12 +419,15 @@ function MembersDirectory() {
       ) : null}
       {people.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
       {people.isError ? <p className="form-error" role="alert">{t('error.generic')}</p> : null}
-      <PeopleList
-        people={shown}
-        workspaceId={workspaceId}
-        adminColumns={manager}
-        selection={selectable ? { picked, toggle: (id) => setPicked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next }) } : undefined}
-      />
+      {/* With nothing held (refused, or not read yet) an empty list would read as "no members". */}
+      {people.data ? (
+        <PeopleList
+          people={shown}
+          workspaceId={workspaceId}
+          adminColumns={manager}
+          selection={selectable ? { picked, toggle: (id) => setPicked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next }) } : undefined}
+        />
+      ) : null}
       <BatchAssignDialog
         open={assigning}
         workspaceId={workspaceId}
@@ -567,28 +575,32 @@ function AddToTeam({ workspaceId, person }: { workspaceId: string; person: Works
   const space = useQuery(queries.space(workspaceId))
   const queryClient = useQueryClient()
   const [teamId, setTeamId] = useState('')
+  const { perform, busy, error, dialog } = useAdminAction()
   const teams = useMemo(() => activeTeams(space.data?.teams ?? []).filter((team) => !person.teams.some((item) => item.id === team.id)), [space.data, person.teams])
   if (!isWorkspaceManager(role) || person.state !== 'ACTIVE' || teams.length === 0) return null
-  const picked = teams.some((team) => team.id === teamId) ? teamId : teams[0]?.id ?? ''
+  // Nothing is chosen for the person: a Team can give access to Projects.
+  const picked = teams.some((team) => team.id === teamId) ? teamId : ''
+  const add = () => void perform(
+    () => api.addTeamMember(workspaceId, picked, person.userId, 'MEMBER'),
+    async () => {
+      setTeamId('')
+      await queryClient.invalidateQueries({ queryKey: queryKeys.people(workspaceId) })
+      await queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
+    },
+  )
   return (
-    <span className="row-actions">
-      <Select aria-label={t('teams.addTo')} value={picked} onChange={(event) => setTeamId(event.target.value)}>
-        {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
-      </Select>
-      <Button
-        type="button"
-        variant="secondary"
-        onClick={() => {
-          if (!picked) return
-          void api.addTeamMember(workspaceId, picked, person.userId, 'MEMBER').then(async () => {
-            await queryClient.invalidateQueries({ queryKey: queryKeys.people(workspaceId) })
-            await queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
-          })
-        }}
-      >
-        {t('teams.addTo')}
-      </Button>
-    </span>
+    <>
+      <span className="row-actions">
+        <Select aria-label={t('teams.addTo')} value={picked} disabled={busy} onChange={(event) => setTeamId(event.target.value)}>
+          <option value="">{t('teams.addTo.choose')}</option>
+          {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+        </Select>
+        <Button type="button" variant="secondary" disabled={busy || !picked} onClick={add}>{t('teams.addTo')}</Button>
+      </span>
+      {picked ? <AddImpact workspaceId={workspaceId} teamId={picked} /> : null}
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {dialog}
+    </>
   )
 }
 

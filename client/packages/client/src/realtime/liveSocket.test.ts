@@ -267,3 +267,101 @@ describe('the end of a session', () => {
     expect(sockets).toHaveLength(2)
   })
 })
+
+describe('a connection that falls silent (PFI-240)', () => {
+  // A socket left open would answer the window events of the next test.
+  afterEach(() => {
+    closeAllLiveSockets()
+    allowLiveSockets()
+  })
+  const beat = { v: 1, type: 'heartbeat', heartbeatSec: 15 }
+  const last = () => sockets[sockets.length - 1] as FakeWebSocket
+  function connected(extra: Partial<LiveSocketOptions> = {}) {
+    const onDown = vi.fn()
+    const socket = start({ onDown, ...extra })
+    vi.advanceTimersByTime(0)
+    last().open()
+    return { socket, onDown }
+  }
+
+  it('is dropped after twice the heartbeat and 5 s more, without waiting for a close, and tried again with the usual wait', () => {
+    const { onDown } = connected()
+    const dead = last()
+    // A dead connection says nothing about its own end.
+    dead.close = vi.fn()
+    dead.receive(beat)
+    vi.advanceTimersByTime(34_999)
+    expect(onDown).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(onDown).toHaveBeenCalledTimes(1)
+    expect(dead.close).toHaveBeenCalledTimes(1)
+    expect(dead.onclose).toBeNull()
+    expect(sockets).toHaveLength(1)
+    vi.advanceTimersByTime(1000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('counts any frame as a sign of life', () => {
+    const { onDown } = connected()
+    last().receive(beat)
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(30_000)
+      last().receive({ type: 'something.changed' })
+    }
+    expect(onDown).not.toHaveBeenCalled()
+  })
+
+  it('is left alone when its server never said it sends heartbeats', () => {
+    const { onDown } = connected({ ready: { type: 'user.ready', withinMs: 35_000 } })
+    last().receive({ type: 'user.ready' })
+    vi.advanceTimersByTime(3_600_000)
+    expect(onDown).not.toHaveBeenCalled()
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('judges each connection on its own: after a newer server, an older one is not dropped', () => {
+    const { onDown } = connected()
+    last().receive(beat)
+    last().drop()
+    vi.advanceTimersByTime(1000)
+    last().open()
+    last().receive({ type: 'project.ready' })
+    vi.advanceTimersByTime(3_600_000)
+    expect(onDown).toHaveBeenCalledTimes(1)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('is dropped when the ready frame it waits for does not come, whatever else does', () => {
+    const { onDown } = connected({ ready: { type: 'user.ready', withinMs: 35_000 } })
+    vi.advanceTimersByTime(30_000)
+    last().receive({ type: 'inbox.changed' })
+    vi.advanceTimersByTime(5000)
+    expect(onDown).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['visibilitychange', document],
+    ['pageshow', window],
+    ['resume', document],
+    ['online', window],
+  ] as const)('is replaced at once on %s when the machine slept past the limit', (name, target) => {
+    const { onDown } = connected()
+    last().receive(beat)
+    // Asleep: the wall clock moves, the timers do not.
+    vi.setSystemTime(Date.now() + 60_000)
+    target.dispatchEvent(new Event(name))
+    expect(onDown).toHaveBeenCalledTimes(1)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('is kept on waking within the limit, and tells until when it counts as alive', () => {
+    const onAliveUntil = vi.fn()
+    const { onDown } = connected({ onAliveUntil })
+    expect(onAliveUntil).toHaveBeenLastCalledWith(null)
+    last().receive(beat)
+    expect(onAliveUntil).toHaveBeenLastCalledWith(Date.now() + 35_000)
+    vi.setSystemTime(Date.now() + 10_000)
+    window.dispatchEvent(new Event('pageshow'))
+    expect(onDown).not.toHaveBeenCalled()
+  })
+})

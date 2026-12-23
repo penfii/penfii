@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import type { DocNode } from '@penfii/contracts'
 import { queries } from '../../queries'
 import { DeleteDocDialog, type Deleted } from './DeleteDocDialog'
@@ -16,6 +17,9 @@ import { CloseIcon } from '../../design/icons'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { SidebarSection } from '../../shell/nav/SidebarSection'
 import { navFoldKey } from '../../shell/layoutPrefs'
+import { CountedInput } from '../../ui/countedInput'
+import { DOC_TITLE_MAX } from '../../ui/fieldLimits'
+import { shortLength } from '../markdown-editor/shortCount'
 
 /**
  * Shortcuts to the starred pages of this tree, in the person's Saved order. Only pages this very tree
@@ -277,6 +281,8 @@ export function DocTree({
 
   async function commitRename(id: string) {
     const title = renameText.trim()
+    // Over the limit the box stays, with its count; Escape gives the old name back.
+    if (shortLength(title) > DOC_TITLE_MAX) return
     setRenaming(null)
     const current = nodes.find((n) => n.id === id)
     // A page always has a title: an emptied name is not sent.
@@ -405,8 +411,9 @@ export function DocTree({
           <span aria-hidden="true" style={{ width: 22 }} />
         )}
         {renaming === node.id ? (
-          <input
+          <CountedInput
             autoFocus
+            limit={DOC_TITLE_MAX}
             aria-label={t('docs.tree.rename')}
             value={renameText}
             onChange={(event) => setRenameText(event.target.value)}
@@ -454,7 +461,6 @@ export function DocTree({
                 aria-label={`${t('docs.tree.move')}: ${node.title || t('docs.untitled')}`}
                 onClick={() => {
                   setMoving(node)
-
                 }}
               >
                 ⇄
@@ -494,7 +500,13 @@ export function DocTree({
   const selectedNode = selectedId ? nodes.find((node) => node.id === selectedId) : undefined
   const treeBody = (
     <>
-      {rows.length === 0 ? <p className="tree-empty">{t('docs.tree.empty')}</p> : null}
+      {searching && shown.length === 0 ? (
+        // This box reads titles only: say that, and hand the same words to the search that reads the text too.
+        <p className="tree-empty" role="status">
+          {t('docs.tree.noTitleMatch')}{' '}
+          <Link to={`/w/${workspaceId}/search?${new URLSearchParams({ q: query.trim(), tab: 'doc' }).toString()}`}>{t('palette.search', { query: query.trim() })}</Link>
+        </p>
+      ) : rows.length === 0 ? <p className="tree-empty">{t('docs.tree.empty')}</p> : null}
       {projectId ? null : <TreeHelp empty={nodes.length === 0} />}
       <nav aria-label={t('docs.tree.label')}>
       <ul className="doc-tree" onKeyDown={onKeyDown}>
@@ -665,7 +677,12 @@ export function DocTree({
         workspaceId={workspaceId}
         node={moving}
         nodes={nodes}
-        onClose={() => setMoving(null)}
+        onClose={() => {
+          // As after the delete question: back to the row whose button asked.
+          const id = moving?.id
+          setMoving(null)
+          if (id) setTimeout(() => document.getElementById(`doc-row-${id}`)?.focus(), 0)
+        }}
         onMove={(id, request) => {
           setMoving(null)
           void moveTo(id, request.parentId, request.projectId, { rescope: request.rescope === true, announce: true })

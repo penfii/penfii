@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import type { WorkflowDefinition, WorkflowDraftBody } from '@penfii/api-client'
 import type { ProjectBoard, WorkflowState } from '@penfii/contracts'
 import { api } from '../../api'
-import { Badge, Button, Field, useConfirm } from '../../design/ui'
+import { Badge, Button, Dialog, Field } from '../../design/ui'
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -28,6 +28,16 @@ export type StateEdits = Record<string, StateEdit>
 
 export const stateChanged = (state: WorkflowState, edit: StateEdit | undefined): boolean =>
   edit !== undefined && (edit.name.trim() !== state.name || edit.category !== state.category)
+
+/**
+ * Whether another State has this name, as a person reads it: two "Todo" columns cannot be told apart (PFI-258). The API
+ * accepts them, so States that already share a name stay as they are until one is renamed.
+ */
+export function nameTaken(states: WorkflowState[], name: string, own?: WorkflowState): boolean {
+  const key = (value: string) => value.trim().toLowerCase()
+  if (own && key(own.name) === key(name)) return false
+  return key(name) !== '' && states.some((state) => state.id !== own?.id && key(state.name) === key(name))
+}
 
 /** The ids of States that hold an edit which differs from what is saved. */
 export function dirtyStates(states: WorkflowState[], edits: StateEdits): string[] {
@@ -126,12 +136,13 @@ export function StatesList({ states, counts, selectedId, edits, manage, commands
   const { t } = useI18n()
   const [name, setName] = useState('')
   const [category, setCategory] = useState<WorkflowState['category']>('IN_PROGRESS')
+  const taken = nameTaken(states, name)
   async function add(event: FormEvent) {
     event.preventDefault()
     // A name over the limit stays as typed; the person is taken to it (PFI-139).
     if (focusFirstOver(event.currentTarget)) return
     const trimmed = name.trim()
-    if (!trimmed || commands.busy) return
+    if (!trimmed || taken || commands.busy) return
     if (await commands.add(trimmed, category, states)) setName('')
   }
   return (
@@ -157,7 +168,8 @@ export function StatesList({ states, counts, selectedId, edits, manage, commands
       {manage ? (
         <form className="planning-form wfe-state-add" onSubmit={(event) => void add(event)}>
           <strong>{t('workflow.add')}</strong>
-          <CountedInput aria-label={t('workflow.add.name')} placeholder={t('workflow.add.name')} value={name} limit={SHORT_NAME_MAX} onChange={(event) => setName(event.target.value)} />
+          <CountedInput aria-label={t('workflow.add.name')} placeholder={t('workflow.add.name')} value={name} limit={SHORT_NAME_MAX} aria-invalid={taken || undefined} aria-describedby={taken ? 'wfe-add-taken' : undefined} onChange={(event) => setName(event.target.value)} />
+          {taken ? <small id="wfe-add-taken" className="field-error" role="alert">{t('wfe.states.nameTaken')}</small> : null}
           <label className="planning-target">
             <span>{t('workflow.add.category')}</span>
             <select value={category} onChange={(event) => setCategory(event.target.value as WorkflowState['category'])}>
@@ -165,7 +177,7 @@ export function StatesList({ states, counts, selectedId, edits, manage, commands
             </select>
           </label>
           <small className="field-hint">{t('workflow.add.help')}</small>
-          <Button type="submit" disabled={!name.trim() || commands.busy}>{t('workflow.add.submit')}</Button>
+          <Button type="submit" disabled={!name.trim() || taken || commands.busy}>{t('workflow.add.submit')}</Button>
         </form>
       ) : null}
     </section>
@@ -214,10 +226,12 @@ export function StatePanel({
   onMove: (step: -1 | 1) => void
 }) {
   const { t } = useI18n()
-  const { confirm, dialog } = useConfirm()
+  // The question stays open until the State is gone: what the server refuses is read where the person is looking.
+  const [asking, setAsking] = useState(false)
   const name = edit?.name ?? state.name
   const category = edit?.category ?? state.category
   const dirty = stateChanged(state, edit)
+  const taken = nameTaken(states, name, state)
   const nameBox = useRef<HTMLInputElement>(null)
   const index = states.findIndex((item) => item.id === state.id)
   const block = deleteBlock(state, states, count)
@@ -240,18 +254,30 @@ export function StatePanel({
   async function save() {
     if (focusFirstOver(nameBox.current?.closest('.wfe-state-panel'))) return
     const change = { ...(name.trim() !== state.name ? { name: name.trim() } : {}), ...(category !== state.category ? { category } : {}) }
-    if (!name.trim() || Object.keys(change).length === 0) return
+    if (!name.trim() || taken || Object.keys(change).length === 0) return
     if (await commands.save(state.id, change)) onEdit(state.id, undefined)
   }
 
-  async function remove() {
+  const question = [
+    t('workflow.delete.confirm', { name: state.name }),
+    t('wfe.states.delete.transitions', { count: String(transitions.length) }),
+    ...(transitions.length > 0 ? [rules.data === undefined ? t('wfe.states.delete.rulesMaybe') : t('wfe.states.delete.rules', { count: String(rules.data) })] : []),
+    t('wfe.states.delete.drafts', { count: String(draftCount) }),
+    // The counts on the screen leave these out, so a State that reads "0 tickets" may still be refused.
+    t('wfe.states.delete.hidden'),
+  ].join(' ')
+
+  function askRemove() {
     setAsked(true)
-    const lines = [t('workflow.delete.confirm', { name: state.name })]
-    lines.push(t('wfe.states.delete.transitions', { count: String(transitions.length) }))
-    if (transitions.length > 0) lines.push(rules.data === undefined ? t('wfe.states.delete.rulesMaybe') : t('wfe.states.delete.rules', { count: String(rules.data) }))
-    lines.push(t('wfe.states.delete.drafts', { count: String(draftCount) }))
-    const ok = await confirm({ title: t('workflow.delete'), body: lines.join(' '), confirmLabel: t('workflow.delete'), tone: 'danger' })
-    if (ok && (await commands.remove(state.id))) onRemoved(state.id)
+    commands.clearError()
+    setAsking(true)
+  }
+
+  async function remove() {
+    if (await commands.remove(state.id)) {
+      setAsking(false)
+      onRemoved(state.id)
+    }
   }
 
   const blockText = block === null ? null
@@ -266,7 +292,7 @@ export function StatePanel({
         <h3>{state.name}</h3>
         <Button variant="ghost" onClick={onClose}>{t('wfe.states.back')}</Button>
       </div>
-      <Field label={t('wfe.name')} limit={{ value: name, max: SHORT_NAME_MAX }}>
+      <Field label={t('wfe.name')} error={taken ? t('wfe.states.nameTaken') : undefined} limit={{ value: name, max: SHORT_NAME_MAX }}>
         <input ref={nameBox} aria-label={t('workflow.rename', { name: state.name })} value={name} disabled={off} onChange={(event) => { setEdit({ name: event.target.value }); commands.clearError() }} />
       </Field>
       <label className="field">
@@ -280,7 +306,7 @@ export function StatePanel({
       {manage ? (
         <>
           <div className="planning-actions wfe-state-actions">
-            <Button type="button" disabled={commands.busy || !dirty || !name.trim()} onClick={() => void save()}>{t('workflow.save')}</Button>
+            <Button type="button" disabled={commands.busy || !dirty || !name.trim() || taken} onClick={() => void save()}>{t('workflow.save')}</Button>
             <Button type="button" variant="ghost" disabled={commands.busy || !dirty} onClick={() => onEdit(state.id, undefined)}>{t('workflow.cancel')}</Button>
             <Button type="button" variant="ghost" disabled={commands.busy || index <= 0} aria-label={t('workflow.up', { name: state.name })} onClick={() => onMove(-1)}>↑</Button>
             <Button type="button" variant="ghost" disabled={commands.busy || index === states.length - 1} aria-label={t('workflow.down', { name: state.name })} onClick={() => onMove(1)}>↓</Button>
@@ -293,11 +319,18 @@ export function StatePanel({
                 {block?.kind === 'tickets' ? <> <Link to={`/w/${workspaceId}/search?tab=ticket&state=${state.id}`}>{t('wfe.states.block.view')}</Link></> : null}
               </p>
             ) : null}
-            <Button type="button" variant="danger" disabled={commands.busy || block !== null} aria-label={`${t('workflow.delete')} ${state.name}`} onClick={() => void remove()}>{t('workflow.delete')}</Button>
+            <Button type="button" variant="danger" disabled={commands.busy || block !== null} aria-label={`${t('workflow.delete')} ${state.name}`} onClick={askRemove}>{t('workflow.delete')}</Button>
           </div>
         </>
       ) : null}
-      {dialog}
+      <Dialog open={asking} title={t('workflow.delete')} onClose={() => setAsking(false)}>
+        <p className="confirm-body">{question}</p>
+        {commands.error ? <p className="board-error" role="alert">{commands.error}</p> : null}
+        <div className="dialog-actions">
+          <Button type="button" variant="secondary" data-autofocus onClick={() => setAsking(false)}>{t('goBack')}</Button>
+          <Button type="button" variant="danger" disabled={commands.busy} onClick={() => void remove()}>{t('workflow.delete')}</Button>
+        </div>
+      </Dialog>
     </ResizablePanel>
   )
 }

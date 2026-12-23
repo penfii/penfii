@@ -3,6 +3,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isNotFound } from '@penfii/api-client'
 import type { DocPage } from '@penfii/contracts'
 import { api } from '../../api'
+import { restartFirstReads } from '../../app/firstReads'
 import { queryKeys } from '../../queryKeys'
 import { openLiveSocket } from '../../realtime/liveSocket'
 
@@ -60,6 +61,13 @@ export function startDocLive(queryClient: QueryClient, docId: string, workspaceI
       // A notice may be about a comment (written, edited or deleted by someone): the comments are read again as well, through
       // their own query, which asks the same API as any other read.
       if (state?.status === 'success') void queryClient.invalidateQueries({ queryKey: queryKeys.docComments(docId) })
+      // Or about who is on the page: an open sharing dialog reads the list again and says it changed.
+      if (state?.status === 'success') {
+        const participants = queryKeys.docParticipants(docId)
+        // A first read still on the wire may be older than the notice.
+        restartFirstReads(queryClient, (query) => query.queryKey[0] === participants[0] && query.queryKey[1] === docId)
+        void queryClient.invalidateQueries({ queryKey: participants })
+      }
       if (closedByGone && state?.status === 'success') {
         // The page is readable after all (a notice raced with a change that gave it back): follow it again.
         closedByGone = false

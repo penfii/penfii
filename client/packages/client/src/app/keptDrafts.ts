@@ -11,13 +11,16 @@ import { TICKET_DRAFT_PREFIX } from '../modules/work/ticketDraft'
  */
 export type KeptDrafts = { docs: number; tickets: number; comments: number }
 
-/** `parts`: how many `:`-separated parts name one object after the prefix; a further part is the tab that wrote it. */
-const KINDS: { prefix: string; parts: number; kind: keyof KeptDrafts }[] = [
-  { prefix: EDIT_DRAFT_PREFIX, parts: 2, kind: 'docs' },
-  { prefix: NEW_DOC_DRAFT_PREFIX, parts: 2, kind: 'docs' },
-  { prefix: TICKET_DRAFT_PREFIX, parts: 4, kind: 'tickets' },
-  { prefix: COMMENT_DRAFT_PREFIX, parts: 3, kind: 'comments' },
-  { prefix: KEPT_EDIT_PREFIX, parts: 3, kind: 'comments' },
+/**
+ * `parts`: how many `:`-separated parts name one object after the prefix; a further part is the tab that wrote it. A new
+ * Doc is one object per tab. A ticket form started from a message, a Doc or a parent has an origin of two parts.
+ */
+const KINDS: { prefix: string; parts: (rest: string[]) => number; kind: keyof KeptDrafts }[] = [
+  { prefix: EDIT_DRAFT_PREFIX, parts: () => 2, kind: 'docs' },
+  { prefix: NEW_DOC_DRAFT_PREFIX, parts: () => 3, kind: 'docs' },
+  { prefix: TICKET_DRAFT_PREFIX, parts: (rest) => (rest[3] === 'project' ? 4 : 5), kind: 'tickets' },
+  { prefix: COMMENT_DRAFT_PREFIX, parts: () => 3, kind: 'comments' },
+  { prefix: KEPT_EDIT_PREFIX, parts: () => 3, kind: 'comments' },
 ]
 
 export function keptDrafts(): KeptDrafts {
@@ -29,7 +32,8 @@ export function keptDrafts(): KeptDrafts {
       for (const { prefix, parts, kind } of KINDS) {
         if (!key.startsWith(`${prefix}:`)) continue
         // Two tabs writing the same object keep two drafts: it is still one object.
-        objects[kind].add(`${prefix}:${key.slice(prefix.length + 1).split(':').slice(0, parts).join(':')}`)
+        const rest = key.slice(prefix.length + 1).split(':')
+        objects[kind].add(`${prefix}:${rest.slice(0, parts(rest)).join(':')}`)
       }
     }
   } catch {

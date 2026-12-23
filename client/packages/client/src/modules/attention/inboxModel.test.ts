@@ -63,6 +63,13 @@ describe('grouping by day', () => {
 describe('one row per DM conversation (M48)', () => {
   const item = (id: string, kind: string, conversationId: string, threadRootId: string | null = null) =>
     ({ id, kind, state: 'UNREAD', link: { type: 'message', messageId: `m-${id}`, conversationId, threadRootId } }) as unknown as InboxItem
+  it('leads a DM row with its newest message also in a list ordered otherwise, as the archive is', () => {
+    const at = (id: string, createdAt: string) => ({ ...item(id, 'dm.message', 'dm-a'), createdAt })
+    const { rows, behind } = collapseConversations([at('old', '2026-12-23T09:11:00Z'), item('x', 'ticket.assigned', 'c'), at('new', '2026-12-23T09:14:00Z'), at('mid', '2026-12-23T09:12:00Z')])
+    expect(rows.map((row) => row.id)).toEqual(['new', 'x'])
+    expect(behind.get('new')?.map((row) => row.id)).toEqual(['old', 'mid'])
+  })
+
   it('puts the new messages of a DM behind its newest one and keeps every other kind as it is', () => {
     const { rows, behind } = collapseConversations([
       item('a3', 'dm.message', 'dm-a'),

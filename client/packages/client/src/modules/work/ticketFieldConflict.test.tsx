@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import { queryKeys } from '../../queryKeys'
+import { createQueryClient } from '../../app/queryClient'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
@@ -47,8 +49,8 @@ beforeAll(async () => {
 }, 60_000)
 
 
-const open = async () => {
-  const view = renderWithProviders(<DetailPanelHost />, { route: '/w/w/projects/p/work?panel=ticket:a', path: '/w/:workspaceId/projects/:projectId/work' })
+const open = async (client?: ReturnType<typeof createQueryClient>) => {
+  const view = renderWithProviders(<DetailPanelHost />, { route: '/w/w/projects/p/work?panel=ticket:a', path: '/w/:workspaceId/projects/:projectId/work', client })
   const estimate = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Estimate' })
   await screen.findByText('No comments yet.')
   return { ...view, estimate }
@@ -113,5 +115,72 @@ describe('a field typed into while it changes elsewhere saves against what the p
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.updateTicket).toHaveBeenCalled())
     expect(api.updateTicket.mock.calls[0][1]).toMatchObject({ schedule: { durationMinutes: 240 }, expectedRevision: 1 })
+  })
+})
+
+describe('a Ticket the person may no longer read while it is open (PFI-241)', () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+  it('shows nothing of what was read, also at the next read and after a late write', async () => {
+    api.getTicket.mockResolvedValue({ ...withEstimate, descriptionMd: 'Saved description' })
+    const client = createQueryClient()
+    await open(client)
+    expect(screen.getByDisplayValue('Title before')).toBeTruthy()
+    api.getTicket.mockRejectedValue(new ApiError(403, 'forbidden', 'x'))
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.ticket('a') }); await tick() })
+    expect(screen.getByText("Can't open this ticket", { exact: false })).toBeTruthy()
+    expect(screen.queryByText('Saved description')).toBeNull()
+    expect(screen.queryByDisplayValue('Title before')).toBeNull()
+    // The next read is on the wire: the view stays, and a write answered now brings nothing back.
+    api.getTicket.mockReturnValue(new Promise(() => undefined))
+    await act(async () => { void client.refetchQueries({ queryKey: queryKeys.ticket('a') }); await tick() })
+    await act(async () => { client.setQueryData(queryKeys.ticket('a'), { ...withEstimate, title: 'Answered late' }); await tick() })
+    expect(screen.getByText("Can't open this ticket", { exact: false })).toBeTruthy()
+    expect(client.getQueryData(queryKeys.ticket('a'))).toBeUndefined()
+    expect(screen.queryByDisplayValue('Answered late')).toBeNull()
+  })
+
+  it('keeps the title the person changed, and nothing of the description they did not', async () => {
+    api.getTicket.mockResolvedValue({ ...withEstimate, descriptionMd: 'Saved description' })
+    const client = createQueryClient()
+    await open(client)
+    fireEvent.change(screen.getByDisplayValue('Title before'), { target: { value: 'My new title' } })
+    api.getTicket.mockRejectedValue(new ApiError(404, 'not_found', 'x'))
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.ticket('a') }); await tick() })
+    expect(screen.getByDisplayValue('My new title')).toBeTruthy()
+    expect(screen.queryByText('Saved description')).toBeNull()
+    expect(screen.queryByDisplayValue('Title before')).toBeNull()
+  })
+})
+
+describe('a later read that fails for a while (PFI-252)', () => {
+  it.each(['ticket', 'Board'])('of the %s leaves the Ticket and what is typed in it on screen', async (read) => {
+    const client = createQueryClient()
+    const { estimate } = await open(client)
+    type(estimate, '8')
+    const failure = new ApiError(500, 'internal', 'x')
+    if (read === 'ticket') api.getTicket.mockRejectedValue(failure)
+    else api.getProjectBoard.mockRejectedValue(failure)
+    const key = read === 'ticket' ? queryKeys.ticket('a') : queryKeys.projectBoard('p')
+    client.setQueryDefaults(key, { retryDelay: 0 })
+    await act(() => client.invalidateQueries({ queryKey: key }))
+    expect(await screen.findByText('Could not load the ticket', { exact: false })).toBeTruthy()
+    expect(screen.getByRole('textbox', { name: 'Estimate' })).toBe(estimate)
+    expect(estimate.value).toBe('8')
+  })
+})
+
+describe('a comment not sent yet on a Ticket that may no longer be read (PFI-241)', () => {
+  it('stays on screen, also over a later failure that passes', async () => {
+    const client = createQueryClient()
+    await open(client)
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Write a comment' }), { target: { value: 'not sent yet' } })
+    const reread = async (error: ApiError) => {
+      api.getTicket.mockRejectedValue(error)
+      await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.ticket('a') }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    }
+    await reread(new ApiError(403, 'forbidden', 'x'))
+    expect(screen.getByDisplayValue('not sent yet')).toBeTruthy()
+    await reread(new ApiError(503, 'unavailable', 'x'))
+    expect(screen.getByDisplayValue('not sent yet')).toBeTruthy()
   })
 })

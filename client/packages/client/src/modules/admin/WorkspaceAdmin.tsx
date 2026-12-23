@@ -1,4 +1,5 @@
 import './adminLayout.css'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
 import { useState } from 'react'
 import { useAdminAction } from './useAdminAction'
 import { QueryError } from '../../ui/QueryError'
@@ -20,6 +21,8 @@ import { DocsWithoutManagerSection } from './DocsWithoutManagerSection'
 import { TeamMembersSection } from './TeamMembersSection'
 import { McpPolicySettings } from '../identity'
 import { ADMIN_SECTIONS, adminSectionLabel, adminSectionPath, type AdminSection } from './adminSections'
+import { focusFirstOver } from '../../ui/countedInput'
+import { LABEL_MAX } from '../../ui/labelRule'
 
 /** True for the roles that manage a Workspace. */
 export function canAdminister(role: string | undefined): role is 'OWNER' | 'ADMIN' {
@@ -36,14 +39,15 @@ export function WorkspaceAdmin({ workspaceId, section = 'general', embedded = fa
   const { t } = useI18n()
   const workspaces = useQuery(queries.workspaces())
   if (workspaces.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (workspaces.isError) return <QueryError query={workspaces} />
+  // With what was read before, a failed read keeps the page and what is typed on it.
+  if (workspaces.isError && !workspaces.data) return <QueryError query={workspaces} />
   const workspace = workspaces.data?.find((item) => item.id === workspaceId)
   const role = workspace?.role
   if (!workspace || !canAdminister(role)) return <EmptyState title={t('admin.noAccess.title')} body={t('admin.noAccess.body')} />
   return (
     <section className="workspace-admin" aria-labelledby="workspace-admin-title">
       <h1 id="workspace-admin-title">{t('admin.pageTitle', { name: workspace.name })}</h1>
-      <p className="field-hint">{t('admin.lead')}</p>
+      <p className="field-hint admin-lead">{t('admin.lead')}</p>
       {embedded ? null : (
         <nav className="admin-subnav" aria-label={t('admin.sections')}>
           {ADMIN_SECTIONS.map((id) => (
@@ -89,9 +93,10 @@ function WorkspaceFields({ workspace }: { workspace: Workspace }) {
     setSaved(done)
   }
   return (
-    <form className="card settings-card" onSubmit={(event) => { event.preventDefault(); void save() }}>
+    <form className="card settings-card" onSubmit={(event) => { event.preventDefault(); if (!focusFirstOver(event.currentTarget)) void save() }}>
+      {name.trim() !== workspace.name || timeZone !== workspace.timeZone ? <ShortLeaveGuard active /> : null}
       <h2>{t('admin.workspace.title')}</h2>
-      <Field label={t('admin.workspace.name')}>
+      <Field label={t('admin.workspace.name')} limit={{ value: name, max: LABEL_MAX }}>
         <input aria-label={t('admin.workspace.name')} value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
       <Field label={t('admin.workspace.timeZone')}>

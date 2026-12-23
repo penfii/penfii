@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
 import { endUserSession, holdUserReads } from '../../app/userBoundary'
+import { signOutOfServer } from '../push/pushDevice'
+import { queryKeys } from '../../queryKeys'
+import type { Me } from '@penfii/contracts'
 import { keptDrafts } from '../../app/keptDrafts'
 import { hasOpenEdits } from '../../app/openEdits'
 import { useConfirm } from '../../design/ui'
@@ -17,10 +19,12 @@ export function LogoutButton({ menuItem = false }: { menuItem?: boolean } = {}) 
   const { confirm, dialog } = useConfirm()
   const signOut = () => {
     setBusy(true)
+    // Read, not asked for: the button must not start a request of its own.
+    const userId = queryClient.getQueryData<Me>(queryKeys.me)?.id
     holdUserReads(queryClient)
     // A sign-out that fails (the network, the server) ends the session here all the same; its failure is not an
     // unhandled rejection of the page.
-    void api.logout().catch(() => undefined).finally(() => {
+    void signOutOfServer(userId).finally(() => {
       endUserSession(queryClient, { forget: true, deferClear: true })
       void navigate('/login')
     })

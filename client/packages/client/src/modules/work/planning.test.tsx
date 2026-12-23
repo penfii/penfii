@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { queryKeys } from '../../queryKeys'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@penfii/api-client'
 import type { ProjectView, WorkflowState } from '@penfii/contracts'
 import { fixtureBoard, fixtureStates, fixtureTicket as ticket } from './testFixtures'
 import { defaultDefinition, emptyFilter } from './viewModel'
@@ -17,6 +19,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../../api', () => ({ api }))
 
 import { PlanningPage } from './PlanningPage'
+import { forgetUnsent } from '../../app/unsent'
 import { Work } from './Work'
 import { NoticeHost, dismissNotice } from '../../design/notices'
 import { DetailPanelHost } from './testHost'
@@ -44,6 +47,7 @@ function savedView(partial: Partial<ProjectView> = {}): ProjectView {
 beforeEach(() => {
   localStorage.setItem('penfii.locale', 'en-US')
   Object.values(api).forEach((fn) => fn.mockReset())
+  forgetUnsent()
   api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: 'Penfii App', teamIds: [] }], channels: [], dms: [] })
   api.getProjectLabels.mockResolvedValue([backend, { id: 'l-fe', name: 'frontend', color: null }])
   api.getProjectMembers.mockResolvedValue([{ userId: 'u1', displayName: 'John Park' }])
@@ -690,6 +694,33 @@ describe('Planning page', () => {
     }
   })
 
+  it('does not drop the typed Sprint name when its dialog is closed, without asking (PFI-258)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [], milestones: [] })
+    mountPlanning()
+    fireEvent.click(await screen.findByRole('button', { name: 'Create a Sprint' }))
+    fireEvent.change(await screen.findByLabelText('Sprint name'), { target: { value: 'Sprint 1' } })
+    const dialog = screen.getByLabelText('Sprint name').closest('dialog')!
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close', hidden: true }))
+    expect(screen.getByRole('heading', { name: 'Leave without saving?', hidden: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing', hidden: true }))
+    expect((screen.getByLabelText('Sprint name') as HTMLInputElement).value).toBe('Sprint 1')
+  })
+
+  it('says why a Sprint that ends before it starts cannot be created (PFI-258)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [], milestones: [] })
+    mountPlanning()
+    fireEvent.click(await screen.findByRole('button', { name: 'Create a Sprint' }))
+    fireEvent.change(await screen.findByLabelText('Sprint name'), { target: { value: 'Sprint 1' } })
+    fireEvent.change(screen.getByLabelText('Starts'), { target: { value: '2026-11-02' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.change(screen.getByLabelText(/^Ends/), { target: { value: '2026-11-01' } })
+    expect(screen.getByRole('alert').textContent).toBe('The end date is before the start date.')
+    expect(screen.getByLabelText(/^Ends/).getAttribute('aria-invalid')).toBe('true')
+    expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('guides an admin to create the first Sprint and Milestone', async () => {
     api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
     api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [], milestones: [] })
@@ -745,6 +776,138 @@ describe('Planning page', () => {
     fireEvent.input(box, { target: { value: 'New goal' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.updateSprint).toHaveBeenCalledWith('s1', { expectedVersion: 2, goal: 'New goal' }))
+  })
+
+  const planned = (over: object = {}) => ({ id: 's1', projectId: 'p', name: 'Sprint 1', goal: 'Goal', state: 'ACTIVE', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 2, startedAt: null, endedAt: null, ...over })
+  /** The Sprint goal open in the editor with `typed` in it, and a way for the plan to change elsewhere. */
+  async function editGoal(typed: string) {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [planned()], milestones: [] })
+    api.getSprintResults.mockResolvedValue({ sprint: planned(), baselineCount: 0, baselineRecordedAt: null, results: [] })
+    const view = mountPlanning()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit goal' }))
+    const box = await realEditor()
+    fireEvent.input(box, { target: { value: typed } })
+    const arrives = async (next: object) => {
+      api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [planned(next)], milestones: [] })
+      await act(() => view.client.invalidateQueries({ queryKey: ['project-planning'] }))
+      await act(() => new Promise((done) => setTimeout(done, 20)))
+    }
+    return { ...view, box, arrives }
+  }
+
+  it('saves a goal against the version the editing started from and keeps the text through the conflict (PFI-253)', async () => {
+    api.updateSprint.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'stale')).mockResolvedValue({})
+    const { box, arrives } = await editGoal('My goal')
+    await arrives({ goal: 'Their goal', version: 3 })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.updateSprint).toHaveBeenCalledWith('s1', { expectedVersion: 2, goal: 'My goal' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply my changes to the latest' }))
+    await waitFor(() => expect(box.value).toContain('Their goal'))
+    expect(box.value).toContain('My goal')
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.input(box, { target: { value: 'Both goals' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.updateSprint).toHaveBeenLastCalledWith('s1', { expectedVersion: 3, goal: 'Both goals' }))
+  })
+
+  it('keeps the typed goal to copy when the Sprint ends elsewhere (PFI-253)', async () => {
+    const { arrives } = await editGoal('My goal')
+    await arrives({ state: 'COMPLETED', version: 3 })
+    expect(await screen.findByText('This can no longer be edited')).toBeTruthy()
+    expect((document.querySelector('.access-ended textarea') as HTMLTextAreaElement).value).toBe('My goal')
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  })
+
+  const description = (over: object = {}) => ({ id: 'm1', projectId: 'p', name: 'Launch', description: null as string | null, targetOn: '2026-11-10', state: 'OPEN', reachedAt: null, version: 5, ...over })
+  const copyable = () => [...document.querySelectorAll<HTMLTextAreaElement>('.access-ended textarea')].map((box) => box.value)
+  async function refetched(view: ReturnType<typeof mountPlanning>) {
+    await act(() => view.client.invalidateQueries({ queryKey: ['project-planning'] }))
+    await act(() => new Promise((done) => setTimeout(done, 20)))
+  }
+  async function openPlan(sprints: object[], milestones: object[] = []) {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints, milestones })
+    api.getSprintResults.mockResolvedValue({ sprint: planned(), baselineCount: 0, baselineRecordedAt: null, results: [] })
+    const view = mountPlanning()
+    const change = async (next: { canManage?: boolean; sprints?: object[]; milestones?: object[] }) => {
+      api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints, milestones, ...next })
+      await refetched(view)
+    }
+    return { ...view, change }
+  }
+  async function typeInto(button: HTMLElement, text: string) {
+    const before = document.querySelectorAll('textarea.md-textarea').length
+    fireEvent.click(button)
+    const box = await waitFor(() => {
+      const boxes = document.querySelectorAll<HTMLTextAreaElement>('textarea.md-textarea')
+      if (boxes.length === before) throw new Error('editor not loaded')
+      return boxes[boxes.length - 1]!
+    })
+    fireEvent.input(box, { target: { value: text } })
+    return box
+  }
+
+  it('keeps the first goal being written when the Sprint ends elsewhere (PFI-253)', async () => {
+    const { change } = await openPlan([planned({ goal: null })])
+    await typeInto(await screen.findByRole('button', { name: 'Edit goal' }), 'First goal')
+    await change({ sprints: [planned({ goal: null, state: 'COMPLETED', version: 3 })] })
+    expect(copyable()).toEqual(['First goal'])
+  })
+
+  it('keeps a first Milestone description being written when managing is taken away (PFI-253)', async () => {
+    const { change } = await openPlan([], [description()])
+    fireEvent.click(await screen.findByRole('tab', { name: 'Milestones' }))
+    await typeInto(await screen.findByRole('button', { name: 'Edit description' }), 'First words')
+    await change({ canManage: false })
+    expect(copyable()).toEqual(['First words'])
+  })
+
+  it('keeps the goal of a Sprint deleted elsewhere to copy until it is closed (PFI-253)', async () => {
+    const { change } = await openPlan([planned()])
+    await typeInto(await screen.findByRole('button', { name: 'Edit goal' }), 'My goal')
+    await change({ sprints: [] })
+    expect(await screen.findByText('This can no longer be edited')).toBeTruthy()
+    expect(copyable()).toEqual(['My goal'])
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByText('This can no longer be edited')).toBeNull()
+  })
+
+  it('keeps each open editor\'s own text, and closing one does not forget the other (PFI-253)', async () => {
+    const two = [planned(), planned({ id: 's2', name: 'Sprint 2', state: 'PLANNED' }), planned({ id: 's3', name: 'Sprint 3', state: 'PLANNED' })]
+    const { change } = await openPlan(two)
+    await screen.findByText('Sprint 3')
+    const edit = () => screen.getAllByRole('button', { name: 'Edit goal' })[0]!
+    await typeInto(edit(), 'Text one')
+    await typeInto(edit(), 'Text two')
+    await typeInto(edit(), 'Text three')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cancel edit' })[2]!)
+    await change({ sprints: [] })
+    expect(copyable()).toEqual(['Text one', 'Text two'])
+  })
+
+  it('saves a Milestone description against the version the editing started from; discarding shows the latest (PFI-253)', async () => {
+    const milestone = (over: object = {}) => ({ id: 'm1', projectId: 'p', name: 'Launch', description: 'Description', targetOn: '2026-11-10', state: 'OPEN', reachedAt: null, version: 5, ...over })
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([ticket({ id: 'a', title: 'One' })]))
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [], milestones: [milestone()] })
+    api.updateMilestone.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'stale')).mockResolvedValue({})
+    const view = mountPlanning()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Milestones' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit description' }))
+    const box = await realEditor()
+    fireEvent.input(box, { target: { value: 'Mine' } })
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [], milestones: [milestone({ description: 'Theirs', version: 6 })] })
+    await act(() => view.client.invalidateQueries({ queryKey: ['project-planning'] }))
+    await act(() => new Promise((done) => setTimeout(done, 20)))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.updateMilestone).toHaveBeenCalledWith('m1', { expectedVersion: 5, description: 'Mine' }))
+    const discard = await screen.findByRole('button', { name: 'Discard mine and show the latest' })
+    expect(box.value).toBe('Mine')
+    fireEvent.click(discard)
+    await waitFor(() => expect(box.value).toBe('Theirs'))
+    fireEvent.input(box, { target: { value: 'Theirs, and more' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.updateMilestone).toHaveBeenLastCalledWith('m1', { expectedVersion: 6, description: 'Theirs, and more' }))
   })
 
   it('shows a Milestone description and lets only a manager edit it (PFI-106)', async () => {
@@ -946,6 +1109,41 @@ describe('Planning page', () => {
     fireEvent.change(when, { target: { value: '2099-03-04T09:30' } })
     fireEvent.click(screen.getByRole('button', { name: 'Close Sprint' }))
     await waitFor(() => expect(api.sprintCommand).toHaveBeenCalledWith('s1', 'complete', 2, expect.any(String), null, { mode: 'AT', at: '2099-03-04T00:30:00Z' }))
+  })
+
+  it('does not read the close preview of a Sprint again once it is being completed (PFI-258)', async () => {
+    const active = { id: 's1', projectId: 'p', name: 'Sprint 1', goal: null, state: 'ACTIVE', startsOn: '2026-11-02', endsOn: '2026-11-13', version: 2, startedAt: null, endedAt: null }
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([]))
+    api.getProjectPlanning.mockResolvedValue({ canManage: true, sprints: [active], milestones: [] })
+    api.getSprintResults.mockResolvedValue({ sprint: active, baselineCount: 0, baselineRecordedAt: null, results: [] })
+    api.getSprintClosePreview.mockClear().mockResolvedValue({ sprintId: 's1', sprintVersion: 2, done: [], canceled: [], unfinished: [], targets: [], defaultTargetId: null })
+    const view = mountPlanning()
+    // The realtime change of the completion arrives while the dialog is still open, before the answer.
+    api.sprintCommand.mockImplementation(async () => {
+      // A message from the server comes in a later task, after the page has seen the press.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await view.client.invalidateQueries({ queryKey: queryKeys.all.sprintPreview })
+      return { ...active, state: 'COMPLETED' }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete' }))
+    await screen.findByRole('radio', { name: 'Backlog' })
+    fireEvent.click(screen.getByRole('button', { name: 'Close Sprint' }))
+    await waitFor(() => expect(screen.queryByRole('radio', { name: 'Backlog' })).toBeNull())
+    // The server refuses a preview of a Sprint that is over (409).
+    expect(api.getSprintClosePreview).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells a reached Milestone to be reopened before it can be canceled and deleted (PFI-258)', async () => {
+    api.getProjectBoard.mockResolvedValue(fixtureBoard([]))
+    api.getProjectPlanning.mockResolvedValue({
+      canManage: true,
+      sprints: [],
+      milestones: [{ id: 'm1', projectId: 'p', name: 'Launch', description: null, targetOn: null, state: 'REACHED', reachedAt: null, version: 2 }],
+    })
+    mountPlanning()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Milestones' }))
+    expect(await screen.findByText('Reopen this milestone, then cancel it.')).toBeTruthy()
+    expect(screen.queryByText('Cancel this milestone first.')).toBeNull()
   })
 
   it('sends an immediate archive when that is chosen', async () => {

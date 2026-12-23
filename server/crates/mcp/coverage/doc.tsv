@@ -10,6 +10,7 @@ GET	/v1/docs/{id}/versions/{versionNo}	tool	doc_version_get
 POST	/v1/docs/{id}/versions/{versionNo}/restore	tool	doc_version_restore
 POST	/v1/docs/{id}/move	tool	doc_move
 PUT	/v1/docs/{id}/visibility	tool	doc_set_visibility
+PUT	/v1/docs/{id}/access	tool	doc_set_visibility + doc_set_participants
 GET	/v1/docs/{id}/participants	tool	doc_participants
 PUT	/v1/docs/{id}/participants	tool	doc_set_participants
 GET	/v1/docs/{id}/comments	tool	doc_comment_list

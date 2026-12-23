@@ -1,10 +1,11 @@
 import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { TypedDialog } from '../../ui/TypedDialog'
 import { ShortMarkdownField } from '../markdown-editor/ShortField'
 import { shortLength, shortText } from '../markdown-editor/shortCount'
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'react-router'
 import type { TransitionExtra } from '@penfii/api-client'
-import { Button, Dialog } from '../../design/ui'
+import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
 import { moveErrorKey } from './moveErrors'
@@ -68,6 +69,11 @@ type Prompt = {
 /** Runs status changes and opens the dialog when one needs a choice or input. Render `dialog` once beside the caller. */
 export function useTransitionFlow(): { run: TransitionRunner; dialog: ReactNode } {
   const [prompt, setPrompt] = useState<Prompt | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const run = useCallback<TransitionRunner>(async (target, stateName, attempt) => {
     try {
       await attempt({})
@@ -75,6 +81,8 @@ export function useTransitionFlow(): { run: TransitionRunner; dialog: ReactNode 
     } catch (cause) {
       const need = transitionNeed(cause)
       if (!need) return { ok: false, cause, cancelled: false }
+      // The screen that would ask is gone (left, or lost, while the first try was on its way): no dialog will ever answer.
+      if (!mounted.current) return { ok: false, cause, cancelled: true }
       return new Promise<TransitionOutcome>((settle) => setPrompt({ target, stateName, attempt, need, settle }))
     }
   }, [])
@@ -201,7 +209,7 @@ function TransitionDialog({ prompt, onDone }: { prompt: Prompt; onDone: (outcome
 
   const set = <K extends keyof Values>(key: K, value: Values[K]) => setValues((current) => ({ ...current, [key]: value }))
   return (
-    <Dialog open title={prompt.stateName ? t('transition.title', { state: prompt.stateName }) : t('transition.title.plain')} onClose={cancel} size="md">
+    <TypedDialog open title={prompt.stateName ? t('transition.title', { state: prompt.stateName }) : t('transition.title.plain')} onClose={cancel} size="md">
       <form
         className="transition-dialog"
         aria-labelledby={headingId}
@@ -325,6 +333,6 @@ function TransitionDialog({ prompt, onDone }: { prompt: Prompt; onDone: (outcome
           <Button type="submit" disabled={busy || !ready} aria-disabled={busy || !ready}>{busy ? t('transition.submitting') : t('transition.submit')}</Button>
         </div>
       </form>
-    </Dialog>
+    </TypedDialog>
   )
 }

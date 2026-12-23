@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { decodeDraft, encodeDraft } from '../modules/markdown-editor/draft'
-import { clearOwnDraft, findDraft, ownDraft, takeDraft, writeOwnDraft } from './tabDrafts'
+import { clearOwnDraft, dropDraft, findDraft, ownDraft, settleOwnDraft, takeDraft, writeOwnDraft } from './tabDrafts'
 
 /** A comment untouched for this long is not offered again (as for the create-ticket form). */
 const KEEP_MS = 14 * 24 * 60 * 60 * 1000
@@ -50,23 +51,26 @@ export function useKeptDraft(base: string | null): [string, (next: string) => vo
     // Only text typed before the person was known is written here; a kept draft keeps its own time.
     if (latest.current.trim() !== '' && ownDraft(base) === null) writeOwnDraft(base, encodeDraft(latest.current))
     let live = true
-    void findDraft(base, savedAtOf).then((found) => {
+    void findDraft(base, savedAtOf).then(async (found) => {
       if (!live || found.tab === null || found.raw === null) return
       const kept = readable(found.raw)
-      // Too old or unreadable: it is not offered, and it is removed with the rest of this tab's text.
+      // Too old or unreadable: it is not offered, and that tab's key is all that is removed.
       if (kept === null) {
-        takeDraft(base, found.tab)
-        clearOwnDraft(base)
+        await dropDraft(base, found.tab, found.raw)
         return
       }
-      takeDraft(base, found.tab)
-      // Never over something the person already started typing here.
-      setState((current) => (current.base === base && current.text === '' ? { base, text: kept } : current))
+      // Not over anything typed here meanwhile (spaces too: they keep no draft). What is taken is on screen before
+      // the next keystroke, which would otherwise replace it.
+      await takeDraft(base, found.tab, {
+        onlyIf: () => live && latest.current === '',
+        onTaken: (raw) => flushSync(() => setState({ base, text: readable(raw) ?? kept })),
+      })
     })
     return () => { live = false }
   }, [base])
 
   const set = useCallback((next: string) => {
+    latest.current = next
     setState({ base, text: next })
     if (!base) return
     if (next.trim() === '') clearOwnDraft(base)
@@ -75,7 +79,7 @@ export function useKeptDraft(base: string | null): [string, (next: string) => vo
 
   const clear = useCallback(() => {
     setState({ base, text: '' })
-    if (base) clearOwnDraft(base)
+    if (base) settleOwnDraft(base)
   }, [base])
 
   return [text, set, clear]

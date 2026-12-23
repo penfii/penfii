@@ -4,6 +4,7 @@ import { expect, test } from '../support/test'
 import { accountA, accountB, passwordFor } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
 import { projectSocketReady, userSocketReady } from '../support/multiUser'
+import { passTime, trackLiveSockets } from '../support/heartbeats'
 
 // PFI-201: the app read the same data again on every screen, section and focus. Answers now stay current for a while.
 // The requests are counted, and the cases that longer freshness could break are driven: a change made by the same person
@@ -87,6 +88,7 @@ test('coming back to the tab reads the Board and the Docs tree only once they ar
   const project = await owner.createProject(workspaceId, `QA freshness ${tag()}`)
   await owner.createTicket(project.id, 'Stays current')
   await page.clock.install()
+  await trackLiveSockets(page)
   await logIn(page, accountA.email)
   const reads = countReads(page)
   const board = `/v1/projects/${project.id}/board`
@@ -104,13 +106,13 @@ test('coming back to the tab reads the Board and the Docs tree only once they ar
     await page.waitForLoadState('networkidle')
 
     reads.reset()
-    await page.clock.fastForward('00:40')
+    await passTime(page, 40_000)
     const focused = page.waitForRequest((sent) => new URL(sent.url()).pathname === `/v1/workspaces/${workspaceId}/space`)
     await focusTab(page)
     await focused // Something older than the default time was read: the focus was noticed.
     expect(reads.of(path), `${path} after 40 s`).toBe(0)
 
-    await page.clock.fastForward('05:00')
+    await passTime(page, 5 * 60_000)
     const again = page.waitForRequest((sent) => new URL(sent.url()).pathname === path)
     await focusTab(page)
     await again
@@ -136,6 +138,7 @@ test('a channel read on another device loses its badge when the person comes bac
     expect(sent.ok(), await sent.text()).toBe(true)
 
     await page.clock.install()
+    await trackLiveSockets(page)
     await logIn(page, accountA.email)
     const ready = userSocketReady(page)
     await page.goto(`/w/${workspaceId}/chat`)
@@ -150,7 +153,7 @@ test('a channel read on another device loses its badge when the person comes bac
     await elsewhere.goto(`/w/${workspaceId}/c/${channel.id}`)
     expect((await read).ok()).toBe(true)
 
-    await page.clock.fastForward('00:40')
+    await passTime(page, 40_000)
     await focusTab(page)
     await expect(row.locator('.unread-count')).toHaveCount(0)
   } finally {

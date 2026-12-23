@@ -427,6 +427,9 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
 .pdf-failure-actions { display: flex; align-items: center; gap: 0.6rem; }
 .pdf-failure-actions .attachment-action { color: var(--text); }
 .media-viewer.kind-pdf .pdf-viewer:has(.pdf-failure) { justify-content: center; }
+/* A PDF's name and controls lie over the screen the viewer was opened from, not over a picture: there they are opaque.
+   Images and video keep the see-through bar. */
+.media-viewer.kind-pdf .media-viewer-bar, .media-viewer.kind-pdf .pdf-toolbar, .media-viewer.kind-pdf .pdf-status { background: var(--media-bg); }
 @media (max-width: 640px) {
   .pdf-toolbar { gap: 0.2rem; padding: 0.3rem 0.5rem; }
   .pdf-tool { min-width: 44px; padding: 0 0.4rem; }
@@ -500,6 +503,15 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
 /* M49: the header of the main conversation holds only the unread mark; it sits inside the pane, not on its edge. */
 .transcript > .transcript-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-4) 0; }
 .transcript > .transcript-head h2 { margin: 0; }
+/* PFI-242: the unread mark over the top of the list. It takes no room, and only its button takes a press. */
+.transcript > .transcript-head.is-floating { position: relative; z-index: 3; height: 0; padding: 0; justify-content: center; align-items: flex-start; pointer-events: none; }
+.is-floating > .unread-flag { display: inline-flex; align-items: center; min-height: 1.5rem; margin-top: 0.125rem; border: 1px solid transparent; box-shadow: 0 1px 3px color-mix(in srgb, var(--shadow-colour) 8%, transparent); }
+.is-floating > button.unread-flag { pointer-events: auto; }
+/* The mark grows with the reader's text while the spacing tokens do not: room for it over the first date line at any text size (at the
+   default size this is the padding the list has anyway). It does not depend on there being a mark, so nothing moves with it. */
+.transcript > .scroller { padding-top: max(var(--space-3), calc(1.75rem - var(--space-4))); }
+/* What is scrolled or focused into view comes to rest below the mark. */
+.is-floating + .scroller { scroll-padding-top: 1.75rem; }
 /* M49: the line before the first unread message of the conversation as it was opened. */
 .unread-line { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; color: var(--danger); font-size: 0.75rem; font-weight: 600; }
 .unread-line::before, .unread-line::after { content: ''; flex: 1; border-top: 1px solid var(--danger); }
@@ -693,6 +705,8 @@ button.unread-flag { border: 0; cursor: pointer; font: inherit; font-size: 0.75r
   :root { --message-margin: 0px; --message-pad: var(--space-3); --message-avatar: 32px; --message-gap: 0.625rem; }
 }
 .conversation > .column:not(.thread-column) .scroller > * { margin-inline: var(--chat-side) var(--chat-side-end); }
+/* "No messages" and "Loading" start where a message row does; on a phone there is no side margin to keep them off the edge. */
+.conversation > .column:not(.thread-column) .scroller > p { padding-inline: calc(var(--message-margin) + var(--message-pad)); }
 .conversation > .column:not(.thread-column) > :is(.join-bar, .read-only-note, .form-error) { margin-inline: var(--chat-side) var(--chat-side-end); }
 @media (min-width: 641px) {
   /* On a wide screen the block stops at --measure-chat (about 85 characters of text) instead of running the whole width; the thread and the empty space are beside it. */

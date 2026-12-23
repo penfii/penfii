@@ -404,7 +404,7 @@ async fn restricted_docs_follow_core_visibility_and_roles(pool: PgPool) {
     assert_eq!(error_code(&reply), "not_found");
 
     // Sharing: the member becomes a VIEWER; reads work, writes do not.
-    let shared = call(&env, &owner, "doc_set_participants", json!({"docId": doc_id, "participants": [{"userId": env.owner_id, "role": "MANAGER"}, {"userId": member_id, "role": "VIEWER"}]})).await;
+    let shared = call(&env, &owner, "doc_set_participants", json!({"docId": doc_id, "participants": [{"userId": env.owner_id, "role": "MANAGER"}, {"userId": member_id, "role": "VIEWER"}], "expectedParticipants": [{"userId": env.owner_id, "role": "MANAGER"}]})).await;
     assert!(ok(&shared), "{:?}", shared.body);
     let reply = call(&env, &member, "doc_get", json!({"docId": doc_id})).await;
     assert!(ok(&reply), "{:?}", reply.body);
@@ -431,7 +431,7 @@ async fn restricted_docs_follow_core_visibility_and_roles(pool: PgPool) {
         &env,
         &owner,
         "doc_set_visibility",
-        json!({"docId": doc_id, "visibility": "WORKSPACE"}),
+        json!({"docId": doc_id, "visibility": "WORKSPACE", "expected": {"visibility": "RESTRICTED"}}),
     )
     .await;
     assert!(ok(&open), "{:?}", open.body);
@@ -686,4 +686,143 @@ async fn the_trash_is_listed_and_restored_by_tools_and_never_erased_by_one(pool:
     let reader = token_for(&env, &env.owner_cookie, "workspace:read doc:read").await;
     let again = call(&env, &reader, "doc_restore", json!({"docId": leaf})).await;
     assert_eq!(error_code(&again), "insufficient_scope");
+}
+
+/// The same rule over MCP: the refusal names what to read and where to send it, and nothing changes.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_sharing_change_that_gives_access_needs_what_was_read(pool: PgPool) {
+    let env = setup(pool).await;
+    let owner = token_for(&env, &env.owner_cookie, "workspace:read doc:read doc:write").await;
+    let created = call(
+        &env,
+        &owner,
+        "doc_create",
+        json!({"workspaceId": env.workspace_id, "title": "Shared", "content": markdown("x")}),
+    )
+    .await;
+    let doc_id = structured(&created)["id"].clone();
+    let me = json!({"userId": env.owner_id, "role": "MANAGER"});
+    let closed = call(
+        &env,
+        &owner,
+        "doc_set_visibility",
+        json!({"docId": doc_id, "visibility": "RESTRICTED"}),
+    )
+    .await;
+    assert!(ok(&closed), "narrowing needs no read: {:?}", closed.body);
+
+    let stale = json!({"visibility": "WORKSPACE"});
+    for args in [
+        json!({"docId": doc_id, "visibility": "WORKSPACE"}),
+        json!({"docId": doc_id, "visibility": "WORKSPACE", "expected": stale}),
+    ] {
+        let reply = call(&env, &owner, "doc_set_visibility", args).await;
+        assert_eq!(error_code(&reply), "version_conflict", "{:?}", reply.body);
+    }
+    add_member(&env, "newcomer@penfii.test", "MEMBER").await;
+    let newcomer_id = user_id(&env, "newcomer@penfii.test").await;
+    let list = json!([me, {"userId": newcomer_id, "role": "EDITOR"}]);
+    let refused = call(
+        &env,
+        &owner,
+        "doc_set_participants",
+        json!({"docId": doc_id, "participants": list}),
+    )
+    .await;
+    assert_eq!(error_code(&refused), "version_conflict");
+    assert!(
+        refused.body.to_string().contains("expectedParticipants"),
+        "{:?}",
+        refused.body
+    );
+    let reply = call(&env, &owner, "doc_get", json!({"docId": doc_id})).await;
+    assert_eq!(structured(&reply)["visibility"], "RESTRICTED");
+    let reply = call(&env, &owner, "doc_participants", json!({"docId": doc_id})).await;
+    assert!(
+        !structured(&reply)
+            .to_string()
+            .contains(&newcomer_id.to_string())
+    );
+
+    let added = call(
+        &env,
+        &owner,
+        "doc_set_participants",
+        json!({"docId": doc_id, "participants": list, "expectedParticipants": [me]}),
+    )
+    .await;
+    assert!(ok(&added), "{:?}", added.body);
+
+    // A list read before somebody was taken off does not put them back, as a viewer or as a manager.
+    for role in ["VIEWER", "MANAGER"] {
+        let newcomer = json!({"userId": newcomer_id, "role": role});
+        let set = |participants: Value, expected: Option<Value>| {
+            let mut args = json!({"docId": doc_id, "participants": participants});
+            if let Some(expected) = expected {
+                args["expectedParticipants"] = expected;
+            }
+            call(&env, &owner, "doc_set_participants", args)
+        };
+        let reply = call(&env, &owner, "doc_participants", json!({"docId": doc_id})).await;
+        let now: Vec<Value> = structured(&reply)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| json!({"userId": p["userId"], "role": p["role"]}))
+            .collect();
+        let old = json!([me, newcomer]);
+        let given = set(old.clone(), Some(json!(now))).await;
+        assert!(ok(&given), "{:?}", given.body);
+        let taken = set(json!([me]), None).await;
+        assert!(ok(&taken), "taking off needs no read: {:?}", taken.body);
+        for expected in [None, Some(old.clone())] {
+            let reply = set(old.clone(), expected).await;
+            assert_eq!(error_code(&reply), "version_conflict", "{:?}", reply.body);
+        }
+        let reply = call(&env, &owner, "doc_participants", json!({"docId": doc_id})).await;
+        assert!(
+            !structured(&reply)
+                .to_string()
+                .contains(&newcomer_id.to_string())
+        );
+    }
+}
+
+/// Removing a member keeps the participant row of whoever made the page; closing that page still needs no read.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn closing_a_page_whose_creator_has_left_needs_no_read(pool: PgPool) {
+    let env = setup(pool).await;
+    let cookie = add_member(&env, "maker@penfii.test", "MEMBER").await;
+    let maker_id = user_id(&env, "maker@penfii.test").await;
+    let maker = token_for(&env, &cookie, "workspace:read doc:read doc:write").await;
+    let owner = token_for(&env, &env.owner_cookie, "workspace:read doc:read doc:write").await;
+    let created = call(
+        &env,
+        &maker,
+        "doc_create",
+        json!({"workspaceId": env.workspace_id, "title": "Theirs", "content": markdown("x"), "visibility": "WORKSPACE",
+               "participants": [{"userId": maker_id, "role": "MANAGER"}, {"userId": env.owner_id, "role": "MANAGER"}]}),
+    )
+    .await;
+    assert!(ok(&created), "{:?}", created.body);
+    let doc_id = structured(&created)["id"].clone();
+    let removed = rest(
+        &env,
+        "DELETE",
+        &format!("/v1/workspaces/{}/members/{maker_id}", env.workspace_id),
+        &env.owner_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert!(removed.status.is_success(), "{:?}", removed.body);
+
+    let closed = call(
+        &env,
+        &owner,
+        "doc_set_visibility",
+        json!({"docId": doc_id, "visibility": "RESTRICTED"}),
+    )
+    .await;
+    assert!(ok(&closed), "{:?}", closed.body);
 }

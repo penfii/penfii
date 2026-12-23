@@ -229,15 +229,16 @@ export function newAction(kind: string): Action {
 // Variables
 // ---------------------------------------------------------------------------------------------------------------------
 
-const TICKET_VARIABLES = ['ticket.key', 'ticket.title', 'ticket.url', 'ticket.status', 'ticket.priority', 'ticket.assignee', 'ticket.assigneeName', 'ticket.dueOn']
-const EVENT_FIELDS = ['status', 'priority', 'assignee', 'dueOn', 'title']
+const TICKET_VARIABLES = ['ticket.key', 'ticket.title', 'ticket.url', 'ticket.statusName', 'ticket.status', 'ticket.priority', 'ticket.assignee', 'ticket.assigneeName', 'ticket.dueOn']
+const EVENT_FIELDS = ['statusName', 'status', 'priority', 'assignee', 'dueOn', 'title']
+const EVENT_VARIABLES = EVENT_FIELDS.flatMap((field) => [`event.before.${field}`, `event.after.${field}`])
 
 /** The variables valid for this trigger, for the picker. */
 export function variablesFor(trigger: Trigger, hasSearch = false): string[] {
   const list = ['actor.id', 'actor.name', 'today']
   if (hasSearch) list.push(...SEARCH_VARIABLES)
   if (trigger.kind !== 'SCHEDULE' || trigger.targetFilter) list.unshift(...TICKET_VARIABLES)
-  if (trigger.kind === 'EVENT') for (const field of EVENT_FIELDS) list.push(`event.before.${field}`, `event.after.${field}`)
+  if (trigger.kind === 'EVENT') list.push(...EVENT_VARIABLES)
   if (trigger.kind === 'MANUAL') for (const v of trigger.variables) if (v.name) list.push(`input.${v.name}`)
   return list
 }
@@ -247,7 +248,7 @@ export function variableLabel(name: string): MessageKey | null {
   return KNOWN_VARIABLE_KEYS.has(name) ? key : null
 }
 
-const KNOWN_VARIABLE_KEYS = new Set([...TICKET_VARIABLES, ...SEARCH_VARIABLES, 'actor.id', 'actor.name', 'today'])
+const KNOWN_VARIABLE_KEYS = new Set([...TICKET_VARIABLES, ...EVENT_VARIABLES, ...SEARCH_VARIABLES, 'actor.id', 'actor.name', 'today'])
 
 /** A problem's JSON pointer to the editor step it belongs to. */
 export function stepOf(pointer: string): 'when' | 'if' | 'then' | 'settings' | 'preview' | 'history' {

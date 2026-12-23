@@ -110,6 +110,9 @@ Variables are written `{{name}}`, with an optional default `{{name|default:"text
 `ticket.key`, `ticket.url`, `ticket.title`, `ticket.dueOn`, `ticket.assignee`, `ticket.assigneeName`, ...),
 `actor.id`, `actor.name`, `event.before.*`, `event.after.*`, `today`, `input.<name>` (manual variables),
 `created.*` (a Ticket an earlier step made), and `search.count`, `search.list`, `search.more`, `search.truncated`.
+`ticket.status`, `event.before.status` and `event.after.status` are workflow state **ids**, as conditions compare
+them; for text people read, use `ticket.statusName`, `event.before.statusName` and `event.after.statusName`. A name is
+filled in only for a state of a Project in the rule's scope.
 A missing variable without a default fails the step (`missing_variable:<name>`).
 `ticket.url` is the address `/t/<KEY>`: written as a Markdown link (`[open]({{ticket.url}})`), it opens the Ticket in the web
 app, which looks the key up in the reader's workspaces (a key from before a Move still works).

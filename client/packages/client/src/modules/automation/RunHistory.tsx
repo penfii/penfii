@@ -11,6 +11,7 @@ import { automationKeys } from './keys'
 import { useRememberedScroll } from './listScroll'
 import { ACTIONS } from './model'
 import { reasonFor } from './runReasons'
+import { QueryError } from '../../ui/QueryError'
 
 const GOOD = new Set(['SUCCEEDED', 'NO_MATCH'])
 const RESULTS = ['SUCCEEDED', 'NO_MATCH', 'PARTIAL', 'FAILED', 'BLOCKED_PERMISSION', 'BLOCKED_WORKFLOW', 'BLOCKED_MAPPING', 'BLOCKED_LOOP', 'QUEUED', 'RUNNING', 'SKIPPED', 'CANCELED'] as const
@@ -147,7 +148,7 @@ function RunSteps({ runId, invalidate }: { runId: string; invalidate: readonly u
       void queryClient.invalidateQueries({ queryKey: automationKeys.run(runId) })
     },
   })
-  if (!detail.data) return <p className="hint" role="status">{t('loading')}</p>
+  if (!detail.data) return detail.isError ? <QueryError query={detail} compact /> : <p className="hint" role="status">{t('loading')}</p>
   const { steps, canRetry, run } = detail.data
   return (
     <div className="automation-run-steps">

@@ -453,7 +453,14 @@ async fn decorate(
                     .await?
                     .map_or(Value::Null, |p| json!(p)),
                 };
-                json!({"type": "ticket", "ticketId": id, "projectId": project})
+                let mut link = json!({"type": "ticket", "ticketId": id, "projectId": project});
+                // A mention is read where it was written. Older clients open the Ticket.
+                if row.kind == "mention.user"
+                    && let Some(comment) = row.decision.get("commentId").filter(|v| !v.is_null())
+                {
+                    link["commentId"] = comment.clone();
+                }
+                link
             }
             "MESSAGE" => json!({
                 "type": "message", "messageId": id,

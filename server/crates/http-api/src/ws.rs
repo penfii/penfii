@@ -27,6 +27,14 @@ use axum::routing::get;
 // (`AppState::ws_session_recheck`, 15 seconds). A web session that was revoked (a device signed out, a
 // password changed or reset, the account disabled) or has expired ends its sockets within this time;
 // before this check a socket stayed open for as long as it was connected.
+//
+// Each check also sends a heartbeat: a browser cannot see a connection that died without closing, so it takes one that
+// stays silent for twice the period as dead. The user socket's heartbeat carries the access version as well, for the
+// changes that end no socket (another process, a Ticket moved or trashed).
+
+/// The most time the database work of one check takes together. A heartbeat held back by a busy database would have
+/// every browser reconnect at once and add to the load.
+const CHECK_LIMIT: Duration = Duration::from_secs(5);
 
 /// The session a socket was opened with, asked about again on a timer. Only a session that is
 /// really over ends the socket; a database that does not answer for a moment does not (the next
@@ -35,22 +43,29 @@ struct SessionWatch {
     pool: sqlx::PgPool,
     token: String,
     every: tokio::time::Interval,
+    /// The period in whole seconds, rounded up: told to the client, which judges silence by it.
+    heartbeat_sec: u64,
 }
 
 impl SessionWatch {
     async fn new(state: &AppState, headers: &HeaderMap) -> Self {
-        let mut every =
-            tokio::time::interval(state.ws_session_recheck.max(Duration::from_millis(10)));
-        every.tick().await;
+        let period = state.ws_session_recheck.max(Duration::from_millis(10));
+        // The first check comes at a random point of the period: after a restart everyone connects within a second, and
+        // would otherwise ask the database in the same instant for as long as they stay connected.
+        let first = Uuid::new_v4().as_u128() % period.as_nanos();
+        let first = Duration::from_nanos(u64::try_from(first).unwrap_or_default());
+        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + first, period);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         Self {
             pool: state.pool.clone(),
             token: extract::session_token(headers).unwrap_or_default(),
             every,
+            heartbeat_sec: period.as_secs() + u64::from(period.subsec_nanos() > 0),
         }
     }
 
     /// Resolves when a check is due. Cancelling it loses nothing, so it can be a `select!` arm; the check
-    /// itself is [`Self::ended`], run in the arm's body so a busy socket cannot keep cancelling it.
+    /// itself is [`Self::check`], run in the arm's body so a busy socket cannot keep cancelling it.
     async fn due(&mut self) {
         self.every.tick().await;
     }
@@ -59,6 +74,38 @@ impl SessionWatch {
     async fn ended_by(&self, event: &ChangeNotice, user_id: Uuid) -> bool {
         matches!(event, ChangeNotice::Session { user_id: target } if *target == user_id)
             && self.ended().await
+    }
+
+    /// The session check of one tick. `Err`: the session is over, and the socket has been told. Otherwise the time by
+    /// which whatever else this tick reads must be done. A database that does not answer in time ends nothing, as for any
+    /// database that does not answer: the check comes again next period, every request of an ended session is refused,
+    /// and a sign-out in this process closes the socket at once.
+    async fn check<S>(&self, sink: &mut S) -> Result<tokio::time::Instant, ()>
+    where
+        S: SinkExt<Message> + Unpin,
+    {
+        let by = tokio::time::Instant::now() + CHECK_LIMIT;
+        if tokio::time::timeout_at(by, self.ended())
+            .await
+            .unwrap_or(false)
+        {
+            close_session(sink).await;
+            return Err(());
+        }
+        Ok(by)
+    }
+
+    /// One tick of a socket that only says it is alive. `Err` ends the socket.
+    async fn beat<S>(&self, sink: &mut S) -> Result<(), ()>
+    where
+        S: SinkExt<Message> + Unpin,
+    {
+        self.check(sink).await?;
+        send_json(
+            sink,
+            &json!({"v":1,"type":"heartbeat","heartbeatSec":self.heartbeat_sec}),
+        )
+        .await
     }
 
     /// Whether the session is over.
@@ -290,13 +337,13 @@ async fn handle_project(
     }
     let _ = send_json(
         &mut sink,
-        &json!({"v":1,"type":"project.ready","projectId":project_id,"headSeq":head}),
+        &json!({"v":1,"type":"project.ready","projectId":project_id,"headSeq":head,"heartbeatSec":watch.heartbeat_sec}),
     )
     .await;
     loop {
         tokio::select! {
             incoming=stream.next()=>match incoming {Some(Ok(Message::Ping(payload)))=>{if sink.send(Message::Pong(payload)).await.is_err(){return;}},Some(Ok(Message::Close(_)))|None=>return,Some(Err(_))=>return,_=>{}},
-            _=watch.due()=>{ if watch.ended().await { close_session(&mut sink).await; return; } },
+            _=watch.due()=>{ if watch.beat(&mut sink).await.is_err() { return; } },
             event=rx.recv()=>{
                 let event = match event {
                     Ok(event) => event,
@@ -424,8 +471,7 @@ async fn handle(
                 }
             }
             _ = watch.due() => {
-                if watch.ended().await {
-                    close_session(&mut sink).await;
+                if watch.beat(&mut sink).await.is_err() {
                     return;
                 }
             }
@@ -592,14 +638,15 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
     // The version is read after the subscription: a change that commits after this read is announced on `rx` (an access
     // change ends this socket) or is in the version the next connection reads, and one that committed before it is in this one.
     // When it cannot be read the frame has none, and the client reads everything that depends on access again.
-    let mut ready = json!({"v":1,"type":"user.ready"});
+    let mut ready = json!({"v":1,"type":"user.ready","heartbeatSec":watch.heartbeat_sec});
     if let Ok(version) = penfii_core::platform::access_version(&state.pool, user_id).await {
         ready["accessVersion"] = json!(version);
     }
     let _ = send_json(&mut sink, &ready).await;
     // Conversations that changed since the last "unread.changed": looked at together, at most once per window, so a busy
-    // channel costs one membership check and one frame a second. The frame names the changed conversations the person
-    // counts and may read at that moment, and no other; when that cannot be said it names none.
+    // channel costs one membership check and one frame a Workspace a second. A frame names a Workspace and its changed
+    // conversations the person counts and may read at that moment, and no other; when that cannot be said, one frame
+    // names neither.
     let mut window = UnreadWindow::default();
     let mut workspaces = WorkspaceSet::load(&state.pool, user_id).await;
     let mut flush_at: Option<tokio::time::Instant> = None;
@@ -607,18 +654,22 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
         tokio::select! {
             _ = async { match flush_at { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
                 flush_at = None;
-                let frame = match window.take() {
-                    Flush::Nothing => None,
+                let frames = match window.take() {
+                    Flush::Nothing => Vec::new(),
                     // Too many to keep: it can no longer be said which changed, so the screen counts everything again.
-                    Flush::Tell => Some(json!({"v":1,"type":"unread.changed"})),
-                    Flush::Ask(ids) => match conversation::counted_unread_for(&state.pool, user_id, &ids).await {
-                        Ok(counted) if counted.is_empty() => None,
-                        Ok(counted) => Some(json!({"v":1,"type":"unread.changed","conversationIds":counted})),
-                        // Not knowing is told as a change of anything.
-                        Err(_) => Some(json!({"v":1,"type":"unread.changed"})),
-                    },
+                    Flush::Tell => vec![json!({"v":1,"type":"unread.changed"})],
+                    Flush::Ask(noted) => {
+                        let ids: Vec<Uuid> = noted.iter().map(|(id, _)| *id).collect();
+                        match conversation::counted_unread_for(&state.pool, user_id, &ids).await {
+                            Ok(counted) => unread_frames(&noted, &counted),
+                            // Not knowing is told as a change of anything.
+                            Err(_) => vec![json!({"v":1,"type":"unread.changed"})],
+                        }
+                    }
                 };
-                if let Some(frame) = frame && send_json(&mut sink, &frame).await.is_err() { return; }
+                for frame in frames {
+                    if send_json(&mut sink, &frame).await.is_err() { return; }
+                }
             },
             incoming = stream.next() => match incoming {
                 Some(Ok(Message::Ping(payload))) => { if sink.send(Message::Pong(payload)).await.is_err() { return; } },
@@ -626,12 +677,17 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
                 _ => {}
             },
             _ = watch.due() => {
-                if watch.ended().await {
-                    close_session(&mut sink).await;
-                    return;
+                let Ok(by) = watch.check(&mut sink).await else { return; };
+                let mut beat = json!({"v":1,"type":"user.heartbeat","heartbeatSec":watch.heartbeat_sec});
+                // Without a version when it cannot be read in time: the client learns nothing from this one.
+                if let Ok(Ok(version)) = tokio::time::timeout_at(by, penfii_core::platform::access_version(&state.pool, user_id)).await {
+                    beat["accessVersion"] = json!(version);
                 }
+                if send_json(&mut sink, &beat).await.is_err() { return; }
                 // A Workspace joined since (an invitation) is learned here at the latest.
-                workspaces = WorkspaceSet::load(&state.pool, user_id).await;
+                if let Ok(loaded) = tokio::time::timeout_at(by, WorkspaceSet::load(&state.pool, user_id)).await {
+                    workspaces = loaded;
+                }
             },
             event = rx.recv() => match event {
                 Ok(ChangeNotice::Inbox { user_id: target }) if target == user_id => {
@@ -651,7 +707,7 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
                 }
                 Ok(ChangeNotice::Conversation { conversation_id, workspace_id, .. }) => {
                     if workspaces.concerns(workspace_id) {
-                        window.note(conversation_id);
+                        window.note(conversation_id, workspace_id);
                         flush_at.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(800));
                     }
                 }
@@ -668,6 +724,25 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
     }
 }
 
+/// One "unread.changed" for each Workspace with a counted conversation among those noted.
+fn unread_frames(noted: &[(Uuid, Uuid)], counted: &[Uuid]) -> Vec<Value> {
+    let mut by_workspace = std::collections::BTreeMap::<Uuid, Vec<Uuid>>::new();
+    for (conversation_id, workspace_id) in noted {
+        if counted.contains(conversation_id) {
+            by_workspace
+                .entry(*workspace_id)
+                .or_default()
+                .push(*conversation_id);
+        }
+    }
+    by_workspace
+        .into_iter()
+        .map(|(workspace_id, ids)| {
+            json!({"v":1,"type":"unread.changed","workspaceId":workspace_id,"conversationIds":ids})
+        })
+        .collect()
+}
+
 /// The most conversations one window keeps; past it the window no longer says which changed.
 const UNREAD_WINDOW_CAPACITY: usize = 256;
 
@@ -675,8 +750,8 @@ const UNREAD_WINDOW_CAPACITY: usize = 256;
 #[derive(Debug, PartialEq, Eq)]
 enum Flush {
     Nothing,
-    /// Ask whether any of these is one the person counts.
-    Ask(Vec<Uuid>),
+    /// Ask whether any of these conversations (each with its Workspace) is one the person counts.
+    Ask(Vec<(Uuid, Uuid)>),
     /// More changed than the window keeps: tell without asking.
     Tell,
 }
@@ -684,17 +759,17 @@ enum Flush {
 /// The conversations of this person's Workspaces that changed since the last frame.
 #[derive(Default)]
 struct UnreadWindow {
-    pending: Vec<Uuid>,
+    pending: Vec<(Uuid, Uuid)>,
     overflowed: bool,
 }
 
 impl UnreadWindow {
     /// Notes a change. A conversation past the capacity is not kept, but
     /// remembered as lost, so that the flush tells instead of dropping it.
-    fn note(&mut self, conversation_id: Uuid) {
-        if !self.pending.contains(&conversation_id) {
+    fn note(&mut self, conversation_id: Uuid, workspace_id: Uuid) {
+        if !self.pending.contains(&(conversation_id, workspace_id)) {
             if self.pending.len() < UNREAD_WINDOW_CAPACITY {
-                self.pending.push(conversation_id);
+                self.pending.push((conversation_id, workspace_id));
             } else {
                 self.overflowed = true;
             }
@@ -769,7 +844,7 @@ async fn handle_doc(
     let mut rx = state.changes.subscribe();
     if send_json(
         &mut sink,
-        &json!({"v":1,"type":"doc.ready","docId":page_id}),
+        &json!({"v":1,"type":"doc.ready","docId":page_id,"heartbeatSec":watch.heartbeat_sec}),
     )
     .await
     .is_err()
@@ -784,8 +859,7 @@ async fn handle_doc(
                 _ => {}
             },
             _ = watch.due() => {
-                if watch.ended().await {
-                    close_session(&mut sink).await;
+                if watch.beat(&mut sink).await.is_err() {
                     return;
                 }
             },
@@ -845,16 +919,17 @@ mod tests {
     #[test]
     fn a_window_past_its_capacity_tells_instead_of_dropping() {
         let mut window = UnreadWindow::default();
+        let workspace = Uuid::new_v4();
         for _ in 0..(UNREAD_WINDOW_CAPACITY + 1) {
-            window.note(Uuid::new_v4());
+            window.note(Uuid::new_v4(), workspace);
         }
         assert_eq!(window.take(), Flush::Tell);
         // The next window starts clean.
         assert_eq!(window.take(), Flush::Nothing);
         let one = Uuid::new_v4();
-        window.note(one);
-        window.note(one);
-        assert_eq!(window.take(), Flush::Ask(vec![one]));
+        window.note(one, workspace);
+        window.note(one, workspace);
+        assert_eq!(window.take(), Flush::Ask(vec![(one, workspace)]));
     }
 
     #[test]

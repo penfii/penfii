@@ -8,7 +8,7 @@ import { useEffect } from 'react'
  *
  * `scope` names the object (`ticket:<id>`, `conversation:<id>`); `part` names the box within it (`comment`, `description`).
  */
-export type UnsentPart = 'title' | 'description' | 'comment' | 'message' | 'reply' | 'body'
+export type UnsentPart = 'title' | 'description' | 'comment' | 'message' | 'reply' | 'body' | 'name' | 'status'
 export type UnsentText = { scope: string; part: UnsentPart; text: string }
 
 const texts = new Map<string, UnsentText>()
@@ -24,6 +24,14 @@ export function noteUnsent(scope: string, part: UnsentPart, text: string | null 
 export function unsentTexts(scope: string | null): UnsentText[] {
   return [...texts.values()].filter((entry) => scope === null || entry.scope === scope)
 }
+
+/** The unsent text of the objects inside one (a Project's Sprints and Milestones): every scope that starts with `prefix`. */
+export function unsentTextsUnder(prefix: string): UnsentText[] {
+  return [...texts.values()].filter((entry) => entry.scope.startsWith(prefix))
+}
+
+/** Where the changed text of one Sprint goal or Milestone description is noted; an empty `id` is the start of all of a Project's. */
+export const planningScope = (projectId: string, id: string) => `planning:${projectId}/${id}`
 
 export function forgetUnsent(): void {
   texts.clear()

@@ -6,6 +6,8 @@ import { DownloadLink } from './DownloadLink'
 import { IconButton } from '../../design/ui'
 import { useSheetBack } from '../../design/sheetHistory'
 import { CsvTableView, useCsv } from './CsvPreview'
+import { ACCESS_CHANGED } from '../attention/accessChanged'
+import { RenderBoundary } from '../../ui/RenderBoundary'
 // The PDF viewer and PDF.js load when the first PDF is opened, not with the page.
 const PdfViewer = lazy(() => import('./pdf/PdfViewer').then((module) => ({ default: module.PdfViewer })))
 
@@ -52,6 +54,20 @@ export function MediaViewerHost() {
       listeners.delete(setOpen)
     }
   }, [])
+
+  // What the person may see has changed: the file on screen is asked for (one byte of it) and closed if it is refused now.
+  useEffect(() => {
+    const src = open?.items[open.index]?.src
+    if (!src) return
+    const check = () => {
+      void fetch(src, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', credentials: 'include' }).then((answer) => {
+        void answer.body?.cancel()
+        if ([401, 403, 404].includes(answer.status) && current?.items[current.index]?.src === src) closeMediaViewer()
+      }, () => undefined)
+    }
+    window.addEventListener(ACCESS_CHANGED, check)
+    return () => window.removeEventListener(ACCESS_CHANGED, check)
+  }, [open])
 
   const total = open?.items.length ?? 0
   const index = open?.index ?? 0
@@ -151,7 +167,12 @@ export function MediaViewerHost() {
           )
         ) : null}
         {item.kind === 'csv' ? <CsvFull src={item.src} /> : null}
-        {item.kind === 'pdf' ? <CatalogPart name="pdf"><Suspense fallback={<p className="media-viewer-note" role="status" aria-live="polite">{t('loading')}</p>}><PdfViewer key={item.src} src={item.src} name={item.name} /></Suspense></CatalogPart> : null}
+        {item.kind === 'pdf' ? (
+          // Inside the dialog: a viewer that cannot be drawn leaves the bar and its close button.
+          <RenderBoundary resetKey={item.src}>
+            <CatalogPart name="pdf"><Suspense fallback={<p className="media-viewer-note" role="status" aria-live="polite">{t('loading')}</p>}><PdfViewer key={item.src} src={item.src} name={item.name} /></Suspense></CatalogPart>
+          </RenderBoundary>
+        ) : null}
       </div>
       {total > 1 ? (
         <button type="button" className="media-viewer-step next" aria-label={t('composer.next')} onMouseDown={(event) => event.stopPropagation()} onClick={() => step(1)}>›</button>

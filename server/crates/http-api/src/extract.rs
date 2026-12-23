@@ -4,6 +4,7 @@ use axum::extract::{
     FromRequest, FromRequestParts, MatchedPath, OptionalFromRequestParts, Request,
 };
 use axum::http::request::Parts;
+use futures_util::StreamExt;
 use http::HeaderMap;
 use penfii_contracts::User;
 use penfii_core::{CoreError, identity};
@@ -71,10 +72,8 @@ where
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let (parts, body) = req.into_parts();
-        let bytes =
-            axum::body::Bytes::from_request(Request::from_parts(parts.clone(), body), state)
-                .await
-                .map_err(|error| ApiError::validation(format!("invalid json: {error}")))?;
+        let RawBytes(bytes) =
+            RawBytes::from_request(Request::from_parts(parts.clone(), body), state).await?;
         if bytes.is_empty() {
             return Ok(Self(T::default()));
         }
@@ -83,6 +82,83 @@ where
         serde_json::from_slice::<T>(&bytes)
             .map(Self)
             .map_err(|error| ApiError::validation(error.to_string()))
+    }
+}
+
+/// What a request body may weigh when the route says nothing else.
+const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// How much of a refused body is still read and thrown away. An answer given while the sender is still sending
+/// closes the connection under it, and a proxy then answers 502 instead of passing the refusal on.
+const DRAIN_LIMIT: usize = 32 * 1024 * 1024;
+
+/// A route's own body limit, as a layer on the route.
+#[derive(Clone, Copy)]
+pub enum BodyLimit {
+    Bytes(usize),
+    /// The route takes the text of a Doc page or a template: the limit follows [`DocBodyLimit`].
+    DocText,
+}
+
+/// The body limit of the [`BodyLimit::DocText`] routes, a layer on the whole router.
+#[derive(Clone, Copy)]
+pub struct DocBodyLimit(pub usize);
+
+impl DocBodyLimit {
+    /// Room for a text of the configured size as JSON: a newline or quote takes two bytes for one, and a client that
+    /// escapes everything beyond ASCII writes up to three bytes for one; 64 KiB for the other fields.
+    pub fn for_text(max_content_bytes: u64) -> Self {
+        let max = usize::try_from(max_content_bytes).unwrap_or(usize::MAX);
+        Self(
+            max.saturating_mul(3)
+                .saturating_add(64 * 1024)
+                .max(DEFAULT_BODY_LIMIT),
+        )
+    }
+}
+
+/// The whole body of a request within the route's limit; over it, `413 body_too_large`.
+pub struct RawBytes(pub axum::body::Bytes);
+
+impl<S> FromRequest<S> for RawBytes
+where
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, _: &S) -> Result<Self, Self::Rejection> {
+        let limit = match req.extensions().get::<BodyLimit>() {
+            Some(BodyLimit::Bytes(limit)) => *limit,
+            Some(BodyLimit::DocText) => req
+                .extensions()
+                .get::<DocBodyLimit>()
+                .map_or(DEFAULT_BODY_LIMIT, |limit| limit.0),
+            None => DEFAULT_BODY_LIMIT,
+        };
+        let mut stream = req.into_body().into_data_stream();
+        let mut bytes = Vec::new();
+        let mut read = 0usize;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|error| ApiError::validation(format!("invalid request body: {error}")))?;
+            read = read.saturating_add(chunk.len());
+            if read <= limit {
+                bytes.extend_from_slice(&chunk);
+            } else if read > DRAIN_LIMIT {
+                break;
+            } else {
+                bytes = Vec::new();
+            }
+        }
+        if read > limit {
+            return Err(ApiError::coded_with(
+                http::StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "the request body is too large",
+                serde_json::json!({"limitBytes": limit}),
+            ));
+        }
+        Ok(Self(bytes.into()))
     }
 }
 
@@ -112,9 +188,7 @@ async fn json_bytes<S: Send + Sync>(
             "invalid json: expected `Content-Type: application/json`",
         ));
     }
-    let bytes = axum::body::Bytes::from_request(req, state)
-        .await
-        .map_err(|error| ApiError::validation(format!("invalid json: {error}")))?;
+    let RawBytes(bytes) = RawBytes::from_request(req, state).await?;
     serde_json::from_slice::<NoDuplicateKeys>(&bytes)
         .map_err(|error| ApiError::validation(format!("invalid json: {error}")))?;
     Ok(bytes)

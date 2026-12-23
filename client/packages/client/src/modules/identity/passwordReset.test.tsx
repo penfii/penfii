@@ -89,3 +89,20 @@ describe('the way into the reset page', () => {
     expect(await screen.findByRole('link', { name: 'Forgot your password?' })).toBeTruthy()
   })
 })
+
+describe('a password the server refuses', () => {
+  it('is explained in the reader’s language', async () => {
+    localStorage.setItem('penfii.locale', 'ko-KR')
+    window.history.replaceState(null, '', '/reset-password#secret-token')
+    api.confirmPasswordReset.mockRejectedValue(new ApiError(400, 'validation', 'password is too easy to guess; use a longer phrase that is not a common word or pattern'))
+    renderWithProviders(<ResetPasswordForm />, { route: '/' })
+    const boxes = await waitFor(() => {
+      const found = document.querySelectorAll<HTMLInputElement>('input[type="password"]')
+      expect(found).toHaveLength(2)
+      return found
+    })
+    for (const box of boxes) fireEvent.change(box, { target: { value: 'password password' } })
+    fireEvent.submit(boxes[0]!.form!)
+    expect((await screen.findByRole('alert')).textContent).toContain('너무 쉽게 추측할 수 있는')
+  })
+})

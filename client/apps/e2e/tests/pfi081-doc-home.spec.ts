@@ -214,7 +214,8 @@ test('project draft continues under its parent, survives a reload and recovers a
   await expect(page.getByRole('navigation', { name: 'Document list' }).getByRole('link', { name: parent.title })).toHaveCount(0)
   await recovery.getByRole('button', { name: 'Continue here' }).click()
   await expect(draftTitle).toHaveValue(title)
-  await expect(page).not.toHaveURL(/parent=/)
+  // The draft's own address, not only "no parent": the late close event of the dialog used to go back to the Doc home (PFI-258).
+  await expect(page).toHaveURL(/\/docs\?draft=1$/)
   await page.goBack()
   await expect(draftCard).toContainText(title)
 

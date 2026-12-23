@@ -1,5 +1,5 @@
 import { Suspense, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { Dialog } from '../../design/ui'
 import { useElementWidth } from '../../design/useElementWidth'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -8,7 +8,7 @@ import { useManagesSpaces, useWorkspaceRole } from '../../modules/spaces/useWork
 import { RenderBoundary } from '../../ui/RenderBoundary'
 import '../settingsEntries'
 import { categoryForPath, parseSettingsPath, settingsCategories, type SettingsCategory } from './registry'
-import { settingsBackgroundOf } from './useOpenSettings'
+import { useCloseSettings } from './useOpenSettings'
 import './settings.css'
 
 /** Below this width of the modal's own box the category list and the page take turns (category → page). */
@@ -23,7 +23,6 @@ const STACK_BELOW_PX = 640
 export function SettingsModal({ workspaceId }: { workspaceId: string }) {
   const { t } = useI18n()
   const location = useLocation()
-  const navigate = useNavigate()
   const role = useWorkspaceRole(workspaceId)
   const isManager = isWorkspaceManager(role)
   const managesSpaces = useManagesSpaces(workspaceId)
@@ -34,12 +33,7 @@ export function SettingsModal({ workspaceId }: { workspaceId: string }) {
 
   const categories = useMemo(() => settingsCategories({ workspaceId, isManager, managesSpaces }), [workspaceId, isManager, managesSpaces])
   const current = categoryForPath(categories, parseSettingsPath(location.pathname)?.path ?? '')
-  const background = settingsBackgroundOf(location.state)
-
-  const close = () => {
-    if (background) void navigate(-1)
-    else void navigate(`/w/${workspaceId}`, { replace: true })
-  }
+  const close = useCloseSettings(workspaceId)
 
   const here = `${location.pathname}${location.search}`
   const href = (category: SettingsCategory) => category.screen?.(workspaceId) ?? `/w/${workspaceId}/settings${category.path}`

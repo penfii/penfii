@@ -949,6 +949,39 @@ describe('files', () => {
     expect(upload).not.toHaveBeenCalled()
   })
 
+  it('an empty file is named as the reason, is not sent, and can only be removed', async () => {
+    const upload = vi.fn()
+    const summary = vi.fn()
+    renderWithProviders(<Host files={provider(upload)} onUploadsChange={summary} />)
+    fireEvent.drop(box(), { dataTransfer: { files: [new File([], 'empty.txt')], types: ['Files'] } })
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('This file is empty. Upload a file with content.'))
+    expect(upload).not.toHaveBeenCalled()
+    expect(summary).toHaveBeenLastCalledWith({ uploading: 0, failed: 1 })
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file: empty.txt' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('an empty file chosen with others holds none of them back, and they keep the order chosen', async () => {
+    const finish: Record<string, (value: UploadResult) => void> = {}
+    const upload = vi.fn<FileProvider['upload']>((f) => new Promise<UploadResult>((resolve) => { finish[f.name] = resolve }))
+    renderWithProviders(<Host files={provider(upload)} initial="" />)
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    const notes = new File(['n'], 'notes.txt', { type: 'text/plain' })
+    const empty = () => new File([], 'empty.txt')
+    fireEvent.change(input, { target: { files: [empty(), file] } })
+    await act(async () => finish['pic.png']!({ id: ALICE, name: 'pic.png', kind: 'image' }))
+    expect(box().value).toBe(`![pic.png](penfii:file/${ALICE})\n\n`)
+
+    fireEvent.change(box(), { target: { value: '' } })
+    fireEvent.change(input, { target: { files: [file, empty(), notes] } })
+    await act(async () => finish['notes.txt']!({ id: TICKET, name: 'notes.txt', kind: 'file' }))
+    expect(box().value).toBe('')
+    await act(async () => finish['pic.png']!({ id: ALICE, name: 'pic.png', kind: 'image' }))
+    expect(box().value).toBe(`![pic.png](penfii:file/${ALICE})\n\n[notes.txt](penfii:file/${TICKET}) `)
+    expect(upload).toHaveBeenCalledTimes(3)
+  })
+
   it('a failure offers retry and remove; cancel aborts the request', async () => {
     const upload = vi.fn<FileProvider['upload']>().mockRejectedValueOnce(new Error('The upload did not finish. Check your connection and retry.'))
     renderWithProviders(<Host files={provider(upload)} />)

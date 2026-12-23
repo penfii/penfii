@@ -27,7 +27,7 @@ async fn mentions_of(world: &World, cookie: &str, ws: Uuid) -> Vec<String> {
 /// notify, on create and when an edit adds them, once. The surfaces that do notify run last, so their notice also
 /// shows that the Inbox consumer ran for the ones before.
 #[sqlx::test(migrator = "crate::common::GUARD")]
-async fn only_messages_and_doc_comments_notify_a_newly_mentioned_person(pool: PgPool) {
+async fn only_messages_and_comments_notify_a_newly_mentioned_person(pool: PgPool) {
     let world = &World::new(pool.clone()).await;
     let ws = workspace(world, &format!("qa-mention-surfaces-{}", Uuid::new_v4())).await;
     let owner = world.owner_cookie.clone();
@@ -142,12 +142,14 @@ async fn only_messages_and_doc_comments_notify_a_newly_mentioned_person(pool: Pg
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{doc_comment}");
+    // The Ticket comment and the Doc comment; no description, page body or draft.
     assert_eq!(
         mentions_of(world, &reader, ws).await,
-        vec!["mention.user"],
-        "only the Doc comment"
+        vec!["mention.user"; 2],
+        "the two comments only"
     );
-    assert!(mentions_of(world, &other, ws).await.is_empty());
+    // The person the Ticket comment's edit added.
+    assert_eq!(mentions_of(world, &other, ws).await, vec!["mention.user"]);
     let edit = format!("{comments}/{}", doc_comment["id"].as_str().unwrap());
     for text in ["comment", "comment again"] {
         let (status, value) = api(
@@ -160,10 +162,13 @@ async fn only_messages_and_doc_comments_notify_a_newly_mentioned_person(pool: Pg
         .await;
         assert_eq!(status, StatusCode::OK, "{value}");
     }
-    assert_eq!(mentions_of(world, &other, ws).await, vec!["mention.user"]);
+    assert_eq!(
+        mentions_of(world, &other, ws).await,
+        vec!["mention.user"; 2]
+    );
     assert_eq!(
         mentions_of(world, &reader, ws).await,
-        vec!["mention.user"],
+        vec!["mention.user"; 2],
         "an edit does not notify again who was already named"
     );
 
@@ -180,7 +185,7 @@ async fn only_messages_and_doc_comments_notify_a_newly_mentioned_person(pool: Pg
     assert_eq!(status, StatusCode::CREATED, "{sent}");
     assert_eq!(
         mentions_of(world, &other, ws).await,
-        vec!["mention.user", "mention.user"]
+        vec!["mention.user"; 3]
     );
     let mut keys: Vec<String> = sqlx::query_scalar(
         "SELECT logical_key FROM penfii.inbox_items WHERE recipient_id = $1 ORDER BY logical_key",
@@ -193,6 +198,10 @@ async fn only_messages_and_doc_comments_notify_a_newly_mentioned_person(pool: Pg
     assert_eq!(
         keys,
         vec![
+            format!(
+                "comment-mention:{}:{other_id}",
+                comment["id"].as_str().unwrap()
+            ),
             format!(
                 "doc-mention:{}:{other_id}",
                 doc_comment["id"].as_str().unwrap()

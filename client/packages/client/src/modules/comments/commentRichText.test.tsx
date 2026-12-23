@@ -19,7 +19,7 @@ const api = vi.hoisted(() => ({
   deleteFile: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
-const upload = vi.hoisted(() => ({ putFile: vi.fn() }))
+const upload = vi.hoisted(() => ({ putFile: vi.fn(), UploadHttpError: class extends Error {} }))
 vi.mock('../files/upload', () => upload)
 
 import { CommentComposer, CommentList } from '../work/CommentsTab'
@@ -65,6 +65,18 @@ async function editBox() {
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
   return screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Edit' })
 }
+
+describe('a file dropped into the text of a comment that does not upload', () => {
+  it('is named as what stops sending', async () => {
+    api.getTicketComments.mockResolvedValue([])
+    api.createFile.mockRejectedValue(new Error('offline'))
+    ticket()
+    const box = await screen.findByRole('textbox', { name: /Write a comment|comment/i })
+    fireEvent.change(box, { target: { value: 'see this' } })
+    fireEvent.drop(box, { dataTransfer: { files: [new File(['x'], 'a.txt')], types: ['Files'] } })
+    expect(await screen.findByText(/Retry or remove the files that failed to upload before sending/)).toBeTruthy()
+  })
+})
 
 describe('editing a ticket comment keeps the Markdown it holds (FEA-193)', () => {
   it('renders the saved source and previews edits with the same formatting', async () => {

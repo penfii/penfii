@@ -781,13 +781,21 @@ fn words(kind: &str, locale: &str) -> (&'static str, &'static str) {
 }
 
 /// Where tapping the message leads, the way the Inbox opens the same item (`inboxHref` in the app).
-fn path_of(workspace_id: Uuid, subject_kind: &str, subject_id: Uuid, params: &Value) -> String {
+fn path_of(
+    workspace_id: Uuid,
+    kind: &str,
+    subject_kind: &str,
+    subject_id: Uuid,
+    params: &Value,
+) -> String {
     let base = format!("/w/{workspace_id}");
     let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
     let inbox = format!("{base}/inbox");
     match subject_kind {
         "TICKET" => text("projectId").map_or(inbox, |project| {
-            format!("{base}/projects/{project}/work?panel=ticket:{subject_id}")
+            let comment = text("commentId").filter(|_| kind == "mention.user");
+            let comment = comment.map_or_else(String::new, |id| format!("&comment={id}"));
+            format!("{base}/projects/{project}/work?panel=ticket:{subject_id}{comment}")
         }),
         "PROJECT" => format!("{base}/projects/{subject_id}"),
         "DOC" => format!("{base}/docs?doc={subject_id}"),
@@ -800,25 +808,27 @@ fn path_of(workspace_id: Uuid, subject_kind: &str, subject_id: Uuid, params: &Va
     }
 }
 
-/// The encrypted body's content: the item id, its kind, generic words and the path to open. No
-/// message text, no workspace name.
+/// The encrypted body's content: who it is for, the item id, its kind, generic words and the path to
+/// open. No message text, no workspace name. `to` lets the service worker hide a push that reaches a
+/// browser somebody else now uses.
 pub fn payload(
+    recipient: Uuid,
     kind: &str,
     locale: &str,
     inbox_item_id: Uuid,
     workspace_id: Uuid,
-    subject_kind: &str,
-    subject_id: Uuid,
+    (subject_kind, subject_id): (&str, Uuid),
     params: &Value,
 ) -> Value {
     let (title, body) = words(kind, locale);
     json!({
         "v": 1,
+        "to": recipient,
         "id": inbox_item_id,
         "kind": kind,
         "title": title,
         "body": body,
-        "path": path_of(workspace_id, subject_kind, subject_id, params),
+        "path": path_of(workspace_id, kind, subject_kind, subject_id, params),
     })
 }
 
@@ -1018,13 +1028,14 @@ mod tests {
     fn the_message_carries_no_text_and_no_workspace_name_and_opens_where_the_inbox_does() {
         let ws = Uuid::new_v4();
         let ticket = Uuid::new_v4();
+        let recipient = Uuid::new_v4();
         let value = payload(
+            recipient,
             "ticket.assigned",
             "en-US",
             Uuid::new_v4(),
             ws,
-            "TICKET",
-            ticket,
+            ("TICKET", ticket),
             &json!({"projectId": "p1", "name": "Secret"}),
         );
         assert_eq!(
@@ -1032,25 +1043,40 @@ mod tests {
             format!("/w/{ws}/projects/p1/work?panel=ticket:{ticket}")
         );
         assert_eq!(value["body"], "A task was assigned to you");
+        assert_eq!(value["to"], recipient.to_string());
         assert!(!value.to_string().contains("Secret"));
         let thread = payload(
+            recipient,
             "mention.user",
             "ko-KR",
             Uuid::new_v4(),
             ws,
-            "MESSAGE",
-            Uuid::new_v4(),
+            ("MESSAGE", Uuid::new_v4()),
             &json!({"conversationId": "c1", "threadRootId": "m1"}),
         );
         assert_eq!(thread["path"], format!("/w/{ws}/c/c1/t/m1"));
         assert_eq!(thread["body"], "새 멘션이 있습니다");
+        // A mention in a Ticket comment opens the Ticket at that comment.
+        let mention = payload(
+            recipient,
+            "mention.user",
+            "en",
+            Uuid::new_v4(),
+            ws,
+            ("TICKET", ticket),
+            &json!({"projectId": "p1", "commentId": "c9"}),
+        );
+        assert_eq!(
+            mention["path"],
+            format!("/w/{ws}/projects/p1/work?panel=ticket:{ticket}&comment=c9")
+        );
         let orphan = payload(
+            recipient,
             "ticket.assigned",
             "en",
             Uuid::new_v4(),
             ws,
-            "TICKET",
-            ticket,
+            ("TICKET", ticket),
             &json!({}),
         );
         assert_eq!(orphan["path"], format!("/w/{ws}/inbox"));

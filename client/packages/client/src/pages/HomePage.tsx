@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
 import type { ScopedTicket } from '@penfii/contracts'
 import { formatMessageTime } from '../format'
+import { QueryError } from '../ui/QueryError'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
 import { queries } from '../queries'
@@ -52,13 +53,13 @@ export function HomePage() {
           <TicketRows workspaceId={workspaceId} today={localDay(new Date())} tickets={today.slice(0, SHOWN)} pending={mine.isPending} failed={mine.isError} empty={t('home.todayEmpty')} />
         </HomeSection>
         <HomeSection title={t('home.recentDocs')}>
-          <RecentColumn items={recent.docs} empty={t('home.recentEmpty')} pending={docs.isPending} locale={locale} fallbackTitle={t('docs.untitled')} />
+          <RecentColumn items={recent.docs} empty={t('home.recentEmpty')} pending={docs.isPending} failed={docs.isError && !docs.data ? docs : null} locale={locale} fallbackTitle={t('docs.untitled')} />
         </HomeSection>
         <HomeSection title={t('home.recentChats')}>
-          <RecentColumn items={recent.chats} empty={t('home.recentEmpty')} pending={space.isPending} locale={locale} fallbackTitle="" />
+          <RecentColumn items={recent.chats} empty={t('home.recentEmpty')} pending={space.isPending} failed={space.isError && !space.data ? space : null} locale={locale} fallbackTitle="" />
         </HomeSection>
         <HomeSection title={t('home.recentProjects')}>
-          <RecentColumn items={recent.projects} empty={t('home.recentEmpty')} pending={mine.isPending || space.isPending} locale={locale} fallbackTitle="" />
+          <RecentColumn items={recent.projects} empty={t('home.recentEmpty')} pending={mine.isPending || space.isPending} failed={mine.isError && !mine.data ? mine : space.isError && !space.data ? space : null} locale={locale} fallbackTitle="" />
         </HomeSection>
       </div>
     </div>
@@ -97,7 +98,8 @@ function TicketRows({ workspaceId, today, tickets, pending, failed, empty }: { w
   )
 }
 
-function RecentColumn({ items, empty, pending, locale, fallbackTitle }: { items: RecentItem[]; empty: string; pending: boolean; locale: string; fallbackTitle: string }) {
+function RecentColumn({ items, empty, pending, failed, locale, fallbackTitle }: { items: RecentItem[]; empty: string; pending: boolean; failed: { error: unknown; refetch: () => unknown } | null; locale: string; fallbackTitle: string }) {
+  if (failed) return <QueryError query={failed} compact />
   return (
     <div className="home-recent">
       {pending ? null : items.length === 0 ? <p className="hint">{empty}</p> : null}

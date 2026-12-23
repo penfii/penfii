@@ -242,6 +242,11 @@ async fn subscriptions_belong_to_the_person_and_the_key_is_public_only_when_conf
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+    // A sign-out removes one device's row; the person's other device keeps its own.
+    let (_, left) = on("GET", "/v1/me/push-subscriptions".into(), m.clone(), None).await;
+    let left = left["items"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["endpoint"], "https://push.example.com/b");
     let (_, taken) = on(
         "POST",
         "/v1/me/push-subscriptions".into(),
@@ -305,6 +310,8 @@ async fn an_assignment_is_pushed_once_a_comment_never_and_nothing_during_quiet_h
         "{text}"
     );
     assert!(message["id"].is_string());
+    // Who it is for, so that a browser someone else now uses can hide it.
+    assert_eq!(message["to"], m_id.to_string());
 
     // The same event handled again does not push again.
     sqlx::query("UPDATE penfii.consumer_receipts SET state='PENDING' WHERE consumer='inbox'")

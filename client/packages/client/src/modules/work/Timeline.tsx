@@ -1,5 +1,6 @@
 import { useProjectLive } from './live'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import type { Sprint } from '@penfii/contracts'
 import { Link, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
@@ -156,6 +157,8 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
   const [live, setLive] = useState('')
   // A bar being dragged: body moves the start, the right handle changes the duration, in whole days.
   const [drag, setDrag] = useState<{ id: string; kind: 'move' | 'resize'; startX: number; days: number; moved: boolean } | null>(null)
+  // The click a browser sends after a drag arrives when `drag` is already cleared, so it is remembered here (PFI-258).
+  const dragged = useRef(false)
 
   const data = schedule.data
   const zone = data?.calendar?.timeZone ?? browserZone()
@@ -384,6 +387,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
       }
     }
     const moved = drag.moved || Math.abs(event.clientX - drag.startX) > 3
+    if (moved) dragged.current = true
     if (days !== drag.days || moved !== drag.moved) setDrag({ ...drag, days, moved })
   }
 
@@ -474,7 +478,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
               {rows.map((row) => {
                 const ticket = row.item.ticket
                 return (
-                  <li key={ticket.id} style={{ height: ROW, paddingLeft: row.depth * 14 }} className={`gantt-label state-${row.item.statusCategory.toLowerCase()}`}>
+                  <li key={ticket.id} style={{ height: ROW, paddingLeft: `calc(var(--gantt-inset, 8px) + ${String(row.depth * 14)}px)` }} className={`gantt-label state-${row.item.statusCategory.toLowerCase()}`}>
                     <button type="button" className="table-open" data-gantt-label={ticket.id} title={ticket.title} aria-label={t('work.board.openTicket', { key: ticket.key })} onClick={() => open(ticket.id)}>
                       <small className="ticket-key">{ticket.key}</small> <span className="gantt-title">{ticket.title}</span>
                     </button>
@@ -565,7 +569,11 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
                               : t('timeline.bar', { key: ticket.key, title: ticket.title, start: formatZoned(bar.start.toISOString(), zone, locale), end: formatZoned(bar.end.toISOString(), zone, locale) })
                           }
                           onKeyDown={(event) => onBarKey(event, row)}
-                          onClick={() => { if (!(drag?.moved)) open(ticket.id) }}
+                          onClick={() => {
+                            if (!dragged.current) open(ticket.id)
+                            dragged.current = false
+                          }}
+                          onPointerDownCapture={() => { dragged.current = false }}
                           onPointerDown={(event) => { if (!row.hasChildren) beginDrag(event, row, 'move') }}
                           onPointerMove={(event) => moveDrag(event, row)}
                           onPointerUp={(event) => endDrag(event, row)}
@@ -678,7 +686,7 @@ function GanttView({ workspaceId, projectId, filters, date, onDate }: { workspac
  * Each Sprint's planned period (the band) and, where it differs, the actual start/end already recorded.
  * One line per Sprint; nothing here is a baseline or a snapshot.
  */
-function SprintPeriods({ sprints }: { sprints: Array<{ id: string; name: string; startsOn: string; endsOn: string; startedAt: string | null; endedAt: string | null }> }) {
+function SprintPeriods({ sprints }: { sprints: Array<{ id: string; name: string; state: Sprint['state']; startsOn: string; endsOn: string; startedAt: string | null; endedAt: string | null }> }) {
   const { t } = useI18n()
   const day = (iso: string) => iso.slice(0, 10)
   const rows = sprints.filter((sprint) => {
@@ -690,7 +698,7 @@ function SprintPeriods({ sprints }: { sprints: Array<{ id: string; name: string;
     <ul className="sprint-periods" aria-label={t('timeline.sprintPeriods')}>
       {rows.map((sprint) => (
         <li key={sprint.id} className="sprint-actual-line">
-          <strong>{sprint.name}</strong>{' · '}
+          <strong>{sprint.name}</strong>{' · '}{t(`planning.sprint.state.${sprint.state}`)}{' · '}
           {t('timeline.sprintPlanned', { start: sprint.startsOn, end: sprint.endsOn })}{' · '}
           {sprint.endedAt
             ? t('timeline.sprintActual', { start: day(sprint.startedAt ?? ''), end: day(sprint.endedAt) })

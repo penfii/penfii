@@ -1,4 +1,4 @@
-import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react'
 import { useI18n } from '../i18n/I18nProvider'
 import { ShortCount } from '../modules/markdown-editor/ShortCountLine'
 import { shortLength, shortState } from '../modules/markdown-editor/shortCount'
@@ -208,6 +208,7 @@ export function Dialog({
   size = 'sm',
   closeWithBack = true,
   closeOnOutsideClick = false,
+  bodyProps,
 }: {
   open: boolean
   title: string
@@ -219,6 +220,8 @@ export function Dialog({
   closeWithBack?: boolean
   /** A click on the dimmed page outside the box closes it (a pick-and-go box such as Quick jump); a click inside, padding included, does not. */
   closeOnOutsideClick?: boolean
+  /** Listeners on the body, for a wrapper that watches what is done in it (`TypedDialog`). */
+  bodyProps?: HTMLAttributes<HTMLDivElement>
 }) {
   const { t } = useI18n()
   const mobile = useIsMobile()
@@ -270,9 +273,11 @@ export function Dialog({
       // `close` and `cancel` do not bubble in the page, but React passes them on to the dialogs around this one: a
       // dialog opened from inside another (signing in again, a confirmation) closing must not close its parent.
       // The browser fires `close` later, as a task of its own. Input runs first, so the owner may have closed the dialog
-      // and asked again (Esc, Keep editing, Esc) before it arrives: a dialog that is open again is not closed by it.
+      // and asked again (Esc, Keep editing, Esc) before it arrives: a dialog that is open again is not closed by it. Nor is
+      // a dialog the owner closed itself reported as closed by the person: that call came after the choice that closed it
+      // and undid it ("Continue here" opened a draft and went back to the Doc home, PFI-258).
       onClose={(event) => {
-        if (event.target === ref.current && !ref.current.open) onClose()
+        if (event.target === ref.current && !ref.current.open && shown.current) onClose()
       }}
       // A sheet closes when its dimmed backdrop is tapped (the click lands on the dialog element itself).
       onClick={(event) => {
@@ -298,7 +303,7 @@ export function Dialog({
           <CloseIcon />
         </button>
       </div>
-      <div className="dialog-body">{children}</div>
+      <div {...bodyProps} className="dialog-body">{children}</div>
     </dialog>
   )
 }

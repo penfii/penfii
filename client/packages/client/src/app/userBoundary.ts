@@ -6,6 +6,8 @@ import { LOCALE_STORAGE_KEY } from '../i18n/messages'
 import { THEME_KEY } from '../design/theme'
 import { closeAllProjectLive } from '../modules/work/live'
 import { closeMediaViewer } from '../modules/files/mediaViewer'
+import { checkPushOwner, PUSH_RESTORE_PREFIX } from '../modules/push/pushDevice'
+import { mirrorOwner, onMeAnswered, ownerOf, ownerStamp, PUSH_OWNER_KEY, setOwner } from '../modules/push/pushOwner'
 import { allowLiveSockets, closeAllLiveSockets } from '../realtime/liveSocket'
 import { NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY } from '../shell/paneWidth'
 import { LOGIN_EMAIL_KEY, LOGIN_KEEP_KEY, LOGIN_METHOD_KEY, LOGIN_PENDING_KEY } from '../modules/identity/loginMemory'
@@ -31,6 +33,8 @@ const DEVICE_KEYS = new Set([
   // What the sign-in page remembers (a kept e-mail address, the last method, the keep-signed-in choice) is for the next
   // sign-in, whoever it is: signing out does not clear it, and the person removes it on the page.
   LOGIN_EMAIL_KEY, LOGIN_METHOD_KEY, LOGIN_KEEP_KEY, LOGIN_PENDING_KEY,
+  // Who uses this browser, for the service worker: after a sign-out it says "nobody", and must go on saying so.
+  PUSH_OWNER_KEY,
 ])
 
 export function lastUserId(): string | null {
@@ -45,7 +49,7 @@ function purge(store: Storage): void {
   const keys: string[] = []
   for (let index = 0; index < store.length; index += 1) {
     const key = store.key(index)
-    if (key?.startsWith('penfii.') && !DEVICE_KEYS.has(key)) keys.push(key)
+    if (key?.startsWith('penfii.') && !DEVICE_KEYS.has(key) && !key.startsWith(PUSH_RESTORE_PREFIX)) keys.push(key)
   }
   for (const key of keys) store.removeItem(key)
 }
@@ -126,6 +130,8 @@ export function completeUserSessionClear(queryClient: QueryClient): void {
  * sign-out has answered (with the answer or the failure alike, as before).
  */
 export function holdUserReads(queryClient: QueryClient): void {
+  // First, and without the network: from here on the service worker shows nothing of this person's pushes.
+  noteSignedOut()
   signOutAsked = true
   try {
     localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()))
@@ -189,6 +195,60 @@ export function signedOutInThisBrowser(): boolean {
     return false
   }
 }
+
+/** A sign-out was asked for in this browser. */
+export function noteSignedOut(): void {
+  setOwner(null)
+  checkedFor = null
+  void mirrorOwner()
+}
+
+/**
+ * Keeps the record right for what this client did not do itself; call once, before the first `me` is sent. A tab of an
+ * earlier version signs out without recording nobody, so its `penfii.signedOut` does it; and a write of the record that
+ * was lost when a window closed is made again.
+ */
+export function startPushOwner(): () => void {
+  const recordSignOut = () => {
+    // Read now, not from the event: someone may have signed in since.
+    if (signedOutInThisBrowser() && ownerOf(ownerStamp()) !== null) noteSignedOut()
+  }
+  const stop = onSignOutElsewhere(recordSignOut)
+  recordSignOut()
+  void mirrorOwner()
+  return stop
+}
+
+/** Whose subscription this page has looked at since it was loaded. */
+let checkedFor: string | null = null
+
+/**
+ * The server answered that `userId` is signed in; `since` is `ownerStamp()` from before the request was sent. An answer
+ * that a sign-out (or another person's sign-in) has overtaken records nothing, in this tab or any other.
+ */
+function noteSignedIn(userId: string, since: string | null): void {
+  // Overtaken, unless what overtook it is this same person's sign-in in another tab.
+  if (ownerStamp() !== since && ownerOf(ownerStamp()) !== userId) return
+  // Another tab signed out and this one, still showing the person, has not heard yet.
+  if (tabUser !== null && signedOutInThisBrowser()) return
+  // Also the same person signing in again in this tab, which changes no user id anywhere.
+  signOutAsked = false
+  try {
+    localStorage.removeItem(SIGNED_OUT_KEY)
+  } catch {
+    // ignore
+  }
+  // After the mark is gone: no tab may see it next to a new person's record and take that for their sign-out.
+  const before = ownerOf(ownerStamp())
+  if (before !== userId) setOwner(userId)
+  void mirrorOwner()
+  if (before !== userId || checkedFor !== userId) {
+    checkedFor = userId
+    void checkPushOwner(userId, before)
+  }
+}
+
+onMeAnswered(noteSignedIn)
 
 /** The person this tab shows, from the moment they are known until their session ends here. */
 let tabUser: string | null = null

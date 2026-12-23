@@ -250,7 +250,13 @@ case "$CMD" in
     grep -qi '<div id="root"' "$DIR/.smoke-index.html" || grep -qi '<script' "$DIR/.smoke-index.html" || die "no app shell"
     [ "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/readyz")" = 200 ] || die "/readyz"
     [ "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/v1/me")" = 401 ] || die "/v1/me should answer 401 without a session"
-    ok "web serves the app, /readyz 200, /v1 reaches core-api (401 without a session)";;
+    # A file of the app is kept for a year; a file that is not there must not be (a rollback would look broken in that browser).
+    asset="$(grep -o '/assets/[^"]*\.js' "$DIR/.smoke-index.html" | head -n 1)" || die "no script of the app under /assets/"
+    curl -fsS -o /dev/null -D "$DIR/.smoke-headers" "$URL$asset" || die "GET $asset"
+    grep -qi '^cache-control:.*immutable' "$DIR/.smoke-headers" || die "$asset is served without its long-term cache header"
+    code="$(curl -sS -o /dev/null -D "$DIR/.smoke-headers" -w '%{http_code}' "$URL/assets/smoke-no-such-file.js")"; [ "$code" = 404 ] || die "GET a missing asset -> $code"
+    ! grep -qi '^cache-control:.*immutable' "$DIR/.smoke-headers" || die "a missing asset is served with the long-term cache header"
+    ok "web serves the app, /readyz 200, /v1 reaches core-api (401 without a session), a missing file is not cached";;
   restart)
     # Stop, then start through `up`, which honours depends_on: `compose restart` would also start the one-shot
     # db-setup while PostgreSQL is still shutting down, and it then fails once ("the database system is shutting down").

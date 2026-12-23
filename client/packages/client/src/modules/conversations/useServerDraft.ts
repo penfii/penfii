@@ -12,6 +12,7 @@ export function useServerDraft(
   text: string,
   setText: (update: (current: string) => string) => void,
   onNotice?: (notice: DraftNotice | null) => void,
+  owner?: string | null,
 ): () => string | null {
   const onNoticeRef = useRef(onNotice)
   onNoticeRef.current = onNotice
@@ -30,6 +31,7 @@ export function useServerDraft(
     const created = createDraftController({
       kind,
       contextId,
+      owner,
       fill: (body) => setTextRef.current((existing) => (existing.trim() === '' ? body : existing)),
       replace: (body) => setTextRef.current(() => body),
       notice: (notice) => onNoticeRef.current?.(notice),
@@ -45,7 +47,7 @@ export function useServerDraft(
       onNoticeRef.current?.(null)
       if (controller.current === created) controller.current = null
     }
-  }, [kind, contextId])
+  }, [kind, contextId, owner])
 
   useEffect(() => {
     controller.current?.update(text)

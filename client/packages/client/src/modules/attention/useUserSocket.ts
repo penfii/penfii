@@ -1,9 +1,12 @@
 import { useEffect } from 'react'
-import { useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
+import { partialMatchKey, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { queryKeys } from '../../queryKeys'
 import type { Me } from '@penfii/contracts'
-import { setNoticesUp } from '../../app/freshness'
+import { restartFirstReads } from '../../app/firstReads'
+import { setNoticesAliveUntil, setNoticesUp } from '../../app/freshness'
+import { isApiError } from '@penfii/api-client'
+import { boardsFollowSpace, versionCatchUp } from './versionCatchUp'
 import { announceAccessChanged } from './accessChanged'
 import { SPACE_WAIT_MS, catchUpFor, ofLostProject, ofOneProject, readEarlier, settledOrAfter, trackFetchStarts, type Known } from './accessCatchUp'
 import { openLiveSocket } from '../../realtime/liveSocket'
@@ -12,7 +15,10 @@ import { countOnReturn, unreadChanged } from './spaceCounts'
 /**
  * One socket for the signed-in person. It only says "your Inbox changed", "your channels changed" or "your unread counts changed"; the page then asks the
  * API, so nothing private travels on the socket. A missed notice heals on focus or the next poll. Connecting, waiting
- * between attempts and stopping are `openLiveSocket`'s.
+ * between attempts, stopping and dropping a connection that fell silent are `openLiveSocket`'s.
+ *
+ * Some changes of access have no notice (a Ticket trashed or moved, an operator's command). The server's heartbeat carries
+ * the version of what the person may read, and a version that moved is caught up on (`versionCatchUp`).
  *
  * When access may have changed (PFI-201), every answer held is first marked out of date, whatever its key, so that nothing
  * is shown from the cache as if it were current: the next screen or focus that uses it reads it again. Only the keys of
@@ -73,6 +79,111 @@ const PLACE_LISTS: ReadonlySet<string> = new Set(['recent-visits', 'recent-visit
 /** Everything a `user.ready` can read again because access may have changed. */
 const ACCESS_DEPENDENT: ReadonlySet<string> = new Set([...ACCESS_LISTS, queryKeys.all.space[0], queryKeys.all.inbox[0], queryKeys.all.inboxUnread[0], queryKeys.all.ticket[0]])
 
+/** A connection that has not said `user.ready` this long after it was started is taken as dead. */
+const READY_WITHIN_MS = 35_000
+
+/**
+ * What a version that moved in a heartbeat reads at once: the Space, the lists, the administration and an open Ticket (with
+ * its child list) or Doc. The Board is left to `boardsFollowSpace`: a version is the whole Workspace's, and most moves do not touch it.
+ */
+const readOnNewVersion = (query: Query) => {
+  const root = String(query.queryKey[0])
+  return (ACCESS_LISTS.has(root) && root !== 'project-board') || root === queryKeys.all.space[0] || root === queryKeys.all.ticket[0]
+    || root === queryKeys.all.ticketChildren[0] || root === 'doc' || administration(query)
+}
+
+/** A catch-up that has not ended by now gives way to the next one: a read that never settles must not stop them all. */
+const RUN_LIMIT_MS = 60_000
+/** How many heartbeats ask again for what one catch-up failed to read. After that it stays marked, for focus or the next version. */
+const RETRIES = 5
+
+/**
+ * A read that failed for a passing reason (no answer, a timeout, too many requests, the server) and still shows what it had.
+ * One with nothing to show has its own error screen and retry, which must not flip back to "loading" every heartbeat.
+ */
+const failedForNow = ({ state }: Query) => {
+  const { error } = state
+  return state.status === 'error' && state.data !== undefined && state.fetchStatus === 'idle'
+    && (!isApiError(error) || error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500)
+}
+
+/** What a version that moved reads (`run`), and what of it is asked again at later heartbeats when it failed (`retry`). */
+export function versionReads(queryClient: QueryClient, boards: ReturnType<typeof boardsFollowSpace>, announce: () => void) {
+  const failed = new Set<string>()
+  let left = 0
+  const remember = (since: number) => {
+    const ours = (query: Query) => (readOnNewVersion(query) || query.queryKey[0] === 'project-board') && failedForNow(query) && query.state.errorUpdatedAt >= since
+    for (const query of queryClient.getQueryCache().findAll({ predicate: ours })) failed.add(query.queryHash)
+  }
+  /**
+   * Remembers what of the reads of one catch-up failed: when they are over, or at the run's limit, and then each read still
+   * on its way when it fails. Nothing once another catch-up has taken over.
+   */
+  const settle = async (mine: number, since: number, done: Promise<unknown>) => {
+    await settledOrAfter(done, RUN_LIMIT_MS)
+    if (mine !== latest) return
+    left = RETRIES
+    remember(since)
+    const late = () => { if (mine === latest) remember(since) }
+    const onTheWay = (query: Query) => readOnNewVersion(query) || query.queryKey[0] === 'project-board'
+    for (const query of queryClient.getQueryCache().findAll({ predicate: onTheWay, fetchStatus: 'fetching' })) void query.fetch().then(undefined, late)
+  }
+  // Which catch-up is the latest: what an older one failed to read is not asked again.
+  let latest = 0
+  const reset = () => {
+    latest += 1
+    failed.clear()
+    left = 0
+  }
+  return {
+    /** A new connection whose own catch-up reads everything again. */
+    reset,
+    /** The reads of a catch-up made elsewhere (`user.ready`), sent at `since` and over when `done` is. */
+    follow(since: number, done: Promise<unknown>) {
+      void settle(latest, since, done)
+    },
+    async run() {
+      const startedAt = Date.now()
+      reset()
+      announce()
+      if (document.visibilityState === 'hidden') {
+        // Nobody is looking: everything is marked, and coming back to the tab reads what it shows.
+        boards.clear()
+        boards.forget()
+        markOutOfDate(queryClient, () => false)
+        return
+      }
+      const mine = latest
+      boards.hold(startedAt)
+      // A first read sent before the change would be taken as its result (PFI-251).
+      restartFirstReads(queryClient, readOnNewVersion)
+      markOutOfDate(queryClient, (query) => readOnNewVersion(query) && !ofOneProject(query))
+      const spaceRead = queryClient.invalidateQueries({ queryKey: queryKeys.all.space })
+      const others = queryClient.invalidateQueries({ predicate: (query) => readOnNewVersion(query) && !ofOneProject(query) && query.queryKey[0] !== queryKeys.all.space[0] })
+      // As for `user.ready` (PFI-178): the reads of one Project wait for the Space, and are not sent for a lost one.
+      const lost = (query: Query) => ofLostProject(queryClient, query, startedAt)
+      const ofProjects = settledOrAfter(spaceRead, SPACE_WAIT_MS).then(() => {
+        void queryClient.invalidateQueries({ predicate: lost, refetchType: 'none' })
+        return queryClient.invalidateQueries({ predicate: (query) => readOnNewVersion(query) && ofOneProject(query) && !lost(query) })
+      })
+      await settle(mine, startedAt, Promise.allSettled([spaceRead.finally(boards.compare), others, ofProjects]))
+    },
+    retry() {
+      if (document.visibilityState === 'hidden') return
+      // Another read may have brought the Space a catch-up is still waiting for; without one pending this asks nothing.
+      const mine = latest
+      const comparedAt = Date.now()
+      void boards.compare().then(() => { if (mine === latest) remember(comparedAt) })
+      if (left === 0) return
+      const again = new Set(queryClient.getQueryCache().findAll({ type: 'active', predicate: (query) => failed.has(query.queryHash) && failedForNow(query) }))
+      if (again.size === 0) return
+      left -= 1
+      const startedAt = Date.now()
+      void queryClient.refetchQueries({ type: 'active', predicate: (query) => again.has(query) }).then(boards.compare).then(() => remember(startedAt))
+    },
+  }
+}
+
 export function useUserSocket() {
   const queryClient = useQueryClient()
   // Before any read of this screen starts (they start in effects, after this render): when each read began is what tells an
@@ -87,13 +198,35 @@ export function useUserSocket() {
     let known: Known = { version: me?.accessVersion ?? null, at: queryClient.getQueryState(queryKeys.me)?.dataUpdatedAt ?? 0 }
     let first = true
     let heard = false
+    const boards = boardsFollowSpace(queryClient)
+    let announceWhenSeen: (() => void) | null = null
+    const announce = () => {
+      if (document.visibilityState !== 'hidden') return announceAccessChanged()
+      if (announceWhenSeen) return
+      announceWhenSeen = () => {
+        if (document.visibilityState === 'hidden') return
+        document.removeEventListener('visibilitychange', announceWhenSeen!)
+        announceWhenSeen = null
+        announceAccessChanged()
+      }
+      document.addEventListener('visibilitychange', announceWhenSeen)
+    }
+
+    const reads = versionReads(queryClient, boards, announce)
+    const versions = versionCatchUp((version) => {
+      known = { version, at: Date.now() }
+      return reads.run()
+    }, reads.retry, boards.snapshot)
+
     const live = openLiveSocket({
       path: () => '/v1/ws/user',
       probe: () => api.me(),
       onDown: () => setNoticesUp(false),
+      onAliveUntil: setNoticesAliveUntil,
+      ready: { type: 'user.ready', withinMs: READY_WITHIN_MS },
       onFrame: (data) => {
         try {
-          const frame = JSON.parse(data) as { type?: string; accessVersion?: unknown; conversationIds?: unknown }
+          const frame = JSON.parse(data) as { type?: string; accessVersion?: unknown; conversationIds?: unknown; workspaceId?: unknown }
           if (frame.type === 'inbox.changed') {
             void queryClient.invalidateQueries({ queryKey: queryKeys.all.inbox })
             void queryClient.invalidateQueries({ queryKey: queryKeys.all.inboxUnread })
@@ -107,19 +240,20 @@ export function useUserSocket() {
             const seenAt = known.at
             known = { version: typeof frame.accessVersion === 'string' ? frame.accessVersion : null, at: Date.now() }
             first = false
+            versions.ready(known.version)
+            // A reconnect with the version unchanged reads none of what a catch-up still owes: it stays owed.
+            if (catchUp !== 'notices') {
+              reads.reset()
+              boards.forget()
+              boards.clear()
+            }
             if (catchUp !== 'notices') {
               // A first read of the Space still on the wire that was sent before the change (or before the version was seen) can
               // be answered as before it: a person let out of the Workspace while the page opened is shown it as a member. Asked
               // again below it would only be waited for, as a read is started anew only for a query that already has an answer;
               // so it is dropped first (its caller gets the new answer) and the Space is read afresh.
-              void queryClient.cancelQueries(
-                {
-                  queryKey: queryKeys.all.space,
-                  predicate: (query) => query.state.data === undefined && query.state.fetchStatus === 'fetching'
-                    && (catchUp === 'everything' || readEarlier(query, seenAt)),
-                },
-                { revert: false, silent: true },
-              )
+              restartFirstReads(queryClient, (query) => partialMatchKey(query.queryKey, queryKeys.all.space)
+                && (catchUp === 'everything' || readEarlier(query, seenAt)))
             }
             const readAtOnce = (query: Query) => ACCESS_DEPENDENT.has(String(query.queryKey[0]))
             if (catchUp === 'earlier-reads') markOutOfDate(queryClient, readAtOnce, (query) => readEarlier(query, seenAt))
@@ -154,16 +288,23 @@ export function useUserSocket() {
               })
               announceAccessChanged()
             }
+            // What fails of this catch-up is asked again at a later heartbeat, as after a version that moved in one.
+            if (catchUp !== 'notices') {
+              reads.follow(startedAt, settledOrAfter(spaceRead, SPACE_WAIT_MS)
+                .then(() => Promise.allSettled(queryClient.getQueryCache().findAll({ fetchStatus: 'fetching' }).map((query) => query.fetch()))))
+            }
             // What may be out of date is marked: the times of `freshness.ts` hold again.
             setNoticesUp(true)
             heard = true
           }
+          if (frame.type === 'user.heartbeat') versions.heartbeat(frame.accessVersion)
           if (frame.type === 'unread.changed') {
             // A message came to a conversation this person counts unread messages of: the side list and the tab title count
             // again, without reading the Space (PFI-222). The screens do not re-check access for this (that is what
             // `space.changed` is for).
             const ids = frame.conversationIds
-            unreadChanged(queryClient, Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? ids : undefined)
+            unreadChanged(queryClient, Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? ids : undefined,
+              typeof frame.workspaceId === 'string' ? frame.workspaceId : undefined)
           }
           if (frame.type === 'space.changed') {
             // Put into a private channel or left one, or a place archived, trashed or restored: every Workspace's channel list
@@ -181,6 +322,9 @@ export function useUserSocket() {
     return () => {
       // No socket, no notice. One that was never ready says nothing about what was read (a mount taken down at once).
       if (heard) setNoticesUp(false)
+      setNoticesAliveUntil(null)
+      versions.stop()
+      if (announceWhenSeen) document.removeEventListener('visibilitychange', announceWhenSeen)
       live.close()
     }
   }, [queryClient])

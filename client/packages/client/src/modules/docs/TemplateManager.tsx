@@ -1,17 +1,21 @@
 import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from 'react'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiError } from '@penfii/api-client'
-import type { DocTemplate } from '@penfii/contracts'
+import type { DocTemplate, DocTemplateDetail } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Dialog, Field } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queries } from '../../queries'
-import { hasFreshQueryResult } from '../../queryRead'
 import { queryKeys } from '../../queryKeys'
 import { useSession } from '../identity/useSession'
 import { useWorkspaceRole } from '../spaces/useWorkspaceRole'
 import { focusFirstOver } from '../../ui/countedInput'
 import { TEMPLATE_NAME_MAX } from '../../ui/fieldLimits'
+import { mergeUnits, useVersionedDraft, type Merge, type Versioned } from '../../app/useVersionedDraft'
+import { AccessEnded } from '../../ui/AccessEnded'
+import { DraftNotice } from '../../ui/DraftNotice'
+import { useTextMerge } from '../markdown-editor/textDraft'
 
 // The editor and its Markdown parser load when a template is edited, not with the Doc home (bundle budget, M8).
 const DocEditor = lazy(() => import('./DocEditor'))
@@ -32,26 +36,36 @@ function failureOf(error: unknown): Failure {
   return 'other'
 }
 
+type Edited = { name: string; contentMd: string }
+
+const versioned = (template: DocTemplateDetail): Versioned<Edited> => ({ value: { name: template.name, contentMd: template.contentMd }, version: template.version ?? 1 })
+
+const mergeName = mergeUnits<Edited>([{ key: 'name', pick: (form) => form.name, put: (into, from) => ({ ...into, name: from.name }) }])
+
 /**
- * Edits one template: its name and its text, in the editor of a Doc. Saving names the version that was opened, so an
- * edit never overwrites someone else's; on a conflict the person's text stays and they choose to load the latest.
+ * Edits one template: its name and its text, in the editor of a Doc. Saving names the version the editing
+ * started from, so an edit never overwrites someone else's; on a conflict the person's text stays and they choose.
  * Leaving with changes asks first.
  */
 function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspaceId: string; templateId: string; onDone: (saved: boolean) => void; leaveRef: RefObject<(() => void) | null> }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const detail = useQuery({ ...queries.docTemplate(workspaceId, templateId), staleTime: 0 })
-  const [name, setName] = useState<string | null>(null)
-  const [text, setText] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<Failure | null>(null)
   const [leaving, setLeaving] = useState(false)
   const loaded = detail.data
-  const currentName = name ?? loaded?.name ?? ''
-  const currentText = text ?? loaded?.contentMd ?? ''
-  const dirty = loaded !== undefined && (currentName !== loaded.name || currentText !== loaded.contentMd)
-  // Escape (in the text, or the dialog's own) and the close button leave the editor, not the dialog, and never drop
-  // changes without asking (CC-28).
+  const textMerge = useTextMerge()
+  // The name is one item; the text merges line by line, as a comment does.
+  const merge: Merge<Edited> = (base, mine, latest) => {
+    const named = mergeName(base, mine, latest)
+    return { merged: { ...named.merged, contentMd: textMerge.text(base.contentMd, mine.contentMd, latest.contentMd).merged }, both: named.both }
+  }
+  const form = useVersionedDraft<Edited>({ id: templateId, latest: loaded ? { ...versioned(loaded), readAt: detail.dataUpdatedAt } : undefined, error: detail.error, merge })
+  const currentName = form.value?.name ?? ''
+  const currentText = form.value?.contentMd ?? ''
+  const dirty = form.dirty
+  const unsettled = textMerge.marked(currentText)
   const askLeave = () => (dirty ? setLeaving(true) : onDone(false))
   useEffect(() => {
     leaveRef.current = askLeave
@@ -66,20 +80,23 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
   ])
 
   async function save() {
-    if (!loaded || busy || !currentName.trim()) return
+    const sent = form.value
+    const from = form.baseValue
+    if (!sent || !from || busy || form.applying || unsettled || !sent.name.trim()) return
     if (focusFirstOver(nameInput.current?.form)) return
     setBusy(true)
     setFailure(null)
     try {
-      const body: { name?: string; contentMd?: string; expectedVersion: number } = { expectedVersion: loaded.version ?? 1 }
-      if (currentName !== loaded.name) body.name = currentName.trim()
-      if (currentText !== loaded.contentMd) body.contentMd = currentText
+      const body: { name?: string; contentMd?: string; expectedVersion: number } = { expectedVersion: form.baseVersion }
+      if (sent.name !== from.name) body.name = sent.name.trim()
+      if (sent.contentMd !== from.contentMd) body.contentMd = sent.contentMd
       if (body.name !== undefined || body.contentMd !== undefined) await api.updateDocTemplate(workspaceId, templateId, body)
       await refresh()
       onDone(true)
     } catch (error) {
       const reason = failureOf(error)
-      setFailure(reason)
+      if (reason === 'conflict') form.conflict()
+      else setFailure(reason)
       // A template that is gone or no longer the person's to change is shown as it is now; their text stays in the form.
       if (reason === 'gone' || reason === 'forbidden') void queryClient.invalidateQueries({ queryKey: queryKeys.docTemplates(workspaceId) })
     } finally {
@@ -87,20 +104,32 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
     }
   }
 
-  async function loadLatest() {
-    const previousUpdatedAt = detail.dataUpdatedAt
-    const refreshed = await detail.refetch({ cancelRefetch: false })
-    if (!hasFreshQueryResult(refreshed, previousUpdatedAt)) {
-      setFailure('conflict')
-      return
-    }
-    setName(null)
-    setText(null)
-    setFailure(null)
+  async function reread() {
+    const latest = versioned((await detail.refetch({ throwOnError: true })).data!)
+    // Discarding shows the latest as it is, and applying merges again: what an earlier merge left out no longer applies.
+    textMerge.dropped.current = 0
+    return latest
   }
 
-  if (detail.isPending) return <p className="hint" role="status">{t('docs.move.checking')}</p>
-  if (detail.isError || !loaded) {
+  // Deleted, or no longer the person's to see: nothing of the template, only what they had changed.
+  if (form.closed && detail.dataUpdatedAt > 0) {
+    const lost = form.lost
+    return (
+      <>
+        <AccessEnded
+          title={t('docs.template.gone')}
+          body={t('draft.gone.body')}
+          texts={[
+            ...(lost && lost.value.name !== lost.base.name ? [{ part: 'name' as const, text: lost.value.name }] : []),
+            ...(lost && lost.value.contentMd !== lost.base.contentMd ? [{ part: 'body' as const, text: lost.value.contentMd }] : []),
+          ]}
+        />
+        <div className="dialog-actions"><Button variant="ghost" onClick={() => onDone(false)}>{t('docs.template.back')}</Button></div>
+      </>
+    )
+  }
+  if (!loaded || !form.value) {
+    if (!detail.isError) return <p className="hint" role="status">{t('docs.move.checking')}</p>
     return (
       <>
         <p className="board-error" role="alert">{failureOf(detail.error) === 'gone' ? t('docs.template.gone') : t('docs.template.loadFailed')}</p>
@@ -116,8 +145,9 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
         void save()
       }}
     >
+      {dirty ? <ShortLeaveGuard active /> : null}
       <Field label={t('docs.template.name')} limit={{ value: currentName, max: TEMPLATE_NAME_MAX }}>
-        <input ref={nameInput} required value={currentName} aria-invalid={!currentName.trim()} onChange={(event) => setName(event.target.value)} />
+        <input ref={nameInput} required value={currentName} aria-invalid={!currentName.trim()} onChange={(event) => form.edit((value) => ({ ...value, name: event.target.value }))} />
       </Field>
       <Suspense fallback={<p className="hint">{t('docs.move.checking')}</p>}>
         <DocEditor
@@ -125,19 +155,16 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
           label={t('docs.template.content')}
           noFiles={t('docs.template.noFiles')}
           value={currentText}
-          onChange={setText}
+          onChange={(next) => form.edit((value) => ({ ...value, contentMd: next }))}
           onSubmit={() => void save()}
           onCancel={askLeave}
-          disabled={busy}
+          disabled={busy || form.applying}
         />
       </Suspense>
       <p className="hint">{t('docs.template.editHint')}</p>
-      {failure ? (
-        <div role="alert">
-          <p className="board-error">{t(`docs.template.failed.${failure}` as 'docs.template.failed.other')}</p>
-          {failure === 'conflict' ? <Button type="button" variant="secondary" onClick={() => void loadLatest()}>{t('docs.template.loadLatest')}</Button> : null}
-        </div>
-      ) : null}
+      {textMerge.dropped.current > 0 ? <p className="board-error" role="alert">{t('draft.dropped', { count: String(textMerge.dropped.current) })}</p> : null}
+      <DraftNotice draft={form} reread={reread} readFailed={detail.isError} describe={(_key, latest) => ({ name: t('docs.template.name'), latest: latest.name })} />
+      {failure ? <p className="board-error" role="alert">{t(`docs.template.failed.${failure}` as 'docs.template.failed.other')}</p> : null}
       {leaving ? (
         <div ref={leaveBox} className="doc-template-leave" role="group" aria-label={t('docs.template.leaveTitle')}>
           <p>{t('docs.template.leaveBody')}</p>
@@ -149,7 +176,7 @@ function TemplateEditor({ workspaceId, templateId, onDone, leaveRef }: { workspa
       ) : (
         <div className="dialog-actions">
           <Button type="button" variant="ghost" onClick={askLeave}>{t('docs.cancel')}</Button>
-          <Button type="submit" disabled={busy || !currentName.trim() || failure === 'forbidden' || failure === 'gone'}>{t('docs.template.saveChanges')}</Button>
+          <Button type="submit" disabled={busy || form.applying || unsettled || !currentName.trim() || failure === 'forbidden' || failure === 'gone'}>{t('docs.template.saveChanges')}</Button>
         </div>
       )}
     </form>
@@ -171,6 +198,16 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const leaveEditor = useRef<(() => void) | null>(null)
+  // Where the keyboard goes once a deleted template has left the list: the next one, else the one before.
+  const [after, setAfter] = useState<{ gone: string; next: string | null } | null>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const closeRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!after || templates.data?.some((item) => item.id === after.gone)) return
+    setAfter(null)
+    const row = after.next ? listRef.current?.querySelector<HTMLElement>(`[data-template="${after.next}"] button`) : null
+    ;(row ?? closeRef.current?.querySelector<HTMLElement>('button'))?.focus()
+  }, [after, templates.data])
   useEffect(() => {
     if (!open) {
       setEditing(null)
@@ -180,10 +217,13 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
   }, [open])
 
   async function remove(template: DocTemplate) {
+    const ids = templates.data?.map((item) => item.id) ?? []
+    const at = ids.indexOf(template.id)
     setBusy(true)
     try {
       await api.deleteDocTemplate(workspaceId, template.id)
       setNote({ text: t('docs.template.deleted', { name: template.name }), error: false })
+      setAfter({ gone: template.id, next: ids[at + 1] ?? ids[at - 1] ?? null })
     } catch (error) {
       const reason = failureOf(error)
       setNote({ text: reason === 'gone' ? t('docs.template.gone') : reason === 'forbidden' ? t('docs.template.failed.forbidden') : t('docs.template.deleteFailed'), error: true })
@@ -214,11 +254,11 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
           {templates.isPending ? <p className="hint" role="status">{t('docs.move.checking')}</p> : null}
           {templates.isError ? <p className="board-error" role="alert">{t('docs.template.loadFailed')}</p> : null}
           {templates.data && templates.data.length === 0 ? <p className="hint">{t('docs.template.none')}</p> : null}
-          <ul className="doc-home-list doc-template-list">
+          <ul ref={listRef} className="doc-home-list doc-template-list">
             {templates.data?.map((template) => {
               const mine = mayChangeTemplate(template, userId, role)
               return (
-                <li key={template.id}>
+                <li key={template.id} data-template={template.id}>
                   <strong>{template.name}</strong>
                   <span className="doc-template-actions">
                     <Button variant="secondary" onClick={() => onUse(template)}>{t('docs.template.useShort')}</Button>
@@ -233,7 +273,7 @@ export function TemplateManager({ workspaceId, open, onClose, onUse }: { workspa
             <p className="hint">{t('docs.template.whoChanges')}</p>
           ) : null}
           <p className="hint">{t('docs.template.howToMake')}</p>
-          <div className="dialog-actions"><Button variant="ghost" onClick={onClose}>{t('docs.template.close')}</Button></div>
+          <div ref={closeRef} className="dialog-actions"><Button variant="ghost" onClick={onClose}>{t('docs.template.close')}</Button></div>
         </>
       )}
       <Dialog open={deleting !== null} title={t('docs.template.deleteTitle')} onClose={() => setDeleting(null)}>

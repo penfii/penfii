@@ -12,7 +12,7 @@ import { queries } from '../../queries'
 import { setKey, valueOf } from '../search/searchQuery'
 import { queryKeys } from '../../queryKeys'
 import { QueryError } from '../../ui/QueryError'
-import { readNewDocDraft } from './newDocDraft'
+import { findNewDocDraft, type FoundNewDocDraft } from './newDocDraft'
 import { KeyDocsManager } from './KeyDocsManager'
 import { useSession } from '../identity/useSession'
 import { useCreateIfAvailable } from '../../shell/create'
@@ -209,17 +209,25 @@ function ProjectsCard({ workspaceId }: { workspaceId: string }) {
   )
 }
 
-function DraftCard({ workspaceId, checking, onContinue, onDiscard }: { workspaceId: string; checking: boolean; onContinue: () => void; onDiscard: () => void }) {
+function DraftCard({ workspaceId, tick, checking, onContinue, onDiscard }: { workspaceId: string; tick: number; checking: boolean; onContinue: (found: FoundNewDocDraft) => void; onDiscard: (found: FoundNewDocDraft) => void }) {
   const { t } = useI18n()
   const userId = useSession().data?.id
-  const draft = userId ? readNewDocDraft(userId, workspaceId) : null
-  if (!draft) return null
+  const [found, setFound] = useState<FoundNewDocDraft | null>(null)
+  useEffect(() => {
+    if (!userId) return
+    let live = true
+    void findNewDocDraft(userId, workspaceId).then((next) => { if (live) setFound(next) })
+    return () => { live = false }
+  }, [userId, workspaceId, tick])
+  if (!found) return null
   return (
     <Card title={t('docs.home.draft.title')}>
-      <p className="hint">{draft.title ? `“${draft.title}” · ` : ''}{t('docs.home.draft.body')}</p>
+      <p className="hint">{found.draft.title ? `“${found.draft.title}” · ` : ''}{t('docs.home.draft.body')}</p>
+      {found.draft.oldFormat ? <p className="hint">{t('docs.draft.oldFormat')}</p> : null}
+      {found.others > 0 ? <p className="hint">{t('docs.draft.others', { count: String(found.others) })}</p> : null}
       <div className="doc-home-actions">
-        <Button disabled={checking} onClick={onContinue}>{t('docs.home.draft.continue')}</Button>
-        <Button disabled={checking} variant="secondary" onClick={onDiscard}>{t('docs.home.draft.discard')}</Button>
+        <Button disabled={checking} onClick={() => onContinue(found)}>{t('docs.home.draft.continue')}</Button>
+        <Button disabled={checking} variant="secondary" onClick={() => onDiscard(found)}>{t('docs.home.draft.discard')}</Button>
       </div>
     </Card>
   )
@@ -304,13 +312,15 @@ function useKeepScroll(key: string, root: React.RefObject<HTMLElement | null>) {
 }
 
 /** The page of `/docs` and of a Project's Docs tab when no page is open. */
-export function DocHome({ workspaceId, projectId, checkingDraft, onNew, onContinueDraft, onDiscardDraft, onMore, header }: {
+export function DocHome({ workspaceId, projectId, checkingDraft, draftTick, onNew, onContinueDraft, onDiscardDraft, onMore, header }: {
   workspaceId: string
   projectId: string | null
   checkingDraft: boolean
+  /** Counts changes of the kept drafts, so the card looks again. */
+  draftTick: number
   onNew: () => void
-  onContinueDraft: () => void
-  onDiscardDraft: () => void
+  onContinueDraft: (found: FoundNewDocDraft) => void
+  onDiscardDraft: (found: FoundNewDocDraft) => void
   onMore: () => void
   header: ReactNode
 }) {
@@ -370,7 +380,7 @@ export function DocHome({ workspaceId, projectId, checkingDraft, onNew, onContin
       {header}
       <div className="doc-home-grid">
         <ConflictsCard workspaceId={workspaceId} />
-        <DraftCard workspaceId={workspaceId} checking={checkingDraft} onContinue={onContinueDraft} onDiscard={onDiscardDraft} />
+        <DraftCard workspaceId={workspaceId} tick={draftTick} checking={checkingDraft} onContinue={onContinueDraft} onDiscard={onDiscardDraft} />
         <RecentCard workspaceId={workspaceId} projectId={projectId} />
         <FavoritesCard workspaceId={workspaceId} />
         <KeyDocsCard workspaceId={workspaceId} projectId={projectId} />

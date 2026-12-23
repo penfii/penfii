@@ -1,4 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
+import { meAnswered, ownerStamp } from './modules/push/pushOwner'
 import { COVERED_STALE_MS, currentFor } from './app/freshness'
 import type { ArchiveSort, LaterState, ProjectSchedule, RecentVisitKind, ScopeLens, TrashSort, WatchTargetKind } from '@penfii/contracts'
 import { withSignal } from '@penfii/api-client'
@@ -23,6 +24,21 @@ async function loadSchedule(projectId: string, signal: AbortSignal): Promise<Pro
   return merged
 }
 
+/**
+ * Every comment of a page. The API hands them out oldest first, a page at a time, so reading only the first page would hide
+ * the newest ones: what was just written, what a link points at, and the count.
+ */
+async function loadDocComments(docId: string, signal: AbortSignal) {
+  let page = await withSignal(signal, () => api.getDocComments(docId))
+  const items = [...page.items]
+  while (page.nextCursor) {
+    const cursor = page.nextCursor
+    page = await withSignal(signal, () => api.getDocComments(docId, cursor))
+    items.push(...page.items)
+  }
+  return { items, nextCursor: null }
+}
+
 type Scope = { kind: 'TEAM'; teamId: string } | { kind: 'WORKSPACE' }
 
 /**
@@ -35,7 +51,19 @@ const LIFECYCLE_PAGE = 100
 export const queries = {
   // Session and server
   // Read again on session events (they invalidate it); the sign-in gate asks on every open.
-  me: () => queryOptions({ queryKey: queryKeys.me, queryFn: ({ signal }) => withSignal(signal, () => api.me()), retry: false, staleTime: currentFor(COVERED_STALE_MS) }),
+  me: () => queryOptions({
+    queryKey: queryKeys.me,
+    queryFn: ({ signal }) => {
+      // Read before the request leaves: a sign-out that happens meanwhile must win over this answer.
+      const since = ownerStamp()
+      return withSignal(signal, () => api.me()).then((me) => {
+        meAnswered(me.id, since)
+        return me
+      })
+    },
+    retry: false,
+    staleTime: currentFor(COVERED_STALE_MS),
+  }),
   people: (workspaceId: string) => queryOptions({ queryKey: queryKeys.people(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.listPeople(workspaceId)) }),
   departments: (workspaceId: string) => queryOptions({ queryKey: queryKeys.departments(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.listDepartments(workspaceId)) }),
   identities: () => queryOptions({ queryKey: queryKeys.identities, queryFn: ({ signal }) => withSignal(signal, () => api.identities()), retry: false }),
@@ -201,7 +229,7 @@ export const queries = {
     queryOptions({ queryKey: queryKeys.docPurgePreview(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocPurgePreview(docId)), gcTime: 0 }),
   docVersion: (docId: string, versionNo: number) => queryOptions({ queryKey: queryKeys.docVersion(docId, versionNo), queryFn: ({ signal }) => withSignal(signal, () => api.getDocVersion(docId, versionNo)) }),
   docParticipants: (docId: string) => queryOptions({ queryKey: queryKeys.docParticipants(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocParticipants(docId)) }),
-  docComments: (docId: string) => queryOptions({ queryKey: queryKeys.docComments(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocComments(docId)) }),
+  docComments: (docId: string) => queryOptions({ queryKey: queryKeys.docComments(docId), queryFn: ({ signal }) => loadDocComments(docId, signal) }),
   docConflicts: (workspaceId: string) =>
     queryOptions({ queryKey: queryKeys.docConflicts(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.getDocProjectConflicts(workspaceId)) }),
   docHome: (workspaceId: string, projectId?: string | null) =>

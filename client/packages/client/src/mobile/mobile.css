@@ -11,7 +11,7 @@
 .mobile-main > .product-main { flex: 1 1 auto; min-height: 0; width: 100%; }
 .mobile-main > .workspace-nav, .mobile-main > .mobile-list { flex: 1 1 auto; min-height: 0; max-height: none; width: 100%; border: 0; overflow: auto; overscroll-behavior: contain; }
 .mobile-main > .workspace-nav { padding: var(--space-4); background: var(--bg); }
-.mobile-shell.is-root[data-section='docs'] .mobile-main > .workspace-nav { flex: none; }
+.mobile-shell.is-root:is([data-section='docs'], [data-section='teams']) .mobile-main > .workspace-nav { flex: none; }
 .mobile-main .nav-resize, .mobile-main .resize-handle { display: none; }
 
 .mobile-bar {
@@ -259,7 +259,7 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell .doc-topbar.is-editing .doc-actions { flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-end; }
 
 /* Administration on a phone: the pushed bar already names the page and the Settings root lists its siblings, so the strip, the page title and its lead give their room to the content. */
-.mobile-shell .workspace-admin > .admin-subnav, .mobile-shell .workspace-admin > .field-hint { display: none; }
+.mobile-shell .workspace-admin > .admin-subnav, .mobile-shell .workspace-admin > .admin-lead { display: none; }
 .mobile-shell .workspace-admin > h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .mobile-shell .members-table, .mobile-shell .admin-table-wrap table { margin: 0; width: 100%; max-width: 100%; }
 .mobile-shell .members-table td.admin-col-actions { text-align: left; width: auto; }

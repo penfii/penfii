@@ -20706,6 +20706,91 @@
         }
       }
     },
+    "/v1/docs/{id}/access": {
+      "put": {
+        "operationId": "setDocAccess",
+        "summary": "Change visibility, scope and participants of a page together (manage right): all of it or nothing",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+        ],
+        "responses": {
+          "503": { "$ref": "#/components/responses/DbUnavailable" },
+          "204": {"description": "changed, or already so"},
+          "400": {
+            "description": "Invalid input, for one without `expected`",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "403": {
+            "description": "not a manager of the page",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Not available (no access, deleted, or unknown). Existence is not revealed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "409": {
+            "description": "version_conflict: the change gives more access and names nothing that was read, or what was read is no longer current. Nothing changed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "422": {
+            "description": "A rule was broken: doc_manager_required",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                    "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]},
+                    "scopeProjectId": {"type": ["string", "null"], "format": "uuid"},
+                    "scopeTeamId": {"type": ["string", "null"], "format": "uuid"},
+                    "participants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "userId": {"type": "string", "format": "uuid"},
+                          "role": {"type": "string", "enum": ["MANAGER", "EDITOR", "VIEWER"]}
+                        },
+                        "additionalProperties": false,
+                        "required": ["userId", "role"]
+                      }
+                    },
+                    "expected": {
+                      "type": "object",
+                      "description": "The visibility, scope and participants the caller read.",
+                      "properties": {
+                    "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]},
+                    "scopeProjectId": {"type": ["string", "null"], "format": "uuid"},
+                    "scopeTeamId": {"type": ["string", "null"], "format": "uuid"},
+                    "participants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "userId": {"type": "string", "format": "uuid"},
+                          "role": {"type": "string", "enum": ["MANAGER", "EDITOR", "VIEWER"]}
+                        },
+                        "additionalProperties": false,
+                        "required": ["userId", "role"]
+                      }
+                    }
+                      },
+                      "additionalProperties": false,
+                      "required": ["visibility", "participants"]
+                    }
+                },
+                "additionalProperties": false,
+                "required": ["visibility", "participants", "expected"]
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/docs/{id}/visibility": {
       "put": {
         "operationId": "setDocVisibility",
@@ -20743,6 +20828,10 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "version_conflict: the change gives more access and names nothing that was read, or what was read is no longer current. Nothing changed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
           },
           "422": {
             "description": "A rule was broken: doc_parent_invalid, doc_cycle, doc_manager_required, doc_content_invalid",
@@ -20784,6 +20873,17 @@
                       "null"
                     ],
                     "format": "uuid"
+                  },
+                  "expected": {
+                    "type": "object",
+                    "description": "The visibility and scope the caller read from the page. Needed when the change gives more people access.",
+                    "properties": {
+                    "visibility": {"type": "string", "enum": ["WORKSPACE", "PROJECT", "RESTRICTED"]},
+                    "scopeProjectId": {"type": ["string", "null"], "format": "uuid"},
+                    "scopeTeamId": {"type": ["string", "null"], "format": "uuid"}
+                    },
+                    "additionalProperties": false,
+                    "required": ["visibility"]
                   }
                 },
                 "additionalProperties": false,
@@ -20867,6 +20967,10 @@
               }
             }
           },
+          "409": {
+            "description": "version_conflict: the change gives more access and names nothing that was read, or what was read is no longer current. Nothing changed.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
           "422": {
             "description": "A rule was broken: doc_parent_invalid, doc_cycle, doc_manager_required, doc_content_invalid",
             "content": {
@@ -20908,6 +21012,19 @@
                         "userId",
                         "role"
                       ]
+                    }
+                  },
+                  "expectedParticipants": {
+                    "type": "array",
+                    "description": "The participant list the caller read, in any order. Needed when the change gives anyone more read, edit or manage access.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "userId": {"type": "string", "format": "uuid"},
+                        "role": {"type": "string", "enum": ["MANAGER", "EDITOR", "VIEWER"]}
+                      },
+                      "additionalProperties": false,
+                      "required": ["userId", "role"]
                     }
                   }
                 },

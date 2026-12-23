@@ -181,6 +181,32 @@ pub async fn status_categories(
         .map_err(Into::into)
 }
 
+/// The names behind the status ids of the ticket and of its event views, for `ticket.statusName` and the like.
+/// Only statuses of a Project in the approved scope are named: a moved ticket's earlier Project may be outside it.
+pub async fn status_names(
+    pool: &PgPool,
+    scope: &Scope,
+    views: &[Option<&View>],
+) -> Result<HashMap<Uuid, String>, CoreError> {
+    let ids: Vec<Uuid> = views
+        .iter()
+        .flatten()
+        .filter_map(|view| view.get("status").and_then(Value::as_str))
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    let rows = sqlx::query(
+        "SELECT id, name FROM penfii.workflow_statuses WHERE id = ANY($1) AND project_id = ANY($2)",
+    )
+    .bind(&ids)
+    .bind(&scope.project_ids)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| Ok((r.try_get("id")?, r.try_get("name")?)))
+        .collect::<Result<_, sqlx::Error>>()
+        .map_err(Into::into)
+}
+
 /// The ticket as the approver may read it inside the scope, with its view; `None` when hidden.
 pub async fn load_ticket(
     pool: &PgPool,

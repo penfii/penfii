@@ -504,6 +504,9 @@ export function Timeline({
   const unread =
     (read?.manualUnread ?? false) ||
     messages.some((message) => message.streamSeq > (read?.readThroughSeq ?? 0) && !own.has(message.streamSeq))
+  const unreadFlag = !unread ? null : unreadLineId && lineAbove
+    ? <button type="button" className="unread-flag" onClick={toFirstUnread}>{t('timeline.toFirstUnread')}</button>
+    : <span className="unread-flag">{t('conversation.unread')}</span>
   let previousDay = ''
   const rowStop = rovingId !== null && messages.some((message) => message.id === rovingId) ? rovingId : messages[messages.length - 1]?.id
   // Opening a thread keeps the opened message, so the list does not jump back to the latest.
@@ -511,15 +514,15 @@ export function Timeline({
 
   return (
     <section className="transcript">
-      {heading && !unread ? null : (
+      {heading ? null : (
         <header className="transcript-head">
-          {heading ? null : <h2>{title || t('conversation.empty')}</h2>}
-          {unread && unreadLineId && lineAbove ? (
-            <button type="button" className="unread-flag" onClick={toFirstUnread}>{t('timeline.toFirstUnread')}</button>
-          ) : unread ? <span className="unread-flag">{t('conversation.unread')}</span> : null}
+          <h2>{title || t('conversation.empty')}</h2>
+          {unreadFlag}
         </header>
       )}
       {showDmWarning ? <p className="dm-warning">{t('dm.history')}</p> : null}
+      {/* Under a heading of the page's own the mark floats over the top of the list: it comes and goes without moving a row (PFI-242). */}
+      {heading && unreadFlag ? <header className="transcript-head is-floating">{unreadFlag}</header> : null}
       <div className="scroller" ref={setScrollRoot}>
         {hasOlder && !loading && messages.length > 0 ? (
           <PageSentinel key={messages[0]?.id} root={scrollRoot} onReach={reachTop} />

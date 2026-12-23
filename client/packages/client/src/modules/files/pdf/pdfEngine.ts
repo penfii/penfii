@@ -11,8 +11,11 @@
  */
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
 
-/** Why a PDF cannot be shown. `gone`: the person may not read it (any more) or it is no longer there; nothing of it stays on screen. */
-export type PdfFailure = 'gone' | 'password' | 'failed'
+/**
+ * Why a PDF cannot be shown. `gone`: the person may not read it (any more) or it is no longer there; nothing of it stays on screen.
+ * `module`: the viewer's own code did not load, which says nothing about the file.
+ */
+export type PdfFailure = 'gone' | 'password' | 'module' | 'failed'
 
 export class PdfLoadError extends Error {
   readonly failure: PdfFailure
@@ -127,7 +130,9 @@ export async function openPdf(
   const start = await readStart(src, signal)
   signal.throwIfAborted()
   onProgress(start.first.length, start.total)
-  const [pdfjs, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')])
+  const [pdfjs, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]).catch(() => {
+    throw new PdfLoadError('module')
+  })
   signal.throwIfAborted()
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default
 

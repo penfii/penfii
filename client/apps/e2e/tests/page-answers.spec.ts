@@ -37,7 +37,8 @@ test('every settings page and main screen answers, in English and in Korean', as
   const p = `${w}/projects/${project.id}`
   // The settings pages are the entries of the settings navigation, as it lists them for this person.
   await page.goto(`${w}/settings`)
-  await expect(page.getByRole('heading').first()).toBeVisible()
+  // Not the first heading: Home stays on screen behind the settings window while that loads (PFI-243).
+  await expect(page.getByRole('dialog', { name: 'Settings' }).getByRole('link', { name: 'Notifications' })).toBeVisible()
   const settings = await page.evaluate(() => [...new Set([...document.querySelectorAll<HTMLAnchorElement>('a[href*="/settings"]')].map((link) => new URL(link.href).pathname))])
   expect(settings.length, 'the settings navigation lists pages').toBeGreaterThan(5)
   expect(settings.some((path) => path.endsWith('/settings/notifications')), 'it lists Notifications').toBe(true)

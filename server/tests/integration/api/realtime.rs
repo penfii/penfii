@@ -79,7 +79,12 @@ async fn next_frame(
         }
         let item = timeout(left, ws.next()).await.ok()??;
         match item.unwrap() {
-            WsMessage::Text(text) => return Some(serde_json::from_str(&text).unwrap()),
+            WsMessage::Text(text) => {
+                let frame = serde_json::from_str(&text).unwrap();
+                if !super::board_realtime::is_heartbeat(&frame) {
+                    return Some(frame);
+                }
+            }
             WsMessage::Ping(payload) => ws.send(WsMessage::Pong(payload)).await.unwrap(),
             WsMessage::Pong(_) => return Some(json!({"type": "pong"})),
             WsMessage::Close(_) => return None,

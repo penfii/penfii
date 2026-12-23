@@ -12,11 +12,11 @@ const loaders: Record<Locale, () => Promise<Partial<Catalog>>> = {
 
 /**
  * Texts of screens that are not the first screen are catalog parts: their own chunks, loaded when the screen is first
- * opened (`useCatalogPart`) and merged into the catalog of the language. Both languages' parts are fetched one at a time,
+ * opened (`CatalogPart`) and merged into the catalog of the language. Both languages' parts are fetched one at a time,
  * only the one in use. The first screen's texts stay in the main catalog, so a part holds nothing the first screen or a
  * shared component draws.
  */
-export type PartName = 'automation' | 'webhookGuide' | 'lifecycle' | 'workflowEditor' | 'templates' | 'timeline' | 'report' | 'consent' | 'pdf'
+export type PartName = 'automation' | 'webhookGuide' | 'lifecycle' | 'workflowEditor' | 'templates' | 'timeline' | 'report' | 'consent' | 'pdf' | 'audit'
 type Part = Partial<Catalog>
 const partLoaders: Record<PartName, Record<Locale, () => Promise<Part>>> = {
   automation: {
@@ -54,6 +54,10 @@ const partLoaders: Record<PartName, Record<Locale, () => Promise<Part>>> = {
   pdf: {
     'ko-KR': () => import('../modules/files/pdfScreenMessages').then((module) => module.pdfScreenKo),
     'en-US': () => import('../modules/files/pdfScreenMessages.en').then((module) => module.pdfScreenEn),
+  },
+  audit: {
+    'ko-KR': () => import('../modules/admin/auditScreenMessages').then((module) => module.auditScreenKo),
+    'en-US': () => import('../modules/admin/auditScreenMessages.en').then((module) => module.auditScreenEn),
   },
 }
 

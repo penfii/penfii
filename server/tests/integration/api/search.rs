@@ -1473,15 +1473,15 @@ async fn t8_t9_t10_search_never_shows_a_restricted_page_to_someone_who_is_not_on
     let (_, b) = find(&sw, &bob, ws, "인사", "doc").await;
     assert!(titles(&b).is_empty(), "{b}");
     // Opening the page to the whole Workspace makes it findable at once, before any consumer.
-    let (s, _) = api(
+    let (s, v) = api(
         world,
         "PUT",
         &carol,
         &format!("/v1/docs/{id}/visibility"),
-        Some(json!({"visibility":"WORKSPACE"})),
+        Some(json!({"visibility":"WORKSPACE", "expected": {"visibility":"RESTRICTED"}})),
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::OK, "{v}");
     let (_, b) = find(&sw, &bob, ws, "인사", "doc").await;
     assert_eq!(titles(&b), vec!["인사 평가 기준"], "{b}");
     // A deleted page is not returned although the document is still indexed.

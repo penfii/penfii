@@ -43,6 +43,48 @@ test('axe finds nothing of the rules already fixed on the Board, the List and th
   expect(out, 'axe violations of the rules that pass').toEqual([])
 })
 
+test('axe finds nothing on a channel with the unread mark and on a ticket panel with its hints', async ({ page, request }) => {
+  test.setTimeout(120_000)
+  const api = await apiAs(request, accountA.email)
+  const ws = await api.workspaceId()
+  const tag = randomUUID().slice(0, 6)
+  const person = await api.newPerson(ws, 'axe')
+  await logIn(page, person.email)
+  const me = (await (await page.request.get('/v1/me', { headers: { 'x-penfii-client': '1' } })).json()) as { id: string }
+  const channel = await api.createChannel(ws, `e2e-axe-${tag}`)
+  await api.addChannelMember(channel.id, me.id)
+  const said = await request.post(`/v1/conversations/${channel.conversationId}/messages`, { headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() }, data: { bodyMd: `unread ${tag}`, threadRootId: null, replyToId: null } })
+  expect(said.ok()).toBe(true)
+  const project = await api.createProject(ws, `e2e-axe-hint ${tag}`)
+  const ticket = await api.createTicket(project.id, 'Hints')
+  // The mark stays as long as reading is not recorded.
+  let release!: () => void
+  const gate = new Promise<void>((done) => { release = done })
+  await page.route(`**/v1/conversations/${channel.conversationId}/read`, async (route) => {
+    if (route.request().method() === 'POST') await gate
+    await route.continue()
+  })
+  await page.context().addInitScript({ content: AXE })
+  const rules = ['color-contrast', 'region', 'landmark-unique', 'aria-valid-attr-value', 'label', 'target-size']
+  const run = (): Promise<string[]> => page.evaluate(async (ids) => (await (window as unknown as { axe: { run: (c: Document, o: object) => Promise<{ violations: Array<{ id: string; impact: string; nodes: Array<{ target: string[] }> }> }> } }).axe.run(document, { runOnly: ids })).violations.map((v) => `${v.id}(${v.impact}) ${v.nodes.slice(0, 3).map((n) => n.target.join(' ').slice(0, 50)).join(' | ')}`), rules)
+  await page.goto(`/w/${ws}/c/${channel.conversationId}`)
+  await expect(page.locator('.unread-flag')).toBeVisible()
+  expect(await run(), 'channel with the unread mark').toEqual([])
+  // Reading is recorded while this person is still signed in.
+  const recorded = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/v1/conversations/${channel.conversationId}/read`))
+  release()
+  await recorded
+  // The page is left first: an open one goes on asking, and would be answered 401.
+  await page.goto('about:blank')
+  await page.context().clearCookies()
+  await logIn(page, accountA.email)
+  await page.goto(`/w/${ws}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
+  await expect(page.getByText('The date it should be finished.', { exact: false })).toBeVisible()
+  await page.locator('.props-more-toggle').click()
+  await expect(page.getByText('The requester is information only and gives no access.')).toBeVisible()
+  expect(await run(), 'ticket panel with both hints').toEqual([])
+})
+
 test('axe finds nothing in rendered Markdown (task boxes, scrolling code) or in the Editor with its menu open', async ({ page, request }) => {
   test.setTimeout(120_000)
   const api = await apiAs(request, accountA.email)

@@ -15,7 +15,7 @@ import { announceArchived } from './archiveFeedback'
 import { notify } from '../../design/notices'
 import { useIsMobile } from '../../design/useIsMobile'
 import { useTicketPanel } from './panelParam'
-import { holdBoardRefresh, noteOwnChange, refreshTicket } from './refresh'
+import { boardHeld, holdBoardRefresh, refreshTicket } from './refresh'
 import { moveErrorKey } from './moveErrors'
 import { useTransitionFlow } from './transition'
 import { allTickets } from './ticketModel'
@@ -23,7 +23,7 @@ import { buildColumns, canReorder, siblingIds, type LabelGroupContext } from './
 import { useMirrorMoves } from './MirrorCards'
 import { useStateGate } from './statePaths'
 import { useScrollMemory } from './useScrollMemory'
-import { refreshOwn } from './ownWrites'
+import { holdOwnEchoes, refreshOwn } from './ownWrites'
 
 /**
  * The Board layout of a Project's View. Cards are Tickets; columns come from the View's grouping
@@ -219,16 +219,18 @@ export function BoardLayout({
     await queryClient.cancelQueries({ queryKey: boardKey })
     const before = queryClient.getQueryData<ProjectBoard>(boardKey) ?? current
     queryClient.setQueryData(boardKey, placeInBoard(before, ticketId, { statusId: toStatus, sprint, placement: placement ?? undefined }))
+    // A Sprint column is two writes when the card also gets a place in it (a Sprint column sets no State, so nothing is
+    // asked in between). The echo of the first waits for the second, so that the lists are read once for both.
+    const endGroup = toSprint ? holdOwnEchoes() : null
     try {
-      if (toSprint) noteOwnChange(ticketId, (await api.assignSprint(ticketId, column.sprintId ?? null, newIdempotencyKey())).revisionNo)
+      if (toSprint) await api.assignSprint(ticketId, column.sprintId ?? null, newIdempotencyKey())
       if (toStatus !== undefined || placement) {
         const send = async (extra: TransitionExtra) => {
-          const moved = await api.moveTicket(
+          await api.moveTicket(
             ticketId,
             { ...(toStatus !== undefined ? { expectedRevision: ticket.revisionNo, statusId: toStatus } : {}), ...(placement ?? {}), ...extra },
             newIdempotencyKey(),
           )
-          noteOwnChange(ticketId, moved.revisionNo)
         }
         if (toStatus === undefined) {
           await send({})
@@ -256,9 +258,17 @@ export function BoardLayout({
         next.delete(ticketId)
         return next
       })
-      release(false)
       // Read in the background: the card is free to move again as soon as the server has answered.
-      void refreshTicket(queryClient, ticketId, projectId)
+      if (endGroup) {
+        // Everything but the Board while it is still held, so that the held echoes find it read; then the Board.
+        void refreshTicket(queryClient, ticketId, projectId)
+        endGroup()
+        release(false)
+        if (!boardHeld(projectId)) void refreshOwn(queryClient, [boardKey])
+      } else {
+        release(false)
+        void refreshTicket(queryClient, ticketId, projectId)
+      }
     }
   }
 

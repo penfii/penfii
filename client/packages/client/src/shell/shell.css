@@ -663,6 +663,12 @@ button.tree-link { border: 0; background: transparent; }
 .workspace-admin select { min-width: 7.5rem; }
 .workspace-admin .badge, .workspace-admin .btn, .workspace-admin th { white-space: nowrap; }
 .workspace-admin td .row-actions { flex-wrap: nowrap; }
+/* Eight columns: the two actions stack and the table keeps to its box, so they are on screen without sideways scrolling. */
+.workspace-admin .invitations-table { margin-inline: 0; }
+.workspace-admin .invitations-table td .row-actions { flex-wrap: wrap; }
+.workspace-admin .invitations-table .cell-invitation-team { min-width: 5rem; }
+.workspace-admin .invitations-table .cell-invitation-mail { min-width: 7rem; }
+.workspace-admin .invitations-table td:first-child { min-width: 8rem; }
 /* Stack rows when the table's own container is too narrow for columns. */
 @container (width < 44rem) {
   .admin-table-wrap table { min-width: 0; }
@@ -684,6 +690,7 @@ button.tree-link { border: 0; background: transparent; }
 .team-card.is-mine { outline: 2px solid var(--accent, currentColor); }
 .team-card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4); }
 .person-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; }
+.person-line > .team-add-impact, .person-line > .form-error { flex-basis: 100%; margin: 0; }
 .person-button { display: flex; align-items: center; gap: var(--space-2); background: none; border: 0; padding: 0; color: inherit; text-align: start; cursor: pointer; }
 .person-button span { display: flex; flex-direction: column; }
 

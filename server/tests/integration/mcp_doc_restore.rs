@@ -738,7 +738,7 @@ async fn rights_changed_between_reading_the_version_and_restoring_it_are_honoure
         &env,
         &p.owner,
         "doc_set_visibility",
-        json!({"docId": s.hid, "visibility": "WORKSPACE"}),
+        json!({"docId": s.hid, "visibility": "WORKSPACE", "expected": {"visibility": "RESTRICTED"}}),
     )
     .await;
     let restored = mcp_restore(&env, &p.editor, &s, 1, s.plain_revision).await;

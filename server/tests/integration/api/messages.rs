@@ -455,6 +455,19 @@ async fn stale_auto_read_keeps_manual_unread(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{after}");
     assert_eq!(after["manualUnreadFromSeq"], 1);
     assert_eq!(after["generation"], 2);
+
+    // PFI-236: a second tab that has since learned the new generation still cannot read past the mark by itself.
+    let (status, refused, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/conversations/{conversation_id}/read"),
+        Some(&world.owner_cookie),
+        Some(&Uuid::new_v4().to_string()),
+        Some(json!({"generation": 2, "readThroughSeq": 1, "scope": "auto", "observed": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["manualUnread"], true);
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]

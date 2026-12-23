@@ -9,6 +9,8 @@ import { useQuery } from '@tanstack/react-query'
 import { EmptyState } from '../design/ui'
 import { ProjectArchivedBanner } from '../modules/spaces/ArchivedBanner'
 import { ArchivedChip } from '../modules/spaces/ArchivedChip'
+import { AccessEnded } from '../ui/AccessEnded'
+import { planningScope, unsentTextsUnder } from '../app/unsent'
 import { JoinGuideBody, joinGuideIsGone, useJoinGuide } from '../modules/spaces/JoinGuide'
 import { isArchived } from '../modules/spaces/lifecycle'
 import { SpaceUnavailable } from '../modules/spaces/SpaceUnavailable'
@@ -68,7 +70,7 @@ function NotParticipating({ name, workspaceId, projectId, teamIds = [], archived
   const linked = mine.filter((team) => teamIds.includes(team.id)).map((team) => team.name)
   const body = linked.length > 0 ? t('projects.notParticipating.teamWithoutRole', { teams: linked.join(', ') }) : t('projects.notParticipating.body')
   // The guide is for a Project that exists and is not in the trash; for anything else it is the usual "not found" (no contact, no hint).
-  if (joinGuideIsGone(guide.error)) return <EmptyState title={t('notFound')} body={t('projects.emptyBody')} />
+  if (joinGuideIsGone(guide.error)) return <><ProjectGone workspaceId={workspaceId} /><UnsentPlanning projectId={projectId} /></>
   return (
     <div className="page-scroll">
       <header className="page-intro">
@@ -82,8 +84,29 @@ function NotParticipating({ name, workspaceId, projectId, teamIds = [], archived
           <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.backToAll')}</Link>
         </div>
       </section>
+      <UnsentPlanning projectId={projectId} />
     </div>
   )
+}
+
+/** For a Project that cannot be opened at this address, whether it is gone or never was one: which of the two is not told. */
+function ProjectGone({ workspaceId }: { workspaceId: string }) {
+  const { t } = useI18n()
+  return (
+    <EmptyState title={t('projects.gone.title')} body={t('projects.gone.body')}>
+      <Link className="btn btn-secondary" to={`/w/${workspaceId}/projects?browse=all`}>{t('projects.backToAll')}</Link>
+    </EmptyState>
+  )
+}
+
+/**
+ * The Sprint goals and Milestone descriptions typed and not saved. When the Project closes to the person or goes to the trash,
+ * another screen takes the place of an open Planning page, and that text must not vanish with it (PFI-241).
+ */
+function UnsentPlanning({ projectId }: { projectId: string }) {
+  const { t } = useI18n()
+  const texts = unsentTextsUnder(planningScope(projectId, ''))
+  return texts.length > 0 ? <AccessEnded title={t('planning.unsent.title')} body={t('planning.unsent.body')} texts={texts} /> : null
 }
 
 const PROJECT_TABS = [
@@ -152,7 +175,12 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
   if (space.isError) return <div className="page-scroll"><QueryError query={space} /></div>
   if (unavailable || (space.isSuccess && !apiProject)) {
     // A Project in the trash is found by nobody; the people who may restore it are told so, and may.
-    return <SpaceUnavailable kind="PROJECT" id={projectId} workspaceId={workspaceId} fallback={<EmptyState title={t('notFound')} body={t('projects.emptyBody')} />} />
+    return (
+      <>
+        <SpaceUnavailable kind="PROJECT" id={projectId} workspaceId={workspaceId} fallback={<ProjectGone workspaceId={workspaceId} />} />
+        <UnsentPlanning projectId={projectId} />
+      </>
+    )
   }
   // Until the Space says whether the person takes part, nothing of the inside is asked for.
   if (!apiProject) return <div className="page-scroll"><p className="hint">{t('loading')}</p></div>
@@ -202,25 +230,29 @@ function Overview({ workspaceId, projectId, name }: { workspaceId: string; proje
   const count = summary.data?.distribution.total ?? 0
   const progress = count > 0 ? `${Math.round(((summary.data?.distribution.done ?? 0) / count) * 100)}%` : '0%'
   const memberCount = members.data?.length ?? 0
+  // Without an answer there is nothing to count: the failure is said instead of 0 %, 0 Tickets and 0 members.
+  const failed = summary.isError && !summary.data ? summary : members.isError && !members.data ? members : null
   // A demo build gives its sample Projects an overview of their own; for every other Project this is `null`.
   const demo = previewSlots.overview?.(projectId)
   if (demo) return <>{demo}</>
   return (
     <>
-      <div className="metric-row">
-        <article className="metric">
-          <span>{t('shell.overview.progress')}</span>
-          <strong>{progress}</strong>
-        </article>
-        <article className="metric">
-          <span>{t('shell.overview.tasks')}</span>
-          <strong>{count}</strong>
-        </article>
-        <article className="metric">
-          <span>{t('shell.overview.members')}</span>
-          <strong>{memberCount}</strong>
-        </article>
-      </div>
+      {failed ? <QueryError query={failed} /> : (
+        <div className="metric-row">
+          <article className="metric">
+            <span>{t('shell.overview.progress')}</span>
+            <strong>{progress}</strong>
+          </article>
+          <article className="metric">
+            <span>{t('shell.overview.tasks')}</span>
+            <strong>{count}</strong>
+          </article>
+          <article className="metric">
+            <span>{t('shell.overview.members')}</span>
+            <strong>{memberCount}</strong>
+          </article>
+        </div>
+      )}
       <TeamRoleNote workspaceId={workspaceId} projectId={projectId} />
       {/* Where the Project stands comes before the notes and pins, which change rarely. */}
       <StatusSummary projectId={projectId} />

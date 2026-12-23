@@ -2,6 +2,8 @@ import { Suspense, createElement, forwardRef, lazy } from 'react'
 import type { MarkdownEditorHandle, MarkdownEditorProps } from './modules/markdown-editor/types'
 
 export { App } from './app/App'
+export { claimTab } from './app/tabDrafts'
+export { startPushOwner } from './app/userBoundary'
 export { loadPreview } from './preview/load'
 export { loadInitialCatalog } from './i18n/catalog'
 export type { MarkdownEditorProps, MarkdownEditorHandle } from './modules/markdown-editor/types'

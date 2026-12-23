@@ -38,18 +38,13 @@ for (const size of [{ width: 1280, height: 600 }, { width: 390, height: 844 }]) 
     }
     const channel = await owner.createChannel(workspaceId, `e2e-card-${tag}`)
     await owner.addChannelMember(channel.id, me.id)
-    let lastSeq = 0
     for (let index = 1; index <= 12; index += 1) {
       await call(page.request, 'POST', `/v1/conversations/${channel.conversationId}/messages`, { bodyMd: `message ${String(index)} ${tag}`, threadRootId: null, replyToId: null })
-      lastSeq = (await call<{ streamSeq: number }>(request, 'POST', `/v1/conversations/${channel.conversationId}/messages`, { bodyMd: `between ${String(index)} ${tag}`, threadRootId: null, replyToId: null })).streamSeq
+      await call(request, 'POST', `/v1/conversations/${channel.conversationId}/messages`, { bodyMd: `between ${String(index)} ${tag}`, threadRootId: null, replyToId: null })
     }
-    // Read before it is opened: the unread mark above the list goes when the messages are read, and moves the list (PFI-242).
-    const { generation } = await call<{ generation: number }>(page.request, 'GET', `/v1/conversations/${channel.conversationId}/read`)
-    await call(page.request, 'POST', `/v1/conversations/${channel.conversationId}/read`, { generation, readThroughSeq: lastSeq, scope: 'explicit', observed: true })
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
     const column = page.locator('.conversation > .column:not(.thread-column)')
     await expect(column.locator('.message').last()).toBeVisible()
-    await expect(column.locator('.unread-flag')).toHaveCount(0)
     const named = column.locator('.message', { hasText: new RegExp(`message \\d+ ${tag}`) })
     await expect(named).toHaveCount(12)
     for (let index = 11; index >= 0; index -= 1) {

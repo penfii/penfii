@@ -4,7 +4,8 @@ import { newIdempotencyKey, type TransitionExtra } from '@penfii/api-client'
 import type { EstimateInput, ScheduleInput, Ticket } from '@penfii/contracts'
 import { api } from '../../api'
 import { queryKeys } from '../../queryKeys'
-import { noteOwnChange, refreshTicket } from './refresh'
+import { isAccessRefusal } from '../../app/accessRefusal'
+import { refreshTicket } from './refresh'
 import { errorCode, errorDetails } from './ticketModel'
 import { hasRestricted } from '../markdown-editor/restricted'
 import type { TransitionRunner } from './transition'
@@ -62,9 +63,8 @@ export function useTicketEditor(ticket: Ticket | undefined, runTransition?: Tran
       // An edit's answer has no origin (only the single read carries it); the one on screen stays until the re-read.
       const previous = queryClient.getQueryData<Ticket>(queryKeys.ticket(updated.id))
       queryClient.setQueryData(queryKeys.ticket(updated.id), previous?.origin && !updated.origin ? { ...updated, origin: previous.origin } : updated)
-      // The answer is what this tab changed; the feed's echo of it need not be read again. The lists are read in the
-      // background: the controls are free as soon as the server has answered.
-      noteOwnChange(updated.id, updated.revisionNo)
+      // The lists are read in the background: the controls are free as soon as the server has answered. What is read now
+      // is also what lets the feed's echo of this write be left alone (ownWrites.ts).
       void refreshTicket(queryClient, updated.id, updated.projectId)
     },
     [queryClient],
@@ -94,7 +94,9 @@ export function useTicketEditor(ticket: Ticket | undefined, runTransition?: Tran
         if (code === 'version_conflict') {
           try {
             await loadLatest(current, patch, again)
-          } catch {
+          } catch (error) {
+            // This read goes around the cache: a refusal is told to it by asking the Ticket again.
+            if (isAccessRefusal(error)) void queryClient.invalidateQueries({ queryKey: queryKeys.ticket(current.id) })
             fail('save')
           }
         } else if (accessFailure(code)) {

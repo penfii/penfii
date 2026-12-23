@@ -98,7 +98,6 @@ export const planValuesKo = {
   'projectSettings.calendar.save': '달력 저장',
   'projectSettings.calendar.saved': '달력을 저장했습니다.',
   'projectSettings.calendar.version': '버전 {version}',
-  'projectSettings.calendar.conflict': '다른 사람이 먼저 달력을 바꿨습니다. 최신 내용을 불러왔으니 확인한 뒤 다시 저장해 주세요.',
   'projectSettings.calendar.invalid': '달력을 저장할 수 없습니다. 시간대, 구간(시작이 끝보다 앞서고 서로 겹치지 않아야 합니다), 휴일 날짜 중복을 확인해 주세요.',
   'projectSettings.calendar.error': '달력을 저장하지 못했습니다. 다시 시도해 주세요.',
   'projectSettings.calendar.loadError': '달력을 불러오지 못했습니다.',

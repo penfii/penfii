@@ -1,5 +1,5 @@
 import { partialMatchKey, type Query, type QueryClient } from '@tanstack/react-query'
-import { isOwnEcho, refreshProject, refreshProjectTickets, refreshTicketChanges, ticketChangeKeys, type TicketChange } from './refresh'
+import { refreshProject, refreshProjectTickets, refreshTicketChanges, ticketChangeKeys, type TicketChange } from './refresh'
 import { queryKeys } from '../../queryKeys'
 import { ownEcho } from './ownWrites'
 import { applyBoardChanges, changedCards } from './boardCards'
@@ -92,7 +92,6 @@ type Frame = {
   changeSeq?: unknown
   headSeq?: unknown
   changeKind?: unknown
-  ticketRevisionNo?: unknown
   writeId?: unknown
 }
 
@@ -116,10 +115,8 @@ export function handleProjectFrame(queryClient: QueryClient, projectId: string, 
     const change: TicketChange = {
       ticketId: frame.ticketId,
       kind: typeof frame.changeKind === 'string' ? frame.changeKind : undefined,
-      revisionNo: typeof frame.ticketRevisionNo === 'number' ? frame.ticketRevisionNo : undefined,
       writeId: typeof frame.writeId === 'string' ? frame.writeId : undefined,
     }
-    if (isOwnEcho(change)) return
     // A later change of the same Ticket says at least what an earlier one did, except that comment and file changes
     // are about other tabs: those are kept apart.
     state.pending.set(`${change.ticketId}:${change.kind ?? ''}`, change)

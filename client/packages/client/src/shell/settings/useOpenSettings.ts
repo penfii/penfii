@@ -9,6 +9,16 @@ export function settingsBackgroundOf(state: unknown): SettingsRouteState['settin
   return background && typeof background.pathname === 'string' ? background : undefined
 }
 
+/** Closes the settings: back to the screen they were opened over, or to the workspace home for an address entered directly. */
+export function useCloseSettings(workspaceId: string): () => void {
+  const navigate = useNavigate()
+  const location = useLocation()
+  return () => {
+    if (settingsBackgroundOf(location.state)) void navigate(-1)
+    else void navigate(`/w/${workspaceId}`, { replace: true })
+  }
+}
+
 /**
  * Opens a settings category over the current screen. `path` is below `/settings` (`''` the profile, `/account`, `/admin/members`).
  * The screen stays mounted behind the modal; closing it (Esc, the close button, browser Back) lands on that screen again.

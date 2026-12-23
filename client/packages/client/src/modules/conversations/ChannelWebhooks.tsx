@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { TypedDialog } from '../../ui/TypedDialog'
+import { QueryError } from '../../ui/QueryError'
 import { queryKeys } from '../../queryKeys'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Webhook, WebhookCreated } from '@penfii/contracts'
 import { api } from '../../api'
-import { Button, Dialog, useConfirm } from '../../design/ui'
+import { Button, useConfirm } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useReauth } from '../identity/reauth'
 import { errorText } from '../../ui/errorText'
 import { WebhookGuide } from './WebhookGuide'
 import { useClipboardCopy } from '../../ui/clipboard'
 import { formatStamp } from '../../format'
+import { CountedInput, focusFirstOver } from '../../ui/countedInput'
+import { LABEL_MAX } from '../../ui/labelRule'
 
 /** Incoming webhooks for one channel. The secret from create or rotate stays on screen until the person dismisses it. */
 export function ChannelWebhooksButton({ channelId, canIssue = true }: { channelId: string; canIssue?: boolean }) {
@@ -81,6 +85,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
 
   function create(event: FormEvent) {
     event.preventDefault()
+    if (focusFirstOver(event.currentTarget)) return
     return act(async () => {
       const created = await reauth.run(() => api.createChannelWebhook(channelId, {
         name: name.trim(),
@@ -117,7 +122,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
   }
 
   return (
-    <Dialog open title={t('channel.webhooks.title')} onClose={() => void close()}>
+    <TypedDialog open title={t('channel.webhooks.title')} onClose={() => void close()}>
       <div>
         {secret ? (
           <div ref={secretView} tabIndex={-1} className="webhook-secret-view">
@@ -148,6 +153,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
         ) : (
           <>
             <p><Button type="button" variant="secondary" onClick={() => setGuide(true)}>{t('channel.webhooks.guide.open')}</Button></p>
+            {list.isError && !list.data ? <QueryError query={list} /> : null}
             {list.data && list.data.items.length === 0 ? <p className="hint">{t('channel.webhooks.empty')}</p> : null}
             <ul className="plain-list">
               {(list.data?.items ?? []).map((webhook) => (
@@ -168,11 +174,11 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
             <form onSubmit={(event) => void create(event)}>
               <label>
                 {t('channel.webhooks.name')}
-                <input value={name} required onChange={(event) => setName(event.target.value)} />
+                <CountedInput value={name} limit={LABEL_MAX} required onChange={(event) => setName(event.target.value)} />
               </label>
               <label>
                 {t('channel.webhooks.actor')}
-                <input value={actor} required onChange={(event) => setActor(event.target.value)} />
+                <CountedInput value={actor} limit={LABEL_MAX} required onChange={(event) => setActor(event.target.value)} />
               </label>
               <label>
                 {t('channel.webhooks.mode')}
@@ -202,7 +208,7 @@ function ChannelWebhooks({ channelId, canIssue, onClose }: { channelId: string; 
         {reauth.dialog}
         {confirmDialog}
       </div>
-    </Dialog>
+    </TypedDialog>
   )
 }
 

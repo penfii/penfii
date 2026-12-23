@@ -1,44 +1,22 @@
 import type { Query, QueryClient } from '@tanstack/react-query'
 import type { Ticket } from '@penfii/contracts'
 import { queryKeys } from '../../queryKeys'
-import { invalidateNoted, isOwnWrite } from './ownWrites'
+import { invalidateNoted } from './ownWrites'
 
 /** What the feed says kind of change a Ticket had. Comments and files change what a Ticket's tabs show, not the Ticket. */
 const COMMENT_KINDS = new Set(['ticket.commented', 'ticket.comment_edited', 'ticket.comment_deleted'])
 const FILE_KINDS = new Set(['ticket.file_attached', 'ticket.file_detached'])
+/** Changes that move a Ticket into or out of the Project's trash and archive lists. */
+const SHELF_KINDS = new Set(['ticket.trashed', 'ticket.restored_from_trash', 'ticket.archived', 'ticket.unarchived'])
 
 /** `writeId`: the mark of the write that caused the change, when the frame named one (see ownWrites.ts). */
-export type TicketChange = { ticketId: string; kind?: string; revisionNo?: number; writeId?: string }
+export type TicketChange = { ticketId: string; kind?: string; writeId?: string }
 
 /** Queries a frame of this tab's own write leaves alone (see ownWrites.ts); none when absent. */
 type Skip = (query: Query) => boolean
 
 function invalidate(queryClient: QueryClient, queryKey: readonly unknown[], skip?: Skip): Promise<unknown> {
   return invalidateNoted(queryClient, queryKey, { skip })
-}
-
-/**
- * Revisions of Tickets this tab changed itself, as the server answered them. The feed announces the same change a moment
- * later; that echo carries nothing the answer did not, so it is not read again. Only a frame that names a write of this
- * tab can be that echo: somebody else's reorder keeps the revision, and the server names a write to its own session only.
- */
-const ownRevisions = new Map<string, number>()
-const OWN_REMEMBERED = 200
-
-export function noteOwnChange(ticketId: string, revisionNo: number): void {
-  ownRevisions.delete(ticketId)
-  ownRevisions.set(ticketId, revisionNo)
-  if (ownRevisions.size > OWN_REMEMBERED) {
-    const oldest = ownRevisions.keys().next().value
-    if (oldest !== undefined) ownRevisions.delete(oldest)
-  }
-}
-
-export function isOwnEcho(change: TicketChange): boolean {
-  const own = ownRevisions.get(change.ticketId)
-  const kind = change.kind ?? ''
-  if (!isOwnWrite(change.writeId) || own === undefined || change.revisionNo === undefined || COMMENT_KINDS.has(kind) || FILE_KINDS.has(kind)) return false
-  return change.revisionNo <= own
 }
 
 /**
@@ -175,6 +153,10 @@ export function ticketChangeKeys(queryClient: QueryClient, projectId: string, ch
     for (const key of ticketQueries(queryClient, change)) add(key)
     const kind = change.kind ?? ''
     if (!COMMENT_KINDS.has(kind) && !FILE_KINDS.has(kind)) for (const key of listQueries(projectId)) add(key)
+    if (SHELF_KINDS.has(kind)) {
+      add(queryKeys.projectTrash(projectId))
+      add(queryKeys.projectArchive(projectId))
+    }
   }
   const board = JSON.stringify(queryKeys.projectBoard(projectId))
   if (keys.has(board) && boardHeld(projectId)) keys.delete(board)

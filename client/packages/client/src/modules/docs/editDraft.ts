@@ -1,9 +1,11 @@
-import { clearDraftOf, clearOwnDraft, findDraft, ownDraft, takeDraft, writeOwnDraft } from '../../app/tabDrafts'
+import { clearOwnDraft, discardOffered, findDraft, ownDraft, settleOwnDraft, takeDraft, writeOwnDraft } from '../../app/tabDrafts'
 
 type EditDraft = {
   v: 2
   markdown: string
   title: string
+  /** The saved title at `baseRevision`: an access-ended view shows the title only if the person changed it. Absent in older drafts. */
+  baseTitle?: string
   baseRevision: number
   /** The saved text at `baseRevision` (M51: my changes are put on top of a newer save from it). Absent in older drafts. */
   baseMarkdown?: string
@@ -25,6 +27,7 @@ function parse(raw: string): EditDraft | null {
     return draft.v === 2 && typeof draft.markdown === 'string' && typeof draft.title === 'string'
       && typeof draft.baseRevision === 'number' && typeof draft.savedAt === 'number'
       && typeof draft.staleRestricted === 'number' && (draft.baseMarkdown === undefined || typeof draft.baseMarkdown === 'string')
+      && (draft.baseTitle === undefined || typeof draft.baseTitle === 'string')
       && (draft.restoredFrom === null || typeof draft.restoredFrom === 'number')
       && (draft.markers === undefined || (typeof draft.markers === 'object' && draft.markers !== null
         && typeof draft.markers.mine === 'string' && typeof draft.markers.middle === 'string' && typeof draft.markers.theirs === 'string'))
@@ -39,6 +42,8 @@ export type FoundEditDraft = {
   draft: EditDraft | null
   /** Whose it is, for taking it over or discarding it. */
   tab: string | null
+  /** Its stored value, so that only an unchanged one is discarded. */
+  raw: string | null
   /** Drafts of closed tabs left besides it. */
   others: number
   /** Drafts of tabs still open, which stay with them. */
@@ -48,7 +53,7 @@ export type FoundEditDraft = {
 export async function findEditDraft(userId: string, docId: string): Promise<FoundEditDraft> {
   const found = await findDraft(editDraftBase(userId, docId), (raw) => parse(raw)?.savedAt ?? 0)
   const draft = found.raw === null ? null : parse(found.raw)
-  return { draft, tab: draft ? found.tab : null, others: found.others, elsewhere: found.elsewhere }
+  return { draft, tab: draft ? found.tab : null, raw: draft ? found.raw : null, others: found.others, elsewhere: found.elsewhere }
 }
 
 /** This tab's own draft, read at once (the access-ended view shows it without waiting for the open-tab check). */
@@ -57,9 +62,9 @@ export function ownEditDraft(userId: string, docId: string): EditDraft | null {
   return raw === null ? null : parse(raw)
 }
 
-/** This tab goes on with that draft (from now on it is this tab's own). */
-export function takeEditDraft(userId: string, docId: string, tab: string): void {
-  takeDraft(editDraftBase(userId, docId), tab)
+/** This tab goes on with that draft (from now on it is this tab's own); false when it could not be taken. */
+export function takeEditDraft(userId: string, docId: string, tab: string): Promise<boolean> {
+  return takeDraft(editDraftBase(userId, docId), tab)
 }
 
 export function writeEditDraft(userId: string, docId: string, draft: Omit<EditDraft, 'v' | 'savedAt'>): void {
@@ -67,12 +72,17 @@ export function writeEditDraft(userId: string, docId: string, draft: Omit<EditDr
   writeOwnDraft(editDraftBase(userId, docId), JSON.stringify({ ...draft, v: 2, savedAt: Date.now() }))
 }
 
-/** This tab's draft is saved or left on purpose. */
+/** This tab's draft was saved. */
+export function settleEditDraft(userId: string, docId: string): void {
+  settleOwnDraft(editDraftBase(userId, docId))
+}
+
+/** This tab's draft is left on purpose, or holds nothing that differs from the saved text. */
 export function clearEditDraft(userId: string, docId: string): void {
   clearOwnDraft(editDraftBase(userId, docId))
 }
 
-/** The person discards the draft offered on the page (it may be another, closed tab's). */
-export function discardEditDraft(userId: string, docId: string, tab: string): void {
-  clearDraftOf(editDraftBase(userId, docId), tab)
+/** The person discards the draft offered on the page (it may be another, closed tab's; see `discardOffered`). */
+export function discardEditDraft(userId: string, docId: string, tab: string, raw: string): Promise<boolean> {
+  return discardOffered(editDraftBase(userId, docId), tab, raw)
 }

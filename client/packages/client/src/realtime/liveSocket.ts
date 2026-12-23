@@ -19,6 +19,9 @@ import { isApiError } from '@penfii/api-client'
  *  - A server that ends it because the session is over (close code 4401) has `probe` asked at once, so the sign-in shows
  *    without waiting for three refused attempts.
  *  - Offline, no attempt is made; coming back online, or the tab becoming visible, tries at once.
+ *  - A connection can die without a close event (the machine slept, the network changed). A server that sends heartbeats
+ *    says how often (`heartbeatSec` in a frame); such a connection that is silent for twice that and 5 s more is dropped as
+ *    failed. One that never said so (an older server) is never dropped for being silent.
  */
 const BASE_MS = 1000
 const CAP_MS = 30000
@@ -26,6 +29,19 @@ const CAP_MS = 30000
 const STABLE_MS = 10000
 /** Connections in a row that got no answer before `probe` is asked. */
 const UNANSWERED_BEFORE_PROBE = 3
+const silenceLimitMs = (heartbeatSec: number) => (2 * heartbeatSec + 5) * 1000
+
+/** The `heartbeatSec` a frame carries, if it does. Only frames that can carry one are parsed. */
+function heartbeatSecOf(data: string): number | null {
+  if (!data.includes('"heartbeatSec"')) return null
+  try {
+    const sec = (JSON.parse(data) as { heartbeatSec?: unknown }).heartbeatSec
+    return typeof sec === 'number' && sec > 0 ? sec : null
+  } catch {
+    return null
+  }
+}
+
 /** Close code of a server that says the person may no longer open what this socket shows. */
 export const CLOSE_GONE = 4404
 /** Close code of a server that says the session this socket was opened with is over. */
@@ -41,6 +57,13 @@ export type LiveSocketOptions = {
   onOpen?: (reconnected: boolean) => void
   /** The connection closed, or a new attempt failed. Not called for `close()`. */
   onDown?: () => void
+  /**
+   * Until when (ms, `Date.now()`) the connection is taken as alive, told at every frame of one that sends heartbeats;
+   * null when a new connection starts, which has not said whether it does.
+   */
+  onAliveUntil?: (deadline: number | null) => void
+  /** A connection that has not sent a frame of this type this long after it was started is dropped as failed. */
+  ready?: { type: string; withinMs: number }
   /** One ordinary request that fails (401, 403, 404) when this person may not use the socket. */
   probe?: () => Promise<unknown>
   /** The probe said the person may not open it: no more attempts. */
@@ -86,12 +109,71 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
   let unanswered = 0
   let everOpened = false
   let probing = false
+  // The watch over the current connection: how long it may be silent (0: it never said it sends heartbeats), when it was
+  // last heard, and the timer of whichever limit applies.
+  let silenceLimit = 0
+  let heardAt = 0
+  let silenceTimer = 0
+
+  const clearWatch = () => {
+    window.clearTimeout(silenceTimer)
+    silenceTimer = 0
+    silenceLimit = 0
+  }
 
   const clearTimers = () => {
     window.clearTimeout(timer)
     window.clearTimeout(stableTimer)
+    clearWatch()
     timer = 0
     stableTimer = 0
+  }
+
+  /** Lets go of the connection without waiting for its close event, which a dead one may never send. */
+  const detach = () => {
+    const open = socket
+    socket = null
+    if (!open) return null
+    open.onopen = null
+    open.onmessage = null
+    open.onclose = null
+    return open
+  }
+
+  /** The current connection is taken as failed: told as down, closed, and tried again with the usual waits. */
+  function fail() {
+    window.clearTimeout(stableTimer)
+    clearWatch()
+    const dead = detach()
+    if (!dead) return
+    options.onDown?.()
+    dead.close()
+    schedule()
+  }
+
+  /** A frame arrived on the current connection. */
+  function heard(data: string) {
+    heardAt = Date.now()
+    const sec = heartbeatSecOf(data)
+    if (sec !== null) silenceLimit = silenceLimitMs(sec)
+    if (options.ready && silenceTimer && silenceLimit === 0) {
+      // Still waiting for the ready frame: nothing else ends that wait.
+      if (!data.includes(`"${options.ready.type}"`)) return
+    }
+    window.clearTimeout(silenceTimer)
+    silenceTimer = 0
+    if (silenceLimit === 0) return
+    silenceTimer = window.setTimeout(fail, silenceLimit)
+    options.onAliveUntil?.(heardAt + silenceLimit)
+  }
+
+  /** Back from sleep or from being hidden, where timers run late: a connection silent too long is replaced at once. */
+  const replaceIfSilent = () => {
+    if (stopped || !socket || silenceLimit === 0 || Date.now() - heardAt <= silenceLimit) return
+    fail()
+    window.clearTimeout(timer)
+    timer = 0
+    connect()
   }
 
   const schedule = () => {
@@ -136,6 +218,9 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
     const current = new WebSocket(`${protocol}//${window.location.host}${options.path()}`)
     socket = current
     let answered = false
+    clearWatch()
+    options.onAliveUntil?.(null)
+    if (options.ready) silenceTimer = window.setTimeout(fail, options.ready.withinMs)
     current.onopen = () => {
       options.onOpen?.(everOpened)
       everOpened = true
@@ -152,11 +237,13 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
         answered = true
         healthy()
       }
+      heard(event.data)
       options.onFrame(event.data)
     }
     current.onclose = (event) => {
       if (socket === current) socket = null
       window.clearTimeout(stableTimer)
+      clearWatch()
       if (stopped) return
       options.onDown?.()
       if (event.code === CLOSE_GONE) {
@@ -180,6 +267,7 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
   }
 
   const retryNow = () => {
+    replaceIfSilent()
     if (stopped || socket || probing) return
     window.clearTimeout(timer)
     timer = 0
@@ -189,6 +277,8 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
     if (document.visibilityState === 'visible') retryNow()
   }
   window.addEventListener('online', retryNow)
+  window.addEventListener('pageshow', replaceIfSilent)
+  document.addEventListener('resume', replaceIfSilent)
   document.addEventListener('visibilitychange', onVisible)
   // Not in the same turn: a screen that mounts and unmounts at once (StrictMode) opens nothing.
   timer = window.setTimeout(() => {
@@ -202,15 +292,10 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
       stopped = true
       clearTimers()
       window.removeEventListener('online', retryNow)
+      window.removeEventListener('pageshow', replaceIfSilent)
+      document.removeEventListener('resume', replaceIfSilent)
       document.removeEventListener('visibilitychange', onVisible)
-      const open = socket
-      socket = null
-      if (open) {
-        open.onopen = null
-        open.onmessage = null
-        open.onclose = null
-        open.close()
-      }
+      detach()?.close()
     },
   }
   openSockets.add(handle)

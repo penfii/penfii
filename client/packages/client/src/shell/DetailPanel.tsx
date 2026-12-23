@@ -1,5 +1,5 @@
 import { findOpenerAgain, markOpener, type OpenerMark } from './openerAgain'
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Space } from '@penfii/contracts'
@@ -13,6 +13,7 @@ import type { PaneControls } from './ResizeHandle'
 import { ChooseProjectPanel } from '../modules/work/ChooseProjectPanel'
 import { announceTicket } from '../modules/work/fromChat'
 import { useLeaveOverlay } from './overlayTrail'
+import { RenderBoundary, RenderFailure } from '../ui/RenderBoundary'
 import { CREATE_KEYS, chatSourceFromParams, createContextFromParams, docSourceFromParams, isCreatePanel, ticketIdFromPanel } from '../modules/work/panelParam'
 
 // The Ticket panels and everything they pull in (sections, dialogs, the editor) load when a panel is opened, not with the shell.
@@ -22,6 +23,21 @@ const CreateTicketPanel = lazy(async () => ({ default: (await import('../modules
 function PanelLoading() {
   const { t } = useI18n()
   return <aside className="detail-panel" aria-busy="true" aria-label={t('shell.detail.task')}><p className="tree-empty" role="status">{t('loading')}</p></aside>
+}
+
+/** A panel that cannot be drawn keeps its frame and its close button; another panel tries again. */
+function PanelBoundary({ panel, onClose, children }: { panel: string; onClose: () => void; children: ReactNode }) {
+  const { t } = useI18n()
+  const failed = (
+    <aside className="detail-panel" aria-label={t('shell.detail.task')}>
+      <div className="detail-head">
+        <h2>{t('shell.detail.task')}</h2>
+        <button type="button" className="btn btn-ghost" onClick={onClose}>{t('close')}</button>
+      </div>
+      <RenderFailure />
+    </aside>
+  )
+  return <RenderBoundary resetKey={panel} fallback={failed}><Suspense fallback={<PanelLoading />}>{children}</Suspense></RenderBoundary>
 }
 
 /** Thrown before a notice that the person may not post (they are not in the channel). */
@@ -187,7 +203,7 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
           }
         }
     closeRef.current = leave
-    return <Suspense fallback={<PanelLoading />}><CreateTicketPanel context={createContext} onClose={leave} onCreated={(ticket) => void created(ticket)} onOpenTicket={openMade} pane={ticketPane} /></Suspense>
+    return <PanelBoundary panel={panel} onClose={leave}><CreateTicketPanel context={createContext} onClose={leave} onCreated={(ticket) => void created(ticket)} onOpenTicket={openMade} pane={ticketPane} /></PanelBoundary>
   }
   const pendingSource = isCreatePanel(panel) ? (chatSourceFromParams(params) ?? docSourceFromParams(params)) : undefined
   if (pendingSource) {
@@ -214,7 +230,7 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
   if (ticketId) {
     closeRef.current = close
     return (
-      <Suspense fallback={<PanelLoading />}>
+      <PanelBoundary panel={panel} onClose={close}>
       <TicketPanel
         ticketId={ticketId}
         onClose={close}
@@ -225,7 +241,7 @@ export function DetailPanel({ ticketPane, bindClose }: { ticketPane?: PaneContro
           setParams(nextParams)
         }}
       />
-      </Suspense>
+      </PanelBoundary>
     )
   }
 

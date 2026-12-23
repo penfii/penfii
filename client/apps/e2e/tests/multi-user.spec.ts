@@ -844,7 +844,7 @@ test('a draft asks before following a parent whose sharing changed in another se
   await expect(owner.page.getByText(/This browser keeps the draft/)).toBeVisible()
 
   const secondSession = await stage.enter({ ...people.owner, key: 'owner-sharing-tab' }, 'webkit')
-  expect((await secondSession.api('PUT', `/v1/docs/${parent.id}/visibility`, { visibility: 'WORKSPACE', scopeProjectId: null })).status()).toBe(200)
+  expect((await secondSession.api('PUT', `/v1/docs/${parent.id}/visibility`, { visibility: 'WORKSPACE', scopeProjectId: null, expected: { visibility: 'PROJECT', scopeProjectId: project.id } })).status()).toBe(200)
   await owner.page.goBack()
   const card = owner.page.getByRole('region', { name: 'Draft in progress' })
   await expect(card).toContainText(titleValue)

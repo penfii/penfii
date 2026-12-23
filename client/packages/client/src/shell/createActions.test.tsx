@@ -55,7 +55,7 @@ describe('Create actions follow who the server lets create', () => {
       await screen.findByRole('menuitem', { name: 'New section' })
       await screen.findByRole('menuitem', { name: 'New channel' })
     } else {
-      await screen.findByRole('textbox', { name: 'Section name' })
+      expect((await screen.findByRole('textbox', { name: 'Section name' })).getAttribute('placeholder')).toBe('Section name')
       expect(screen.queryByRole('menuitem')).toBeNull()
     }
   })

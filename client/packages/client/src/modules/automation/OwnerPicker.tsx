@@ -30,7 +30,7 @@ export function OwnerPicker({ workspaceId, projectId, taken, label, onPick }: {
   return (
     <div className="person-picker">
       <Field label={label} hint={t('automation.owner.who')}>
-        <input value={query} onChange={(event) => setQuery(event.target.value)} />
+        <input data-lookup value={query} onChange={(event) => setQuery(event.target.value)} />
       </Field>
       {results.isSuccess && people.length === 0 ? <p className="hint">{t('picker.none')}</p> : null}
       <ul className="directory-list">

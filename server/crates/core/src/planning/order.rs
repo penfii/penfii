@@ -37,7 +37,7 @@ impl Placement {
 /// waits for another writer's foreign-key (key-share) lock on the row, which could deadlock.
 ///
 /// Lock order (PFI-210): a transaction that writes a Ticket, or rows that refer to one, takes this lock before any
-/// Ticket row lock. It also comes before a row lock of a Sprint, a Milestone or a Workflow (State delete), because a
+/// Ticket row lock. It also comes before a row lock of a Sprint, a Milestone or a Workflow (State update and delete), because a
 /// writer that holds it needs those rows, and a scheduled archive takes it after it has claimed its schedule row
 /// (`SKIP LOCKED`; no command holds this lock and then waits for a schedule row). The write guard's shared lock on the Project's state comes first, as in an archive or trash of the
 /// Project, so the guard does not wait behind such a command while this transaction holds the row it needs.

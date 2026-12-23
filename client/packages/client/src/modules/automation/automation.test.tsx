@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, act } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,7 +23,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../../api', () => ({ api }))
 
 import { AutomationScreen } from './AutomationScreen'
-import { CONTEXTS, MULTI_CONTEXTS, PARENT_TARGET_ACTIONS, emptyDefinition, missingForActivation, normalize, retarget, variablesFor, type Definition } from './model'
+import { CONTEXTS, MULTI_CONTEXTS, PARENT_TARGET_ACTIONS, emptyDefinition, missingForActivation, normalize, retarget, variableLabel, variablesFor, type Definition } from './model'
 import { describeBranch, describeCondition, describeParams } from './summary'
 import { VariableText } from './VariableField'
 import { renderWithProviders } from '../../test/renderWithProviders'
@@ -78,6 +78,16 @@ describe('Automation rule list', () => {
     expect(await screen.findByText('Escalate')).toBeTruthy()
     expect(screen.getAllByText('Suspended').some((el) => el.classList.contains('badge'))).toBe(true)
     expect(screen.getByText(/the approver lost the authority/)).toBeTruthy()
+  })
+
+  it('offers no new rule to someone who may make none, and says who can (PFI-258)', async () => {
+    api.listWorkspaces.mockResolvedValue([{ id: 'w', name: 'W', role: 'MEMBER' }])
+    api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p1', name: 'Alpha', teamIds: [], canManage: false }], channels: [], dms: [] })
+    api.listAutomationRules.mockResolvedValue({ rules: [] })
+    renderAt('/w/w/automation')
+    expect(await screen.findByText('Workspace owners and admins, and Project admins, can create rules.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'New rule' })).toBeNull()
+    expect(screen.queryByText('Create a rule to automate repetitive work.')).toBeNull()
   })
 
   it('says a rule stopped by an archived channel in its own words, names the channel only when the server did, and never says the approver lost the authority (PFI-178)', async () => {
@@ -198,10 +208,10 @@ describe('Rule Builder', () => {
     await waitFor(() => expect(document.activeElement).toBe(box))
     expect(api.updateAutomationRule).not.toHaveBeenCalled()
     expect(screen.queryByRole('alert')).toBeNull()
-    fireEvent.change(box, { target: { value: long } })
+    fireEvent.change(box, { target: { value: `${long}\n끝` } })
     fireEvent.click(save)
     await waitFor(() => expect(api.updateAutomationRule).toHaveBeenCalledTimes(1))
-    expect(api.updateAutomationRule.mock.calls[0]![1]).toMatchObject({ description: long })
+    expect(api.updateAutomationRule.mock.calls[0]![1]).toMatchObject({ description: `${long}\n끝` })
   })
 
   it('says the server\'s own 400 sentence under the description when a save is refused although the client let it through (PFI-140)', async () => {
@@ -240,7 +250,7 @@ describe('Rule Builder', () => {
     fireEvent.change(name, { target: { value: 'Escalate faster' } })
     expect(screen.getByText('Unsaved changes')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
-    expect(await screen.findByText(/Someone saved first/)).toBeTruthy()
+    expect(await screen.findByText(/Someone else saved first/)).toBeTruthy()
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Escalate faster')
     expect(api.updateAutomationRule.mock.calls[0]![1]).toMatchObject({ expectedDraftRevision: 1, name: 'Escalate faster' })
     expect(api.activateAutomationRule).not.toHaveBeenCalled()
@@ -284,6 +294,15 @@ describe('editor model', () => {
     expect(variablesFor({ kind: 'EVENT', eventKind: 'ticket.updated' })).toContain('event.before.status')
     expect(variablesFor({ kind: 'SCHEDULE', every: { kind: 'DAILY' }, time: '09:00', missed: 'RUN_ONCE' })).not.toContain('ticket.key')
     expect(variablesFor({ kind: 'MANUAL', targetKind: 'TICKET', runnableBy: 'EDITOR', maxTargets: 1, variables: [{ name: 'note', valueType: 'TEXT', required: true }] })).toContain('input.note')
+  })
+
+  it('names every variable an event rule offers, a status name before the status id (PFI-258)', () => {
+    const offered = variablesFor({ kind: 'EVENT', eventKind: 'ticket.status_changed' }, true)
+    expect(offered.filter((name) => variableLabel(name) === null)).toEqual([])
+    for (const status of ['ticket.status', 'event.before.status', 'event.after.status']) {
+      expect(offered.indexOf(`${status}Name`), status).toBeGreaterThanOrEqual(0)
+      expect(offered.indexOf(`${status}Name`)).toBeLessThan(offered.indexOf(status))
+    }
   })
 
   it('offers the search variables only when the rule has a search', () => {
@@ -443,3 +462,85 @@ describe('Preview', () => {
     expect(screen.queryByText(/\{"text"/)).toBeNull()
   })
 })
+
+describe('A rule edited while it changes elsewhere (PFI-253)', () => {
+  const comment = (text: string) => ({ ...detail().draft, branches: [{ name: '', actions: [{ kind: 'comment', params: { text } }] }] })
+  const theirs = () => ({ ...detail({ draftRevision: 2 }), draft: comment('their text') })
+
+  async function open() {
+    api.getAutomationRule.mockResolvedValue(detail())
+    const view = renderAt('/w/w/automation/r1')
+    const name = (await screen.findByLabelText('Name')) as HTMLInputElement
+    const arrives = async (next: object) => {
+      api.getAutomationRule.mockResolvedValue(next)
+      await act(() => view.client.invalidateQueries({ queryKey: ['automation-rule'] }))
+      await act(() => new Promise((done) => setTimeout(done, 20)))
+    }
+    return { ...view, name, arrives }
+  }
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+  const sent = (call: number) => api.updateAutomationRule.mock.calls[call]![1] as { definition: Definition; expectedDraftRevision: number; name?: string; description?: string }
+  const action = (definition: Definition) => (definition.branches[0]!.actions[0]!.params as { text: string }).text
+
+  it('follows the latest while nothing was edited', async () => {
+    const { name, arrives } = await open()
+    await arrives({ ...theirs(), name: 'Renamed elsewhere' })
+    expect(name.value).toBe('Renamed elsewhere')
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+  })
+
+  it('sends the revision the editing started from and my name, then on the latest keeps their definition', async () => {
+    api.updateAutomationRule.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'stale')).mockResolvedValue(theirs())
+    const { name, arrives } = await open()
+    fireEvent.change(name, { target: { value: 'Mine' } })
+    await arrives(theirs())
+    save()
+    await waitFor(() => expect(api.updateAutomationRule).toHaveBeenCalledTimes(1))
+    expect(sent(0)).toMatchObject({ expectedDraftRevision: 1, name: 'Mine' })
+    expect(sent(0).definition).toBeTruthy()
+    expect('description' in sent(0)).toBe(false)
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply my changes to the latest' }))
+    await screen.findByText(/Check them, then save/)
+    expect(name.value).toBe('Mine')
+    save()
+    await waitFor(() => expect(api.updateAutomationRule).toHaveBeenCalledTimes(2))
+    expect(sent(1)).toMatchObject({ expectedDraftRevision: 2, name: 'Mine' })
+    expect(action(sent(1).definition)).toBe('their text')
+  })
+
+  it('shows the latest when mine is discarded after a conflict, and saves from its revision', async () => {
+    api.updateAutomationRule.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'stale')).mockResolvedValue(theirs())
+    const { name, arrives } = await open()
+    fireEvent.change(name, { target: { value: 'Mine' } })
+    save()
+    await arrives(theirs())
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard mine and show the latest' }))
+    await waitFor(() => expect(name.value).toBe('Escalate'))
+    fireEvent.change(name, { target: { value: 'Mine again' } })
+    save()
+    await waitFor(() => expect(api.updateAutomationRule).toHaveBeenCalledTimes(2))
+    expect(sent(1)).toMatchObject({ expectedDraftRevision: 2, name: 'Mine again' })
+    expect(action(sent(1).definition)).toBe('their text')
+  })
+
+  it('sends neither name nor description when only the definition was edited', async () => {
+    api.updateAutomationRule.mockResolvedValue(detail({ draftRevision: 2 }))
+    await open()
+    fireEvent.click(screen.getByRole('tab', { name: /Settings/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /chain/i }))
+    save()
+    await waitFor(() => expect(api.updateAutomationRule).toHaveBeenCalledTimes(1))
+    expect(Object.keys(sent(0)).sort()).toEqual(['definition', 'expectedDraftRevision'])
+  })
+
+  it('shows nothing of a rule that may no longer be opened, but the name the person typed', async () => {
+    const { name, client } = await open()
+    fireEvent.change(name, { target: { value: 'Typed name' } })
+    api.getAutomationRule.mockRejectedValue(new ApiError(403, 'forbidden', 'no'))
+    await act(() => client.invalidateQueries({ queryKey: ['automation-rule'] }))
+    expect(await screen.findByText('This rule cannot be opened.', { exact: false })).toBeTruthy()
+    expect(screen.queryByLabelText('Name')).toBeNull()
+    expect([...document.querySelectorAll<HTMLTextAreaElement>('.access-ended textarea')].map((box) => box.value)).toEqual(['Typed name'])
+  })
+})
+

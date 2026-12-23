@@ -318,6 +318,29 @@ describe('the States tab (PFI-126)', () => {
     expect(api.saveWorkflowDraft.mock.calls[0]![1]).toBe(4)
   })
 
+  it('refuses at the field a name another state has, trimmed and whatever its case, for a new state and a rename (PFI-258)', async () => {
+    mount()
+    const added = await screen.findByRole('textbox', { name: 'State name' })
+    fireEvent.change(added, { target: { value: '  dOING ' } })
+    expect(screen.getByRole('alert').textContent).toBe('A state with this name already exists.')
+    expect(added.getAttribute('aria-invalid')).toBe('true')
+    expect((screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.submit(added.closest('form')!)
+    expect(api.createWorkflowState).not.toHaveBeenCalled()
+    fireEvent.change(added, { target: { value: '' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select state Todo' }))
+    const rename = screen.getByRole('textbox', { name: 'Name of Todo' })
+    fireEvent.change(rename, { target: { value: 'done ' } })
+    expect(screen.getByRole('alert').textContent).toBe('A state with this name already exists.')
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    // Its own name written another way is not another state's.
+    fireEvent.change(rename, { target: { value: 'TODO' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(api.updateWorkflowState).not.toHaveBeenCalled()
+  })
+
   it('keeps what was typed and says so when another admin changed the workflow first', async () => {
     api.updateWorkflowState.mockRejectedValue(new ApiError(409, 'workflow_version_conflict', 'stale'))
     mount()
@@ -339,6 +362,22 @@ describe('the States tab (PFI-126)', () => {
     const link = screen.getByRole('link', { name: 'View tickets in this state' })
     expect(link.getAttribute('href')).toMatch(/^\/w\/[^/]+\/search\?tab=ticket&state=[^&]+$/)
     expect(link.getAttribute('href')).toContain(`state=doing`)
+  })
+
+  it('says in the delete question that archived and trashed tickets block too, and shows the refusal there (PFI-258)', async () => {
+    api.getProjectWorkflow.mockResolvedValue(definition({ states: [...definition().states, state('held', 'Held', 4, 'IN_PROGRESS')] }))
+    api.deleteWorkflowState.mockRejectedValue(new ApiError(409, 'state_in_use', 'in use', { tickets: 2 }))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Select state Held' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Held' }))
+    const question = await screen.findByRole('dialog', { name: 'Delete' })
+    expect(within(question).getByText(/in the archive or trash also block/)).toBeTruthy()
+    fireEvent.click(within(question).getByRole('button', { name: 'Delete' }))
+    expect((await within(question).findByRole('alert')).textContent).toContain('This state has 2 ticket(s)')
+    // Asking again starts without the old answer.
+    fireEvent.click(within(question).getByRole('button', { name: 'Go back' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Held' }))
+    expect(within(await screen.findByRole('dialog', { name: 'Delete' })).queryByRole('alert')).toBeNull()
   })
 
   it('blocks deleting the start state and the last Done state', async () => {

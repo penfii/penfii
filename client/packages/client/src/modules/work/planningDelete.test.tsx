@@ -258,9 +258,10 @@ describe('Deleting a Milestone', () => {
   it('is offered only for a canceled Milestone; the others say to cancel it first', async () => {
     await openMilestones()
     expect((within(card('Dropped Milestone')).getByRole('button', { name: 'Delete…' }) as HTMLButtonElement).disabled).toBe(false)
-    for (const name of ['Open Milestone', 'Reached Milestone']) {
+    // A reached Milestone has no Cancel button until it is reopened (PFI-258).
+    for (const [name, hint] of [['Open Milestone', 'Cancel this milestone first.'], ['Reached Milestone', 'Reopen this milestone, then cancel it.']] as const) {
       expect((within(card(name)).getByRole('button', { name: 'Delete…' }) as HTMLButtonElement).disabled).toBe(true)
-      expect(within(card(name)).getByText('Cancel this milestone first.')).toBeTruthy()
+      expect(within(card(name)).getByText(hint)).toBeTruthy()
     }
   })
 

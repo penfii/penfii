@@ -292,7 +292,9 @@ pub fn router_from(config: RouterConfig) -> Router {
         upload_wait,
         upload_idle,
     };
-    assemble(api_routes(), state, &allowed_origins, diag)
+    let doc_text = extract::DocBodyLimit::for_text(state.knowledge.doc_max_content_bytes);
+    let routes = api_routes().layer(axum::Extension(doc_text));
+    assemble(routes, state, &allowed_origins, diag)
 }
 
 /// The route table with what every request goes through, and the state. Layers added later are outer: a
@@ -403,6 +405,24 @@ fn api_routes() -> Router<AppState> {
         .merge(knowledge::routes())
         .merge(mcp_routes::routes())
         .merge(ws::routes())
+        .fallback(|uri: http::Uri| async move { unrouted(&uri, http::StatusCode::NOT_FOUND) })
+        // After the routes: it is what each of them answers to a method it does not have. `Allow` is added to it.
+        .method_not_allowed_fallback(|uri: http::Uri| async move {
+            unrouted(&uri, http::StatusCode::METHOD_NOT_ALLOWED)
+        })
+}
+
+/// The answer where no handler is: under `/v1` the usual `{code, message}`, elsewhere the status alone.
+fn unrouted(uri: &http::Uri, status: http::StatusCode) -> Response {
+    if uri.path() != "/v1" && !uri.path().starts_with("/v1/") {
+        return status.into_response();
+    }
+    let (code, message) = if status == http::StatusCode::NOT_FOUND {
+        ("not_found", "not found")
+    } else {
+        ("method_not_allowed", "method not allowed")
+    };
+    ApiError::coded(status, code, message).into_response()
 }
 
 fn cors_layer(origins: &[String]) -> CorsLayer {
@@ -466,6 +486,52 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn an_unknown_v1_address_and_a_wrong_method_answer_the_usual_error() {
+        let app = assemble(api_routes(), state(), &[], diag::Diag::default());
+        let ask = |method: &str, uri: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("x-penfii-client", "1")
+                .body(Body::empty())
+                .unwrap()
+        };
+        for uri in ["/v1/nothing", "/v1/docs/x/y/z", "/v1"] {
+            let (status, _, body) = call(&app, ask("GET", uri)).await;
+            assert_eq!(status, http::StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(
+                body,
+                serde_json::json!({"code": "not_found", "message": "not found"}),
+                "{uri}"
+            );
+        }
+        let (status, headers, body) = call(&app, ask("DELETE", "/v1/docs/x/versions/1")).await;
+        assert_eq!(status, http::StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            body,
+            serde_json::json!({"code": "method_not_allowed", "message": "method not allowed"})
+        );
+        assert_eq!(headers[header::ALLOW], "GET,HEAD");
+
+        // Outside /v1 the answers stay bare.
+        for (method, uri, wanted) in [
+            ("GET", "/nothing", http::StatusCode::NOT_FOUND),
+            (
+                "DELETE",
+                "/oauth/token",
+                http::StatusCode::METHOD_NOT_ALLOWED,
+            ),
+        ] {
+            let response = app.clone().oneshot(ask(method, uri)).await.unwrap();
+            assert_eq!(response.status(), wanted, "{uri}");
+            assert!(
+                response.headers().get(header::CONTENT_TYPE).is_none(),
+                "{uri}"
+            );
+        }
+    }
 
     /// One handler for every path (the openapi test reads route tables out of the sources and this is no
     /// route of the API): the paths that start with `/boom` panic.

@@ -1448,7 +1448,8 @@ async fn share_scope_is_a_project_or_a_project_and_team_intersection_or_invited_
         "PUT",
         &owner,
         &format!("/v1/docs/{moves}/visibility"),
-        Some(json!({"visibility":"WORKSPACE"})),
+        Some(json!({"visibility":"WORKSPACE", "expected":
+            {"visibility":"PROJECT","scopeProjectId":project_a,"scopeTeamId":marketing}})),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");

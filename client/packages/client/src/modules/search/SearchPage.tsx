@@ -14,6 +14,7 @@ import { favoriteTarget, resultHref, SEARCH_TABS } from './resultHref'
 import { FavoriteButton } from '../personal/SavedButtons'
 import { ArchivedChip } from '../spaces/ArchivedChip'
 import { isArchivedChannel } from '../spaces/lifecycle'
+import { queryLimit } from './searchLimit'
 import { filterTokens, hasFreeText, hasToken, onlyFilters, replaceToken, setKey, toggleToken, valueOf, withoutFilters } from './searchQuery'
 import { IntegrationMark } from '../people/AuthorCard'
 
@@ -103,7 +104,10 @@ export function SearchPage() {
   const project = space.data?.projects.find((item) => item.ticketPrefix?.toLowerCase() === projectToken?.toLowerCase() || item.id === projectToken)
   const workflow = useQuery({ ...queries.projectWorkflow(project?.id ?? ''), enabled: Boolean(project?.id) })
 
-  const ready = q.trim() !== '' || stateId !== ''
+  const limit = queryLimit(tab)
+  // The box stops at the limit; an address, or a kind with a lower one, can still carry more.
+  const tooLong = [...q.trim()].length > limit
+  const ready = !tooLong && (q.trim() !== '' || stateId !== '')
   const search = useInfiniteQuery({
     queryKey: queryKeys.search(workspaceId, q, tab, stateId, zone, includeArchived ? 'archived' : 'live'),
     queryFn: ({ pageParam }) => api.search(workspaceId, { q, kind: tab, stateIds: stateId || undefined, cursor: pageParam, limit: 20, tz: zone, includeArchived: includeArchived || undefined }),
@@ -204,6 +208,7 @@ export function SearchPage() {
           ref={field}
           autoFocus
           value={text}
+          maxLength={limit}
           placeholder={t('search2.placeholder')}
           aria-label={t('search2.placeholder')}
           onChange={(event) => setText(event.target.value)}
@@ -265,7 +270,8 @@ export function SearchPage() {
         {hasFreeText(text) ? <Button type="button" variant="secondary" onClick={clearText}>{t('search2.clearText')}</Button> : null}
       </div>
       {/after:|before:/.test(text) ? <p className="hint">{t('search2.dates', { zone })}</p> : null}
-      {!ready ? <EmptyState title={t('nav.search')} body={t('search2.prompt')} /> : null}
+      {tooLong ? <p className="form-error" role="alert">{t('search2.error.query_too_long')}</p> : null}
+      {!ready && !tooLong ? <EmptyState title={t('nav.search')} body={t('search2.prompt')} /> : null}
       {search.isFetching && results.length === 0 ? <p className="hint" role="status">{t('search2.loading')}</p> : null}
       {failed ? (
         <div className="board-error" role="alert">

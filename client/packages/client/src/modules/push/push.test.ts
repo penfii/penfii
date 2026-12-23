@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { deviceLabel, isIos, pushSupport, urlBase64ToBytes, type PushEnvironment } from './pushSupport'
 import { pushStateOf, type PushFacts } from './usePushSubscription'
 
@@ -16,20 +16,37 @@ const sw = sandbox.module.exports as unknown as {
   countsSilentPushes: (userAgent: unknown) => boolean
 }
 
-type Shown = { title: string; options: { tag: string | undefined; silent: boolean } }
+type Shown = { title: string; options: { tag?: string; silent?: boolean; body?: string; data?: { path: string; id?: string | null; to?: string } } }
+const ME = 'u-me'
+/** The record the app keeps of who uses the browser; `undefined`: none, `'broken'`: it cannot be read. */
+type Owner = string | null | undefined
 
 /** The worker's push handler run against a stand-in for its global scope. */
 async function pushed(
   userAgent: string,
   windows: { url: string; focused: boolean; visibilityState: string }[],
-  { data = { v: 1, id: 'i1', title: 'Penfii', body: 'x', path: '/w/w1/c/c1' } as unknown, closeFails = false } = {},
+  options: { data?: unknown; closeFails?: boolean; owner?: Owner; unsubscribeFails?: boolean; language?: string; later?: Owner } = {},
 ) {
+  const { data = { v: 1, to: ME, id: 'i1', title: 'Penfii', body: 'x', path: '/w/w1/c/c1' }, closeFails = false, unsubscribeFails = false, language = 'en-US' } = options
+  // `owner: undefined` is a case of its own (no record), so it is not filled in.
+  const owner = 'owner' in options ? options.owner : ME
+  // What the record says from its second reading on.
+  let reads = 0
+  const record = () => ('later' in options && reads++ > 0 ? options.later : owner)
   const shown: Shown[] = []
   const closed: string[] = []
+  const unsubscribe = vi.fn(async () => { if (unsubscribeFails) throw new Error('refused'); return true })
   const scope = {
-    navigator: { userAgent },
+    navigator: { userAgent, language },
     clients: { matchAll: async () => windows },
+    caches: {
+      open: async () => ({ match: async () => {
+        const user = record()
+        return user === undefined ? undefined : { json: async () => ({ user }) }
+      } }),
+    },
     registration: {
+      pushManager: { getSubscription: async () => ({ unsubscribe }) },
       showNotification: async (title: string, options: Shown['options']) => void shown.push({ title, options }),
       getNotifications: async ({ tag }: { tag: string }) => {
         if (closeFails) throw new Error('no notifications')
@@ -41,7 +58,8 @@ async function pushed(
   runInNewContext(source, context)
   const show = context.module.exports.showUnlessViewing as (event: unknown) => Promise<void>
   await show({ data: { json: () => data } })
-  return { shown, closed }
+  const click = context.module.exports.clickedPath as (data: unknown) => Promise<string>
+  return { shown, closed, unsubscribe, click }
 }
 
 const env = (over: Partial<PushEnvironment> = {}): PushEnvironment => ({
@@ -116,12 +134,15 @@ describe('the state of push on this device', () => {
 })
 
 describe('the service worker', () => {
-  it('handles push and notificationclick only: no fetch handler and no cache', () => {
+  it('handles push and notificationclick only: no fetch handler, and no cache of the app', () => {
     expect(source).toMatch(/addEventListener\('push'/)
     expect(source).toMatch(/addEventListener\('notificationclick'/)
     expect(source).not.toMatch(/addEventListener\(\s*['"]fetch['"]/)
-    expect(source).not.toMatch(/caches\./)
-    expect(source).not.toMatch(/skipWaiting|clients\.claim/)
+    // Cache Storage holds one record only: who uses the browser.
+    expect(source.match(/caches\.open\(\w+\)/g)).toEqual(['caches.open(OWNER_CACHE)'])
+    expect(source).not.toMatch(/clients\.claim/)
+    // A new worker takes over at once: the old one shows everything to anyone.
+    expect(source).toMatch(/addEventListener\('install'[\s\S]*?skipWaiting\(\)/)
   })
 
   it('reads a push message and falls back to a generic one', () => {
@@ -193,5 +214,60 @@ describe('the service worker', () => {
     expect((await pushed(CHROMIUM, elsewhere)).shown[0].options.tag).toBe('inbox:i1')
     const unreadable = await pushed(CHROMIUM, elsewhere, { data: null })
     expect(unreadable.shown[0].options.tag).toBeUndefined()
+  })
+
+  // A push that reaches a browser someone else uses now, or nobody, tells nothing (PFI-237).
+  const secret = { v: 1, to: 'u-a', id: 'i9', kind: 'mention.user', title: 'Penfii', body: 'You were mentioned', path: '/w/wa/c/secret' }
+  const nothingOfIt = (value: unknown) => expect(JSON.stringify(value)).not.toMatch(/mentioned|secret|i9|mention\.user|u-a/)
+
+  it.each([['another person', 'u-b'], ['nobody (signed out)', null]] as const)('with %s recorded, shows nothing of the push, takes it down and unsubscribes', async (_name, owner) => {
+    for (const data of [secret, { ...secret, to: owner === null ? undefined : 'u-a' }]) {
+      const { shown, closed, unsubscribe } = await pushed(CHROMIUM, elsewhere, { data, owner })
+      expect(shown).toEqual([{ title: 'Penfii', options: { tag: 'penfii.hidden', silent: true } }])
+      expect(closed).toEqual(['penfii.hidden'])
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+      nothingOfIt(shown)
+    }
+  })
+
+  it('leaves the subscription when the person came back before it was ended', async () => {
+    const { shown, unsubscribe } = await pushed(CHROMIUM, elsewhere, { data: secret, owner: null, later: 'u-a' })
+    nothingOfIt(shown)
+    expect(unsubscribe).not.toHaveBeenCalled()
+  })
+
+  it('hides again on the next push when unsubscribing failed', async () => {
+    for (let push = 0; push < 2; push += 1) {
+      const { shown, unsubscribe } = await pushed(IPHONE, elsewhere, { data: secret, owner: 'u-b', unsubscribeFails: true })
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+      nothingOfIt(shown)
+    }
+  })
+
+  it.each([
+    ['no record', undefined, 'u-a'],
+    ['a record that cannot be read', 7 as unknown as string, 'u-a'],
+    ['no record and no recipient', undefined, undefined],
+    ['a person recorded but no recipient in the push', 'u-b', undefined],
+  ] as const)('with %s, says only that there is something new and keeps the subscription', async (_name, owner, to) => {
+    for (const [language, body] of [['ko-KR', '새 알림이 있습니다'], ['en-US', 'You have a new notification']] as const) {
+      const { shown, unsubscribe } = await pushed(CHROMIUM, elsewhere, { data: { ...secret, to }, owner, language })
+      expect(shown).toHaveLength(1)
+      expect(shown[0]).toMatchObject({ title: 'Penfii', options: { body, data: { path: '/' } } })
+      expect(shown[0].options.tag).toBeUndefined()
+      expect(shown[0].options.data).toEqual({ path: '/' })
+      expect(unsubscribe).not.toHaveBeenCalled()
+      nothingOfIt(shown)
+    }
+  })
+
+  it('opens the item only for the person the notification was for', async () => {
+    const data = { path: '/w/wa/c/secret', id: 'i9', to: 'u-a' }
+    for (const [owner, path] of [['u-a', '/w/wa/c/secret'], ['u-b', '/'], [null, '/'], [undefined, '/']] as const) {
+      const { click } = await pushed(CHROMIUM, elsewhere, { owner })
+      expect(await click(data), String(owner)).toBe(path)
+    }
+    const { click } = await pushed(CHROMIUM, elsewhere)
+    expect(await click({ path: '/w/wa/c/secret' })).toBe('/')
   })
 })

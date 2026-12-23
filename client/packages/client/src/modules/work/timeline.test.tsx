@@ -57,6 +57,15 @@ describe('Timeline', () => {
     expect(screen.getByText(/In Asia\/Seoul/)).toBeTruthy()
   })
 
+  it('says which state each listed Sprint is in, so a cancelled one does not read like a completed one (PFI-258)', async () => {
+    const sprint = (id: string, name: string, state: string) => ({ id, projectId: 'p', name, goal: null, state, startsOn: '2026-11-02', endsOn: '2026-11-13', version: 1, startedAt: '2026-11-03T00:00:00Z', endedAt: '2026-11-05T00:00:00Z' })
+    api.getProjectPlanning.mockResolvedValue({ canManage: false, sprints: [sprint('s1', 'Done one', 'COMPLETED'), sprint('s2', 'Dropped one', 'CANCELED')], milestones: [] })
+    mount()
+    const rows = within(await screen.findByRole('list', { name: /Sprint/ })).getAllByRole('listitem')
+    expect(rows[0]!.textContent).toContain('Done one · Completed · ')
+    expect(rows[1]!.textContent).toContain('Dropped one · Canceled · ')
+  })
+
   it('PFI-146: puts the axis head, the labels and the bars at twice the size when the root font size is 200 %', async () => {
     mount()
     await screen.findAllByRole('button', { name: /^PFI-1 Task 1, / })
@@ -217,6 +226,45 @@ describe('Timeline', () => {
     fireEvent.pointerMove(window, { pointerId: 8, clientX: 300 })
     expect(box.scrollLeft).toBe(420)
     fireEvent.pointerUp(window, { pointerId: 8, clientX: 300 })
+  })
+
+  it('opens the Ticket for a press on its bar, never for a drag (PFI-258)', async () => {
+    api.updateTicket.mockResolvedValue({})
+    mount()
+    await screen.findByRole('button', { name: /^PFI-1 Task 1, / })
+    Object.assign(Element.prototype, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(), hasPointerCapture: vi.fn(() => false) })
+    const bar = () => document.querySelector('[data-gantt-bar="1"]')!
+    const handle = () => bar().querySelector('.bar-handle')!
+    const opened = () => screen.queryByRole('button', { name: 'close panel' })
+    // A browser sends a click after the pointer is let go, whether or not it travelled.
+    const drag = (target: () => Element, ...xs: number[]) => {
+      fireEvent.pointerDown(target(), { button: 0, pointerId: 1, clientX: 500 })
+      for (const x of xs) fireEvent.pointerMove(target(), { pointerId: 1, clientX: x })
+      fireEvent.pointerUp(target(), { pointerId: 1, clientX: xs.at(-1) ?? 500 })
+      fireEvent.click(target())
+    }
+    drag(() => bar(), 700)
+    expect(opened()).toBeNull()
+    // It ends where it began.
+    drag(() => bar(), 700, 500)
+    expect(opened()).toBeNull()
+    // By the resize handle, whose click reaches the bar.
+    drag(handle, 700)
+    expect(opened()).toBeNull()
+    // Given up by the browser: no click follows, and the next press is a press.
+    fireEvent.pointerDown(bar(), { button: 0, pointerId: 2, clientX: 500 })
+    fireEvent.pointerMove(bar(), { pointerId: 2, clientX: 700 })
+    fireEvent.pointerCancel(bar(), { pointerId: 2 })
+    drag(() => bar())
+    expect(opened()).not.toBeNull()
+    fireEvent.click(opened()!)
+    // A click without a press (assistive technology) after a drag opens too.
+    drag(() => bar(), 700)
+    fireEvent.click(bar())
+    expect(opened()).not.toBeNull()
+    fireEvent.click(opened()!)
+    fireEvent.keyDown(bar(), { key: 'Enter' })
+    expect(opened()).not.toBeNull()
   })
 
   it('brings today back into view from the Timeline toolbar', async () => {

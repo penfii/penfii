@@ -177,7 +177,7 @@ describe('Text format of a text action', () => {
     await waitFor(() => expect(changes.at(-1)?.[0]?.params.text).toBe('Hello{{ticket.key}}'))
     expect(newAction('comment').params.format).toBe('markdown')
     expect(newAction('notify_user').params.format).toBe('plain')
-    expect(fillExamples('see {{ticket.key}} {{nope}} {{ input.size }}', { prefix: null, words: { title: 't', person: 'p', actor: 'a', list: ['1', '2', '3'] } })).toBe('see ABC-123 {{nope}} example')
+    expect(fillExamples('see {{ticket.key}} {{nope}} {{ input.size }}', { prefix: null, words: { title: 't', person: 'p', actor: 'a', list: ['1', '2', '3'], status: 's', statusBefore: 'b' } })).toBe('see ABC-123 {{nope}} example')
   })
 })
 
@@ -219,7 +219,7 @@ describe('Examples in the preview (PFI-118)', () => {
     renderWithProviders(<Scoped projectIds={['p1']} text="{{ticket.status}} {{ticket.assignee}} {{actor.id}} {{ticket.assignee}}" />)
     await waitFor(() => expect(box().textContent).toContain('00000000-0000-4000-8000-000000000001'))
     expect([...box().querySelectorAll('[data-example-id]')].map((note) => note.textContent)).toEqual([
-      '{{ticket.status}} is written as an id, not a name.',
+      '{{ticket.status}} is written as an id, not a name. Use {{ticket.statusName}} for the name.',
       '{{ticket.assignee}} is written as an id, not a name. Use {{ticket.assigneeName}} for the name.',
       '{{actor.id}} is written as an id, not a name. Use {{actor.name}} for the name.',
     ])

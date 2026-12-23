@@ -1223,6 +1223,62 @@ async fn scope_policy_and_authorization_are_checked_on_every_call(pool: PgPool) 
 }
 
 #[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_client_whose_last_tokens_are_revoked_is_no_longer_listed(pool: PgPool) {
+    let env = setup(pool).await;
+    let listed = async || {
+        let grants = api(
+            &env.app,
+            "GET",
+            "/v1/me/oauth-grants",
+            Some(&env.owner_cookie),
+            None,
+        )
+        .await;
+        assert_eq!(grants.status, StatusCode::OK, "{:?}", grants.body);
+        grants.body["items"].as_array().unwrap().len()
+    };
+    let refresh_with = async |token: &str| {
+        form(
+            &env.app,
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+                ("client_id", CLIENT),
+            ],
+        )
+        .await
+    };
+
+    // An access token alone ends only itself: the client can still refresh.
+    let (access, refresh) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;
+    form(&env.app, "/oauth/revoke", &[("token", &access)]).await;
+    assert_eq!(listed().await, 1);
+    // The client revokes its refresh token.
+    form(&env.app, "/oauth/revoke", &[("token", &refresh)]).await;
+    assert_eq!(listed().await, 0);
+
+    // A new authorization works as before, until a refresh token is used twice.
+    let (_, first) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;
+    assert_eq!(listed().await, 1);
+    assert_eq!(refresh_with(&first).await.status, StatusCode::OK);
+    assert_eq!(listed().await, 1);
+    assert_eq!(refresh_with(&first).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(listed().await, 0);
+
+    // Both grants stay on record, with why they ended.
+    let reasons: Vec<String> =
+        sqlx::query_scalar("SELECT revoked_reason FROM penfii.oauth_grants ORDER BY created_at")
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(reasons, ["tokens_revoked", "tokens_revoked"]);
+    let (again, _) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;
+    assert_eq!(modern_list(&env.app, &again).await.status, StatusCode::OK);
+    assert_eq!(listed().await, 1);
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
 async fn users_and_grants_end_tokens_at_once(pool: PgPool) {
     let env = setup(pool).await;
     let (access, _) = token_pair(&env, ALL_SCOPE_TEXT, ALL_SCOPES).await;

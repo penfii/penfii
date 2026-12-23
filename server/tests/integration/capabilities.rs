@@ -415,16 +415,25 @@ async fn a_page_participant_can_be_limited_to_reading(pool: PgPool) {
         true
     );
     // Another viewer role value is rejected; the stronger of two rows for one person wins.
+    let participants = format!("/v1/docs/{id}/participants");
+    let read: Vec<Value> = env
+        .ok(&env.owner, "GET", &participants, None)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| json!({"userId": p["userId"], "role": p["role"]}))
+        .collect();
     let (status, _) = env
         .send(
             &env.owner,
             "PUT",
-            &format!("/v1/docs/{id}/participants"),
+            &participants,
             Some(json!({"participants": [
                 {"userId": env.owner.id, "role": "MANAGER"},
                 {"userId": reader.id, "role": "VIEWER"},
                 {"userId": reader.id, "role": "EDITOR"},
-            ]})),
+            ], "expectedParticipants": read})),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -472,7 +481,7 @@ async fn comments_need_only_the_right_to_read_the_page(pool: PgPool) {
             {"userId": manager.id, "role": "MANAGER"},
             {"userId": editor.id, "role": "EDITOR"},
             {"userId": viewer.id, "role": "VIEWER"},
-        ]})),
+        ], "expectedParticipants": [{"userId": env.owner.id, "role": "MANAGER"}]})),
     )
     .await;
     let comments = format!("/v1/docs/{id}/comments");

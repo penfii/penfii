@@ -1,12 +1,15 @@
 import { useRef, useState, type DragEvent } from 'react'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
+import { TypedDialog } from '../../ui/TypedDialog'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Department, Team } from '@penfii/contracts'
 import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
-import { Badge, Button, Dialog, Field, Select } from '../../design/ui'
+import { Badge, Button, Field, Select } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
 import { queryKeys } from '../../queryKeys'
 import { applyMoves, stageMove, subtreeIds, type OrgMove } from './orgTree'
+import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 
 type Drag = { kind: 'team' | 'department'; id: string }
 
@@ -47,6 +50,7 @@ export function OrgStructureEditor({
   const [settings, setSettings] = useState<Department | null>(null)
   const [busy, setBusy] = useState(false)
   const [messages, setMessages] = useState<string[]>([])
+  const [addError, setAddError] = useState<string | null>(null)
   const [applied, setApplied] = useState(false)
   const nameInput = useRef<HTMLInputElement>(null)
   const nameOf = (id: string | null, kind: OrgMove['kind']) => departments.find((department) => department.id === id)?.name ?? (kind === 'team' ? t('orgEdit.noDepartment') : t('orgEdit.top'))
@@ -173,20 +177,22 @@ export function OrgStructureEditor({
   return (
     <section className="org-edit" aria-label={t('teams.edit')}>
       <p className="hint">{t('orgEdit.lead')}</p>
+      {name.trim() !== '' ? <ShortLeaveGuard active /> : null}
       <form
         className="row-actions org-edit-add"
         onSubmit={(event) => {
           event.preventDefault()
           setBusy(true)
           setMessages([])
+          setAddError(null)
           void api.createDepartment(workspaceId, { name: name.trim(), parentId: parentId || null })
             .then(async () => { setName(''); setParentId(''); await refresh() })
-            .catch((caught) => setMessages([failureReason(caught, t)]))
+            .catch((caught) => setAddError(failureReason(caught, t)))
             .finally(() => setBusy(false))
         }}
       >
-        <Field label={t('teams.departmentName')}>
-          <input ref={nameInput} required value={name} onChange={(event) => setName(event.target.value)} />
+        <Field label={t('teams.departmentName')} limit={{ value: name, max: SHORT_NAME_MAX }}>
+          <input ref={nameInput} required maxLength={SHORT_NAME_MAX} value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
         <Field label={t('teams.departmentParent')}>
           <Select value={parentId} onChange={(event) => setParentId(event.target.value)}>
@@ -196,6 +202,7 @@ export function OrgStructureEditor({
         </Field>
         <Button type="submit" disabled={busy}>{t('orgEdit.addDepartment')}</Button>
       </form>
+      {addError ? <p className="form-error" role="alert">{addError}</p> : null}
       {roots.map(renderDepartment)}
       <section
         className={drag?.kind === 'team' ? 'org-edit-zone is-target' : 'org-edit-zone'}
@@ -282,29 +289,31 @@ function DepartmentSettings({
   const [name, setName] = useState(department.name)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  async function run(action: () => Promise<unknown>, close: boolean) {
+  const [renameError, setRenameError] = useState<string | null>(null)
+  async function run(action: () => Promise<unknown>, close: boolean, fail: (message: string) => void = setError) {
     setBusy(true)
     setError(null)
+    setRenameError(null)
     try {
       await action()
       await onChanged()
       if (close) onClose()
-    } catch {
-      setError(t('error.generic'))
+    } catch (caught) {
+      fail(failureReason(caught, t))
     } finally {
       setBusy(false)
     }
   }
   return (
-    <Dialog open title={t('orgEdit.settingsTitle', { name: department.name })} onClose={onClose} presentation="full">
+    <TypedDialog open title={t('orgEdit.settingsTitle', { name: department.name })} onClose={onClose} presentation="full">
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          void run(() => api.updateDepartment(workspaceId, department.id, { name: name.trim(), parentId: department.parentId }), true)
+          void run(() => api.updateDepartment(workspaceId, department.id, { name: name.trim(), parentId: department.parentId }), true, setRenameError)
         }}
       >
-        <Field label={t('orgEdit.rename')}>
-          <input required value={name} onChange={(event) => setName(event.target.value)} />
+        <Field label={t('orgEdit.rename')} error={renameError} limit={{ value: name, max: SHORT_NAME_MAX }}>
+          <input required maxLength={SHORT_NAME_MAX} value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
         <Button type="submit" disabled={busy || name.trim() === '' || name.trim() === department.name}>{t('orgEdit.renameSave')}</Button>
       </form>
@@ -313,6 +322,6 @@ function DepartmentSettings({
       {locked ? <p className="hint">{t('orgEdit.deleteNeedsApply')}</p> : null}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <Button type="button" variant="danger" disabled={busy || locked} onClick={() => void run(() => api.deleteDepartment(workspaceId, department.id), true)}>{t('orgEdit.delete')}</Button>
-    </Dialog>
+    </TypedDialog>
   )
 }

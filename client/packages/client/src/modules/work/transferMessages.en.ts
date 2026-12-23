@@ -126,7 +126,6 @@ export const transferEn: Record<keyof typeof transferKo, string> = {
   'admin.ticketFields.save': 'Save',
   'admin.ticketFields.saved': 'Saved.',
   'admin.ticketFields.reset': 'Discard changes',
-  'admin.ticketFields.conflict': 'Someone changed this first. The latest settings were loaded; check them again.',
   'admin.ticketFields.error': 'Could not save.',
   'admin.ticketFields.loadError': 'Could not load.',
   'work.mirror.button': 'Mirror',

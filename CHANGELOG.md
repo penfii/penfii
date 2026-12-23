@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.7.2
+
+A stabilisation release: no new screens. Text you have not saved is protected when someone else saves first, when you use several tabs and when an item goes away; open screens follow changes of access more surely; and a stale sharing screen can no longer give access back.
+
+### Upgrading from 0.7.1
+
+- **Back up first** with `scripts/backup.sh --pause`, and keep the backup until you have checked the result.
+- **No migration and no new setting.** The database stays as 0.7.1 left it.
+- **Reload every open Penfii tab after the upgrade.** A tab of 0.7.1 can still remove access to a Doc, but adding people or sharing it more widely is refused until it is reloaded; and unsaved text between tabs, and push notifications on a shared browser, are protected fully only when all of its tabs run 0.7.2.
+- **Scripts, API and MCP clients that share Docs:** see *Changed (API and MCP clients)*.
+- **Going back:** as the database is unchanged, the 0.7.1 directory can be started again on the same volumes. Open tabs have to be reloaded again. A backup is still the way back when data was damaged.
+
+### Supported platforms and known limitations
+
+- The images are `linux/amd64` only, for Docker with Compose v2; other platforms are not tested and not supported.
+- The web app is tested with Chromium, Firefox and WebKit (Playwright) on desktop and phone sizes. Push delivery on real phones, Safari on an iPhone or iPad, Korean input with a real input method and screen readers were not tested on devices for this release.
+- See [Known limitations](docs/known-limitations.md) for the full list.
+
+### Changed (API and MCP clients: read this)
+
+- **Giving more access to a Doc needs what was read** (PFI-256). A change of visibility or participants that lets anyone read or edit more names the current state (`expected`, `expectedParticipants`); without it, or when it is stale, it answers `409 version_conflict` and says what to read. Taking access away needs nothing, as before.
+- **New:** `PUT /v1/docs/{id}/access` changes visibility and participants together or not at all (PFI-256).
+- **WebSocket:** every socket sends a heartbeat every 15 seconds; the one of the user socket carries the access version (PFI-240). `unread.changed` names one Workspace per frame in `workspaceId` (PFI-243). A client that does not know these reads as before.
+
+### Changed
+
+- Moving a page into another Project no longer shares sub-pages that had been closed or shared elsewhere, and says how many could not be changed (PFI-256).
+- With several Workspaces, a message in one no longer makes the app read the others again (PFI-243).
+- A tab that was open during an upgrade says that Penfii was updated and offers a reload, instead of failing without a reason; one panel, viewer or settings window that cannot load no longer takes the rest of the app with it (PFI-243).
+
+### Fixed
+
+- Saving an outdated sharing screen of a Doc no longer gives back access that someone else had taken away (PFI-256).
+- Settings forms (work calendar, notifications, Ticket fields, trash clean-up, status), Doc templates, Automation rules, Sprint goals and Milestone descriptions keep what you typed when someone else saves first; you apply your changes to the latest version or discard them (PFI-252, PFI-253).
+- Applying your changes to a Ticket template keeps the fields you did not change (PFI-253).
+- Text being written for a Sprint or Milestone can still be copied when the item ends or is deleted (PFI-253), and when you are taken out of the Project or it goes to the trash (PFI-241).
+- Unsaved text in two tabs, also in a duplicated tab and for new Docs, no longer overwrites or removes the other's (PFI-245).
+- An open screen follows a change of access that sends no notice (a Ticket trashed or moved, an operator's command) within about 20 seconds, and a live connection that stopped silently is replaced (PFI-240).
+- Lists and pages that may no longer be read are cleared from open screens, and the file viewer closes when its file is refused (PFI-241).
+- A Ticket, the Project settings and Workspace administration stay on screen when a later read fails for a moment (PFI-252).
+- After editing a Ticket, moving it to the trash or archiving it in the same tab updates the Project overview and lists without a reload; a change whose request got no answer is read again (PFI-251).
+- A Ticket can no longer be completed past open Subtasks or predecessors, or mirrored into a State being deleted, when an administrator changes the workflow at the same moment (PFI-236).
+- Rows no longer move under the pointer when a channel's unread mark goes, when a Ticket's date or requester takes focus, or when you press something while editing a Ticket title (PFI-242).
+- On a narrow phone with large text, a Ticket keeps its status control and its comment controls on screen, and its section buttons take one row instead of most of the panel (PFI-242).
+- On a shared browser, signing out now turns off push notifications for that browser, a sign-in removes a push subscription left by someone else, and a push meant for an earlier person shows nothing of its content; push comes back when the same person signs in again. When the app cannot tell whose a push is, it only says that there is a new notification (PFI-237).
+- The web server no longer tells browsers to remember for a year that a file is missing, so going back to another version does not leave some browsers without it (PFI-243).
+- A Project you have not joined shows whom to ask (PFI-243).
+- A choice made in a dialog is no longer undone by the dialog's own closing: *Continue here* for a new Doc whose place is gone opens the draft instead of falling back to the Doc home (PFI-258).
+- On a phone, the Teams tab and *Show in the org chart* show the org chart instead of an empty screen (PFI-258).
+- Saved, Later, recent visits and pins take the new title of a Doc or Ticket when this tab learns it (PFI-258).
+- An Automation rule can write a Ticket's status by its name: `ticket.statusName`, `event.before.statusName` and `event.after.statusName`. The variable offered as *Ticket status* wrote an id into comments and messages; it still does, for rules that rely on it, and is now called *Ticket status ID* (PFI-258).
+- *Add to team* waits until a Team is chosen, says what the Team gives access to, and says when it failed. Someone who may not make an Automation rule is told who can, instead of getting a button that cannot work (PFI-258).
+- A Project address that cannot be opened says so and leads to all Projects; a Sprint that would end before it starts, and a search that is too long, say what is wrong (PFI-258).
+- The reason an invitation mail failed is in the reader's language, and the actions of an invitation are on screen at usual laptop widths (PFI-258).
+- Dialogs, settings and templates with something typed in them ask before it is dropped, also when another form further down the page has nothing to save; changes in the organization chart that are not applied yet do the same (PFI-258).
+- A Doc page shows all of its comments; before, only the oldest 50 were read, so a comment just written on a busy page did not appear (PFI-258).
+- When a file failed to upload, the editor says that this is what stops saving. An empty file is named as such and no longer holds back the files chosen with it (PFI-258).
+- A Doc page or template of the documented 4 MiB can be saved; larger request bodies are answered `413 body_too_large`. Unknown `/v1` addresses and wrong methods answer the usual JSON error (PFI-258).
+- Mentioning someone in a Ticket comment now reaches their Inbox (and their devices, where push is on), and opens the Ticket at that comment (PFI-258).
+- An application whose tokens were all revoked is no longer listed as connected (PFI-258).
+- Text typed in a chat box is no longer lost when saving its draft fails: the save is tried again and the text survives a reload (PFI-258).
+- Dragging a bar in the Gantt chart no longer opens its Ticket, and the web app no longer accepts two workflow states with the same name (PFI-258).
+- A DM's row in the Inbox archive shows and opens its newest message, and Do Not Disturb no longer accepts the same start and end time, which never applied (PFI-258).
+- A new Team shows its member count at once; a new password that is refused is explained in the reader's language; names show their length limit where a longer one used to end in a general failure (PFI-258).
+- The search above the page tree says that it reads titles only, and offers the full search when none matches; deleting a workflow state says that Tickets in the archive or trash block it too (PFI-258).
+- The keyboard stays where it was after a dialog of the account menu or *Move*, after ending a Doc edit, sending a Doc comment with Ctrl+Enter and deleting a template (PFI-258).
+- The bar and toolbar of the PDF viewer are no longer see-through (PFI-258).
+- Small corrections on phones, in reports and in the Gantt chart: hidden explanations, a wrong page title, notes shown as figures, text against an edge (PFI-258).
+
+### Security
+
+- The remaining known vulnerabilities of the bundled images were checked again on 2026-12-23 (PFI-246): no newer upstream image that Penfii can use fixes any of them, so the image versions are those of 0.7.1. The scan results are in the release assets (`sbom-policy.json`).
+
 ## 0.7.1
 
 A quality release: no new screens. Search and the other event deliveries keep up with a large backlog and survive an OpenSearch outage without giving changes up, large Boards, the channel list and unread counts load far less data, several races that could lose or duplicate a change are closed, sign-in data is cleaned up more strictly, and the REST and MCP contracts say what the server does.

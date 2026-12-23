@@ -117,6 +117,7 @@ export function useTicketMarkdownUploads(workspaceId: string, bind?: (fileId: st
   const owned = useRef(new Map<string, FileObject>())
   const [uploads, setUploads] = useState<FileObject[]>([])
   const [blocking, setBlocking] = useState(false)
+  const [failed, setFailed] = useState(false)
   useEffect(() => () => {
     for (const id of owned.current.keys()) void api.deleteFile(id).catch(() => undefined)
     owned.current.clear()
@@ -164,12 +165,13 @@ export function useTicketMarkdownUploads(workspaceId: string, bind?: (fileId: st
     for (const id of owned.current.keys()) void api.deleteFile(id).catch(() => undefined)
     settle()
     setBlocking(false)
+    setFailed(false)
   }
   return {
-    provider, uploads, blocking, settle, discard,
-    onUploadsChange: ({ uploading, failed }: { uploading: number; failed: number }) => {
+    provider, uploads, blocking, failed, settle, discard,
+    onUploadsChange: ({ uploading, failed: failures }: { uploading: number; failed: number }) => {
       // The shared editor reports its summary from inside its state updater.
-      queueMicrotask(() => setBlocking(uploading > 0 || failed > 0))
+      queueMicrotask(() => { setBlocking(uploading > 0 || failures > 0); setFailed(failures > 0) })
     },
     readyIds: () => [...owned.current.keys()],
   }

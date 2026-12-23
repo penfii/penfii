@@ -390,9 +390,10 @@ pub async fn add_mirror(
             "the target project is archived",
         ));
     }
-    let status = active_state(&mut tx, input.project_id, input.status_id).await?;
-    // One placement per Project: the board's lock also orders this check against a concurrent add.
+    // One placement per Project: the board's lock also orders this check against a concurrent add. The State is read
+    // under it, so a delete that was ahead of this request is seen.
     planning::lock_project(&mut tx, input.project_id).await?;
+    let status = active_state(&mut tx, input.project_id, input.status_id).await?;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM penfii.ticket_mirrors WHERE ticket_id=$1 AND project_id=$2)",
     )

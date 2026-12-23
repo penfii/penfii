@@ -98,7 +98,6 @@ export const planValuesEn: Record<keyof typeof planValuesKo, string> = {
   'projectSettings.calendar.save': 'Save calendar',
   'projectSettings.calendar.saved': 'The calendar was saved.',
   'projectSettings.calendar.version': 'Version {version}',
-  'projectSettings.calendar.conflict': 'Someone changed the calendar first. The latest one is loaded; check it and save again.',
   'projectSettings.calendar.invalid': 'The calendar cannot be saved. Check the time zone, the intervals (each must end after it starts and none may overlap) and repeated holiday dates.',
   'projectSettings.calendar.error': 'The calendar could not be saved. Try again.',
   'projectSettings.calendar.loadError': 'The calendar could not be loaded.',

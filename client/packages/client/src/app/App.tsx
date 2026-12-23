@@ -25,6 +25,7 @@ import { ResponsiveShell } from '../shell/ResponsiveShell'
 import { InsecureContextNotice, isSecureBrowserContext } from './InsecureContextNotice'
 import { preloadable } from './preloadable'
 import { SettingsHost } from './SettingsHost'
+import { SettingsBoundary } from '../shell/settings/SettingsBoundary'
 import { watchOwnWrites } from '../modules/work/ownWrites'
 
 /** A page loaded on first visit, so the first screen does not wait for every other page. */
@@ -119,7 +120,7 @@ function AppRoutes() {
     <>
       <AuthBridge />
       <Suspense fallback={<Loading />}>
-        <SettingsHost preloadModal={preloadSettingsModal} renderModal={(workspaceId) => <RequireAuth><SettingsModal workspaceId={workspaceId} /></RequireAuth>}>
+        <SettingsHost preloadModal={preloadSettingsModal} renderModal={(workspaceId) => <SettingsBoundary workspaceId={workspaceId}><RequireAuth><SettingsModal workspaceId={workspaceId} /></RequireAuth></SettingsBoundary>}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/invite/:token" element={<InvitePage />} />

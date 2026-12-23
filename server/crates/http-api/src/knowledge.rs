@@ -2,10 +2,11 @@
 //! rule lives in `penfii_core::docs` and `penfii_core::visibility`.
 
 use crate::extract::Path;
-use axum::Json;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use penfii_core::visibility::Share;
 use penfii_core::{docs, legacy_markdown};
 use serde_json::json;
 use uuid::Uuid;
@@ -13,8 +14,8 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::error::ApiError;
 use crate::extract::{
-    Actor, Body, MdBody, OptionalBody, Q, RecentActor, Renamed, optional_idempotency_key,
-    present_or_null,
+    Actor, Body, BodyLimit, MdBody, OptionalBody, Q, RecentActor, Renamed,
+    optional_idempotency_key, present_or_null,
 };
 
 use axum::Router;
@@ -24,15 +25,21 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/v1/markdown/convert",
-            post(convert_markdown).layer(DefaultBodyLimit::max(1024 * 1024)),
+            post(convert_markdown).layer(Extension(BodyLimit::Bytes(1024 * 1024))),
         )
         .route("/v1/workspaces/{id}/docs/tree", get(doc_tree))
-        .route("/v1/workspaces/{id}/docs", post(create_doc))
+        .route(
+            "/v1/workspaces/{id}/docs",
+            post(create_doc).layer(Extension(BodyLimit::DocText)),
+        )
         .route(
             "/v1/docs/{id}",
             get(get_doc).patch(patch_doc).delete(delete_doc),
         )
-        .route("/v1/docs/{id}/content", put(save_doc))
+        .route(
+            "/v1/docs/{id}/content",
+            put(save_doc).layer(Extension(BodyLimit::DocText)),
+        )
         .route(
             "/v1/docs/{id}/versions",
             get(list_doc_versions).post(create_doc_version),
@@ -67,6 +74,7 @@ pub(crate) fn routes() -> Router<AppState> {
             post(repair_project_conflict),
         )
         .route("/v1/docs/{id}/visibility", put(set_doc_visibility))
+        .route("/v1/docs/{id}/access", put(set_doc_access))
         .route(
             "/v1/docs/{id}/participants",
             get(doc_participants).put(set_doc_participants),
@@ -88,7 +96,8 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/workspaces/{id}/doc-templates/{templateId}",
             get(get_doc_template)
                 .patch(update_doc_template)
-                .delete(delete_doc_template),
+                .delete(delete_doc_template)
+                .layer(Extension(BodyLimit::DocText)),
         )
         .route(
             "/v1/workspaces/{id}/references/resolve",
@@ -496,6 +505,8 @@ struct VisibilityBody {
     visibility: String,
     scope_project_id: Option<Uuid>,
     scope_team_id: Option<Uuid>,
+    /// What the caller read; needed when the change gives more people access.
+    expected: Option<Share>,
 }
 
 async fn set_doc_visibility(
@@ -508,9 +519,12 @@ async fn set_doc_visibility(
         &state.pool,
         user,
         id,
-        &body.visibility,
-        body.scope_project_id,
-        body.scope_team_id,
+        Share {
+            visibility: body.visibility,
+            scope_project_id: body.scope_project_id,
+            scope_team_id: body.scope_team_id,
+        },
+        body.expected,
     )
     .await;
     Ok(Json(result?).into_response())
@@ -528,6 +542,16 @@ async fn doc_participants(
 #[serde(deny_unknown_fields)]
 struct ParticipantsBody {
     participants: Vec<ParticipantBody>,
+    /// The list the caller read; needed when the change gives someone more access.
+    #[serde(rename = "expectedParticipants")]
+    expected_participants: Option<Vec<ParticipantBody>>,
+}
+
+fn pairs(participants: Vec<ParticipantBody>) -> Vec<(Uuid, String)> {
+    participants
+        .into_iter()
+        .map(|p| (p.user_id, p.role))
+        .collect()
 }
 
 async fn set_doc_participants(
@@ -540,13 +564,59 @@ async fn set_doc_participants(
         &state.pool,
         user,
         id,
-        body.participants
-            .into_iter()
-            .map(|p| (p.user_id, p.role))
-            .collect(),
+        pairs(body.participants),
+        body.expected_participants.map(pairs),
     )
     .await;
     Ok(Json(result?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccessBody {
+    visibility: String,
+    scope_project_id: Option<Uuid>,
+    scope_team_id: Option<Uuid>,
+    participants: Vec<ParticipantBody>,
+    expected: ExpectedAccess,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExpectedAccess {
+    visibility: String,
+    scope_project_id: Option<Uuid>,
+    scope_team_id: Option<Uuid>,
+    participants: Vec<ParticipantBody>,
+}
+
+/// Visibility and participants in one change. `204` without a body: a person who took themselves off the page is
+/// told nothing about it.
+async fn set_doc_access(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user): Actor,
+    Body(body): Body<AccessBody>,
+) -> Result<Response, ApiError> {
+    docs::set_access(
+        &state.pool,
+        user,
+        id,
+        Share {
+            visibility: body.visibility,
+            scope_project_id: body.scope_project_id,
+            scope_team_id: body.scope_team_id,
+        },
+        pairs(body.participants),
+        Share {
+            visibility: body.expected.visibility,
+            scope_project_id: body.expected.scope_project_id,
+            scope_team_id: body.expected.scope_team_id,
+        },
+        pairs(body.expected.participants),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// Moves the page, and the pages below it that the person manages, to the trash (it stays there until it is restored or

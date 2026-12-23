@@ -424,6 +424,29 @@ async fn ticket_candidates(
             params: base.clone(),
         });
     }
+    // A comment's mentions. Events written before v0.7.2 carry no ids and mention nobody.
+    let mentioned = match event.kind.as_str() {
+        "ticket.commented" => uuids_at(facts, "mentionedUserIds"),
+        "ticket.comment_edited" => uuids_at(facts, "addedMentionIds"),
+        _ => Vec::new(),
+    };
+    if !mentioned.is_empty() {
+        let comment = uuid_at(facts, "commentId");
+        // A comment event has no before/after: its Project is among the facts. The push link needs it.
+        let params = json!({"ticketId": ticket, "projectId": uuid_at(facts, "projectId"), "commentId": comment});
+        for user in mentioned {
+            out.push(Candidate {
+                subject: None,
+                recipient: user,
+                kind: "mention.user",
+                logical_key: format!(
+                    "comment-mention:{}:{user}",
+                    comment.map(|c| c.to_string()).unwrap_or_default()
+                ),
+                params: params.clone(),
+            });
+        }
+    }
     if event.kind == "ticket.commented" {
         let mut params = base.clone();
         params["commentId"] = facts.get("commentId").cloned().unwrap_or(Value::Null);
@@ -665,7 +688,7 @@ async fn deliver(
                 && !preferences::dnd_now(conn, recipient).await?
             {
                 let locale = locale_of(conn, recipient).await?;
-                let (subject_kind, subject_id) = match subject {
+                let subject = match subject {
                     Subject::Ticket(id) => ("TICKET", id),
                     Subject::Message(id) => ("MESSAGE", id),
                     Subject::Project(id) => ("PROJECT", id),
@@ -676,12 +699,12 @@ async fn deliver(
                     recipient,
                     inbox_item_id: item_id,
                     payload: push::payload(
+                        recipient,
                         candidate.kind,
                         &locale,
                         item_id,
                         event.workspace_id,
-                        subject_kind,
-                        subject_id,
+                        subject,
                         &candidate.params,
                     ),
                 })

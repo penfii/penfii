@@ -19,6 +19,8 @@ export type ExampleWords = {
   person: string
   actor: string
   list: readonly [string, string, string]
+  status: string
+  statusBefore: string
 }
 
 export type ExampleContext = {
@@ -31,15 +33,14 @@ export type ExampleContext = {
 const exampleId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
 /**
- * Variables a run fills with an id, and the variable that gives the name where one exists (no new variable is offered
- * here: `ticket.status` has no name variable).
+ * Variables a run fills with an id, and the variable that gives the name where one exists.
  */
 export const ID_VARIABLES: Readonly<Record<string, string | null>> = {
-  'ticket.status': null,
+  'ticket.status': 'ticket.statusName',
   'ticket.assignee': 'ticket.assigneeName',
   'actor.id': 'actor.name',
-  'event.before.status': null,
-  'event.after.status': null,
+  'event.before.status': 'event.before.statusName',
+  'event.after.status': 'event.after.statusName',
   'event.before.assignee': null,
   'event.after.assignee': null,
 }
@@ -51,6 +52,7 @@ export function exampleValues({ prefix, words }: ExampleContext): Record<string,
     'ticket.title': words.title,
     'ticket.url': `/t/${key(123)}`,
     'ticket.status': exampleId(1),
+    'ticket.statusName': words.status,
     'ticket.priority': 'HIGH',
     'ticket.assignee': exampleId(2),
     'ticket.assigneeName': words.person,
@@ -65,6 +67,8 @@ export function exampleValues({ prefix, words }: ExampleContext): Record<string,
     // The ticket before and after the change that started the run, field by field as the ticket's own.
     'event.before.status': exampleId(4),
     'event.after.status': exampleId(1),
+    'event.before.statusName': words.statusBefore,
+    'event.after.statusName': words.status,
     'event.before.priority': 'LOW',
     'event.after.priority': 'HIGH',
     'event.before.assignee': exampleId(5),

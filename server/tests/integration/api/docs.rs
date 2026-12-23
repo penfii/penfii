@@ -343,7 +343,8 @@ async fn t8_t9_t10_restricted_docs_are_visible_to_participants_only(pool: PgPool
         "PUT",
         &carol,
         &format!("/v1/docs/{id}/participants"),
-        Some(json!({"participants":[{"userId": bob_id, "role":"EDITOR"}]})),
+        Some(json!({"participants":[{"userId": bob_id, "role":"EDITOR"}],
+            "expectedParticipants":[{"userId": carol_id, "role":"MANAGER"}]})),
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
@@ -1694,9 +1695,28 @@ async fn templates_are_edited_and_deleted_by_their_creator_or_an_admin_from_the_
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
     assert_eq!(v["code"], "restricted_token_invalid");
+    // What the editor sends after a conflict: their words with the placeholder of the version they read again.
+    let (_, latest) = api(world, "GET", &admin, &path, None).await;
+    let moved = latest["contentMd"]
+        .as_str()
+        .unwrap()
+        .replace("Changed", "Start");
+    assert_ne!(moved, masked, "a placeholder belongs to one version");
+    let (s, v) = api(
+        world,
+        "PATCH",
+        &admin,
+        &path,
+        Some(json!({"contentMd": moved, "expectedVersion": 3})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["version"], 4);
+    let (_, read) = api(world, "GET", owner, &path, None).await;
+    assert_eq!(read["contentMd"], raw);
 
     // A file the editor cannot use is refused like in any body (a template carries no files of its own).
-    let (s, filed) = edit(json!({"contentMd": format!("See [plan.pdf](penfii:file/{}).", Uuid::new_v4()), "expectedVersion": 3})).await;
+    let (s, filed) = edit(json!({"contentMd": format!("See [plan.pdf](penfii:file/{}).", Uuid::new_v4()), "expectedVersion": 4})).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{filed}");
     assert_eq!(filed["code"], "file_unusable");
     // A page made from it takes the new text.
@@ -1720,4 +1740,79 @@ async fn templates_are_edited_and_deleted_by_their_creator_or_an_admin_from_the_
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (s, _) = edit(json!({"name": "Back", "expectedVersion": plain["version"]})).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// A page may hold 4 MiB (`PENFII_DOC_MAX_CONTENT_BYTES`): the routes that take such a text read a body of that
+/// size, the others keep the 2 MiB limit, and what is over either is answered in the usual JSON shape.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_page_takes_the_documented_size_and_a_refused_body_says_so_in_json(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = world.workspace_id;
+    let c = world.owner_cookie.clone();
+    let text = "a line of a long page\n\n".repeat(100_000);
+    assert!(text.len() > 2_100_000);
+
+    let made = make_doc(world, &c, ws, "large", json!({"contentMd": text})).await;
+    let id = made["id"].as_str().unwrap();
+    let save = |revision: i64, content: String| {
+        let body = json!({"expectedRevisionNo": revision, "title": "large", "contentMd": content});
+        let c = c.clone();
+        async move {
+            api(
+                world,
+                "PUT",
+                &c,
+                &format!("/v1/docs/{id}/content"),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (status, saved) = save(made["revisionNo"].as_i64().unwrap(), format!("{text}more")).await;
+    assert_eq!(status, StatusCode::OK, "{}", saved["code"]);
+    let revision = saved["revisionNo"].as_i64().unwrap();
+
+    let (status, template) = api(
+        world,
+        "POST",
+        &c,
+        &format!("/v1/workspaces/{ws}/doc-templates"),
+        Some(json!({"name": "large", "fromDocId": id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{}", template["code"]);
+    let (status, patched) = api(
+        world,
+        "PATCH",
+        &c,
+        &format!(
+            "/v1/workspaces/{ws}/doc-templates/{}",
+            template["id"].as_str().unwrap()
+        ),
+        Some(json!({"contentMd": text, "expectedVersion": template["version"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", patched["code"]);
+
+    // One byte over the page's size: the text's own refusal, as before.
+    let (status, refused) = save(revision, "a".repeat(4_194_304 + 1)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["code"], "body_too_large");
+
+    // A body over what the route reads.
+    let (status, refused) = save(revision, "a".repeat(13 * 1024 * 1024)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{refused}");
+    assert_eq!(refused["code"], "body_too_large");
+    assert_eq!(refused["limitBytes"], 3 * 4_194_304 + 64 * 1024);
+
+    // Every other route keeps its limit, a webhook post included.
+    for (method, path) in [
+        ("POST", format!("/v1/workspaces/{ws}/projects")),
+        ("POST", "/v1/hooks/no-such-credential".to_owned()),
+    ] {
+        let (status, refused) = api(world, method, &c, &path, Some(json!({"name": text}))).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path} {refused}");
+        assert_eq!(refused["code"], "body_too_large", "{path}");
+        assert_eq!(refused["limitBytes"], 2 * 1024 * 1024, "{path}");
+    }
 }

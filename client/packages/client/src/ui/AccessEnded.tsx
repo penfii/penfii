@@ -12,6 +12,8 @@ const PART_LABEL: Record<UnsentPart, MessageKey> = {
   message: 'accessEnded.part.message',
   reply: 'accessEnded.part.reply',
   body: 'accessEnded.part.body',
+  name: 'accessEnded.part.name',
+  status: 'accessEnded.part.status',
 }
 
 /**
@@ -30,10 +32,10 @@ export function AccessEnded({ title, body, texts, children }: { title: string; b
       {texts.length > 0 ? (
         <>
           <p className="hint">{t(allKept ? 'accessEnded.kept' : 'accessEnded.copyNow')}</p>
-          {texts.map((entry) => {
+          {texts.map((entry, index) => {
             const label = t(PART_LABEL[entry.part])
             return (
-              <div className="access-ended-text" key={entry.part}>
+              <div className="access-ended-text" key={`${entry.part}-${index}`}>
                 <label>
                   <span>{label}</span>
                   {entry.kept && !allKept ? <small className="hint">{t('accessEnded.keptOne')}</small> : null}

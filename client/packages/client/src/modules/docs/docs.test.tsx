@@ -1,3 +1,4 @@
+import { createQueryClient } from '../../app/queryClient'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { RouterProvider, createMemoryRouter } from 'react-router'
@@ -11,7 +12,7 @@ const api = vi.hoisted(() => ({
   saveDoc: vi.fn(), restoreDocVersion: vi.fn(), createDocVersion: vi.fn(), getDocVersions: vi.fn(), getDocVersion: vi.fn(),
   getDocParticipants: vi.fn(), searchDirectory: vi.fn(), resolveReferences: vi.fn(), getDocTemplates: vi.fn(), getDocReferences: vi.fn(), me: vi.fn(),
   convertMarkdown: vi.fn(), referenceCandidates: vi.fn(), serverInfo: vi.fn(), getSpace: vi.fn(), previewMoveDoc: vi.fn(), recordDocView: vi.fn(), listPeople: vi.fn(),
-  setDocVisibility: vi.fn(),
+  setDocVisibility: vi.fn(), createDocTemplate: vi.fn(),
 }))
 vi.mock('../../api', () => ({ api }))
 
@@ -21,7 +22,8 @@ import { MoveDocDialog } from './MoveDocDialog'
 import { DraftDoc } from './DraftDoc'
 import { NoticeHost, dismissNotice } from '../../design/notices'
 import { renderWithProviders } from '../../test/renderWithProviders'
-import { newDocDraftKey } from './newDocDraft'
+import { claimTab } from '../../app/tabDrafts'
+import { holdAdoption } from '../../test/holdAdoption'
 
 const node = (id: string, parentId: string | null, title = id): DocNode => ({
   id, parentId, title, position: 1, visibility: 'WORKSPACE', projectId: null, updatedAt: '2026-10-23T00:00:00Z',
@@ -41,10 +43,11 @@ function mount(ui: ReactElement, path = '/w/w/docs') {
   return renderWithProviders(<>{ui}<NoticeHost /></>, { route: path, path: '/w/:workspaceId/docs' })
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   localStorage.setItem('penfii.locale', 'ko-KR')
   for (const key of Object.keys(localStorage)) if (key.startsWith('penfii.doc.editDraft.v2:')) localStorage.removeItem(key)
   sessionStorage.setItem('penfii.tab.id', 'me')
+  await claimTab()
   for (const key of Object.keys(sessionStorage)) if (key.startsWith('penfii.docTree.expanded.')) sessionStorage.removeItem(key)
   for (const fn of Object.values(api)) fn.mockReset()
   api.getDocTree.mockResolvedValue([node('a', null, '루트'), node('b', 'a', '하위')])
@@ -99,7 +102,6 @@ describe('A page made inside a Project starts shared with that Project (M42)', (
     fireEvent.click(screen.getByRole('button', { name: '저장' }))
     const dialog = await screen.findByRole('dialog')
     expect((within(dialog).getByRole('radio', { name: '프로젝트' }) as HTMLInputElement).checked).toBe(true)
-    localStorage.removeItem(newDocDraftKey('u1', 'w'))
   })
 })
 
@@ -110,6 +112,7 @@ describe('Doc tree', () => {
     api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'q', name: '사내 메신저', teamIds: [] }, { id: 'p', name: '운영 도구', teamIds: [] }], channels: [], dms: [] })
     api.previewMoveDoc.mockResolvedValue({ ok: true, plan: { pages: 1, fromProjectId: 'q', toProjectId: 'p', changesProject: true, newParentId: null } })
     api.moveDoc.mockResolvedValue(null)
+    api.getDoc.mockResolvedValue(page({ id: 'a', projectId: 'p', visibility: 'PROJECT', scopeProjectId: 'q' }))
     api.setDocVisibility.mockResolvedValue(page({ id: 'a' }))
     mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
     fireEvent.click(await screen.findByRole('button', { name: /이동: 설계/ }))
@@ -122,10 +125,59 @@ describe('Doc tree', () => {
     expect(within(dialog).getByText('“운영 도구” 구성원은 이 문서를 볼 수 없고, 지금처럼 “사내 메신저” 구성원만 봅니다.')).toBeTruthy()
     fireEvent.click(rescope)
     fireEvent.click(within(dialog).getByRole('button', { name: '이동' }))
-    await waitFor(() => expect(api.setDocVisibility).toHaveBeenCalledWith('a', 'PROJECT', { scopeProjectId: 'p' }))
+    await waitFor(() => expect(api.setDocVisibility).toHaveBeenCalledWith('a', 'PROJECT', { scopeProjectId: 'p', scopeTeamId: null }, { visibility: 'PROJECT', scopeProjectId: 'q', scopeTeamId: null }))
     expect(api.moveDoc).toHaveBeenCalledWith('a', expect.objectContaining({ projectId: 'p' }))
     expect(await screen.findByText('문서를 옮겼습니다')).toBeTruthy()
     expect(screen.getByRole('button', { name: '새 위치에서 열기' })).toBeTruthy()
+    act(() => dismissNotice())
+  })
+
+  it('after a move changes only the sharing that is still the old Project\'s, keeps the Team, and counts what it could not change (PFI-256)', async () => {
+    const shared = (id: string, parentId: string | null) => ({ ...node(id, parentId, id === 'a' ? '설계' : id), visibility: 'PROJECT' as const, projectId: 'q' })
+    api.getDocTree.mockResolvedValue([shared('a', null), shared('closed', 'a'), shared('elsewhere', 'a'), shared('refused', 'a')])
+    api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'q', name: '사내 메신저', teamIds: [] }, { id: 'p', name: '운영 도구', teamIds: [] }], channels: [], dms: [] })
+    api.previewMoveDoc.mockResolvedValue({ ok: true, plan: { pages: 4, fromProjectId: 'q', toProjectId: 'p', changesProject: true, newParentId: null } })
+    api.moveDoc.mockResolvedValue(null)
+    const sharing: Record<string, Partial<DocPage>> = {
+      a: { visibility: 'PROJECT', scopeProjectId: 'q', scopeTeamId: 't' },
+      closed: { visibility: 'RESTRICTED', scopeProjectId: null },
+      elsewhere: { visibility: 'PROJECT', scopeProjectId: 'r' },
+      refused: { visibility: 'PROJECT', scopeProjectId: 'q' },
+    }
+    api.getDoc.mockImplementation((id: string) => Promise.resolve(page({ id, ...sharing[id] })))
+    api.setDocVisibility.mockImplementation((id: string) => (id === 'refused' ? Promise.reject(new ApiError(409, 'version_conflict', 'changed')) : Promise.resolve(page({ id }))))
+    mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
+    fireEvent.click(await screen.findByRole('button', { name: /이동: 설계/ }))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('프로젝트'), { target: { value: 'p' } })
+    await within(dialog).findByRole('checkbox', { name: '공개 범위를 “운영 도구”(으)로 바꾸기' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '이동' }))
+    expect(await screen.findByText('문서를 옮겼습니다. 문서 1개의 공개 범위는 바꾸지 못했습니다.')).toBeTruthy()
+    expect(api.setDocVisibility.mock.calls.map(([id, , scope]) => [id, scope])).toEqual([
+      ['a', { scopeProjectId: 'p', scopeTeamId: 't' }],
+      ['refused', { scopeProjectId: 'p', scopeTeamId: null }],
+    ])
+    act(() => dismissNotice())
+  })
+
+  it.each([
+    ['is no longer shared with a Project', () => Promise.resolve(page({ id: 'a', visibility: 'RESTRICTED', scopeProjectId: null })), '문서를 옮겼습니다'],
+    ['cannot be read', () => Promise.reject(new ApiError(503, 'unavailable', 'later')), '문서를 옮겼습니다. 문서 2개의 공개 범위는 바꾸지 못했습니다.'],
+  ])('re-shares nothing after a move of a page of no Project that %s (PFI-256)', async (_case, moved, told) => {
+    const shared = (id: string, parentId: string | null) => ({ ...node(id, parentId, id === 'a' ? '설계' : id), visibility: 'PROJECT' as const, projectId: null })
+    api.getDocTree.mockResolvedValue([shared('a', null), shared('elsewhere', 'a')])
+    api.getSpace.mockResolvedValue({ teams: [], projects: [{ id: 'p', name: '운영 도구', teamIds: [] }], channels: [], dms: [] })
+    api.previewMoveDoc.mockResolvedValue({ ok: true, plan: { pages: 2, fromProjectId: null, toProjectId: 'p', changesProject: true, newParentId: null } })
+    api.moveDoc.mockResolvedValue(null)
+    api.getDoc.mockImplementation((id: string) => (id === 'a' ? moved() : Promise.resolve(page({ id, visibility: 'PROJECT', scopeProjectId: 'r' }))))
+    mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
+    fireEvent.click(await screen.findByRole('button', { name: /이동: 설계/ }))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('프로젝트'), { target: { value: 'p' } })
+    await within(dialog).findByRole('checkbox', { name: '공개 범위를 “운영 도구”(으)로 바꾸기' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '이동' }))
+    expect(await screen.findByText(told)).toBeTruthy()
+    expect(api.setDocVisibility).not.toHaveBeenCalled()
     act(() => dismissNotice())
   })
 
@@ -269,7 +321,7 @@ describe('Doc tree actions follow the rights of each page', () => {
 describe('Doc tree and a new page', () => {
   it('says so when the open page is hidden by the search, keeps the search, and clears it only when asked', async () => {
     mount(<DocTree workspaceId="w" selectedId="b" onSelect={() => undefined} />)
-    const search = (await screen.findByLabelText('문서 검색')) as HTMLInputElement
+    const search = (await screen.findByLabelText('제목 검색')) as HTMLInputElement
     fireEvent.change(search, { target: { value: '루트' } })
     expect(await screen.findByText(/“하위”이\(가\) 열려 있지만 현재 검색 때문에/)).toBeTruthy()
     expect(search.value).toBe('루트')
@@ -300,7 +352,7 @@ describe('Doc tree and a new page', () => {
   })
 
   it('preserves the original legacy draft on conversion failure and upgrades it on retry', async () => {
-    const key = newDocDraftKey('u1', 'w')
+    const key = 'penfii.doc.newDraft.v1:u1:w:me'
     const content = { schema: 'penfii.doc', version: 1, blocks: [{ type: 'paragraph', content: [{ text: 'old **text**' }] }] }
     const raw = JSON.stringify({ title: 'Legacy', content, context: { projectId: null, parentId: null } })
     localStorage.setItem(key, raw)
@@ -924,6 +976,20 @@ describe('Doc page', () => {
     expect(localStorage.getItem('penfii.doc.editDraft.v2:u1:p1:closed')).toBeNull()
   })
 
+  it('PFI-245: the editor shows what was taken over, not the older draft that was found', async () => {
+    const kept = (markdown: string) => JSON.stringify({ v: 2, markdown, title: '회의록', baseRevision: 3, restoredFrom: null, staleRestricted: 0, savedAt: Date.now(), baseMarkdown: '' })
+    localStorage.setItem('penfii.doc.editDraft.v2:u1:p1:closed', kept('found'))
+    api.getDoc.mockResolvedValue(page())
+    mount(<DocPageView workspaceId="w" docId="p1" />)
+    const resume = await screen.findByRole('button', { name: '이어서 편집' })
+    const held = holdAdoption('before')
+    fireEvent.click(resume)
+    await waitFor(() => expect(held.asked()).toBe(true))
+    localStorage.setItem('penfii.doc.editDraft.v2:u1:p1:closed', kept('written since'))
+    held.release()
+    await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '문서 본문' }).value).toBe('written since'))
+  })
+
   it('X2-11: a hidden reference never costs my text: the conflict view opens and re-applying carries it as a token of the latest', async () => {
     const old = '[restricted](penfii:restricted/old-token-123)'
     const fresh = '[restricted](penfii:restricted/new-token-456)'
@@ -1390,5 +1456,150 @@ describe('The page itself offers what the tree offers (PR-25)', () => {
     fireEvent.click(await screen.findByRole('button', { name: '더보기' }))
     expect(await screen.findByRole('button', { name: '링크 복사' })).toBeTruthy()
     for (const name of ['이동', '하위 페이지 추가', '휴지통으로 이동']) expect(screen.queryByRole('button', { name })).toBeNull()
+  })
+})
+
+describe('a page the person may no longer read (PFI-241)', () => {
+  const refusal = () => new ApiError(403, 'forbidden', 'forbidden')
+  /** Opens the page with the app's own cache rules, and starts an edit. */
+  async function editing() {
+    api.getDoc.mockResolvedValue(page({ contentMd: '원래 본문' }))
+    const client = createQueryClient()
+    renderWithProviders(<><DocPageView workspaceId="w" docId="p1" /><NoticeHost /></>, { route: '/w/w/docs', path: '/w/:workspaceId/docs', client })
+    fireEvent.click(await screen.findByRole('button', { name: '편집' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: '문서 본문' }), { target: { value: '원래 본문\n내가 쓴 문단' } })
+    await waitFor(() => expect(localStorage.getItem('penfii.doc.editDraft.v2:u1:p1:me')).toContain('내가 쓴 문단'))
+    return client
+  }
+  const refuse = async (client: ReturnType<typeof createQueryClient>) => {
+    api.getDoc.mockRejectedValue(refusal())
+    await act(async () => { await client.invalidateQueries({ queryKey: ['doc', 'p1'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+  }
+  const ended = () => screen.queryByRole('heading', { name: '열 수 없는 페이지' })
+
+  it('shows only what the person wrote, not the unchanged title, and stays so while it is read again', async () => {
+    const client = await editing()
+    await refuse(client)
+    expect(ended()).toBeTruthy()
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '내가 쓴 본문' }).value).toContain('내가 쓴 문단')
+    expect(screen.queryByText('회의록')).toBeNull()
+    expect(screen.queryByDisplayValue('회의록')).toBeNull()
+    // The next read is on the wire: no "loading" in place of the view.
+    api.getDoc.mockReturnValue(new Promise(() => undefined))
+    await act(async () => { void client.refetchQueries({ queryKey: ['doc', 'p1'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(ended()).toBeTruthy()
+    expect(screen.queryByText('회의록')).toBeNull()
+  })
+
+  it('shows nothing of a save answered after the refusal', async () => {
+    let answer: (value: DocPage) => void = () => undefined
+    api.saveDoc.mockReturnValue(new Promise<DocPage>((resolve) => { answer = resolve }))
+    const client = await editing()
+    fireEvent.click(screen.getByRole('button', { name: '저장' }))
+    await waitFor(() => expect(api.saveDoc).toHaveBeenCalled())
+    await refuse(client)
+    await act(async () => { answer(page({ title: '회의록', contentMd: '저장된 비밀 본문', revisionNo: 4 })); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(client.getQueryData(['doc', 'p1'])).toBeUndefined()
+    expect(ended()).toBeTruthy()
+    expect(screen.queryByText('저장된 비밀 본문')).toBeNull()
+    expect(screen.queryByText('회의록')).toBeNull()
+  })
+})
+
+describe('after a refusal, a later failure that passes (PFI-241)', () => {
+  const refusal = () => new ApiError(403, 'forbidden', 'forbidden')
+  const openDoc = async (client: ReturnType<typeof createQueryClient>) => {
+    renderWithProviders(<><DocPageView workspaceId="w" docId="p1" /><NoticeHost /></>, { route: '/w/w/docs', path: '/w/:workspaceId/docs', client })
+  }
+  const reread = async (client: ReturnType<typeof createQueryClient>, error: ApiError) => {
+    api.getDoc.mockRejectedValue(error)
+    await act(async () => { await client.invalidateQueries({ queryKey: ['doc', 'p1'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+  }
+
+  it('keeps the writing of the person on screen', async () => {
+    api.getDoc.mockResolvedValue(page({ contentMd: '원래 본문' }))
+    const client = createQueryClient()
+    await openDoc(client)
+    fireEvent.click(await screen.findByRole('button', { name: '편집' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: '문서 본문' }), { target: { value: '내가 쓴 문단' } })
+    await waitFor(() => expect(localStorage.getItem('penfii.doc.editDraft.v2:u1:p1:me')).toContain('내가 쓴 문단'))
+    await reread(client, refusal())
+    await reread(client, new ApiError(503, 'unavailable', 'x'))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '내가 쓴 본문' }).value).toBe('내가 쓴 문단')
+  })
+
+  it('does not take a title someone else changed for the person’s own when their draft is continued', async () => {
+    localStorage.setItem('penfii.doc.editDraft.v2:u1:p1:me', JSON.stringify({ v: 2, markdown: '내가 쓴 문단', title: '회의록', baseTitle: '회의록', baseRevision: 3, baseMarkdown: '', restoredFrom: null, staleRestricted: 0, savedAt: Date.now() }))
+    api.getDoc.mockResolvedValue(page({ title: '남이 바꾼 이름', revisionNo: 4 }))
+    const client = createQueryClient()
+    await openDoc(client)
+    fireEvent.click(await screen.findByRole('button', { name: '이어서 편집' }))
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('penfii.doc.editDraft.v2:u1:p1:me')!).baseTitle).toBe('회의록'))
+    await screen.findByRole('textbox', { name: '문서 본문' })
+    await reread(client, refusal())
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '내가 쓴 본문' }).value).toBe('내가 쓴 문단')
+    expect(screen.queryByDisplayValue('회의록')).toBeNull()
+    expect(screen.queryByText('회의록')).toBeNull()
+  })
+})
+
+describe('Small things of the last look (PFI-258)', () => {
+  it('says that no title matches the sidebar search and leads to the full search with the same words', async () => {
+    mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
+    fireEvent.change(await screen.findByLabelText('제목 검색'), { target: { value: '결제 & 환불' } })
+    expect(await screen.findByText(/제목이 일치하는 문서가 없습니다/)).toBeTruthy()
+    expect(screen.queryByText('첫 페이지를 만드세요')).toBeNull()
+    const link = screen.getByRole('link', { name: '“결제 & 환불” 전체 검색' })
+    const url = new URL(link.getAttribute('href')!, 'http://x')
+    expect([url.pathname, url.searchParams.get('q'), url.searchParams.get('tab')]).toEqual(['/w/w/search', '결제 & 환불', 'doc'])
+  })
+
+  it('gives focus back to the row when the Move question is closed', async () => {
+    api.previewMoveDoc.mockReturnValue(new Promise(() => undefined))
+    mount(<DocTree workspaceId="w" selectedId={null} onSelect={() => undefined} />)
+    fireEvent.click(await screen.findByRole('button', { name: /이동: 루트/ }))
+    fireEvent(await screen.findByRole('dialog'), new Event('cancel', { cancelable: true }))
+    await waitFor(() => expect(document.activeElement?.id).toBe('doc-row-a'))
+  })
+
+  it('returns to the Edit button after Escape ends an edit', async () => {
+    api.getDoc.mockResolvedValue(page({ contentMd: '본문' }))
+    mount(<DocPageView workspaceId="w" docId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: '편집' }))
+    const body = await screen.findByRole('textbox', { name: '문서 본문' })
+    body.focus()
+    fireEvent.keyDown(body, { key: 'Escape' })
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '편집' })))
+  })
+
+  it('keeps the keyboard in the comment box after Ctrl+Enter sends', async () => {
+    api.getDoc.mockResolvedValue(page())
+    let answer: (value: object) => void = () => undefined
+    api.createDocComment.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    mount(<DocPageView workspaceId="w" docId="p1" />)
+    const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: /댓글을 입력하세요/ })
+    box.focus()
+    fireEvent.change(box, { target: { value: '확인' } })
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(box.disabled).toBe(true))
+    // A browser drops focus from a box that is switched off; this DOM does not, so it is done by hand.
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    elsewhere.focus()
+    elsewhere.remove()
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => answer({}))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+  })
+
+  it('saves a template with Enter in the name field, once', async () => {
+    api.getDoc.mockResolvedValue(page({ contentMd: '본문' }))
+    api.createDocTemplate.mockReturnValue(new Promise(() => undefined))
+    mount(<DocPageView workspaceId="w" docId="p1" />)
+    fireEvent.click(await screen.findByRole('button', { name: '더보기' }))
+    fireEvent.click(await screen.findByRole('button', { name: '템플릿으로 저장' }))
+    const name = within(await screen.findByRole('dialog')).getByRole<HTMLInputElement>('textbox')
+    fireEvent.submit(name.closest('form')!)
+    fireEvent.submit(name.closest('form')!)
+    expect(api.createDocTemplate.mock.calls).toEqual([['w', '회의록', 'p1']])
   })
 })

@@ -12,6 +12,9 @@ import type { ProjectContext } from './projectContext'
 import { PRIORITIES, isPriority } from './ticketModel'
 import { refreshOwn } from './ownWrites'
 import { useLabelGroups } from './labelGroups'
+import { CountedInput } from '../../ui/countedInput'
+import { LABEL_NAME_MAX } from '../../ui/fieldLimits'
+import { shortLength } from '../markdown-editor/shortCount'
 
 /*
  * Field editors shared by the Create Ticket panel and the Ticket detail panel, so both read and
@@ -159,7 +162,7 @@ export function LabelField({
 
   function add() {
     const value = name.trim()
-    if (!value || busy) return
+    if (!value || shortLength(value) > LABEL_NAME_MAX || busy) return
     create.mutate(value)
   }
 
@@ -194,7 +197,8 @@ export function LabelField({
 
   const createForm = canCreate ? (
     <div className="label-create">
-      <input
+      <CountedInput
+        limit={LABEL_NAME_MAX}
         aria-label={t('projects.labelName')}
         placeholder={t('projects.labelName')}
         value={name}
@@ -206,7 +210,7 @@ export function LabelField({
           }
         }}
       />
-      <Button type="button" variant="secondary" disabled={!name.trim() || busy} onClick={add}>{t('projects.addLabel')}</Button>
+      <Button type="button" variant="secondary" disabled={!name.trim() || shortLength(name) > LABEL_NAME_MAX || busy} onClick={add}>{t('projects.addLabel')}</Button>
     </div>
   ) : null
 

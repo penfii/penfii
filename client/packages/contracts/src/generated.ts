@@ -5513,6 +5513,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/docs/{id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change visibility, scope and participants of a page together (manage right): all of it or nothing */
+        put: operations["setDocAccess"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/docs/{id}/visibility": {
         parameters: {
             query?: never;
@@ -19526,6 +19543,104 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    setDocAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    visibility: "WORKSPACE" | "PROJECT" | "RESTRICTED";
+                    /** Format: uuid */
+                    scopeProjectId?: string | null;
+                    /** Format: uuid */
+                    scopeTeamId?: string | null;
+                    participants: {
+                        /** Format: uuid */
+                        userId: string;
+                        /** @enum {string} */
+                        role: "MANAGER" | "EDITOR" | "VIEWER";
+                    }[];
+                    /** @description The visibility, scope and participants the caller read. */
+                    expected: {
+                        /** @enum {string} */
+                        visibility: "WORKSPACE" | "PROJECT" | "RESTRICTED";
+                        /** Format: uuid */
+                        scopeProjectId?: string | null;
+                        /** Format: uuid */
+                        scopeTeamId?: string | null;
+                        participants: {
+                            /** Format: uuid */
+                            userId: string;
+                            /** @enum {string} */
+                            role: "MANAGER" | "EDITOR" | "VIEWER";
+                        }[];
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description changed, or already so */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid input, for one without `expected` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not a manager of the page */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description version_conflict: the change gives more access and names nothing that was read, or what was read is no longer current. Nothing changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description A rule was broken: doc_manager_required */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     setDocVisibility: {
         parameters: {
             query?: never;
@@ -19547,6 +19662,15 @@ export interface operations {
                     scopeProjectId?: string | null;
                     /** Format: uuid */
                     scopeTeamId?: string | null;
+                    /** @description The visibility and scope the caller read from the page. Needed when the change gives more people access. */
+                    expected?: {
+                        /** @enum {string} */
+                        visibility: "WORKSPACE" | "PROJECT" | "RESTRICTED";
+                        /** Format: uuid */
+                        scopeProjectId?: string | null;
+                        /** Format: uuid */
+                        scopeTeamId?: string | null;
+                    };
                 };
             };
         };
@@ -19564,6 +19688,15 @@ export interface operations {
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description version_conflict: the change gives more access and names nothing that was read, or what was read is no longer current. Nothing changed. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19635,6 +19768,13 @@ export interface operations {
                         /** @enum {string} */
                         role: "MANAGER" | "EDITOR" | "VIEWER";
                     }[];
+                    /** @description The participant list the caller read, in any order. Needed when the change gives anyone more read, edit or manage access. */
+                    expectedParticipants?: {
+                        /** Format: uuid */
+                        userId: string;
+                        /** @enum {string} */
+                        role: "MANAGER" | "EDITOR" | "VIEWER";
+                    }[];
                 };
             };
         };
@@ -19652,6 +19792,15 @@ export interface operations {
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description version_conflict: the change gives more access and names nothing that was read, or what was read is no longer current. Nothing changed. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

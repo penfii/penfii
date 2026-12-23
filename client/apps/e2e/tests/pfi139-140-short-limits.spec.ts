@@ -132,12 +132,17 @@ test('Automation description: 2,000 characters are accepted by the API and the p
     if (route.request().method() !== 'PATCH') return route.fallback()
     await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'validation', message: sentence }) })
   })
+  // Back at the stored text there is nothing to save; another 2,000th character is a change.
+  await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled()
+  await description.press('Backspace')
+  await paste(page, 'e')
+  const changed = `${'d'.repeat(1999)}e`
   await page.getByRole('button', { name: 'Save draft' }).click()
   const said = page.locator('.field-error', { hasText: sentence })
   await expect(said).toBeVisible()
   await expect(said).toHaveAttribute('role', 'alert')
   await expect(description).toHaveAttribute('aria-describedby', new RegExp((await said.getAttribute('id')) ?? 'none'))
-  await expect(description).toHaveValue('d'.repeat(2000))
+  await expect(description).toHaveValue(changed)
   await expect(page.getByText('That did not work. Please try again.')).toHaveCount(0)
   // Typing again clears it.
   await description.press('Backspace')

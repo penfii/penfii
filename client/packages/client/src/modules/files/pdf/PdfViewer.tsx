@@ -5,6 +5,7 @@ import { useIsMobile } from '../../../design/useIsMobile'
 import { Button } from '../../../design/ui'
 import type { PdfDocument, PdfFailure, PdfPage } from './pdfEngine'
 import { MAX_SCALE, MIN_SCALE, PAGE_GAP, ZOOM_STEP, clampPage, clampScale, columnOf, fitScale, keptPages, outputRatio, pageInView, percent, type Fit, type Size } from './layout'
+import { RenderFailure } from '../../../ui/RenderBoundary'
 
 /** PDF.js draws 1 point as 1 pixel at a scale of 1; a screen at 96 dpi shows 1 point as 4/3 pixels, which is what a viewer calls 100%. */
 const CSS_UNITS = 96 / 72
@@ -19,7 +20,7 @@ type State =
 
 function failureOf(error: unknown): PdfFailure {
   const failure = (error as { failure?: unknown } | null)?.failure
-  return failure === 'gone' || failure === 'password' ? failure : 'failed'
+  return failure === 'gone' || failure === 'password' || failure === 'module' ? failure : 'failed'
 }
 
 /**
@@ -110,7 +111,9 @@ export function PdfViewer({ src, name }: { src: string; name: string }) {
     anchor.current = 1
     void (async () => {
       try {
-        const engine = await import('./pdfEngine')
+        const engine = await import('./pdfEngine').catch(() => {
+          throw Object.assign(new Error('the viewer did not load'), { failure: 'module' })
+        })
         const doc = await engine.openPdf(src, {
           signal: control.signal,
           onProgress: (loaded, total) => setState((now) => (now.kind === 'loading' ? { kind: 'loading', loaded, total } : now)),
@@ -214,6 +217,7 @@ export function PdfViewer({ src, name }: { src: string; name: string }) {
 
   if (state.kind === 'failed') {
     const { failure } = state
+    if (failure === 'module') return <div className="pdf-viewer" onMouseDown={(event) => event.stopPropagation()}><RenderFailure /></div>
     return (
       <div className="pdf-viewer" onMouseDown={(event) => event.stopPropagation()}>
         <div className="pdf-failure" role="alert">

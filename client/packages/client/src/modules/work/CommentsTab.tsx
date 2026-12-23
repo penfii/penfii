@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useInRouterContext, useLocation, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TicketComment } from '@penfii/contracts'
 import { isApiError, isVersionConflict, newIdempotencyKey } from '@penfii/api-client'
@@ -53,6 +54,40 @@ function writeSeen(ticketId: string, stamp: string) {
 }
 
 /**
+ * `?comment=` (a mention's Inbox row or push): shows that comment, older ones unfolded, then drops the parameter.
+ */
+function LinkedComment({ list, comments, shownFrom, settled, onUnfold }: {
+  list: RefObject<HTMLDivElement | null>
+  comments: TicketComment[]
+  shownFrom: number
+  /** The list is up to date: a comment that is not in it was deleted, or belongs to another Ticket. */
+  settled: boolean
+  onUnfold: () => void
+}) {
+  const [search, setSearch] = useSearchParams()
+  const location = useLocation()
+  const target = search.get('comment')
+  const at = target === null ? -1 : comments.findIndex((comment) => comment.id === target)
+  const folded = at >= 0 && at < shownFrom
+  useEffect(() => {
+    if (target === null || (at < 0 && !settled)) return
+    if (folded) {
+      onUnfold()
+      return
+    }
+    // After the panel has placed its own focus.
+    const frame = window.requestAnimationFrame(() => {
+      const item = [...(list.current?.querySelectorAll<HTMLElement>('[data-comment-id]') ?? [])].find((node) => node.dataset.commentId === target)
+      item?.scrollIntoView?.({ block: 'center' })
+      item?.focus({ preventScroll: true })
+      setSearch((current) => { const next = new URLSearchParams(current); next.delete('comment'); return next }, { replace: true, state: location.state })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [target, at, folded, settled, onUnfold, list, setSearch, location.state])
+  return null
+}
+
+/**
  * Comments are a flat list apart from the system's change records. Anyone who can read may comment.
  * The list shows the newest first-seen comments and folds older ones behind "earlier comments"; a divider
  * marks where comments the viewer has not seen begin (the last-seen stamp lives in this browser only).
@@ -70,6 +105,8 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
   const listRef = useRef<HTMLDivElement>(null)
   const [actionFailed, setActionFailed] = useState(false)
   const [showAll, setShowAll] = useState(false)
+  const unfold = useCallback(() => setShowAll(true), [])
+  const inRouter = useInRouterContext()
   const { confirm, dialog: confirmDialog } = useConfirm()
   // What was seen before this visit; fixed for the visit so the divider does not vanish while reading.
   const seenAt = useRef<string | null | undefined>(undefined)
@@ -154,10 +191,13 @@ export function CommentList({ ticketId, workspaceId, onView }: { ticketId: strin
           {t('work.comments.earlier', { count: String(all.length - visibleCount) })}
         </button>
       ) : null}
+      {inRouter ? (
+        <LinkedComment list={listRef} comments={all} shownFrom={all.length - visibleCount} settled={comments.isSuccess && !comments.isFetching} onUnfold={unfold} />
+      ) : null}
       {comments.isSuccess ? (
         <ol className="comment-list">
           {shown.map((comment) => (
-            <li key={comment.id} className="comment-item-wrap">
+            <li key={comment.id} className="comment-item-wrap" data-comment-id={comment.id} tabIndex={-1}>
               {comment.id === firstNewId ? <div className="new-divider" role="separator">{t('work.comments.newFromHere', { count: String(newCount) })}</div> : null}
               <div className="comment-item">
               <Avatar name={comment.authorName ?? '?'} />
@@ -333,7 +373,7 @@ function TicketCommentEdit({ comment, initialDraft, keptBase, workspaceId, onSav
         } : null}
       />
       <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
-      {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
+      {uploadFailed || inlineFiles.failed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
       </FileDropZone>
       {leaveDialog}
     </div>
@@ -446,7 +486,7 @@ export function CommentComposer({ ticketId, workspaceId, projectId }: { ticketId
           onUploadsChange={inlineFiles.onUploadsChange}
         />
         <UploadCards items={uploads} busy={busy} onRetry={retry} onRemove={remove} />
-        {uploadFailed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
+        {uploadFailed || inlineFiles.failed ? <p className="board-error" role="alert">{t('composer.failedBlocks')}</p> : null}
         {failed ? <p className="board-error" role="alert">{t(failed === 'archived' ? 'life.refused.project' : failed === 'accessEnded' ? 'work.comments.accessEnded' : 'work.comments.error')}</p> : null}
       </FileDropZone>
     </form>

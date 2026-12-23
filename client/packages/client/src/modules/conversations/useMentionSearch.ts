@@ -1,6 +1,7 @@
 import { createContext, useCallback, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { ConversationPeer } from '@penfii/contracts'
+import type { ChannelMember, ConversationPeer } from '@penfii/contracts'
+import { isAccessRefusal } from '../../app/accessRefusal'
 import { api } from '../../api'
 import { queries } from '../../queries'
 import { retryCancelledRead } from '../../queryRead'
@@ -73,7 +74,22 @@ export function useMentionSearch(workspaceId: string, scope: MentionScope | null
           .sort((a, b) => a.rank - b.rank || byName(a.c, b.c))
           .map(({ c }) => c)
       }
-      const members = await retryCancelledRead(() => queryClient.ensureQueryData(queries.channelMembers(current.channelId)))
+      // A list marked out of date is read again first. Refused, nobody is offered; after another failure the list held serves.
+      const list = queries.channelMembers(current.channelId)
+      let members: ChannelMember[]
+      try {
+        // Offline the list is asked all the same and fails at once, so the one held serves; a read already waiting for the
+        // network would be joined, so it is not asked for then.
+        const waiting = queryClient.getQueryState(list.queryKey)?.fetchStatus === 'paused' && queryClient.getQueryData(list.queryKey) !== undefined
+        members = waiting
+          ? queryClient.getQueryData<ChannelMember[]>(list.queryKey)!
+          : await retryCancelledRead(() => queryClient.fetchQuery({ ...list, networkMode: 'always', retry: false }))
+      } catch (error) {
+        if (isAccessRefusal(error)) return []
+        const held = queryClient.getQueryData<ChannelMember[]>(list.queryKey)
+        if (!held) throw error
+        members = held
+      }
       const memberIds = new Set(members.map((m) => m.userId))
       if (q === '') {
         // `@` alone: the people of this channel, nobody from outside it.

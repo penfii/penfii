@@ -399,6 +399,9 @@ test.describe('the phone layout', () => {
     expect(await inViewport(page, '[aria-label="Write a message"]')).toBe(true)
     await page.getByRole('button', { name: 'Send' }).click()
     await expect(page.getByRole('article').filter({ hasText: `from a phone ${channel.name}` })).toBeVisible()
+    // The message can be on screen before its answer; the send is over when the box is empty. A page left before that asks the
+    // server whether the text was sent, which is a 409 when it was.
+    await expect(box).toHaveValue('')
     expect(await noSidewaysScroll(page)).toBe(true)
 
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}?settings=1`)

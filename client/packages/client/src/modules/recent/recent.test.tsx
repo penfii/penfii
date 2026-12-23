@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { createQueryClient } from '../../app/queryClient'
 import { Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
@@ -142,5 +143,21 @@ describe('Recent visits setting', () => {
     fireEvent.click(toggle)
     expect(await screen.findByRole('alert')).toBeTruthy()
     await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(true))
+  })
+})
+
+describe('recent visits that may no longer be read (PFI-241)', () => {
+  it('leave with the pages read after the first', async () => {
+    api.getRecentVisits.mockImplementation((_w: string, query: { cursor?: string }) => Promise.resolve(query.cursor
+      ? { items: [visit('DOC', 'd2', 'From the second page')], nextCursor: null }
+      : { items: [visit('TICKET', 't1', 'AP-1 Fix it')], nextCursor: 'next' }))
+    const client = createQueryClient()
+    renderWithProviders(<RecentPage />, { route: '/w/w/recent', path: '/w/:workspaceId/recent', client })
+    fireEvent.click(await screen.findByRole('button', { name: /more/i }))
+    expect(await screen.findByText('From the second page')).toBeTruthy()
+    api.getRecentVisits.mockRejectedValue(new ApiError(403, 'forbidden', 'forbidden'))
+    await act(async () => { await client.invalidateQueries({ queryKey: ['recent-visits'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.queryByText('AP-1 Fix it')).toBeNull()
+    expect(screen.queryByText('From the second page')).toBeNull()
   })
 })

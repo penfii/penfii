@@ -206,6 +206,9 @@ pub async fn update_state(
     }
     let mut tx = pool.begin().await?;
     require_project_admin(&mut tx, project_id, actor_id).await?;
+    // Every write of a Ticket's State (a move to another Project too) holds the Project lock while it judges the
+    // State's category, so a category never changes under it. The Project comes before the Workflow, as in a delete.
+    crate::planning::lock_project(&mut tx, project_id).await?;
     let current: i64 =
         sqlx::query_scalar("SELECT version FROM penfii.workflows WHERE project_id=$1 FOR UPDATE")
             .bind(project_id)

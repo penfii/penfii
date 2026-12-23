@@ -375,9 +375,10 @@ let nextSignal: AbortSignal | undefined
  * Who learns of the writes this page sends. With an observer, every write (any method but GET) carries a random mark,
  * `X-Penfii-Write-Id`; the server puts it on the realtime frames of the change the write caused that it sends to this
  * session, so the page can tell its own echo (modules/work/ownWrites.ts). `sent` is called as the request leaves, `settled` once it was answered or
- * failed, before the caller's `await` resumes.
+ * failed, before the caller's `await` resumes. `answered` is false when the server may still carry the write out although nothing came back (network
+ * error, abort, timeout, 5xx).
  */
-export type WriteObserver = { sent(writeId: string): void; settled(writeId: string): void }
+export type WriteObserver = { sent(writeId: string): void; settled(writeId: string, answered: boolean): void }
 let writeObserver: WriteObserver | null = null
 
 export function setWriteObserver(observer: WriteObserver | null): void {
@@ -565,11 +566,18 @@ async function request(path: string, options: RequestOptions = {}): Promise<unkn
   nextSignal = undefined
   const signal = given ? AbortSignal.any([given, controller.signal]) : controller.signal
   if (observer && writeId) observer.sent(writeId)
+  let answered = false
   try {
-    return await send(path, options, method, headers, signal, epoch)
+    const result = await send(path, options, method, headers, signal, epoch)
+    answered = true
+    return result
+  } catch (error) {
+    // A refusal is an answer too; 408 is a proxy or the server giving up on a request that may still be carried out.
+    answered = isApiError(error) && error.status > 0 && error.status < 500 && error.status !== 408
+    throw error
   } finally {
     inFlight.delete(controller)
-    if (observer && writeId) observer.settled(writeId)
+    if (observer && writeId) observer.settled(writeId, answered)
   }
 }
 
@@ -761,6 +769,17 @@ function normalizeDepartment(payload: unknown): Department {
   }
 }
 
+/** Whom to ask about a Project the person is not in; anything but the documented shape is left out, and the screen then shows nobody. */
+function joinContactsOf(value: unknown): Project['joinContacts'] {
+  if (!isRecord(value) || value.contactScope !== 'PROJECT_ADMINS' || !Array.isArray(value.contacts)) return undefined
+  const contacts: NonNullable<Project['joinContacts']>['contacts'] = []
+  for (const item of value.contacts) {
+    if (!isRecord(item) || typeof item.userId !== 'string' || typeof item.displayName !== 'string' || typeof item.hasAvatar !== 'boolean') return undefined
+    contacts.push({ userId: item.userId, displayName: item.displayName, hasAvatar: item.hasAvatar })
+  }
+  return { contactScope: value.contactScope, contacts }
+}
+
 function normalizeProject(payload: unknown): Project {
   if (!isRecord(payload) || typeof payload.id !== 'string') {
     throw new ApiError(500, 'invalid_response', 'Expected a project')
@@ -779,6 +798,7 @@ function normalizeProject(payload: unknown): Project {
     canEdit: typeof payload.canEdit === 'boolean' ? payload.canEdit : undefined,
     archivedAt: typeof payload.archivedAt === 'string' ? payload.archivedAt : null,
     archivedBy: typeof payload.archivedBy === 'string' ? payload.archivedBy : null,
+    joinContacts: joinContactsOf(payload.joinContacts),
   }
 }
 
@@ -1130,10 +1150,10 @@ export function createPenfiiClient() {
      * Waits at most `LOGOUT_WAIT_MS` for the server: a sign-out that never answers is abandoned (it rejects with an abort
      * error, like a network failure) so the page does not stay waiting on it. Not repeated; the server's contract is the same.
      */
-    logout(): Promise<void> {
+    logout(options: { keepalive?: boolean } = {}): Promise<void> {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), LOGOUT_WAIT_MS)
-      return request('/v1/session/logout', { method: 'POST', body: {}, signal: controller.signal })
+      return request('/v1/session/logout', { method: 'POST', body: {}, signal: controller.signal, keepalive: options.keepalive })
         .then(() => undefined)
         .finally(() => clearTimeout(timer))
     },
@@ -2086,17 +2106,23 @@ export function createPenfiiClient() {
     purgeDoc(docId: string): Promise<{ id: string; filesErased: number; filesKept: number }> {
       return request(`/v1/docs/${docId}/purge`, { method: 'POST' }) as Promise<{ id: string; filesErased: number; filesKept: number }>
     },
-    setDocVisibility(docId: string, visibility: DocVisibility, scope: { scopeProjectId?: string | null; scopeTeamId?: string | null } = {}): Promise<DocPage> {
-      return request(`/v1/docs/${docId}/visibility`, { method: 'PUT', body: { visibility, ...scope } }) as Promise<DocPage>
+    /** `expected` is what was read of the page's sharing; the server asks for it when a change gives more people access. */
+    setDocVisibility(docId: string, visibility: DocVisibility, scope: { scopeProjectId?: string | null; scopeTeamId?: string | null } = {}, expected?: { visibility: DocVisibility; scopeProjectId: string | null; scopeTeamId: string | null }): Promise<DocPage> {
+      return request(`/v1/docs/${docId}/visibility`, { method: 'PUT', body: { visibility, ...scope, expected } }) as Promise<DocPage>
+    },
+    /** Visibility and participants in one change, against what was read of both: all of it or nothing. */
+    setDocAccess(
+      docId: string,
+      next: { visibility: DocVisibility; scopeProjectId: string | null; scopeTeamId: string | null; participants: Array<{ userId: string; role: DocAccessRole }> },
+      expected: { visibility: DocVisibility; scopeProjectId: string | null; scopeTeamId: string | null; participants: Array<{ userId: string; role: DocAccessRole }> },
+    ): Promise<void> {
+      return request(`/v1/docs/${docId}/access`, { method: 'PUT', body: { ...next, expected } }).then(() => undefined)
     },
     getDocParticipants(docId: string): Promise<DocParticipant[]> {
       return request(`/v1/docs/${docId}/participants`) as Promise<DocParticipant[]>
     },
-    setDocParticipants(docId: string, participants: Array<{ userId: string; role: DocAccessRole }>): Promise<DocParticipant[]> {
-      return request(`/v1/docs/${docId}/participants`, { method: 'PUT', body: { participants } }) as Promise<DocParticipant[]>
-    },
     getDocComments(docId: string, cursor?: string): Promise<{ items: DocComment[]; nextCursor: string | null }> {
-      return request(`/v1/docs/${docId}/comments`, { query: { cursor } }) as Promise<{ items: DocComment[]; nextCursor: string | null }>
+      return request(`/v1/docs/${docId}/comments`, { query: { cursor, limit: 100 } }) as Promise<{ items: DocComment[]; nextCursor: string | null }>
     },
     createDocComment(docId: string, bodyMd: string, fileIds: string[] = []): Promise<DocComment> {
       return request(`/v1/docs/${docId}/comments`, { method: 'POST', body: fileIds.length > 0 ? { bodyMd, fileIds } : { bodyMd } }) as Promise<DocComment>

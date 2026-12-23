@@ -1,9 +1,30 @@
-import { getAuthEpoch } from '@penfii/api-client'
+import { getAuthEpoch, isApiError } from '@penfii/api-client'
 import { api } from '../../api'
 import { errorCode, errorDetails } from '../work/ticketModel'
 import { newInputSession } from './draftSession'
+import { clearUnsaved, readUnsaved, unsavedKey, writeUnsaved } from './unsavedCopy'
 
 const SAVE_DELAY_MS = 800
+/** The pauses before a save that failed for a passing reason is tried again (PFI-258). */
+const RETRY_FIRST_MS = 2_000
+const RETRY_MOST_MS = 60_000
+
+/** Worth another try: no answer (offline, status 0 from the client; network; timeout), a server error, or "too many requests". A refusal is not. */
+const isPassing = (cause: unknown) => !isApiError(cause) || cause.status === 0 || cause.status >= 500 || cause.status === 408 || cause.status === 429
+
+function retryAfterMs(cause: unknown): number {
+  const seconds = isApiError(cause) ? (cause.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds : undefined
+  return typeof seconds === 'number' ? seconds * 1000 : 0
+}
+
+/**
+ * Now, or just past the session the server holds: another device's clock may be ahead of this one, and a session that
+ * sorted before its would be refused again and again.
+ */
+function after(generation: unknown): number {
+  const theirs = typeof generation === 'string' ? Number.parseInt(generation.slice(0, 8) + generation.slice(9, 13), 16) : Number.NaN
+  return Number.isFinite(theirs) ? Math.max(Date.now(), theirs + 1) : Date.now()
+}
 
 /** A box with only white space holds no draft. */
 const isBlank = (text: string) => text.trim().length === 0
@@ -66,11 +87,15 @@ export type DraftController = {
  *  - it saves a moment after typing stops, and at once when the box goes away with something unsaved;
  *  - it ends the session when the box is emptied (which is also what sending does);
  *  - it takes a newer stored version from another tab and goes on (the person is typing here now);
- *  - it never saves for a session it ended itself, whatever answers arrive late.
+ *  - it never saves for a session it ended itself, whatever answers arrive late;
+ *  - what is not saved yet is also kept in this tab (`unsavedCopy`, given an `owner`), and a save that failed for a
+ *    passing reason is tried again with a growing pause, and at once when the network or the tab comes back (PFI-258).
  */
 export function createDraftController(options: {
   kind: DraftKind
   contextId: string
+  /** The signed-in person, whose unsaved text is kept in this tab; without one, nothing is kept. */
+  owner?: string | null
   /** The stored Draft is loaded into an empty box. */
   fill: (body: string) => void
   /** Puts this text in the box, whatever it holds (a newer Draft from another tab, or the person's own text back). */
@@ -99,6 +124,51 @@ export function createDraftController(options: {
   let sending: string | null = null
   let timer = 0
   let queue: Promise<unknown> = Promise.resolve()
+  const key = options.owner ? unsavedKey(options.owner, kind, contextId) : null
+  /** The box shows the tab's copy and nobody has typed on it: if its session turns out to be over, it goes. */
+  let restored: string | null = null
+  let retryTimer = 0
+  let retryPause = 0
+
+  /** Keeps the tab's copy in step with what the server holds: the unsaved text, or nothing. */
+  function keep() {
+    // After the person's session ended nothing is written back for them (the sign-out has removed it).
+    if (!key || latest === null || epoch !== getAuthEpoch()) return
+    if (session !== null && latest !== last && !isBlank(latest)) writeUnsaved(key, { generation: session, version, body: latest, ...(sending === session ? { sending: true } : {}) })
+    else if (readUnsaved(key)?.generation === session) clearUnsaved(key)
+  }
+
+  /** The server holds `body` of session `generation`: a copy of exactly that is not needed any more. */
+  function settled(generation: string, body: string, savedVersion: number) {
+    if (!key || epoch !== getAuthEpoch()) return
+    const copy = readUnsaved(key)
+    if (copy?.generation !== generation) return
+    if (copy.body === body) clearUnsaved(key)
+    else writeUnsaved(key, { ...copy, version: savedVersion })
+  }
+
+  function stopRetry() {
+    window.clearTimeout(retryTimer)
+    retryTimer = 0
+  }
+
+  function retryNow() {
+    if (retryTimer === 0 || disposed || document.visibilityState === 'hidden') return
+    stopRetry()
+    const forSession = session
+    if (forSession !== null) enqueue(() => save(forSession))
+  }
+
+  function retryLater(cause: unknown) {
+    if (disposed || epoch !== getAuthEpoch()) return
+    stopRetry()
+    retryPause = retryPause === 0 ? RETRY_FIRST_MS : Math.min(retryPause * 2, RETRY_MOST_MS)
+    retryTimer = window.setTimeout(() => {
+      retryTimer = 0
+      const forSession = session
+      if (forSession !== null) enqueue(() => save(forSession))
+    }, Math.max(retryPause, retryAfterMs(cause)))
+  }
 
   const enqueue = (task: () => Promise<void>) => {
     queue = queue.then(task, task).catch(() => undefined)
@@ -107,8 +177,10 @@ export function createDraftController(options: {
   function save(forSession: string): Promise<void> {
     return (async () => {
       // The box moved on (the session ended, or another began) before this turn: nothing to do for this one.
-      if (session !== forSession || latest === null || isBlank(latest)) return
-      const body = latest
+      // A restored copy can be saved before the box has reported it back.
+      const text = latest ?? restored
+      if (session !== forSession || text === null || isBlank(text)) return
+      const body = text
       const payload = { schemaVersion: 2 as const, body }
       const send = (expectedVersion: number | undefined) => api.saveDraft({ contextKind: kind, contextId, generation: forSession, expectedVersion, payload })
       try {
@@ -120,24 +192,36 @@ export function createDraftController(options: {
           // Another tab saved under the same session: take its version and go on.
           saved = await send(Number(errorDetails(cause).currentVersion ?? 0) || undefined)
         }
+        settled(forSession, body, saved.version)
         if (session === forSession) {
+          stopRetry()
+          retryPause = 0
           version = saved.version
           last = body
           tell({ kind, contextId, generation: forSession, version: saved.version, body, ...(continuesFrom ? { after: continuesFrom } : {}) })
         }
       } catch (cause) {
-        if (errorCode(cause) === 'draft_closed' && session === forSession && !disposed) {
+        if (errorCode(cause) === 'draft_closed' && restored !== null && session === forSession && sending === forSession) {
+          // The page went away while this text was being sent: it is not brought back.
+          dropRestored()
+        } else if (errorCode(cause) === 'draft_closed' && session === forSession && !disposed) {
           // Ended elsewhere (another tab sent it, it was discarded in Drafts) or older than a session started elsewhere,
-          // while the person is still typing here: this text is theirs now, so it starts a session of its own.
+          // while the box holds text the server does not have: this text is theirs, so it starts a session of its own.
+          latest ??= restored
+          restored = null
           continuesFrom = forSession
-          session = newInputSession()
+          session = newInputSession(after(errorDetails(cause).currentGeneration))
           version = null
           last = ''
           started = true
           const fresh = session
+          keep()
           enqueue(() => save(fresh))
+        } else if (session === forSession && isPassing(cause)) {
+          // The text stays in the box and in the tab's copy, and is tried again.
+          retryLater(cause)
         }
-        // Anything else: the text stays in the box; the next change tries again.
+        // A refusal is not repeated: the text stays in the box; the next change tries again.
       }
     })()
   }
@@ -153,9 +237,26 @@ export function createDraftController(options: {
     }, SAVE_DELAY_MS)
   }
 
+  /** The session of the copy in the box is over (sent or cleared elsewhere, discarded): it does not come back. */
+  function dropRestored() {
+    stopRetry()
+    if (key && readUnsaved(key)?.generation === session) clearUnsaved(key)
+    session = null
+    version = null
+    last = ''
+    started = false
+    restored = null
+    latest = ''
+    if (!disposed) options.replace?.('')
+  }
+
   function end(text?: string) {
     window.clearTimeout(timer)
     timer = 0
+    stopRetry()
+    retryPause = 0
+    restored = null
+    if (key && epoch === getAuthEpoch() && readUnsaved(key)?.generation === session) clearUnsaved(key)
     const ended = session
     // Sent, not just cleared: only then is the text said to have been sent.
     const sent = ended !== null && sending === ended && text !== undefined && !isBlank(text) ? text : undefined
@@ -208,6 +309,9 @@ export function createDraftController(options: {
         last = ''
         started = false
         latest = ''
+        stopRetry()
+        restored = null
+        if (key && readUnsaved(key)?.generation === signal.generation) clearUnsaved(key)
         options.replace?.('')
       } else if (signal.generation === session && !isBlank(local)) {
         // Sent there while text was typed on top of it here: that text is this tab's own, and goes on as a Draft of its own. A
@@ -218,6 +322,7 @@ export function createDraftController(options: {
         version = null
         last = ''
         started = true
+        keep()
         schedule()
         // Its text begins with what was sent: sent as it stands, that would be said twice. Said, with the one action that takes it off.
         const sentText = signal.sent
@@ -259,6 +364,9 @@ export function createDraftController(options: {
       last = body
       latest = body
       started = true
+      restored = null
+      stopRetry()
+      if (key) clearUnsaved(key)
     }
     // The same session going on in another tab (the person continued there) is the same Draft: it is simply taken, but only
     // when what it says holds what this box shows. Two tabs that each went on from one base differ, and the one that is
@@ -313,42 +421,119 @@ export function createDraftController(options: {
       // Not reachable now: the next look tries again.
     }
   }
-  const onFocus = () => void look()
+  const onFocus = () => {
+    retryNow()
+    void look()
+  }
+  window.addEventListener('online', retryNow)
   window.addEventListener('focus', onFocus)
   document.addEventListener('visibilitychange', onFocus)
 
-  // Load the stored Draft into an empty box.
+  /** Shows the server's Draft in a box that holds nothing of its own. */
+  function load(stored: { generation: string; version: number; payload: { body: string } }) {
+    session = stored.generation
+    version = stored.version
+    last = stored.payload.body
+    started = true
+    options.fill(stored.payload.body)
+  }
+
+  const copy = key ? readUnsaved(key) : null
+  if (copy && !isBlank(copy.body)) {
+    // The tab's own unsaved text is shown at once; what the server says decides whether it stays.
+    session = copy.generation
+    version = copy.version
+    sending = copy.sending ? copy.generation : null
+    started = true
+    restored = copy.body
+    options.fill(copy.body)
+  }
+
+  // Load the stored Draft into an empty box, or settle the tab's copy against it.
   void (async () => {
+    let stored = null
     try {
-      const stored = await api.getDraft(kind, contextId)
-      if (!stored || disposed || session !== null) return
-      session = stored.generation
-      version = stored.version
-      last = stored.payload.body
-      started = true
-      options.fill(stored.payload.body)
-    } catch {
-      // No stored draft (or none reachable): the box simply starts empty.
+      stored = await api.getDraft(kind, contextId)
+    } catch (cause) {
+      // Not reachable: the box starts empty, or keeps the tab's copy and tries to save it later.
+      if (restored !== null && session === copy?.generation && isPassing(cause)) retryLater(cause)
+      return
     }
+    if (disposed) return
+    if (restored === null || !copy) {
+      if (stored && session === null) load(stored)
+      return
+    }
+    // Typed on, sent or emptied meanwhile: the box is its own again.
+    if (session !== copy.generation || restored === null) return
+    if (stored) {
+      const same = stored.generation === copy.generation
+      const saved = stored.payload.body
+      // Our own save whose answer was lost: the server holds a beginning of what is here.
+      const behind = same && copy.version === null && copy.body.startsWith(saved)
+      const moved = same ? stored.version !== copy.version && !behind : stored.generation > copy.generation
+      if (saved === copy.body) {
+        if (key) clearUnsaved(key)
+        restored = null
+        session = null
+        load(stored)
+        options.replace?.(saved)
+        return
+      }
+      if (moved) {
+        // A newer Draft wins the box. The copy is offered back, unless it is of an older session and was being sent.
+        const mine = copy.body
+        restored = null
+        load(stored)
+        options.replace?.(saved)
+        if (!same && copy.sending) {
+          if (key) clearUnsaved(key)
+          return
+        }
+        options.notice?.({
+          kind: 'replaced',
+          undo: () => {
+            options.notice?.(null)
+            session = null
+            version = null
+            last = ''
+            started = false
+            options.replace?.(mine)
+          },
+        })
+        return
+      }
+      if (same) version = stored.version
+    }
+    const forSession = copy.generation
+    enqueue(() => save(forSession))
   })()
 
   return {
     update(text) {
       if (disposed) return
-      const before = latest
+      // The first report of a box that has not shown the restored copy yet is not an emptying.
+      if (latest === null && restored !== null && isBlank(text)) return
+      const before = latest ?? restored
+      if (restored !== null && text !== restored) restored = null
       latest = text
       // Typed in again: a send that was asked for did not end this session (it failed), so a later clear is not a send.
-      if (!isBlank(text)) sending = null
+      // The restored copy showing up in the box is not typing: its mark stays.
+      if (!isBlank(text) && text !== restored) sending = null
       if (isBlank(text)) {
         // A loaded Draft is not blank, so this is a box that was emptied (sent, or cleared by hand).
         if (session !== null) end(before ?? undefined)
         return
       }
       if (session === null) session = newInputSession()
+      // The restored copy showing up in the box is not typing.
+      if (text === restored) return
       if (text !== last) typed = true
+      keep()
       if (text === last) {
         window.clearTimeout(timer)
         timer = 0
+        stopRetry()
         return
       }
       schedule()
@@ -356,7 +541,8 @@ export function createDraftController(options: {
     dispose() {
       if (disposed) return
       // What is waiting for the delay is saved now, unless the session of the person it belongs to is over.
-      const pending = timer !== 0 && session !== null && latest !== null && !isBlank(latest)
+      const pending = (timer !== 0 || retryTimer !== 0) && session !== null && latest !== null && !isBlank(latest)
+      stopRetry()
       window.clearTimeout(timer)
       timer = 0
       if (pending && epoch === getAuthEpoch()) {
@@ -366,13 +552,21 @@ export function createDraftController(options: {
       }
       disposed = true
       channel?.removeEventListener('message', onMessage)
+      window.removeEventListener('online', retryNow)
       // After the save above was asked for: its answer still tells the other tabs.
       void queue.then(() => channel?.close())
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onFocus)
     },
     sendingSession() {
-      if (started && session !== null) sending = session
+      // Text the tab keeps may be sent before any save of it arrived: the send ends its session, so no reload brings it back.
+      if (session !== null && !started && key && readUnsaved(key)?.generation === session) started = true
+      if (started && session !== null) {
+        sending = session
+        // Offline the client lets no send leave, so nothing is being sent that could end the session.
+        const copy = key && navigator.onLine !== false ? readUnsaved(key) : null
+        if (key && copy?.generation === session) writeUnsaved(key, { ...copy, sending: true })
+      }
       return started ? session : null
     },
   }

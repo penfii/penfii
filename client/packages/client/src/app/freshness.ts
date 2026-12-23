@@ -26,16 +26,22 @@
  *   what carries a right:    | own writes; user socket when access changed (what is on     | DEFAULT
  *   pins, dependencies,      | screen is read; of a Project no longer listed, nothing)     |
  *   comments, planning, …    |                                                             |
- *   favorites,               | own writes only                                             | DEFAULT
+ *   favorites,               | own writes only; a title they show: a Ticket or Doc answer  | DEFAULT
+ *                            | that disagrees (`namedTitles.ts`)                           |
  *   scope lists, Doc home,   |                                                             |
  *   every other query        |                                                             |
  *
  * An answer is served as current only while the socket that would tell of a change is up. While the user socket is down
  * (from a close, a failed attempt included, until the next `user.ready` has been handled) the times of the table do not
  * hold: a screen that mounts, or the tab coming back, reads again. Nothing is read because the socket went down,
- * so a short reconnect reads only what is mounted or focused in that time. A socket that dies without a close event is not
- * noticed (nothing pings it), and counts as up. So does the time before the first connection of a page has either answered
- * or failed: counted as down, it would read the Workspace and the profile again during every load.
+ * so a short reconnect reads only what is mounted or focused in that time. A socket that dies without a close event is
+ * down once it has been silent longer than its heartbeats allow (`liveSocket.ts`), also while a sleeping or hidden tab's
+ * timers have not said so yet; with a server that sends none it counts as up. So does the time before the first connection
+ * of a page has either answered or failed: counted as down, it would read the Workspace and the profile again during every
+ * load.
+ *
+ * A change of access that no notice told (a trashed Ticket, an operator's command) is found by the version in the user
+ * socket's heartbeat: the screens listed above are then read again within 15 s and up to 5 s more.
  *
  * Access taken or given: what no screen reads at once is still marked out of date, every key but the few that do not depend
  * on access (`ACCESS_FREE` in useUserSocket), on the user socket's catch-up and on `space.changed`.
@@ -48,11 +54,18 @@ export const DEFAULT_STALE_MS = 30_000
 export const COVERED_STALE_MS = 5 * 60_000
 
 let noticesUp = true
+/** Until when the user socket is taken as alive (ms); null when its server sends no heartbeats. */
+let aliveUntil: number | null = null
 
 /** False once the user socket closed or was left, true once a `user.ready` is handled, or nothing is held any more. */
 export function setNoticesUp(up: boolean): void {
   noticesUp = up
 }
 
+/** Told by the user socket at every frame: until when its silence still means "nothing changed". */
+export function setNoticesAliveUntil(deadline: number | null): void {
+  aliveUntil = deadline
+}
+
 /** The `staleTime` of an answer that is current for `ms` while a change to it would be told (see above). */
-export const currentFor = (ms: number) => (): number => (noticesUp ? ms : 0)
+export const currentFor = (ms: number) => (): number => (noticesUp && (aliveUntil === null || Date.now() <= aliveUntil) ? ms : 0)

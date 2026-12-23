@@ -283,3 +283,14 @@ describe('Ticket comment offline (SI-11)', () => {
     expect(screen.getByRole('alert')).toBeTruthy()
   })
 })
+
+describe('a link to one comment (a mention\'s Inbox row or push)', () => {
+  it('unfolds the older comments, puts the keyboard on that comment and drops the parameter', async () => {
+    api.getTicketComments.mockResolvedValue(Array.from({ length: 30 }, (_, at) => comment(`c${String(at)}`, `number ${String(at)}`)))
+    const router = createMemoryRouter([{ path: '/work', element: <CommentList ticketId="t1" workspaceId="w1" /> }], { initialEntries: ['/work?panel=ticket:t1&comment=c0'] })
+    renderWithProviders(<RouterProvider router={router} />)
+    const first = await screen.findByText('number 0')
+    await waitFor(() => expect(document.activeElement).toBe(first.closest('li')))
+    await waitFor(() => expect(router.state.location.search).toBe('?panel=ticket%3At1'))
+  })
+})

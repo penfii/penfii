@@ -50,6 +50,12 @@ export const SKIPS: readonly SkipEntry[] = [
     gap: 'the clipboard write itself in Firefox and Safari',
     ticket: 'PFI-158',
   },
+  {
+    reason: 'only Chromium can deliver a push to a worker on demand',
+    kind: 'engine',
+    coveredBy: 'Chromium with the real service worker; the unit tests of sw.js and of the sign-out and sign-in around it',
+    gap: 'a push reaching the worker in Firefox and Safari',
+  },
   { reason: 'Playwright does not emulate a mobile device in Firefox', ...PHONE_FIREFOX },
   {
     reason: 'the text-size preference is set for Firefox only; Chromium and WebKit use the font-size substitute of pfi094-responsive',

@@ -93,7 +93,7 @@ test('a run writes what the examples show: ids for the status, the assignee and 
     expect(value('K')).toBe(ticket.key)
     expect(value('P'), 'the priority as stored').toBe('HIGH')
     expect(value('D')).toBe('2026-12-31')
-    expect(value('SN'), 'no status name variable: the default is written').toBe('none')
+    expect(value('SN'), 'ticket.statusName is the name of the status (PFI-258)').toBe(board.columns[1]!.name)
     expect(value('T')).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   } finally {
     for (const [path, method] of cleanup) await request.fetch(path, { method, headers: HEADERS })

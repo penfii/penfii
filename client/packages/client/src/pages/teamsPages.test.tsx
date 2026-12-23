@@ -1,11 +1,13 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
+import { ApiError } from '@penfii/api-client'
+import { createQueryClient } from '../app/queryClient'
 import { Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   getSpace: vi.fn(), listWorkspaces: vi.fn(), me: vi.fn(), listPeople: vi.fn(), listDepartments: vi.fn(),
-  listTeamMembers: vi.fn(), getTeamProjects: vi.fn(),
+  listTeamMembers: vi.fn(), getTeamProjects: vi.fn(), listTeamProjects: vi.fn(), addTeamMember: vi.fn(),
 }))
 vi.mock('../api', () => ({ api }))
 vi.mock('../modules/work/Work', () => ({ Work: () => createElement('p', null, 'WORK') }))
@@ -81,6 +83,7 @@ beforeEach(() => {
   api.listDepartments.mockResolvedValue(departments)
   api.listTeamMembers.mockResolvedValue([])
   api.getTeamProjects.mockResolvedValue([])
+  api.listTeamProjects.mockResolvedValue([])
 })
 afterEach(cleanup)
 
@@ -222,5 +225,60 @@ describe('Member search and Back (FEA-121)', () => {
     sessionStorage.clear()
     mount('/w/other/directory/members')
     expect((await screen.findByLabelText('Search name or email') as HTMLInputElement).value).toBe('')
+  })
+})
+
+describe('All members when the list may not be read (PFI-241)', () => {
+  it('says why and does not call the Workspace empty', async () => {
+    api.listPeople.mockRejectedValue(new ApiError(403, 'forbidden', 'forbidden'))
+    mount('/w/w/directory/members')
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.queryByText('No member matches.')).toBeNull()
+  })
+})
+
+describe('the member list once it may no longer be read (PFI-241)', () => {
+  it('loses its rows', async () => {
+    const client = createQueryClient()
+    renderWithProviders(<Routes><Route path="/w/:workspaceId/directory/members" element={<TeamsPage />} /></Routes>, { route: '/w/w/directory/members', client })
+    expect((await screen.findAllByText('mina@example.com', { exact: false })).length).toBeGreaterThan(0)
+    api.listPeople.mockRejectedValue(new ApiError(403, 'forbidden', 'forbidden'))
+    await act(async () => { await client.invalidateQueries({ queryKey: ['people', 'w'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.queryByText('mina@example.com', { exact: false })).toBeNull()
+  })
+})
+
+describe('Add to team from All members', () => {
+  const row = () => waitFor(() => {
+    const found = screen.getAllByText('Lone Wolf').map((name) => name.closest('li')).find((item) => item?.querySelector('select'))
+    if (!found) throw new Error('the row with the Team choice is not drawn yet')
+    return found
+  })
+  const choose = async (name: string) => fireEvent.change(within(await row()).getByRole('combobox'), { target: { value: name } })
+  const button = async () => within(await row()).getByRole('button', { name: 'Add to team' }) as HTMLButtonElement
+
+  it('chooses no Team for the person, and says what the chosen one gives before adding', async () => {
+    api.listTeamProjects.mockResolvedValue([{ id: 'p', name: 'Hiring', teamRole: 'EDITOR' }])
+    mount('/w/w/directory/members')
+    await waitFor(async () => expect((await button()).disabled).toBe(true))
+    expect((within(await row()).getByRole('combobox') as HTMLSelectElement).value).toBe('')
+    await choose('t1')
+    expect((await button()).disabled).toBe(false)
+    expect(await within(await row()).findByText(/Hiring \(Editor\)/)).toBeTruthy()
+  })
+
+  it('takes one press while it runs, and says that it failed', async () => {
+    let fail: (error: Error) => void = () => undefined
+    api.addTeamMember.mockReturnValue(new Promise((_, reject) => { fail = reject }))
+    mount('/w/w/directory/members')
+    await row()
+    await waitFor(async () => expect(within(await row()).getByRole('combobox')).toBeTruthy())
+    await choose('t1')
+    fireEvent.click(await button())
+    fireEvent.click(await button())
+    expect(api.addTeamMember).toHaveBeenCalledTimes(1)
+    await act(async () => fail(new ApiError(500, 'internal', 'x')))
+    expect(await within(await row()).findByRole('alert')).toBeTruthy()
+    expect((await button()).disabled).toBe(false)
   })
 })

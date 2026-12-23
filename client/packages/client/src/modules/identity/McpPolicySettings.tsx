@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
 import { QueryError } from '../../ui/QueryError'
 import { isApiError, type McpPolicy, type McpPolicyInput } from '@penfii/api-client'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -57,7 +58,8 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
   if (info.isError) return <QueryError query={info} compact />
   if (!enabled && !info.isPending) return whenOff ?? null
   if (policy.isError) return <QueryError query={policy} compact />
-  if (!enabled || !draft) return null
+  // The checkboxes are a copy of what was read: with nothing held (refused, or being read again after it), none is shown.
+  if (!enabled || !draft || !policy.data) return null
   const current = draft
 
   async function save() {
@@ -84,9 +86,10 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
 
   return (
     <section className="card settings-card">
+      {canEdit && edited(current) ? <ShortLeaveGuard active /> : null}
       <h2>{t('mcpPolicy.title')}</h2>
       <p className="field-hint">{t('mcpPolicy.lead')}</p>
-      {policy.data?.isDefault ? <p className="field-hint">{t('mcpPolicy.isDefault')}</p> : null}
+      {policy.data.isDefault ? <p className="field-hint">{t('mcpPolicy.isDefault')}</p> : null}
       <ul className="plain-list">
         {FLAGS.map((flag) => (
           <li key={flag.key}>
@@ -107,7 +110,7 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
       {conflict ? (
         <>
           <p className="form-error" role="alert">{t('mcpPolicy.conflict')}</p>
-          <Button type="button" variant="secondary" onClick={() => { if (policy.data) setDraft(draftOf(policy.data)); setConflict(false) }}>{t('mcpPolicy.showCurrent')}</Button>
+          <Button type="button" variant="secondary" onClick={() => { setDraft(draftOf(policy.data)); setConflict(false) }}>{t('mcpPolicy.showCurrent')}</Button>
         </>
       ) : null}
       {saved ? <p>{t('account.saved')}</p> : null}

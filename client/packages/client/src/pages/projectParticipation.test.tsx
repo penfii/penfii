@@ -21,6 +21,7 @@ vi.mock('./SpacePage', () => ({ ConversationFrame: () => createElement('p', null
 import { ProjectsPage } from './ProjectsPage'
 import { renderWithProviders } from '../test/renderWithProviders'
 import { NoticeHost, dismissNotice } from '../design/notices'
+import { forgetUnsent, noteUnsent, planningScope } from '../app/unsent'
 import { clearProjectGone, markProjectGone } from '../modules/work/projectGone'
 import { ApiError } from '@penfii/api-client'
 
@@ -80,6 +81,17 @@ describe('Project participation', () => {
     expect(screen.queryByText('이 프로젝트에 참여하고 있지 않습니다.')).toBeNull()
   })
 
+  it('keeps showing a Sprint goal typed and not saved when it takes the place of the Planning page', async () => {
+    noteUnsent(planningScope('out', 's1'), 'body', 'my goal')
+    noteUnsent(planningScope('other', 's2'), 'body', 'another Project’s')
+    mount('/w/w/projects/out/planning')
+    expect(await screen.findByDisplayValue('my goal')).toBeTruthy()
+    expect(screen.getByText('저장하지 않은 스프린트·마일스톤 글')).toBeTruthy()
+    expect(screen.queryByText('이 설정을 더 이상 볼 수 없습니다')).toBeNull()
+    expect(screen.queryByDisplayValue('another Project’s')).toBeNull()
+    forgetUnsent()
+  })
+
   it.each(['', '/docs', '/work', '/planning', '/settings'])('shows only the not-participating state, nothing to create, for a Project the person is not in (%s)', async (tab) => {
     mount(`/w/w/projects/out${tab}`)
     expect(await screen.findByText('이 프로젝트에 참여하고 있지 않습니다.')).toBeTruthy()
@@ -101,6 +113,16 @@ describe('A Project another session moves to the trash (PFI-178)', () => {
     // The Space still lists it, yet nothing of the inside is shown, so none of its reads is made.
     await waitFor(() => expect(document.querySelector('.project-tabs')).toBeNull())
     expect(screen.queryByText('INSIDE')).toBeNull()
+  })
+
+  it('keeps showing a Sprint goal typed and not saved, once its feed says "not found"', async () => {
+    noteUnsent(planningScope('in', 's1'), 'body', 'my goal')
+    mount('/w/w/projects/in/planning')
+    expect((await screen.findAllByText('INSIDE')).length).toBeGreaterThan(0)
+    expect(screen.queryByDisplayValue('my goal')).toBeNull()
+    act(() => markProjectGone('in'))
+    expect(await screen.findByDisplayValue('my goal')).toBeTruthy()
+    forgetUnsent()
   })
 
   it('says once that the Project can no longer be opened when the Space stops listing it, and shows no tabs', async () => {
@@ -284,5 +306,16 @@ describe('The Project Overview’s numbers (PFI-212)', () => {
     mount('/w/w/projects/in')
     expect(await screen.findByText('67%')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /티켓 만들기/ })).toBeNull()
+  })
+})
+
+describe('a Project that cannot be opened at this address', () => {
+  it.each(['', '/work', '/settings', '/docs'])('says so without a reason, and offers all Projects (%s)', async (tab) => {
+    api.getProjectLifecycle.mockRejectedValue(new ApiError(404, 'not_found', 'no such project'))
+    mount(`/w/w/projects/nowhere${tab}`)
+    expect(await screen.findByText('프로젝트를 찾을 수 없습니다')).toBeTruthy()
+    expect(screen.getByText(/이 주소에서 열 수 있는 프로젝트가 없습니다/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('link', { name: /모든 프로젝트/ }))
+    expect(screen.getByTestId('where').textContent).toBe('/w/w/projects?browse=all')
   })
 })

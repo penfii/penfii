@@ -1,4 +1,4 @@
-# Lifecycle of resources: states, permissions, deletion and retention (v0.7.1)
+# Lifecycle of resources: states, permissions, deletion and retention (v0.7.2)
 
 The shared contract of PFI-170 and PFI-189 to PFI-196. It says what each resource supports, who may do it, what a deletion
 takes and what it keeps, when a restore is possible, and how long things stay.

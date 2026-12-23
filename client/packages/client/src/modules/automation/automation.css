@@ -22,6 +22,7 @@
 .automation-variable-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; align-items: start; }
 .automation-options { display: flex; flex-wrap: wrap; gap: 0.75rem; border: 0; padding: 0; }
 .automation-builder-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.75rem 0; background: var(--bg, inherit); }
+.automation-builder-foot .draft-notice { flex: 0 0 100%; }
 .automation-banner, .automation-problems { padding: 0.75rem 1rem; border-radius: 0.5rem; border: 1px solid var(--danger); }
 .automation-problems { margin: 0; list-style: none; display: grid; gap: 0.25rem; }
 .automation-preview ol { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.5rem; }

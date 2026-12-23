@@ -24,3 +24,7 @@ export const VIEW_NAME_MAX = 60
 export const FOLDER_NAME_MAX = 60
 /** The title of a pinned link (`personal.rs`). */
 export const PIN_TITLE_MAX = 120
+/** A label's name (`work/board.rs`). */
+export const LABEL_NAME_MAX = 50
+/** A Doc's title (`docs`). */
+export const DOC_TITLE_MAX = 200

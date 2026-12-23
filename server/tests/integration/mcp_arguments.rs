@@ -561,7 +561,8 @@ async fn moving_a_page_to_another_project_is_reported_as_widened(pool: PgPool) {
         &env,
         &token,
         "doc_set_visibility",
-        json!({"docId": page["id"], "visibility": "PROJECT", "scopeProjectId": projects[1]}),
+        json!({"docId": page["id"], "visibility": "PROJECT", "scopeProjectId": projects[1],
+               "expected": {"visibility": "PROJECT", "scopeProjectId": projects[0]}}),
     )
     .await;
     assert_eq!(moved["change"]["widened"], true, "{moved}");

@@ -309,7 +309,8 @@ async fn the_changes_a_reader_sees_become_notices_and_the_others_do_not(pool: Pg
         "PUT",
         &owner,
         &format!("/v1/docs/{id}/participants"),
-        Some(json!({"participants": [{"userId": world.owner_id, "role": "MANAGER"}, {"userId": reader_id, "role": "VIEWER"}]})),
+        Some(json!({"participants": [{"userId": world.owner_id, "role": "MANAGER"}, {"userId": reader_id, "role": "VIEWER"}],
+            "expectedParticipants": [{"userId": world.owner_id, "role": "MANAGER"}]})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -419,12 +420,20 @@ async fn the_people_added_to_or_removed_from_a_page_are_told_to_read_titles_agai
     let set = |participants: serde_json::Value| {
         let (world, owner, id) = (world, owner.clone(), id.clone());
         async move {
+            let read = format!("/v1/docs/{id}/participants");
+            let (_, now) = api(world, "GET", &owner, &read, None).await;
+            let read_now: Vec<_> = now
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| json!({"userId": p["userId"], "role": p["role"]}))
+                .collect();
             let (status, value) = api(
                 world,
                 "PUT",
                 &owner,
-                &format!("/v1/docs/{id}/participants"),
-                Some(json!({ "participants": participants })),
+                &read,
+                Some(json!({ "participants": participants, "expectedParticipants": read_now })),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{value}");
@@ -494,12 +503,13 @@ async fn a_visibility_change_tells_every_member_of_the_workspace_to_read_titles_
     let set = |visibility: &'static str| {
         let (world, owner, id) = (world, owner.clone(), id.clone());
         async move {
+            let (_, now) = api(world, "GET", &owner, &format!("/v1/docs/{id}"), None).await;
             let (status, value) = api(
                 world,
                 "PUT",
                 &owner,
                 &format!("/v1/docs/{id}/visibility"),
-                Some(json!({ "visibility": visibility })),
+                Some(json!({ "visibility": visibility, "expected": {"visibility": now["visibility"]} })),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{value}");

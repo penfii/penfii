@@ -53,11 +53,16 @@ export class LazyModules {
     return this.cutOff.has(request)
   }
 
-  /** Whether this console text is Firefox's warning of a load that a navigation cut off; each cut-off has one. */
+  /**
+   * Whether this console text is Firefox's warning of a load that a navigation cut off; each cut-off has one. A module the
+   * old document was reading from the cache has no request here, so until the new document is in place its warning counts
+   * too: a load that really fails is also reported as a failed request.
+   */
   isCutOffWarning(text: string): boolean {
     const url = FIREFOX_MODULE_WARNING.exec(text)?.[1]
-    const at = url === undefined ? -1 : this.unwarned.indexOf(url)
-    if (at < 0) return false
+    if (url === undefined) return false
+    const at = this.unwarned.indexOf(url)
+    if (at < 0) return this.leaving && LAZY_MODULE.test(new URL(url).pathname)
     this.unwarned.splice(at, 1)
     return true
   }

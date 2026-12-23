@@ -2,7 +2,8 @@ import { StrictMode } from 'react'
 import { useNavigate } from 'react-router'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ownDraft, writeOwnDraft } from '../../app/tabDrafts'
+import { claimTab, ownDraft, writeOwnDraft } from '../../app/tabDrafts'
+import { holdAdoption } from '../../test/holdAdoption'
 import { fixtureBoard, fixtureTicket as ticket } from './testFixtures'
 import { DRAFT_TTL_MS, discardTicketDraft, findOtherTicketDraft, readTicketDraft, restorable, takeTicketDraft, ticketDraftKey, writeTicketDraft, type TicketDraft } from './ticketDraft'
 
@@ -72,44 +73,47 @@ beforeAll(async () => {
 const description = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Description' })
 
 /** Makes the next calls come from another tab: a tab keeps its id in sessionStorage. */
-const asTab = (id: string) => sessionStorage.setItem('penfii.tab.id', id)
+const asTab = (id: string) => {
+  sessionStorage.setItem('penfii.tab.id', id)
+  return claimTab()
+}
 
 // PR-M6: the form's draft is per tab, like the Doc edit draft (M52). Two tabs writing the same form keep two drafts: one tab's
 // write never replaces the other tab's text, and a new tab is offered a closed tab's draft, never given it over its own.
 describe('a draft per tab', () => {
-  it('keeps one draft in each tab: a write in one never replaces the other', () => {
-    asTab('tab-a')
+  it('keeps one draft in each tab: a write in one never replaces the other', async () => {
+    await asTab('tab-a')
     writeTicketDraft(KEY, draft({ title: 'AAA' }))
-    asTab('tab-b')
+    await asTab('tab-b')
     expect(readTicketDraft(KEY)).toBeNull()
     writeTicketDraft(KEY, draft({ title: 'BBB' }))
-    asTab('tab-a')
+    await asTab('tab-a')
     expect(readTicketDraft(KEY)?.title).toBe('AAA')
-    asTab('tab-b')
+    await asTab('tab-b')
     expect(readTicketDraft(KEY)?.title).toBe('BBB')
   })
 
   it('offers a draft of another tab, which that tab keeps until this one takes or discards it', async () => {
-    asTab('tab-a')
+    await asTab('tab-a')
     writeTicketDraft(KEY, draft({ title: 'AAA' }))
-    asTab('tab-b')
+    await asTab('tab-b')
     const offered = await findOtherTicketDraft(KEY)
     expect(offered?.draft.title).toBe('AAA')
     expect(offered?.tab).toBe('tab-a')
     expect(readTicketDraft(KEY)).toBeNull()
-    takeTicketDraft(KEY, 'tab-a')
+    await takeTicketDraft(KEY, 'tab-a')
     expect(readTicketDraft(KEY)?.title).toBe('AAA')
-    asTab('tab-a')
+    await asTab('tab-a')
     expect(readTicketDraft(KEY)).toBeNull()
-    asTab('tab-b')
-    discardTicketDraft(KEY, 'tab-b')
+    await asTab('tab-b')
+    await discardTicketDraft(KEY, 'tab-b', localStorage.getItem(`${KEY}:tab-b`)!)
     expect(readTicketDraft(KEY)).toBeNull()
   })
 
   it('opens empty in a new tab and offers the other tab\'s draft: Continue takes it, and typing first hides the offer without erasing it', async () => {
-    asTab('tab-a')
+    await asTab('tab-a')
     writeTicketDraft(KEY, draft({ title: 'AAA' }))
-    asTab('tab-b')
+    await asTab('tab-b')
     mount()
     const title = (await screen.findByLabelText('Title *')) as HTMLInputElement
     expect(title.value).toBe('')
@@ -122,27 +126,76 @@ describe('a draft per tab', () => {
   })
 
   it('does not put the other tab\'s draft over what was typed first', async () => {
-    asTab('tab-a')
+    await asTab('tab-a')
     writeTicketDraft(KEY, draft({ title: 'AAA' }))
-    asTab('tab-b')
+    await asTab('tab-b')
     mount()
     const title = (await screen.findByLabelText('Title *')) as HTMLInputElement
     fireEvent.change(title, { target: { value: 'BBB' } })
     await waitFor(() => expect(screen.queryByText(/A draft from another window is kept/)).toBeNull())
     expect((screen.getByLabelText('Title *') as HTMLInputElement).value).toBe('BBB')
-    asTab('tab-a')
+    await asTab('tab-a')
     expect(readTicketDraft(KEY)?.title).toBe('AAA')
   })
 
-  it('discards the offered draft only when asked', async () => {
-    asTab('tab-a')
+  const offerFromTabA = async () => {
+    await asTab('tab-a')
     writeTicketDraft(KEY, draft({ title: 'AAA' }))
-    asTab('tab-b')
+    await asTab('tab-b')
+    mount()
+    await screen.findByText(/A draft from another window is kept/)
+    return (await screen.findByLabelText('Title *')) as HTMLInputElement
+  }
+  const titleValue = () => (screen.getByLabelText('Title *') as HTMLInputElement).value
+  /** What tab A stored after its draft was offered, in the form the app stores it. */
+  const writtenSince = () => localStorage.getItem(`${KEY}:tab-a`)!.replace('"AAA"', '"AAA and more"')
+
+  it('leaves what is typed while a draft is changing hands, and the draft', async () => {
+    const title = await offerFromTabA()
+    const held = holdAdoption('before')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue that draft' }))
+    fireEvent.change(title, { target: { value: 'BBB' } })
+    held.release()
+    await waitFor(() => expect(held.ran()).toBe(true))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(titleValue()).toBe('BBB')
+    expect(localStorage.getItem(`${KEY}:tab-a`)).toContain('AAA')
+  })
+
+  it('shows a taken draft in the same step as it becomes this tab’s, before anything can be typed over it', async () => {
+    await offerFromTabA()
+    const held = holdAdoption('after')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue that draft' }))
+    await waitFor(() => expect(held.ran()).toBe(true))
+    expect(titleValue()).toBe('AAA')
+    held.release()
+  })
+
+  it('shows what was taken over, not the older text that was offered', async () => {
+    await offerFromTabA()
+    localStorage.setItem(`${KEY}:tab-a`, writtenSince())
+    fireEvent.click(screen.getByRole('button', { name: 'Continue that draft' }))
+    await waitFor(() => expect(titleValue()).toBe('AAA and more'))
+  })
+
+  it('does not discard text the other tab wrote after the draft was offered', async () => {
+    await offerFromTabA()
+    const later = writtenSince()
+    localStorage.setItem(`${KEY}:tab-a`, later)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard that draft' }))
+    expect(await screen.findByText(/AAA and more/)).toBeTruthy()
+    expect(localStorage.getItem(`${KEY}:tab-a`)).toBe(later)
+  })
+
+  it('discards the offered draft only when asked', async () => {
+    await asTab('tab-a')
+    writeTicketDraft(KEY, draft({ title: 'AAA' }))
+    await asTab('tab-b')
     mount()
     await screen.findByText(/A draft from another window is kept/)
     fireEvent.click(screen.getByRole('button', { name: 'Discard that draft' }))
     await waitFor(() => expect(screen.queryByText(/A draft from another window is kept/)).toBeNull())
-    asTab('tab-a')
+    await asTab('tab-a')
     expect(readTicketDraft(KEY)).toBeNull()
   })
 })

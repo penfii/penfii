@@ -6,7 +6,6 @@
 use crate::extract::Path;
 use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -18,7 +17,7 @@ use uuid::Uuid;
 use super::finish;
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{self, Actor, Body, RecentActor};
+use crate::extract::{self, Actor, Body, RawBytes, RecentActor};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -88,7 +87,7 @@ async fn post_webhook(
     Path(token): Path<String>,
     headers: HeaderMap,
     peer: Option<axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
-    body: Bytes,
+    RawBytes(body): RawBytes,
 ) -> Result<Response, ApiError> {
     let header = |name: &str| {
         headers

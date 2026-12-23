@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
-import { refreshTicketChanges } from './refresh'
+import { boardHeld, refreshTicketChanges } from './refresh'
+import { handleProjectFrame, newSyncState } from './projectSync'
+import { QueryObserver } from '@tanstack/react-query'
+import { createQueryClient } from '../../app/queryClient'
 import { fixtureBoard, fixtureWorkflow, fixtureTicket as ticket } from './testFixtures'
 
 const api = vi.hoisted(() => ({
@@ -17,8 +20,9 @@ import { DESKTOP, setViewport } from '../../test/viewport'
 
 const tickets = [ticket({ id: 'a', key: 'PFI-001', title: 'API login', statusId: 's-todo' })]
 
-function mount() {
+function mount(client?: ReturnType<typeof createQueryClient>) {
   return renderWithProviders(<Work target={{ kind: 'PROJECT', workspaceId: 'w', projectId: 'p' }} />, {
+    client,
     route: '/w/w/projects/p/work?layout=board',
     path: '/w/:workspaceId/projects/:projectId/work',
   })
@@ -158,5 +162,53 @@ describe('moving a card on the Board', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(inColumn('In Progress')).toBe(true))
     expect(api.moveTicket).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a move still asking when the Board leaves the screen (PFI-241)', () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+  async function asking() {
+    api.moveTicket.mockRejectedValueOnce(new ApiError(422, 'transition_input_required', 'needs input', { missing: [{ field: 'priority', rule: 'INPUT' }] }))
+    const client = createQueryClient()
+    const view = mount(client)
+    await screen.findByText('API login')
+    await moveRight()
+    await screen.findByRole('dialog')
+    expect(boardHeld('p')).toBe(true)
+    return { client, view }
+  }
+
+  it('lets the Board go, so a change in the Project reads it again', async () => {
+    const { client, view } = await asking()
+    view.unmount()
+    await waitFor(() => expect(boardHeld('p')).toBe(false))
+    api.getProjectBoard.mockClear()
+    const stop = new QueryObserver(client, { queryKey: ['project-board', 'p'], queryFn: () => api.getProjectBoard('p'), staleTime: Infinity }).subscribe(() => undefined)
+    handleProjectFrame(client, 'p', newSyncState(), { type: 'project.ticket.change', projectId: 'p', seq: 1, ticketId: 'a' })
+    await waitFor(() => expect(api.getProjectBoard).toHaveBeenCalled())
+    stop()
+  })
+
+  it('lets the Board go when it was left before the server asked for anything', async () => {
+    let refuse: (error: unknown) => void = () => undefined
+    api.moveTicket.mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+    const view = mount(createQueryClient())
+    await screen.findByText('API login')
+    await moveRight()
+    await waitFor(() => expect(api.moveTicket).toHaveBeenCalled())
+    view.unmount()
+    refuse(new ApiError(422, 'transition_input_required', 'needs input', { missing: [{ field: 'priority', rule: 'INPUT' }] }))
+    await waitFor(() => expect(boardHeld('p')).toBe(false))
+  })
+
+  it('rolls back into nothing when the Board may no longer be read: the old Board is not put back', async () => {
+    const { client } = await asking()
+    // Refused once; whatever is asked after that is not answered, so that a second refusal cannot hide what the rollback wrote.
+    api.getProjectBoard.mockReturnValue(new Promise(() => undefined)).mockRejectedValueOnce(new ApiError(403, 'forbidden', 'x'))
+    await act(async () => { await client.invalidateQueries({ queryKey: ['project-board', 'p'] }); await tick() })
+    // The rollback has run once the move lets the Board go.
+    await waitFor(() => expect(boardHeld('p')).toBe(false))
+    expect(client.getQueryData(['project-board', 'p'])).toBeUndefined()
+    expect(screen.queryByText('API login')).toBeNull()
   })
 })

@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
+import { TypedDialog } from '../ui/TypedDialog'
 import { Navigate } from 'react-router'
 import { api } from '../api'
-import { Button, Dialog, EmptyState, Field } from '../design/ui'
+import { Button, EmptyState, Field } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
 import { queryKeys } from '../queryKeys'
 import { queries } from '../queries'
@@ -12,6 +13,8 @@ import { useNavigate } from 'react-router'
 import { errorText } from '../ui/errorText'
 import { LogoutButton } from '../modules/identity/LogoutButton'
 import { useSession } from '../modules/identity/useSession'
+import { LABEL_MAX } from '../ui/labelRule'
+import { focusFirstOver } from '../ui/countedInput'
 
 export function WorkspacesPage() {
   const { t } = useI18n()
@@ -68,10 +71,11 @@ function WorkspaceCreateDialog({ open, onClose }: { open: boolean; onClose: () =
   const [error, setError] = useState<string | null>(null)
   const zones = Intl.supportedValuesOf('timeZone')
   return (
-    <Dialog open={open} title={t('workspaces.create')} onClose={onClose} presentation="full">
+    <TypedDialog open={open} title={t('workspaces.create')} onClose={onClose} presentation="full">
       <form
         onSubmit={(event) => {
           event.preventDefault()
+          if (focusFirstOver(event.currentTarget)) return
           setError(null)
           void api.createWorkspace({ name: name.trim(), timeZone }).then(async (created) => {
             await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces })
@@ -81,7 +85,7 @@ function WorkspaceCreateDialog({ open, onClose }: { open: boolean; onClose: () =
           }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable'))))
         }}
       >
-        <Field label={t('workspaces.name')}>
+        <Field label={t('workspaces.name')} limit={{ value: name, max: LABEL_MAX }}>
           <input required value={name} onChange={(event) => setName(event.target.value)} />
         </Field>
         <Field label={t('workspaces.timeZone')}>
@@ -94,6 +98,6 @@ function WorkspaceCreateDialog({ open, onClose }: { open: boolean; onClose: () =
         {error ? <p className="form-error">{error}</p> : null}
         <Button type="submit">{t('workspaces.create')}</Button>
       </form>
-    </Dialog>
+    </TypedDialog>
   )
 }

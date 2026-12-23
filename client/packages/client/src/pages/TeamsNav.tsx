@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useI18n } from '../i18n/I18nProvider'
 import { useSession } from '../modules/identity'
 import { activeTeams, isArchivedTeam } from '../modules/spaces/teamState'
+import { QueryError } from '../ui/QueryError'
 import { queries } from '../queries'
 
 /**
@@ -28,6 +29,7 @@ export function TeamsNav({ workspaceId }: { workspaceId: string }) {
   const teamsById = new Map((space.data?.teams ?? []).map((team) => [team.id, team]))
   const starred = (favorites.data ?? []).filter((item) => item.kind === 'TEAM').map((item) => teamsById.get(item.targetId)).filter((team) => team !== undefined)
   const base = `/w/${workspaceId}/directory`
+  const failed = space.isError && !space.data ? space : people.isError && !people.data ? people : null
   return (
     <>
       <ul>
@@ -53,7 +55,9 @@ export function TeamsNav({ workspaceId }: { workspaceId: string }) {
       ) : null}
       <section className="tree-block">
         <h3>{t('teams.mineTitle')} {mine.length > 0 ? <span className="list-count">{mine.length}</span> : null}</h3>
-        {mine.length === 0 ? (
+        {failed ? (
+          <QueryError query={failed} compact />
+        ) : mine.length === 0 ? (
           <p className="tree-empty">{people.isPending ? t('loading') : t('teams.nav.noMine')}</p>
         ) : (
           <ul>

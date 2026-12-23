@@ -331,12 +331,8 @@ const WRITERS: &[(&str, &str)] = &[
     ("directory/mod.rs::seed_dev", "none: development seed"),
     ("docs/mod.rs::create_once", "own write; others gain only"),
     (
-        "docs/mod.rs::set_visibility",
-        "S to every member (doc_live)",
-    ),
-    (
-        "docs/mod.rs::set_participants",
-        "S to those added and removed (doc_live)",
+        "docs/mod.rs::change_sharing",
+        "S to every member for the share, to those added and removed for the people (doc_live)",
     ),
     ("docs/mod.rs::delete", "the open page (doc_live)"),
     (
@@ -402,15 +398,15 @@ const WRITERS: &[(&str, &str)] = &[
     ),
     (
         "ticket_lifecycle.rs::trash_ticket",
-        "the Project's Board sockets only (follow-up)",
+        "the Project's Board sockets; others by the heartbeat's version",
     ),
     (
         "ticket_lifecycle.rs::restore_from_trash",
-        "the Project's Board sockets only (follow-up)",
+        "the Project's Board sockets; others by the heartbeat's version",
     ),
     (
         "work/move_project.rs::move_to_project",
-        "both Projects' Board sockets only (follow-up)",
+        "both Projects' Board sockets; others by the heartbeat's version",
     ),
 ];
 

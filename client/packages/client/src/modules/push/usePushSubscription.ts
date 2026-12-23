@@ -3,7 +3,8 @@ import { queryKeys } from '../../queryKeys'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { PushSubscriptionInfo } from '@penfii/contracts'
 import { api } from '../../api'
-import { currentEnvironment, deviceLabel, pushSupport, urlBase64ToBytes, type PushSupport } from './pushSupport'
+import { subscribeThisDevice, withPushLock } from './pushDevice'
+import { currentEnvironment, pushSupport, type PushSupport } from './pushSupport'
 
 export type PushState =
   | { kind: 'loading' }
@@ -82,9 +83,10 @@ export function usePushSubscription() {
       setEndpoint(null)
     }
   }, [support, permission])
+  // Also after the list was read again: a restore or an owner check may have changed the subscription.
   useEffect(() => {
     void refreshEndpoint()
-  }, [refreshEndpoint])
+  }, [refreshEndpoint, devices.dataUpdatedAt])
 
   const mine: PushSubscriptionInfo | undefined = devices.data?.find((device) => device.endpoint === endpoint)
   // A read counts as failed only while there is no answer at all: a background refetch that fails (focus, back
@@ -117,15 +119,10 @@ export function usePushSubscription() {
       const result = await Notification.requestPermission()
       setPermission(result)
       if (result !== 'granted') return
+      // Waited for outside the lock: it may never settle.
       const registration = await navigator.serviceWorker.ready
-      const existing = await registration.pushManager.getSubscription()
-      const subscription = existing ?? (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToBytes(publicKey) }))
-      const json = subscription.toJSON()
-      if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) throw new Error('incomplete subscription')
-      await api.subscribePush(
-        { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } },
-        { userAgent: navigator.userAgent.slice(0, 400), label: deviceLabel(navigator.userAgent) },
-      )
+      const subscription = await withPushLock(() => subscribeThisDevice(registration, publicKey))
+      if (!subscription) return
       setEndpoint(subscription.endpoint)
       await queryClient.invalidateQueries({ queryKey: KEY })
     } catch {

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { InvitationTeamOutcome } from '@penfii/contracts'
-import { useQuery } from '@tanstack/react-query'
+import { passwordReasonKey } from './passwordReason'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { isApiError } from '@penfii/api-client'
 import { api } from '../../api'
@@ -13,7 +14,10 @@ import { JoinedCard } from './InviteJoined'
 import { ProviderButtons, useAuthRedirectError } from './ProviderButtons'
 import { queries } from '../../queries'
 import { Button } from '../../design/ui'
-import { purgeUserStorage } from '../../app/userBoundary'
+import { holdUserReads, purgeUserStorage } from '../../app/userBoundary'
+import { signOutOfServer } from '../push/pushDevice'
+import { CountedInput, focusFirstOver } from '../../ui/countedInput'
+import { LABEL_MAX } from '../../ui/labelRule'
 
 /**
  * A link that opens no invitation: it ran out, was cancelled, was replaced by a newer link, or is not
@@ -40,6 +44,7 @@ export function InviteForm({ token }: { token: string }) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const session = useSession()
+  const queryClient = useQueryClient()
   const reauth = useReauth()
   const signedIn = session.data
   const redirectError = useAuthRedirectError()
@@ -59,6 +64,7 @@ export function InviteForm({ token }: { token: string }) {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
+    if (focusFirstOver(event.currentTarget as HTMLElement)) return
     setBusy(true)
     setError(null)
     try {
@@ -74,7 +80,8 @@ export function InviteForm({ token }: { token: string }) {
       setTeamOutcome(accepted.team)
       setJoined(accepted.workspaceId)
     } catch (caught) {
-      setError(errorText(caught, t('error.generic'), t('error.dbUnavailable')))
+      const reason = passwordReasonKey(caught)
+      setError(reason ? t(reason) : errorText(caught, t('error.generic'), t('error.dbUnavailable')))
     } finally {
       setBusy(false)
     }
@@ -88,8 +95,11 @@ export function InviteForm({ token }: { token: string }) {
 
   function switchAccount() {
     rememberReturn(`/invite/${token}`)
+    const userId = signedIn?.id
+    // A sign-out like the button's: nothing reads for the earlier person from here, and their push goes with them.
+    holdUserReads(queryClient)
     purgeUserStorage()
-    void api.logout().catch(() => undefined).finally(() => window.location.assign(`/invite/${token}`))
+    void signOutOfServer(userId).finally(() => window.location.assign(`/invite/${token}`))
   }
 
   if (joined !== undefined) {
@@ -136,7 +146,7 @@ export function InviteForm({ token }: { token: string }) {
         <>
           <label>
             {t('invite.displayName')}
-            <input required value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+            <CountedInput required value={displayName} limit={LABEL_MAX} onChange={(event) => setDisplayName(event.target.value)} />
           </label>
           {/* The address this account is made for, so a password manager saves the new password with it. */}
           <input className="visually-hidden" type="email" name="email" autoComplete="username" readOnly tabIndex={-1} aria-hidden="true" value={invitation.email} />

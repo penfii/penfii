@@ -2,7 +2,7 @@ import { useRecordVisit } from '../recent/useRecordVisit'
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { isApiError } from '@penfii/api-client'
+import { isAccessRefusal } from '../../app/accessRefusal'
 import type { Ticket, TicketAttachment } from '@penfii/contracts'
 import { Button, Dialog, Tabs } from '../../design/ui'
 import { ResizeHandle, type PaneControls } from '../../shell/ResizeHandle'
@@ -12,6 +12,7 @@ import { queries } from '../../queries'
 import { isArchived } from '../spaces/lifecycle'
 import { ActivityTab } from './ActivityTab'
 import { useTicketScroll } from './useTicketScroll'
+import { useChipInView } from './useChipInView'
 import { ConflictBanner } from './ConflictBanner'
 import { DependenciesSection } from './DependenciesSection'
 import { HierarchySection } from './HierarchySection'
@@ -39,7 +40,7 @@ import { formatDue, isPriority, markdownFits } from './ticketModel'
 import { api } from '../../api'
 import { queryKeys } from '../../queryKeys'
 import { useShortConflict } from '../markdown-editor/conflict'
-import { useUnsent } from '../../app/unsent'
+import { noteUnsent, useUnsent } from '../../app/unsent'
 import { dropKeptEdit, focusKeptEdit, keepEdit, keptEditBase } from '../../app/keptEdit'
 import { KeptEditOffer } from '../markdown-editor/KeptEditOffer'
 import { TicketUnsent, ticketTexts } from './TicketUnsent'
@@ -120,11 +121,16 @@ export function TicketPanel({ ticketId, onClose, onOpenTicket, pane }: { ticketI
     if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) onClose()
   }
 
+  // Refused now, or refused and being asked again (the refusal empties the query, not the time it was last read): the
+  // access-ended view stays instead of giving way to "loading" at every read.
+  const refused = (ticketQuery.isError && isAccessRefusal(ticketQuery.error)) || (ticketQuery.data === undefined && ticketQuery.dataUpdatedAt > 0)
+
   let content
-  if (ticketQuery.isPending || (enabled && board.isPending)) {
+  let showBody = false
+  if (!refused && (ticketQuery.isPending || (enabled && board.isPending))) {
     content = <p className="hint" role="status">{t('work.panel.loading')}</p>
-  } else if (ticketQuery.isError) {
-    content = isApiError(ticketQuery.error) && (ticketQuery.error.status === 404 || ticketQuery.error.status === 403)
+  } else if (refused || (ticketQuery.isError && !ticketQuery.data)) {
+    content = refused
       // M53: what the person typed in this Ticket stays readable and copyable; nothing else of it is shown.
       ? <AccessEnded title={t('work.panel.notFound')} body={t('work.panel.notFound.next')} texts={ticketTexts(ticketId, session.data?.id)}>
           <Button variant="secondary" onClick={onClose}>{t('work.panel.notFound.back')}</Button>
@@ -134,23 +140,35 @@ export function TicketPanel({ ticketId, onClose, onOpenTicket, pane }: { ticketI
           {t('work.panel.error')} <Button variant="secondary" onClick={() => void ticketQuery.refetch()}>{t('work.panel.retry')}</Button>
         </p>
       )
-  } else if (board.isError) {
+  } else if (board.isError && !projectContext) {
     content = (
       <p className="hint" role="alert">
         {t('work.panel.error')} <Button variant="secondary" onClick={() => void board.refetch()}>{t('work.panel.retry')}</Button>
       </p>
     )
-  } else if (!projectContext) {
+  } else if (!projectContext || !ticketQuery.data) {
     content = <p className="hint" role="status">{t('work.panel.loading')}</p>
   } else {
     const ctx = projectContext
-    content = <TicketBody key={ticketQuery.data.id} ticket={ticketQuery.data} ctx={ctx} onClose={onClose} onOpenTicket={onOpenTicket} />
+    showBody = true
+    // A read that fails for a while leaves the Ticket, and what is being typed in it, where they are.
+    const failed = ticketQuery.isError ? ticketQuery : board.isError ? board : null
+    content = (
+      <>
+        {failed ? (
+          <p className="hint" role="alert">
+            {t('work.panel.error')} <Button variant="secondary" onClick={() => void failed.refetch()}>{t('work.panel.retry')}</Button>
+          </p>
+        ) : null}
+        <TicketBody key={ticketQuery.data.id} ticket={ticketQuery.data} ctx={ctx} onClose={onClose} onOpenTicket={onOpenTicket} />
+      </>
+    )
   }
 
   return (
     <aside className="detail-panel ticket-panel" aria-label={t('work.panel.label')} onKeyDown={onKeyDown}>
       {pane ? <ResizeHandle pane={pane} label={t('work.panel.resize')} resetLabel={t('layout.resetWidth')} /> : null}
-      {ticketQuery.isSuccess ? content : (
+      {showBody ? content : (
         <div className="ticket-scroll">
           <div className="ticket-panel-head">
             <div className="head-cluster">
@@ -327,6 +345,9 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const editor = useTicketEditor(ticket, transitionFlow.run, (stateId) => ctx.board.states.find((state) => state.id === stateId)?.name ?? '')
   const layout = useFieldLayout(ticket.workspaceId)
   const [tab, setTab] = useState<TabId>('comments')
+  // A link to a comment (`?comment=`) is read on the comments tab, whichever tab was open.
+  const linkedComment = new URLSearchParams(useLocation().search).get('comment')
+  useEffect(() => { if (linkedComment) setTab('comments') }, [linkedComment])
   const [titleDraft, setTitleDraft] = useState(ticket.title)
   const [titleSaveFailed, setTitleSaveFailed] = useState(false)
   // Any other save (or a retry) starts by clearing the failure, which also ends the title's own failure note.
@@ -349,6 +370,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
   const sectionIds = ['ticket-description', 'ticket-attachments', 'ticket-children', 'ticket-deps', 'ticket-comments']
   const attachmentsRef = useRef<TicketAttachmentHandle>(null)
   const scroll = useTicketScroll(rootRef, ticket.id, sectionIds)
+  const chipRow = useChipInView(scroll.active)
   const commentCount = useQuery(queries.ticketComments(ticket.id)).data?.length
   const attachments = useQuery(queries.ticketAttachments(ticket.id)).data
   const attachmentCount = attachments?.length
@@ -401,7 +423,7 @@ function TicketBody({ ticket, ctx, onClose, onOpenTicket }: { ticket: Ticket; ct
         onOpenTicket={onOpenTicket}
         headingRef={headingRef}
       />
-      <nav className="section-chips" aria-label={t('work.panel.sections')}>
+      <nav {...chipRow} className="section-chips" aria-label={t('work.panel.sections')}>
         {[
           { id: 'ticket-description', label: t('work.field.description'), count: null },
           { id: 'ticket-attachments', label: t('work.attachments.title'), count: attachmentCount ?? null },
@@ -668,12 +690,13 @@ export function DescriptionSection({
               onDiscard: () => reload(saved),
             } : null}
           />
+          {files.failed ? <p className="board-error" role="alert">{t('composer.failedBlocksSave')}</p> : null}
           <div className="dialog-actions">
             <Button type="button" variant="secondary" disabled={busy || conflict !== null} onClick={() => { files.discard(); endEdit() }}>{t('work.description.cancel')}</Button>
             <Button type="button" disabled={!canSave} onClick={() => void commit()}>{t('work.description.save')}</Button>
           </div>
           {/* Back, Forward or an in-app navigation that closes the panel asks the same question as Esc (PFI-049). */}
-          <UnsavedBlocker active={draft !== base.markdown || files.blocking} copy={DESCRIPTION_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" onLeave={() => { files.discard(); dropKeptEdit(keptBase) }} />
+          <UnsavedBlocker active={draft !== base.markdown || files.blocking} copy={DESCRIPTION_LEAVE} leaves={leavesTicketPanel} leaveTone="danger" onLeave={() => { files.discard(); dropKeptEdit(keptBase); noteUnsent(`ticket:${ticket.id}`, 'description', null) }} />
           <Dialog open={leaving} title={t('work.description.leave.title')} onClose={() => setLeaving(false)} closeWithBack={false}>
             <p className="confirm-body">{t('work.description.leave.body')}</p>
             <div className="dialog-actions">

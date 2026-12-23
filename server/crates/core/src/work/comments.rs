@@ -66,6 +66,18 @@ pub(crate) async fn comment_change(
     })
 }
 
+/// Whom a Ticket comment's mentions notify. Unlike a Doc comment, a mention of someone who is not an active member is
+/// no reason to refuse the comment (API clients write such text today): they are left out.
+async fn notified_mentions(
+    conn: &mut PgConnection,
+    workspace: Uuid,
+    body: &str,
+) -> Result<Vec<Uuid>, CoreError> {
+    let (mut users, members) = crate::docs::mentioned_in(conn, workspace, body).await?;
+    users.retain(|user| members.contains(user));
+    Ok(users)
+}
+
 /// The command kind a Ticket comment is recorded under for its idempotency key.
 const TICKET_COMMENT: &str = "ticket.comment";
 
@@ -130,6 +142,7 @@ pub async fn create_comment(
     let links = crate::mdderive::derive(&body).file_links;
     crate::files::validate_markdown_uploads(&mut tx, actor_id, workspace, &links, file_ids).await?;
     let id = Uuid::new_v4();
+    let mentioned = notified_mentions(&mut tx, workspace, &body).await?;
     // Inside an automation run the comment is authored by the logical "Penfii Automation" actor.
     let (_, author_id, _) = crate::origin::recorded_actor(actor_id);
     let value=sqlx::query("INSERT INTO penfii.ticket_comments(id,ticket_id,author_id,body_md) VALUES($1,$2,$3,$4) RETURNING id,ticket_id,author_id,(SELECT display_name FROM penfii.users WHERE id=$3) AS author_name,body_md,created_at,edited_at,version").bind(id).bind(ticket_id).bind(author_id).bind(body).fetch_one(&mut *tx).await?;
@@ -151,7 +164,7 @@ pub async fn create_comment(
     crate::events::emit(&mut tx, crate::events::NewEvent {
         workspace_id: workspace, target_kind: "TICKET", target_id: ticket_id, target_version: None,
         kind: "ticket.commented", actor_user_id: Some(actor_id), command_id: Uuid::new_v4(),
-        facts: json!({"commentId": id, "projectId": project, "channelId": channel}),
+        facts: json!({"commentId": id, "projectId": project, "channelId": channel, "mentionedUserIds": mentioned}),
         security_context: json!({"projectId": project.to_string(), "channelId": channel.map(|c| c.to_string())}),
     }).await?;
     let notice = comment_change(&mut tx, project, ticket_id, "ticket.commented").await?;
@@ -251,6 +264,14 @@ pub async fn edit_comment_versioned(
         &mut tx, actor_id, workspace, ticket_id, comment_id, &added,
     )
     .await?;
+    // Only the people this edit adds are notified.
+    let before: Vec<Uuid> = crate::mdderive::derive(&previous_body)
+        .mentions
+        .into_iter()
+        .map(|m| m.user_id)
+        .collect();
+    let mut added_mentions = notified_mentions(&mut tx, workspace, &body).await?;
+    added_mentions.retain(|user| !before.contains(user));
     sqlx::query(
         "UPDATE penfii.ticket_comments SET body_md=$2, version=version+1, edited_at=now() WHERE id=$1",
     )
@@ -262,7 +283,7 @@ pub async fn edit_comment_versioned(
     crate::events::emit(&mut tx, crate::events::NewEvent {
         workspace_id: workspace, target_kind: "TICKET", target_id: ticket_id, target_version: None,
         kind: "ticket.comment_edited", actor_user_id: Some(actor_id), command_id: Uuid::new_v4(),
-        facts: json!({"commentId": comment_id, "projectId": project, "channelId": channel}),
+        facts: json!({"commentId": comment_id, "projectId": project, "channelId": channel, "addedMentionIds": added_mentions}),
         security_context: json!({"projectId": project.to_string(), "channelId": channel.map(|c| c.to_string())}),
     }).await?;
     let r=sqlx::query("SELECT c.id,c.ticket_id,c.author_id,u.display_name AS author_name,c.body_md,c.created_at,c.edited_at,c.version FROM penfii.ticket_comments c LEFT JOIN penfii.users u ON u.id=c.author_id WHERE c.id=$1").bind(comment_id).fetch_one(&mut *tx).await?;
@@ -390,6 +411,7 @@ pub(super) async fn insert_transition_comment(
     let links = crate::mdderive::derive(&body).file_links;
     crate::files::validate_markdown_uploads(&mut *tx, actor_id, ticket.workspace_id, &links, &[])
         .await?;
+    let mentioned = notified_mentions(&mut *tx, ticket.workspace_id, &body).await?;
     let (actor_kind, author_id, _) = crate::origin::recorded_actor(actor_id);
     let id = Uuid::new_v4();
     sqlx::query(
@@ -410,7 +432,7 @@ pub(super) async fn insert_transition_comment(
     crate::events::emit(&mut *tx, crate::events::NewEvent {
         workspace_id: ticket.workspace_id, target_kind: "TICKET", target_id: ticket.id, target_version: None,
         kind: "ticket.commented", actor_user_id: Some(actor_id), command_id: Uuid::new_v4(),
-        facts: json!({"commentId": id, "projectId": ticket.project_id, "channelId": ticket.channel_id}),
+        facts: json!({"commentId": id, "projectId": ticket.project_id, "channelId": ticket.channel_id, "mentionedUserIds": mentioned}),
         security_context: json!({"projectId": ticket.project_id.to_string(), "channelId": ticket.channel_id.map(|c| c.to_string())}),
     }).await?;
     Ok(id)

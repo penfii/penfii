@@ -60,10 +60,10 @@ You need Docker with Compose v2 (and Git for the source route). Plan for at leas
 
 **From source:** this builds Penfii on your machine, so the first start takes several minutes.
 
-1. Clone the repository and check out the `v0.7.1` release tag.
+1. Clone the repository and check out the `v0.7.2` release tag.
 
    ```sh
-   git clone --branch v0.7.1 https://github.com/penfii/penfii.git
+   git clone --branch v0.7.2 https://github.com/penfii/penfii.git
    cd penfii/docker
    cp .env.example .env
    ```

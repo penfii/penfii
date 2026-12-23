@@ -702,10 +702,22 @@ async fn grant_usable(conn: &mut PgConnection, grant_id: Uuid) -> Result<bool, s
     .await
 }
 
+/// Revokes every token of a family. A grant left with no token that works is revoked with them: the client can do
+/// nothing with it, so it is not a connected application any more.
 async fn revoke_family(conn: &mut PgConnection, family: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE penfii.oauth_tokens SET revoked_at = now()
          WHERE family_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(family)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE penfii.oauth_grants g SET revoked_at = now(), revoked_reason = 'tokens_revoked'
+         WHERE g.id IN (SELECT grant_id FROM penfii.oauth_tokens WHERE family_id = $1)
+           AND g.revoked_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM penfii.oauth_tokens t
+                           WHERE t.grant_id = g.id AND t.revoked_at IS NULL)",
     )
     .bind(family)
     .execute(conn)

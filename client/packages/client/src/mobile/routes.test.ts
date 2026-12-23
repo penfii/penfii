@@ -1,3 +1,4 @@
+import { settingsGroups } from '../shell/settingsEntries'
 import { describe, expect, it } from 'vitest'
 import { pushTarget, resolveScreen, rootPath } from './routes'
 
@@ -76,5 +77,13 @@ describe('pushTarget and rootPath', () => {
   it('gives the root of an area', () => {
     expect(rootPath(W, 'teams')).toBe(`/w/${W}/directory`)
     expect(rootPath(W, 'home')).toBe(`/w/${W}`)
+  })
+})
+
+describe('the title of a settings page on a phone', () => {
+  it('is its own for every entry of the settings list', () => {
+    const entries = settingsGroups(true, 'w', true).flatMap((group) => group.entries).filter((entry) => !entry.screen && entry.path !== '')
+    const titles = entries.map((entry) => [entry.path, resolveScreen('w', 'settings', `/w/w/settings${entry.path}`, '').title])
+    expect(titles).toEqual(entries.map((entry) => [entry.path, { kind: 'key', key: entry.label }]))
   })
 })

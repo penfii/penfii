@@ -1,5 +1,6 @@
 import { cleanup, configure } from '@testing-library/react'
-import { afterEach, beforeEach } from 'vitest'
+import { afterAll, afterEach, beforeEach } from 'vitest'
+import { fakeLocks } from './fakeLocks'
 
 // The baseline window of the tests: no media query matches, which is the desktop path of every component. jsdom 31.1 and later
 // has a matchMedia of its own that answers from jsdom's 1024 px window, so `(max-width: 1100px)` would match and put the Docs
@@ -24,6 +25,9 @@ function installBaselineMatchMedia() {
 installBaselineMatchMedia()
 beforeEach(installBaselineMatchMedia)
 
+// jsdom has no Web Locks; every browser the app runs in does, and without them a closed tab's draft is copied, not moved.
+Object.defineProperty(navigator, 'locks', { value: fakeLocks(), configurable: true })
+
 // jsdom has no modal dialogs; an open attribute is all the tests need to see the content.
 if (typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal !== 'function') {
   HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
@@ -45,3 +49,9 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
 })
+
+// A dialog that goes with the last test of a file gives the focus back in the next turn, as it must in a browser. The page is
+// taken down right after the file: one turn is waited for, so that the turn still finds it. The real timer, also when a test
+// has put a fake one in its place.
+const realSetTimeout = globalThis.setTimeout
+afterAll(() => new Promise<void>((resolve) => { realSetTimeout(resolve, 0) }))

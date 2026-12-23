@@ -1,6 +1,8 @@
-import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
+import { ApiError } from '@penfii/api-client'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../api'
 import { currentFor, setNoticesUp } from '../../app/freshness'
 import { queryKeys } from '../../queryKeys'
 import { ACCESS_FREE, useUserSocket } from './useUserSocket'
@@ -66,6 +68,12 @@ describe('the signed-in person’s socket', () => {
     ;(await socket()).say({ v: 1, type: 'unread.changed', conversationIds: ['c1'] })
     expect(client.getQueryState(queryKeys.space('w1'))?.isInvalidated).toBe(true)
     expect(spy).not.toHaveBeenCalledWith(expect.objectContaining({ queryKey: queryKeys.all.inbox }))
+  })
+
+  it('leaves the Spaces of other Workspaces alone when unread.changed names one (PFI-243)', async () => {
+    const { client, socket } = open((c) => c.setQueryData(queryKeys.space('w1'), { teams: [], projects: [], channels: [], dms: [] }))
+    ;(await socket()).say({ v: 1, type: 'unread.changed', workspaceId: 'w2', conversationIds: ['c1'] })
+    expect(client.getQueryState(queryKeys.space('w1'))?.isInvalidated).toBe(false)
   })
 
   it('takes nothing as current from a close until the next user.ready is handled', async () => {
@@ -514,5 +522,349 @@ describe('the signed-in person’s socket', () => {
       ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'new' })
       await waitFor(() => expect(read).toHaveBeenCalledTimes(3))
     })
+  })
+})
+
+describe('a version the heartbeat brought (PFI-240)', () => {
+  let visibility: 'visible' | 'hidden' = 'visible'
+  beforeEach(() => {
+    visibility = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+  const space = (over: object = {}, channels: string[] = ['c1']) => ({
+    projects: [{ id: 'p', participating: true, canManage: false, canEdit: true, ...over }],
+    channels: channels.map((id) => ({ id })),
+    teams: [],
+    dms: [],
+  })
+
+  /** A signed-in person with a few screens open, their socket ready at version 1. */
+  async function screens() {
+    const server = { space: space() }
+    const reads = {
+      favorites: vi.fn(async () => []),
+      space: vi.fn(async () => server.space),
+      board: vi.fn(async () => ({})),
+    }
+    const opened = open((c) => c.setQueryData(['me'], { id: 'u1', accessVersion: '1' }))
+    const { client, socket } = opened
+    const keys = { favorites: ['favorites', 'w'], space: ['space', 'w'], board: ['project-board', 'p'] } as const
+    client.setQueryData(keys.favorites, [])
+    client.setQueryData(keys.space, space())
+    client.setQueryData(keys.board, {})
+    client.mount()
+    for (const name of ['favorites', 'space', 'board'] as const) {
+      new QueryObserver(client, { queryKey: keys[name], queryFn: reads[name], staleTime: Infinity, retry: false }).subscribe(() => undefined)
+    }
+    let ws = await socket()
+    ws.say({ v: 1, type: 'user.ready', accessVersion: '1', heartbeatSec: 15 })
+    // What the ready itself read is not counted.
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    vi.useFakeTimers()
+    for (const read of Object.values(reads)) read.mockClear()
+    const beat = async (accessVersion: string) => {
+      ws.say({ v: 1, type: 'user.heartbeat', accessVersion, heartbeatSec: 15 })
+      await vi.advanceTimersByTimeAsync(5000)
+    }
+    /** The connection drops and the next one is ready. */
+    const reconnect = async (accessVersion: string) => {
+      const old = ws
+      old.onclose?.({ code: 1006 })
+      await vi.advanceTimersByTimeAsync(2000)
+      ws = FakeSocket.last as FakeSocket
+      expect(ws).not.toBe(old)
+      ws.say({ v: 1, type: 'user.ready', accessVersion, heartbeatSec: 15 })
+      await vi.advanceTimersByTimeAsync(5000)
+    }
+    return { client, ws, reads, server, beat, reconnect }
+  }
+  /** Watches one more query, as a screen would, its first answer already there when `held` is given. */
+  const watch = (client: QueryClient, queryKey: readonly string[], queryFn: () => Promise<unknown>, held?: unknown) => {
+    if (held !== undefined) client.setQueryData(queryKey, held)
+    return new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity, retry: false }).subscribe(() => undefined)
+  }
+  const counts = (reads: Record<string, { mock: { calls: unknown[] } }>) => Object.fromEntries(Object.entries(reads).map(([name, read]) => [name, read.mock.calls.length]))
+
+  it('asks nothing while the version stays, and reads each list once when it moves', async () => {
+    const { reads, beat } = await screens()
+    await beat('1')
+    await beat('1')
+    expect(counts(reads)).toEqual({ favorites: 0, space: 0, board: 0 })
+    await beat('2')
+    await beat('2')
+    expect(counts(reads)).toEqual({ favorites: 1, space: 1, board: 0 })
+  })
+
+  it('reads a list whose change a space.changed did not cover: a trashed Ticket in the favourites', async () => {
+    const { ws, reads, beat } = await screens()
+    ws.say({ v: 1, type: 'space.changed' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads.favorites).not.toHaveBeenCalled()
+    await beat('2')
+    expect(reads.favorites).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['the right to edit is gone', space({ canEdit: false })],
+    ['the person left the Project', space({ participating: false })],
+    ['a private channel is gone', space({}, [])],
+  ])('reads the Board again when %s', async (_, after) => {
+    const { reads, server, beat } = await screens()
+    server.space = after
+    await beat('2')
+    expect(reads.board).toHaveBeenCalledTimes(1)
+  })
+
+  it('compares the Board with the Space from before, also over a Space read that failed once', async () => {
+    const { reads, server, beat } = await screens()
+    server.space = space({ canEdit: false })
+    reads.space.mockRejectedValueOnce(new Error('passing'))
+    await beat('2')
+    expect(reads.board).not.toHaveBeenCalled()
+    await beat('2')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads.board).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not cancel a read slower than the heartbeats', async () => {
+    const { reads, beat } = await screens()
+    let answer: (value: never[]) => void = () => undefined
+    let signal: AbortSignal | undefined
+    reads.favorites.mockImplementation(((context: { signal: AbortSignal }) => {
+      signal = context.signal
+      return new Promise<never[]>((resolve) => { answer = resolve })
+    }) as never)
+    await beat('2')
+    for (const version of ['3', '4']) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      await beat(version)
+    }
+    expect(reads.favorites).toHaveBeenCalledTimes(1)
+    expect(signal?.aborted).toBe(false)
+    answer([])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(reads.favorites).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks nothing while the tab is hidden, and reads when it is looked at again', async () => {
+    const { reads, beat } = await screens()
+    // Coming back also counts the conversations (PFI-222), which is not what is counted here.
+    vi.spyOn(api, 'getConversationCounts').mockResolvedValue({ counts: [] } as never)
+    visibility = 'hidden'
+    focusManager.setFocused(false)
+    await beat('2')
+    expect(counts(reads)).toEqual({ favorites: 0, space: 0, board: 0 })
+    visibility = 'visible'
+    focusManager.setFocused(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(counts(reads)).toEqual({ favorites: 1, space: 1, board: 1 })
+    focusManager.setFocused(undefined)
+  })
+
+  it('reads the Board when the Space was already read again before the heartbeat came', async () => {
+    const { client, reads, server, beat } = await screens()
+    await beat('1')
+    server.space = space({ canEdit: false })
+    await client.refetchQueries({ queryKey: ['space', 'w'] })
+    await beat('2')
+    expect(reads.board).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads every Board of the Workspace when the person’s part in one Project changed', async () => {
+    const { client, server, beat } = await screens()
+    const other = vi.fn(async () => ({}))
+    server.space = { ...space(), projects: [...space().projects, { id: 'q', participating: true, canManage: false, canEdit: true }] }
+    await client.refetchQueries({ queryKey: ['space', 'w'] })
+    watch(client, ['project-board', 'q'], other, {})
+    await beat('1')
+    server.space = { ...server.space, projects: [{ ...server.space.projects[0]!, canEdit: false }, server.space.projects[1]!] }
+    await beat('2')
+    expect(other).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the Boards alone when the Space is as it was at the old version', async () => {
+    const { reads, beat } = await screens()
+    await beat('1')
+    await beat('2')
+    expect(reads.board).not.toHaveBeenCalled()
+  })
+
+  it('asks anew for a Board whose first read left before the change', async () => {
+    const { client, server, beat } = await screens()
+    const answers: Array<(value: unknown) => void> = []
+    server.space = { ...space(), projects: [...space().projects, { id: 'q', participating: true, canManage: false, canEdit: true }] }
+    await client.refetchQueries({ queryKey: ['space', 'w'] })
+    await beat('1')
+    watch(client, ['project-board', 'q'], () => new Promise((resolve) => answers.push(resolve)))
+    server.space = space()
+    await beat('2')
+    expect(answers).toHaveLength(2)
+    answers[0]!('before the change')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.getQueryData(['project-board', 'q'])).toBeUndefined()
+  })
+
+  it('does not take a read of a lost Project that was on the wire for a current answer', async () => {
+    const { client, server, beat } = await screens()
+    let answer: (value: unknown) => void = () => undefined
+    const key = ['project-pins', 'p'] as const
+    watch(client, key, () => new Promise((resolve) => { answer = resolve }), 'held')
+    void client.refetchQueries({ queryKey: key })
+    server.space = { ...space(), projects: [] }
+    await beat('2')
+    answer('answered as before the change')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true)
+  })
+
+  it('reads an open Ticket’s child list', async () => {
+    const { client, beat } = await screens()
+    const children = vi.fn(async () => [])
+    watch(client, ['ticket-children', 't'], children, [])
+    await beat('2')
+    expect(children).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks again only for what a catch-up failed to read and still shows, five heartbeats at most', async () => {
+    const { client, reads, beat } = await screens()
+    const failing = (status: number) => vi.fn(async () => { throw new ApiError(status, 'x', 'x') })
+    const [held, empty, other] = [failing(503), failing(503), failing(503)]
+    // Failed before any catch-up: no business of a heartbeat.
+    watch(client, ['doc', 'earlier'], other, 'held')
+    await client.refetchQueries({ queryKey: ['doc', 'earlier'] })
+    watch(client, ['later', 'w'], held, 'held')
+    watch(client, ['search', 'w'], empty)
+    await vi.advanceTimersByTimeAsync(0)
+    other.mockClear()
+    empty.mockClear()
+    await beat('1')
+    expect([held.mock.calls.length, empty.mock.calls.length, other.mock.calls.length]).toEqual([0, 0, 0])
+    await beat('2')
+    expect(held).toHaveBeenCalledTimes(1)
+    for (const counted of [held, empty, other]) counted.mockClear()
+    for (let count = 0; count < 8; count += 1) await beat('2')
+    expect(held).toHaveBeenCalledTimes(5)
+    // What has no answer to show keeps its error screen; the Doc was part of the catch-up and is read with the rest.
+    expect(empty).not.toHaveBeenCalled()
+    expect(reads.favorites).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks again for what the catch-up of a new connection failed to read', async () => {
+    const { ws, reads, beat } = await screens()
+    reads.favorites.mockRejectedValueOnce(new ApiError(503, 'x', 'x'))
+    ws.say({ v: 1, type: 'user.ready', accessVersion: '2', heartbeatSec: 15 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads.favorites).toHaveBeenCalledTimes(1)
+    await beat('2')
+    expect(reads.favorites).toHaveBeenCalledTimes(2)
+    await beat('2')
+    expect(reads.favorites).toHaveBeenCalledTimes(2)
+  })
+
+  it('goes on to the next catch-up when a read of one never settles', async () => {
+    const { reads, beat } = await screens()
+    reads.favorites.mockImplementationOnce(() => new Promise<never[]>(() => undefined))
+    await beat('2')
+    await beat('3')
+    expect(reads.favorites).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reads.favorites).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the Board when another read brings the Space the catch-up failed to read', async () => {
+    const { ws, reads, server, beat } = await screens()
+    await beat('1')
+    server.space = space({ canEdit: false })
+    reads.space.mockRejectedValueOnce(new ApiError(503, 'x', 'x'))
+    await beat('2')
+    ws.say({ v: 1, type: 'space.changed' })
+    await vi.advanceTimersByTimeAsync(0)
+    await beat('2')
+    expect(reads.board).toHaveBeenCalledTimes(1)
+  })
+
+  it('still asks for a list a catch-up failed to read after a reconnect with the same version', async () => {
+    const { reads, beat, reconnect } = await screens()
+    reads.favorites.mockRejectedValueOnce(new ApiError(503, 'x', 'x'))
+    await beat('2')
+    await reconnect('2')
+    await beat('2')
+    expect(reads.favorites).toHaveBeenCalledTimes(2)
+  })
+
+  it('still compares the Board after a reconnect when the Space of the catch-up failed', async () => {
+    const { reads, server, beat, reconnect } = await screens()
+    await beat('1')
+    server.space = space({ canEdit: false })
+    reads.space.mockRejectedValueOnce(new ApiError(503, 'x', 'x'))
+    await beat('2')
+    await reconnect('2')
+    await beat('2')
+    expect(reads.board).toHaveBeenCalledTimes(1)
+  })
+
+  it('compares with the Space of the last comparison while the version keeps moving', async () => {
+    const { reads, server, beat } = await screens()
+    await beat('1')
+    server.space = space({}, ['c1', 'private'])
+    await beat('2')
+    server.space = space()
+    await beat('3')
+    expect(reads.board).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not compare with the Space from before the tab was hidden', async () => {
+    const { reads, server, beat } = await screens()
+    vi.spyOn(api, 'getConversationCounts').mockResolvedValue({ counts: [] } as never)
+    await beat('1')
+    visibility = 'hidden'
+    focusManager.setFocused(false)
+    server.space = space({}, ['c1', 'private'])
+    await beat('2')
+    visibility = 'visible'
+    focusManager.setFocused(true)
+    await vi.advanceTimersByTimeAsync(0)
+    server.space = space()
+    await beat('3')
+    focusManager.setFocused(undefined)
+    expect(reads.board).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a Board that failed again when the version moves and the Space stays', async () => {
+    const { reads, server, beat } = await screens()
+    await beat('1')
+    server.space = space({ canEdit: false })
+    reads.board.mockRejectedValueOnce(new ApiError(503, 'x', 'x'))
+    await beat('2')
+    await beat('3')
+    expect(reads.board).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['a heartbeat', 'a new connection'])('asks again for a list whose read failed after the limit of the catch-up of %s', async (from) => {
+    const { reads, beat, reconnect } = await screens()
+    let fail: (error: Error) => void = () => undefined
+    reads.favorites.mockImplementationOnce(() => new Promise<never[]>((_resolve, reject) => { fail = reject }))
+    if (from === 'a heartbeat') await beat('2')
+    else await reconnect('2')
+    // Past the limit of a run; the heartbeats go on, or the socket would be taken for dead.
+    for (let count = 0; count < 13; count += 1) await beat('2')
+    fail(new ApiError(504, 'x', 'x'))
+    await vi.advanceTimersByTimeAsync(0)
+    await beat('2')
+    expect(reads.favorites).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops counting answers as current past the silence limit, also when timers come late', async () => {
+    const { beat } = await screens()
+    await beat('1')
+    expect(currentFor(1)()).toBe(1)
+    // The clock moves, no timer runs: a hidden tab, or a machine that slept.
+    vi.setSystemTime(Date.now() + 36_000)
+    expect(currentFor(1)()).toBe(0)
   })
 })

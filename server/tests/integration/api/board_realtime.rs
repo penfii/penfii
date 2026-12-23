@@ -28,9 +28,19 @@ pub(super) struct Live {
 
 impl Live {
     pub(super) async fn start(world: &World, capacity: usize) -> Live {
+        Live::serve(world, capacity, Duration::from_secs(15)).await
+    }
+
+    /// Sockets that check their session, and send their heartbeat, every `every`.
+    pub(super) async fn beating(world: &World, every: Duration) -> Live {
+        Live::serve(world, 64, every).await
+    }
+
+    async fn serve(world: &World, capacity: usize, ws_session_recheck: Duration) -> Live {
         let (changes, _keep) = tokio::sync::broadcast::channel(capacity);
         let app = penfii_http_api::router_from(penfii_http_api::RouterConfig {
             changes: Some(changes.clone()),
+            ws_session_recheck,
             ..penfii_http_api::RouterConfig::new(world.pool.clone(), crate::common::limits(), false)
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -109,11 +119,21 @@ pub(super) async fn open_user(live: &Live, cookie: &str) -> Ws {
     ws
 }
 
+/// The frame a socket sends every period whatever happens: not what the helpers below wait for.
+pub(super) fn is_heartbeat(frame: &Value) -> bool {
+    matches!(frame["type"].as_str(), Some("heartbeat" | "user.heartbeat"))
+}
+
 /// The next text frame, or `None` when the socket closed or nothing came within the limit.
 pub(super) async fn next_frame(ws: &mut Ws) -> Option<Value> {
     loop {
         match timeout(Duration::from_secs(10), ws.next()).await.ok()?? {
-            Ok(WsMessage::Text(text)) => return Some(serde_json::from_str(&text).unwrap()),
+            Ok(WsMessage::Text(text)) => {
+                let frame = serde_json::from_str(&text).unwrap();
+                if !is_heartbeat(&frame) {
+                    return Some(frame);
+                }
+            }
             Ok(WsMessage::Ping(payload)) => ws.send(WsMessage::Pong(payload)).await.unwrap(),
             Ok(WsMessage::Close(_)) | Err(_) => return None,
             Ok(_) => {}
@@ -735,7 +755,8 @@ async fn a_message_in_a_conversation_the_person_is_in_tells_their_user_socket_to
         json!([ours]),
         "the counted conversation, once: {frame}"
     );
-    assert_eq!(frame.as_object().unwrap().len(), 3, "{frame}");
+    assert_eq!(frame["workspaceId"], json!(ws_id), "{frame}");
+    assert_eq!(frame.as_object().unwrap().len(), 4, "{frame}");
     assert!(
         next_frame_for(&mut ws, Duration::from_millis(2500))
             .await
@@ -840,6 +861,7 @@ async fn a_burst_over_the_window_capacity_still_tells_the_socket_to_count_again(
         .expect("an unread frame for a burst whose conversations were not all kept");
     assert_eq!(frame["type"], "unread.changed", "{frame}");
     assert!(frame.get("conversationIds").is_none(), "{frame}");
+    assert!(frame.get("workspaceId").is_none(), "{frame}");
     live.stop();
 }
 
@@ -884,6 +906,66 @@ async fn a_notice_of_another_workspace_makes_no_count_for_the_socket(pool: PgPoo
         .await
         .expect("the same notice of their own Workspace counts");
     assert_eq!(frame["type"], "unread.changed", "{frame}");
+    live.stop();
+}
+
+/// Conversations of two Workspaces that change within one window make a frame each, so that the client reads nothing of
+/// the Workspace a message did not come to (PFI-243).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn each_workspace_gets_an_unread_frame_of_its_own(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let live = Live::start(world, 64).await;
+    let owner = world.owner_cookie.clone();
+    let second = super::workspace(world, "second-243").await;
+    let mut expected = Vec::new();
+    for workspace_id in [world.workspace_id, second] {
+        let (status, channel, _) = call(
+            &live.app,
+            "POST",
+            &format!("/v1/workspaces/{workspace_id}/channels"),
+            Some(&owner),
+            None,
+            Some(
+                json!({"name": "both", "visibility": "PRIVATE", "teamId": null, "projectId": null}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{channel}");
+        expected.push((
+            workspace_id,
+            channel["id"].as_str().unwrap().parse::<Uuid>().unwrap(),
+        ));
+    }
+    let mut ws = open_user(&live, &owner).await;
+    for (workspace_id, conversation_id) in &expected {
+        live.changes
+            .send(ChangeNotice::Conversation {
+                conversation_id: *conversation_id,
+                workspace_id: *workspace_id,
+                change_seq: 1,
+                message_id: Uuid::new_v4(),
+                message_version: 1,
+                change_kind: "message.created".to_string(),
+            })
+            .unwrap();
+    }
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        let frame = next_frame_for(&mut ws, Duration::from_millis(5000))
+            .await
+            .expect("an unread frame");
+        assert_eq!(frame["type"], "unread.changed", "{frame}");
+        got.push((
+            frame["workspaceId"].clone(),
+            frame["conversationIds"].clone(),
+        ));
+    }
+    expected.sort();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(workspace_id, id)| (json!(workspace_id), json!([id])))
+        .collect();
+    assert_eq!(got, expected);
     live.stop();
 }
 
@@ -948,9 +1030,17 @@ async fn adding_a_team_member_through_the_route_tells_the_person_s_open_screens(
 }
 
 async fn next_frame_for(ws: &mut Ws, limit: Duration) -> Option<Value> {
-    match timeout(limit, ws.next()).await {
-        Ok(Some(Ok(WsMessage::Text(text)))) => serde_json::from_str(text.as_ref()).ok(),
-        _ => None,
+    let by = tokio::time::Instant::now() + limit;
+    loop {
+        match tokio::time::timeout_at(by, ws.next()).await {
+            Ok(Some(Ok(WsMessage::Text(text)))) => {
+                let frame = serde_json::from_str(text.as_ref()).ok()?;
+                if !is_heartbeat(&frame) {
+                    return Some(frame);
+                }
+            }
+            _ => return None,
+        }
     }
 }
 
@@ -1388,10 +1478,7 @@ async fn a_mirror_placement_names_its_feed_number_in_the_resync_frame(pool: PgPo
 }
 
 async fn next_frame_within(ws: &mut Ws) -> Option<Value> {
-    match timeout(Duration::from_millis(700), ws.next()).await {
-        Ok(Some(Ok(WsMessage::Text(text)))) => serde_json::from_str(text.as_ref()).ok(),
-        _ => None,
-    }
+    next_frame_for(ws, Duration::from_millis(700)).await
 }
 
 /// fix2 step 1 (mirrors): a ticket that left this Project for one the viewer cannot read, and is then mirrored back,

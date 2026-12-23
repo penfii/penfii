@@ -104,6 +104,13 @@ describe('MobileShell roots and pushes', () => {
     expect(await screen.findByText('content')).toBeTruthy()
   })
 
+  it('shows the Organization page under the folded list of Teams, also for a link to one Team in it', async () => {
+    mount('/w/w/directory?focus=team:t1', 'teams')
+    expect(await screen.findByText(/context list: teams/)).toBeTruthy()
+    expect(await screen.findByText('content')).toBeTruthy()
+    expect(screen.getByRole('navigation', { name: 'Main menu' })).toBeTruthy()
+  })
+
   it('shows Docs home alongside the tree and opens documents on their own screen', async () => {
     mount('/w/w/docs', 'docs')
     expect(await screen.findByText(/context list: docs/)).toBeTruthy()

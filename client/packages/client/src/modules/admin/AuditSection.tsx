@@ -4,7 +4,7 @@ import type { AuditRecord } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button, Select } from '../../design/ui'
 import { formatStamp } from '../../format'
-import { useI18n } from '../../i18n/I18nProvider'
+import { CatalogPart, useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queryKeys } from '../../queryKeys'
 
@@ -24,6 +24,10 @@ function targetText(entry: AuditRecord, t: ReturnType<typeof useI18n>['t']): str
 const GROUPS = ['member.', 'invitation.', 'team.', 'user.', 'ticket.'] as const
 
 export function AuditSection({ workspaceId }: { workspaceId: string }) {
+  return <CatalogPart name="audit"><AuditBody workspaceId={workspaceId} /></CatalogPart>
+}
+
+function AuditBody({ workspaceId }: { workspaceId: string }) {
   const { t, locale, has } = useI18n()
   const [group, setGroup] = useState('')
   const audit = useInfiniteQuery({

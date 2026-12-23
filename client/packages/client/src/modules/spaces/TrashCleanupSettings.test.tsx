@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query'
+import type { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
@@ -102,28 +102,37 @@ describe('The automatic clean-up setting (PFI-195)', () => {
     expect(api.setTrashSettings.mock.calls[1]?.[1]).toMatchObject({ spaceCleanupEnabled: true, confirmEligible: true, expectedVersion: 0 })
   })
 
-  it('loads the latest values when someone else saved first, and keeps what was typed when a save fails', async () => {
+  it('keeps what was typed when someone else saved first, and lays it on the latest values when asked', async () => {
     api.setTrashSettings.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'x')).mockRejectedValueOnce(new ApiError(500, 'internal', 'x'))
-    // The reloaded values show before the save that met the conflict is over; its end is held back here.
-    const client = new QueryClient()
-    const reload = client.invalidateQueries.bind(client)
-    let release = () => {}
-    vi.spyOn(client, 'invalidateQueries').mockImplementation(async (...args) => { await reload(...args); await new Promise<void>((done) => { release = done }) })
-    mount(client)
+    mount()
     await screen.findByText('Automatic trash clean-up')
     fireEvent.click(toggle())
-    api.getTrashSettings.mockResolvedValue(settings({ spaceCleanupEnabled: true, spaceCleanupDays: 10, version: 3 }))
+    api.getTrashSettings.mockResolvedValue(settings({ spaceCleanupDays: 10, version: 3 }))
     fireEvent.click(save())
-    expect(await screen.findByText(/Someone else changed the setting first/)).toBeTruthy()
+    expect(await screen.findByText(/Someone else saved first/)).toBeTruthy()
+    await waitFor(() => expect(api.getTrashSettings).toHaveBeenCalledTimes(2))
+    expect(toggle().checked).toBe(true)
+    expect(days().value).toBe('30')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply my changes to the latest' }))
     await waitFor(() => expect(days().value).toBe('10'))
-    // Still busy, and the form is filled once more when it is over: nothing can be typed meanwhile.
-    expect(days().disabled).toBe(true)
-    await act(async () => release())
-    await waitFor(() => expect(days().disabled).toBe(false))
-    fireEvent.change(days(), { target: { value: '20' } })
+    expect(toggle().checked).toBe(true)
     fireEvent.click(save())
     expect(await screen.findByText(/Could not save. What you entered is still here./)).toBeTruthy()
-    expect(days().value).toBe('20')
+    expect(api.setTrashSettings.mock.calls[1]?.[1]).toMatchObject({ spaceCleanupEnabled: true, spaceCleanupDays: 10, expectedVersion: 3 })
+  })
+
+  it('keeps what is being typed when someone else saves, and sends the version it started from', async () => {
+    api.setTrashSettings.mockRejectedValue(new ApiError(409, 'version_conflict', 'x'))
+    const { client } = mount()
+    await screen.findByText('Automatic trash clean-up')
+    fireEvent.change(days(), { target: { value: '45' } })
+    api.getTrashSettings.mockResolvedValue(settings({ spaceCleanupDays: 10, version: 3 }))
+    await act(() => client.invalidateQueries())
+    expect(await screen.findByText('This was changed elsewhere.')).toBeTruthy()
+    expect(days().value).toBe('45')
+    fireEvent.click(save())
+    await waitFor(() => expect(api.setTrashSettings).toHaveBeenCalledTimes(1))
+    expect(api.setTrashSettings.mock.calls[0]?.[1]).toMatchObject({ expectedVersion: 0 })
   })
 
   it('reports the last run and a failure', async () => {

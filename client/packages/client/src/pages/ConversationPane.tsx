@@ -207,8 +207,8 @@ export function ConversationPane({
   // Another tab changed a box's Draft in a way that was not simply taken (QA1-E2E-004).
   const [channelNotice, setChannelNotice] = useState<DraftNotice | null>(null)
   const [threadNotice, setThreadNotice] = useState<DraftNotice | null>(null)
-  const channelDraft = useServerDraft('CHANNEL_COMPOSE', draftsOpen ? conversationId : null, channelDoc, setChannelDoc, setChannelNotice)
-  const threadDraft = useServerDraft('THREAD_COMPOSE', draftsOpen && !threadGone ? (threadRootId ?? null) : null, threadDoc, setThreadDoc, setThreadNotice)
+  const channelDraft = useServerDraft('CHANNEL_COMPOSE', draftsOpen ? conversationId : null, channelDoc, setChannelDoc, setChannelNotice, currentUserId)
+  const threadDraft = useServerDraft('THREAD_COMPOSE', draftsOpen && !threadGone ? (threadRootId ?? null) : null, threadDoc, setThreadDoc, setThreadNotice, currentUserId)
 
   const maxBytes: number | null | undefined = serverInfo.data
     ? serverInfo.data.limits.messageBodyMaxBytes

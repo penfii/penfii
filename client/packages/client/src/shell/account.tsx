@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { TypedDialog } from '../ui/TypedDialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isNotFound } from '@penfii/api-client'
 import { useNavigate } from 'react-router'
@@ -7,9 +8,13 @@ import { Button, Dialog, Field } from '../design/ui'
 import { useI18n } from '../i18n/I18nProvider'
 import { queryKeys } from '../queryKeys'
 import { queries } from '../queries'
+import { mergeUnits, useVersionedDraft } from '../app/useVersionedDraft'
+import { useSession } from '../modules/identity/useSession'
+import { AccessEnded } from '../ui/AccessEnded'
 import { errorText } from '../ui/errorText'
 import { focusFirstOver } from '../ui/countedInput'
 import { STATUS_EMOJI_MAX, STATUS_TEXT_MAX } from '../ui/fieldLimits'
+import { LABEL_MAX } from '../ui/labelRule'
 
 /** Where the last workspace is remembered for the session, so the entry pages can return to it. */
 export const LAST_WORKSPACE_KEY = 'penfii.lastWorkspace'
@@ -67,6 +72,14 @@ export function HelpDialog({ open, onClose }: { open: boolean; onClose: () => vo
   )
 }
 
+type Status = { emoji: string; text: string; clearAt: string }
+
+const mergeStatus = mergeUnits<Status>([
+  { key: 'emoji', pick: (status) => status.emoji, put: (into, from) => ({ ...into, emoji: from.emoji }) },
+  { key: 'text', pick: (status) => status.text, put: (into, from) => ({ ...into, text: from.text }) },
+  { key: 'clearAt', pick: (status) => status.clearAt, put: (into, from) => ({ ...into, clearAt: from.clearAt }) },
+])
+
 export function StatusDialog({
   open,
   onClose,
@@ -88,19 +101,30 @@ export function StatusDialog({
 }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const [emoji, setEmoji] = useState(statusEmoji)
-  const [text, setText] = useState(statusText)
-  const [clearAt, setClearAt] = useState(statusClearAt ? toLocalInput(statusClearAt) : '')
+  const session = useSession()
   const [error, setError] = useState<string | null>(null)
+  // Each opening is a draft of its own. The profile has no version: what was typed only stays until it is saved or the dialog is closed.
+  const form = useVersionedDraft<Status>({
+    id: open ? 'open' : 'closed',
+    latest: open ? { value: { emoji: statusEmoji, text: statusText, clearAt: statusClearAt ? toLocalInput(statusClearAt) : '' } } : undefined,
+    error: open ? session.error : null,
+    merge: mergeStatus,
+  })
   useEffect(() => {
-    if (!open) return
-    setEmoji(statusEmoji)
-    setText(statusText)
-    setClearAt(statusClearAt ? toLocalInput(statusClearAt) : '')
-    setError(null)
-  }, [open, statusEmoji, statusText, statusClearAt])
+    if (open) setError(null)
+  }, [open])
+  const { emoji, text, clearAt } = form.value ?? { emoji: '', text: '', clearAt: '' }
+  const set = (patch: Partial<Status>) => form.edit((value) => ({ ...value, ...patch }))
+  if (open && form.closed) {
+    const typed = form.lost?.value.text.trim()
+    return (
+      <TypedDialog open title={t('menu.status')} onClose={onClose} presentation="full">
+        <AccessEnded title={t('draft.closed.title')} body={t('draft.closed.body')} texts={typed ? [{ part: 'status', text: typed }] : []} />
+      </TypedDialog>
+    )
+  }
   return (
-    <Dialog open={open} title={t('menu.status')} onClose={onClose} presentation="full">
+    <TypedDialog open={open} title={t('menu.status')} onClose={onClose} presentation="full">
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -120,18 +144,18 @@ export function StatusDialog({
         }}
       >
         <Field label={t('profile.status')} limit={{ value: emoji, max: STATUS_EMOJI_MAX }}>
-          <input value={emoji} onChange={(event) => setEmoji(event.target.value)} />
+          <input value={emoji} onChange={(event) => set({ emoji: event.target.value })} />
         </Field>
         <Field label={t('profile.statusText')} limit={{ value: text, max: STATUS_TEXT_MAX }}>
-          <input value={text} onChange={(event) => setText(event.target.value)} />
+          <input value={text} onChange={(event) => set({ text: event.target.value })} />
         </Field>
         <Field label={t('profile.statusClear')}>
-          <input type="datetime-local" value={clearAt} onChange={(event) => setClearAt(event.target.value)} />
+          <input type="datetime-local" value={clearAt} onChange={(event) => set({ clearAt: event.target.value })} />
         </Field>
         {error ? <p className="form-error">{error}</p> : null}
         <Button type="submit">{t('account.save')}</Button>
       </form>
-    </Dialog>
+    </TypedDialog>
   )
 }
 
@@ -161,10 +185,11 @@ export function WorkspaceCreate({ buttonClassName }: { buttonClassName?: string 
   return (
     <>
       <button type="button" className={buttonClassName} onClick={() => setOpen(true)}>{t('workspaces.create')}</button>
-      <Dialog open={open} title={t('workspaces.create')} onClose={() => setOpen(false)} presentation="full">
+      <TypedDialog open={open} title={t('workspaces.create')} onClose={() => setOpen(false)} presentation="full">
         <form
           onSubmit={(event) => {
             event.preventDefault()
+            if (focusFirstOver(event.currentTarget)) return
             setError(null)
             void api.createWorkspace({ name: name.trim(), timeZone }).then(async (created) => {
               setName('')
@@ -174,7 +199,7 @@ export function WorkspaceCreate({ buttonClassName }: { buttonClassName?: string 
             }).catch((caught: unknown) => setError(errorText(caught, t('error.generic'), t('error.dbUnavailable'))))
           }}
         >
-          <Field label={t('workspaces.name')}>
+          <Field label={t('workspaces.name')} limit={{ value: name, max: LABEL_MAX }}>
             <input required value={name} onChange={(event) => setName(event.target.value)} />
           </Field>
           <Field label={t('workspaces.timeZone')}>
@@ -187,7 +212,7 @@ export function WorkspaceCreate({ buttonClassName }: { buttonClassName?: string 
           {error ? <p className="form-error">{error}</p> : null}
           <Button type="submit">{t('workspaces.create')}</Button>
         </form>
-      </Dialog>
+      </TypedDialog>
     </>
   )
 }

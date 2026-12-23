@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent, type MouseEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent, type MouseEvent, type PointerEvent } from 'react'
 import { useI18n } from '../../i18n/I18nProvider'
 import { ShortCount } from '../markdown-editor/ShortCountLine'
 import { TICKET_TITLE_MAX as TITLE_MAX } from '../../ui/fieldLimits'
@@ -65,6 +65,44 @@ export function TicketTitle({
   const [expanded, setExpanded] = useState(false)
   const [clipped, setClipped] = useState(false)
   const reading = useRef<HTMLHeadingElement>(null)
+  /** A pointer is down and its click has not run yet. */
+  const held = useRef(false)
+  /** Focus left during that press: the line under the title folds when the press is over. */
+  const folding = useRef(false)
+
+  // The line under the title must not leave while something below it is being pressed, or the press lands elsewhere (PFI-242). A press is
+  // over after its click: a touch moves focus only after pointerup. Without a click: a cancelled pointer, a mouse released elsewhere, and
+  // at the latest the next press or key.
+  useEffect(() => {
+    if (!editing) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const release = () => {
+      clearTimeout(timer)
+      held.current = false
+      if (folding.current) {
+        folding.current = false
+        setEditing(false)
+      }
+    }
+    const afterClick = () => {
+      clearTimeout(timer)
+      timer = setTimeout(release, 0)
+    }
+    const down = () => {
+      release()
+      held.current = true
+    }
+    const up = (event: globalThis.PointerEvent) => {
+      if (event.pointerType === 'mouse') afterClick()
+    }
+    const listeners = [['pointerdown', down], ['pointerup', up], ['click', afterClick], ['pointercancel', release], ['keydown', release]] as const
+    for (const [type, listener] of listeners) document.addEventListener(type, listener as EventListener, true)
+    return () => {
+      clearTimeout(timer)
+      held.current = false
+      for (const [type, listener] of listeners) document.removeEventListener(type, listener as EventListener, true)
+    }
+  }, [editing])
 
   // Grows with the text up to the visible line limit, then scrolls inside (the caret stays in view as the browser scrolls it).
   useLayoutEffect(() => {
@@ -140,7 +178,8 @@ export function TicketTitle({
   function onAreaBlur(event: FocusEvent<HTMLDivElement>) {
     // Focus moving to the title's own buttons (or back) is not the end of editing.
     if (event.relatedTarget instanceof Node && area.current?.contains(event.relatedTarget)) return
-    setEditing(false)
+    if (held.current) folding.current = true
+    else setEditing(false)
     if (skipCommit.current) {
       skipCommit.current = false
       return
@@ -166,7 +205,7 @@ export function TicketTitle({
   const over = count === 'over'
   const showFailure = titleFailed && failed
   return (
-    <div ref={area} className={['ticket-title-edit', editing ? 'is-editing' : '', showFailure ? 'is-failed' : '', over ? 'is-over' : ''].filter(Boolean).join(' ')} onFocus={() => setEditing(true)} onBlur={onAreaBlur}>
+    <div ref={area} className={['ticket-title-edit', editing ? 'is-editing' : '', showFailure ? 'is-failed' : '', over ? 'is-over' : ''].filter(Boolean).join(' ')} onFocus={() => { folding.current = false; setEditing(true) }} onBlur={onAreaBlur}>
       {showFailure ? (
         <div className="ticket-title-error" role="alert">
           <p>{t('work.title.saveFailed')}</p>

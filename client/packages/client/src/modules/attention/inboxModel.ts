@@ -113,25 +113,35 @@ export function groupByDay(items: InboxItem[], at: (item: InboxItem) => string, 
 
 /**
  * M48: the new-message items of one DM conversation are one row, its newest item, with the others behind it. Other kinds
- * (a mention in that DM too) keep a row of their own. `items` is newest first, so the first item of a conversation leads.
+ * (a mention in that DM too) keep a row of their own. The newest leads whatever the order of the list (the archive is
+ * ordered by when items were archived); the row stands where the conversation first appears.
  */
 export function collapseConversations(items: InboxItem[]): { rows: InboxItem[]; behind: Map<string, InboxItem[]> } {
-  const rows: InboxItem[] = []
-  const behind = new Map<string, InboxItem[]>()
-  const lead = new Map<string, string>()
+  const rows: Array<InboxItem | InboxItem[]> = []
+  const conversations = new Map<string, InboxItem[]>()
   for (const item of items) {
     const conversation = item.kind === 'dm.message' && item.link.type === 'message' && item.link.threadRootId === null ? item.link.conversationId : null
-    const leader = conversation ? lead.get(conversation) : undefined
-    if (leader) {
-      behind.get(leader)?.push(item)
+    if (!conversation) {
+      rows.push(item)
       continue
     }
-    if (conversation) {
-      lead.set(conversation, item.id)
-      behind.set(item.id, [])
+    const members = conversations.get(conversation)
+    if (members) {
+      members.push(item)
+      continue
     }
-    rows.push(item)
+    const first = [item]
+    conversations.set(conversation, first)
+    rows.push(first)
   }
-  for (const [id, others] of behind) if (others.length === 0) behind.delete(id)
-  return { rows, behind }
+  const behind = new Map<string, InboxItem[]>()
+  return {
+    rows: rows.map((row) => {
+      if (!Array.isArray(row)) return row
+      const leader = row.reduce((newest, item) => (Date.parse(item.createdAt) > Date.parse(newest.createdAt) ? item : newest))
+      if (row.length > 1) behind.set(leader.id, row.filter((item) => item !== leader))
+      return leader
+    }),
+    behind,
+  }
 }

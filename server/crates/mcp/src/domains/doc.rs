@@ -8,6 +8,7 @@
 use penfii_core::docs::{self, NewPage};
 use penfii_core::oauth::{Principal, RiskClass};
 use penfii_core::text_edit::{self, Edit, EditError};
+use penfii_core::visibility::Share;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -99,6 +100,16 @@ fn visibility_properties() -> (Value, Value, Value) {
         uuid_property("With visibility PROJECT: the Project whose people may read the page."),
         uuid_property("With visibility PROJECT: a Team of that Project that narrows the readers."),
     )
+}
+
+/// What the caller read of a page's participants, for a change that gives someone more access.
+fn expected_participants_property() -> Value {
+    let mut property = participants_property();
+    property["maxItems"] = json!(500);
+    property["description"] = json!(
+        "The participants as doc_participants answered them, with userId and role only. Needed to give anyone more access."
+    );
+    property
 }
 
 fn participants_property() -> Value {
@@ -283,15 +294,19 @@ pub static OPS: &[Operation] = &[
         "doc.set_visibility",
         "doc_set_visibility",
         "Set who can read a Doc",
-        "Set a Doc's visibility to WORKSPACE, PROJECT (with scopeProjectId, optionally scopeTeamId) or RESTRICTED (only participants, see doc_set_participants). Needs the page's manager rights. Widening the audience (for example RESTRICTED to WORKSPACE) shows the whole page, its versions and comments to more people and cannot be taken back, so check the page first; the answer has `change` with from, to and widened. Open editors who lose access are disconnected.",
+        "Set a Doc's visibility to WORKSPACE, PROJECT (with scopeProjectId, optionally scopeTeamId) or RESTRICTED (only participants, see doc_set_participants). Needs the page's manager rights. To widen the audience, read the page with doc_get first and send its visibility, scopeProjectId and scopeTeamId in `expected`; without it a widening change is refused with version_conflict (narrowing needs no read). Widening the audience (for example RESTRICTED to WORKSPACE) shows the whole page, its versions and comments to more people and cannot be taken back, so check the page first; the answer has `change` with from, to and widened. Open editors who lose access are disconnected.",
         &["doc:write"],
         RiskClass::Write,
         resolve::DOC,
         || {
             let (visibility, scope_project, scope_team) = visibility_properties();
+            let expected = json!({"type": "object", "additionalProperties": false,
+                "description": "The visibility, scopeProjectId and scopeTeamId that doc_get answered (omitted ids mean null). Needed to widen the audience.",
+                "properties": {"visibility": visibility.clone(), "scopeProjectId": scope_project.clone(), "scopeTeamId": scope_team.clone()},
+                "required": ["visibility"]});
             object_schema(
                 json!({"docId": doc_id(), "visibility": visibility,
-                "scopeProjectId": scope_project, "scopeTeamId": scope_team}),
+                "scopeProjectId": scope_project, "scopeTeamId": scope_team, "expected": expected}),
                 &["docId", "visibility"],
             )
         },
@@ -312,13 +327,14 @@ pub static OPS: &[Operation] = &[
         "doc.set_participants",
         "doc_set_participants",
         "Set Doc participants",
-        "Replace the participant list of a Doc (the whole list; read doc_participants first). Needs the page's manager rights; removing the last manager follows the web app's rules. Added people can read the page (earlier versions included) and a MANAGER can change who has access, so add only people the user asked for. The answer lists `participants` and what `change`d (added, removed, roleChanged). Retrying the same list is safe.",
+        "Replace the participant list of a Doc (the whole list; read doc_participants first). To add someone or give anyone more access (taking a VIEWER off a WORKSPACE page does), send the list you read, userId and role only, in `expectedParticipants`; without it such a change is refused with version_conflict (removing access needs no read). Needs the page's manager rights; removing the last manager follows the web app's rules. Added people can read the page (earlier versions included) and a MANAGER can change who has access, so add only people the user asked for. The answer lists `participants` and what `change`d (added, removed, roleChanged). Retrying the same list is safe.",
         &["doc:write"],
         RiskClass::Write,
         resolve::DOC,
         || {
             object_schema(
-                json!({"docId": doc_id(), "participants": participants_property()}),
+                json!({"docId": doc_id(), "participants": participants_property(),
+                "expectedParticipants": expected_participants_property()}),
                 &["docId", "participants"],
             )
         },
@@ -814,6 +830,10 @@ fn participants_required(args: &Value) -> Result<Vec<(Uuid, String)>, Failure> {
     let value = args
         .get("participants")
         .ok_or_else(|| Failure::invalid("participants is required"))?;
+    participant_list(value)
+}
+
+fn participant_list(value: &Value) -> Result<Vec<(Uuid, String)>, Failure> {
     let items = value
         .as_array()
         .ok_or_else(|| Failure::invalid("participants must be an array"))?;
@@ -831,6 +851,15 @@ fn participants_required(args: &Value) -> Result<Vec<(Uuid, String)>, Failure> {
             Ok((user, role.to_string()))
         })
         .collect()
+}
+
+/// The visibility and scope fields of a request or of a page; an absent id is null.
+fn share_of(value: &Value) -> Result<Share, Failure> {
+    Ok(Share {
+        visibility: string_arg(value, "visibility").unwrap_or("").to_owned(),
+        scope_project_id: nullable(value, "scopeProjectId", parse_uuid)?.flatten(),
+        scope_team_id: nullable(value, "scopeTeamId", parse_uuid)?.flatten(),
+    })
 }
 
 /// Largest Markdown or plain string accepted for a Doc (characters).
@@ -1171,33 +1200,14 @@ async fn execute(
         "doc.set_visibility" => {
             let id = uuid_arg(args, "docId")?;
             let before = docs::get(pool, user, id).await.ok();
-            let result = docs::set_visibility(
-                pool,
-                user,
-                id,
-                string_arg(args, "visibility").unwrap_or(""),
-                nullable(args, "scopeProjectId", parse_uuid)?.flatten(),
-                nullable(args, "scopeTeamId", parse_uuid)?.flatten(),
-            )
-            .await;
+            let expected = match args.get("expected") {
+                None | Some(Value::Null) => None,
+                Some(read) => Some(share_of(read)?),
+            };
+            let result = docs::set_visibility(pool, user, id, share_of(args)?, expected).await;
             let mut page = result?;
             if let Some(before) = before {
-                let rank = |v: &Value| match v.as_str() {
-                    Some("WORKSPACE") => 2,
-                    Some("PROJECT") => 1,
-                    _ => 0,
-                };
-                // Inside PROJECT the audience also changes with the Project and with the Team that
-                // narrows it: dropping the Team widens it, and another Project is a different
-                // audience that may include people who could not read the page, so it is reported
-                // as widened (the conservative answer).
-                let inside_project =
-                    page["visibility"] == "PROJECT" && before["visibility"] == "PROJECT";
-                let widened = rank(&page["visibility"]) > rank(&before["visibility"])
-                    || (inside_project
-                        && (page["scopeProjectId"] != before["scopeProjectId"]
-                            || (!before["scopeTeamId"].is_null()
-                                && page["scopeTeamId"].is_null())));
+                let widened = share_of(&before)?.widens_to(&share_of(&page)?);
                 page["change"] = json!({
                     "from": {"visibility": before["visibility"], "scopeProjectId": before["scopeProjectId"],
                              "scopeTeamId": before["scopeTeamId"]},
@@ -1220,7 +1230,13 @@ async fn execute(
         "doc.set_participants" => {
             let id = uuid_arg(args, "docId")?;
             let before = docs::participants(pool, user, id).await.ok();
-            let result = docs::set_participants(pool, user, id, participants_required(args)?).await;
+            let expected = match args.get("expectedParticipants") {
+                None | Some(Value::Null) => None,
+                Some(read) => Some(participant_list(read)?),
+            };
+            let result =
+                docs::set_participants(pool, user, id, participants_required(args)?, expected)
+                    .await;
             let after = result?;
             let roles = |list: &Value| -> std::collections::BTreeMap<String, String> {
                 list.as_array()

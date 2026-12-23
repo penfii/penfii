@@ -1,8 +1,14 @@
 import type { DocContent, DocVisibility } from '@penfii/contracts'
+import { clearOwnDraft, discardOffered, findDraft, ownDraft, settleOwnDraft, takeDraft, withAdoption, writeOwnDraft } from '../../app/tabDrafts'
 
-/** One unsaved new document per person and workspace. It never goes to the server. */
+/**
+ * Every new-Doc draft starts with this: `<prefix>:<user>:<workspace>:<tab>`, one per tab (see `tabDrafts`; the sign-out
+ * counts them). Without the tab it is the key of v0.7.1, one draft shared by every tab, whose unanswered request has a
+ * key of its own. A tab of that version may still be writing those two, so they are never written here, only moved
+ * from and removed. The prefix is its own, so that such a tab's sign-out counts these drafts before it removes them.
+ */
 export const NEW_DOC_DRAFT_PREFIX = 'penfii.doc.newDraft.v1'
-const PREFIX = NEW_DOC_DRAFT_PREFIX
+const OLD_ATTEMPT_PREFIX = 'penfii.doc.newAttempt.v1'
 
 /**
  * Where the draft was started: the Project and parent page of that moment, and how that parent was shared (PFI-078 #9).
@@ -10,14 +16,22 @@ const PREFIX = NEW_DOC_DRAFT_PREFIX
  */
 export type NewDocContext = { projectId: string | null; parentId: string | null; parentVisibility?: DocVisibility }
 
-type DraftMetadata = { title: string; context?: NewDocContext }
+/**
+ * The request last sent to make the page of the draft, and the key it was sent with. It stays until that request is
+ * answered, also across a reload or leaving the draft, so the same save is answered again instead of making a second
+ * page. It is stored inside the draft, so the two are never apart. `unverified`: it may belong to a tab that is still
+ * open, so the page it made is not changed without asking.
+ */
+export type NewDocAttempt = { key: string; request: string; unverified?: boolean }
+
+type DraftMetadata = { title: string; context?: NewDocContext; attempt?: NewDocAttempt | null; oldFormat?: boolean }
 
 type NewDocDraft = DraftMetadata & { v: 2; markdown: string; savedAt: number }
-type LegacyDraft = DraftMetadata & { v: 1; content: DocContent }
+type LegacyDraft = DraftMetadata & { v: 1; content: DocContent; savedAt: number }
 
-export function newDocDraftKey(userId: string, workspaceId: string): string {
-  return `${PREFIX}:${userId}:${workspaceId}`
-}
+const baseOf = (userId: string, workspaceId: string) => `${NEW_DOC_DRAFT_PREFIX}:${userId}:${workspaceId}`
+export const oldNewDocKey = (userId: string, workspaceId: string) => baseOf(userId, workspaceId)
+const oldAttemptKey = (userId: string, workspaceId: string) => `${OLD_ATTEMPT_PREFIX}:${userId}:${workspaceId}`
 
 function storage(): Storage | null {
   try {
@@ -27,9 +41,23 @@ function storage(): Storage | null {
   }
 }
 
-export function readNewDocDraft(userId: string, workspaceId: string): NewDocDraft | LegacyDraft | null {
+function read(key: string): string | null {
   try {
-    const raw = storage()?.getItem(newDocDraftKey(userId, workspaceId))
+    return storage()?.getItem(key) ?? null
+  } catch {
+    return null
+  }
+}
+
+function parseAttempt(value: unknown): NewDocAttempt | null {
+  const attempt = value as Partial<NewDocAttempt> | null | undefined
+  return typeof attempt?.key === 'string' && typeof attempt.request === 'string'
+    ? { key: attempt.key, request: attempt.request, ...(attempt.unverified ? { unverified: true } : {}) }
+    : null
+}
+
+function parse(raw: string | null): NewDocDraft | LegacyDraft | null {
+  try {
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<NewDocDraft & { content: DocContent }>
     const context = parsed.context && typeof parsed.context === 'object'
@@ -39,12 +67,18 @@ export function readNewDocDraft(userId: string, workspaceId: string): NewDocDraf
           ...(typeof parsed.context.parentVisibility === 'string' ? { parentVisibility: parsed.context.parentVisibility } : {}),
         }
       : undefined
-    const meta = { title: typeof parsed.title === 'string' ? parsed.title : '', ...(context ? { context } : {}) }
+    const attempt = parseAttempt(parsed.attempt)
+    const meta = {
+      title: typeof parsed.title === 'string' ? parsed.title : '',
+      ...(context ? { context } : {}),
+      ...(attempt ? { attempt } : {}),
+      ...(parsed.oldFormat === true ? { oldFormat: true } : {}),
+    }
     if (parsed.v === 2 && typeof parsed.markdown === 'string' && typeof parsed.savedAt === 'number') {
       return { ...meta, v: 2, markdown: parsed.markdown, savedAt: parsed.savedAt }
     }
     if (parsed.content?.schema === 'penfii.doc' && Array.isArray(parsed.content.blocks)) {
-      return { ...meta, v: 1, content: parsed.content }
+      return { ...meta, v: 1, content: parsed.content, savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0 }
     }
     return null
   } catch {
@@ -52,18 +86,112 @@ export function readNewDocDraft(userId: string, workspaceId: string): NewDocDraf
   }
 }
 
-/** Writes the exact source. An empty, untitled draft has nothing to keep. */
+/** This tab's own draft. */
+export function readNewDocDraft(userId: string, workspaceId: string): NewDocDraft | LegacyDraft | null {
+  return parse(ownDraft(baseOf(userId, workspaceId)))
+}
+
+/** Writes the exact source. An empty, untitled draft has nothing to keep, unless a request is still unanswered. */
 export function writeNewDocDraft(userId: string, workspaceId: string, draft: DraftMetadata & { markdown: string }): boolean {
-  const store = storage()
-  if (!store) return false
-  const key = newDocDraftKey(userId, workspaceId)
+  const base = baseOf(userId, workspaceId)
+  const { attempt, oldFormat, ...rest } = draft
+  if (!draft.title.trim() && draft.markdown === '' && !attempt) {
+    clearOwnDraft(base)
+    return true
+  }
+  return writeOwnDraft(base, JSON.stringify({ ...rest, ...(attempt ? { attempt } : {}), ...(oldFormat ? { oldFormat } : {}), v: 2, savedAt: Date.now() }))
+}
+
+/** The draft to offer: this tab's own, else the newest one left by a closed tab or by the earlier version. */
+export type FoundNewDocDraft = {
+  draft: NewDocDraft | LegacyDraft
+  /** `own`, the id of the closed tab, or `old` for the v0.7.1 keys. */
+  from: string
+  /** Its stored value, so that only an unchanged one is discarded. */
+  raw: string
+  /** Drafts left besides it. */
+  others: number
+}
+
+export async function findNewDocDraft(userId: string, workspaceId: string): Promise<FoundNewDocDraft | null> {
+  // The bare key is the earlier version's, read below.
+  const found = await findDraft(baseOf(userId, workspaceId), (raw) => parse(raw)?.savedAt ?? 0, { bare: false })
+  const oldRaw = read(oldNewDocKey(userId, workspaceId))
+  const old = parse(oldRaw)
+  const mine = parse(found.raw)
+  const own = readNewDocDraft(userId, workspaceId)
+  const rest = found.others + (old ? 1 : 0)
+  if (own) return { draft: own, from: 'own', raw: ownDraft(baseOf(userId, workspaceId)) ?? '', others: rest }
+  if (mine && found.tab !== null && (!old || mine.savedAt >= old.savedAt)) return { draft: mine, from: found.tab, raw: found.raw ?? '', others: rest }
+  if (old && oldRaw) return { draft: { ...old, oldFormat: true }, from: 'old', raw: oldRaw, others: found.others + (found.raw === null ? 0 : 1) }
+  return null
+}
+
+/**
+ * Moves the v0.7.1 draft and its unanswered request to this tab. It is moved, not copied, although its tab cannot be
+ * known to be closed: copies taken by two tabs of this version would become two pages. The one value is written before
+ * the old keys are removed, so an interruption leaves two copies with the same request key, never a draft without it.
+ */
+function takeOld(userId: string, workspaceId: string): Promise<boolean> {
+  const draftKey = oldNewDocKey(userId, workspaceId)
+  return withAdoption(draftKey, '', () => {
+    const raw = read(draftKey)
+    const old = parse(raw)
+    if (!old || ownDraft(baseOf(userId, workspaceId)) !== null) return false
+    let attempt: NewDocAttempt | null = null
+    try {
+      attempt = parseAttempt(JSON.parse(read(oldAttemptKey(userId, workspaceId)) ?? 'null'))
+    } catch {
+      // An unreadable request is no request.
+    }
+    const moved = { ...old, ...(attempt ? { attempt: { ...attempt, unverified: true } } : {}), oldFormat: true }
+    if (!writeOwnDraft(baseOf(userId, workspaceId), JSON.stringify(moved))) return false
+    removeOld(userId, workspaceId, raw)
+    return true
+  })
+}
+
+/** Removes the v0.7.1 keys, unless the draft changed since it was read (its tab is writing). */
+function removeOld(userId: string, workspaceId: string, readRaw: string | null): boolean {
   try {
-    if (!draft.title.trim() && draft.markdown === '') store.removeItem(key)
-    else store.setItem(key, JSON.stringify({ ...draft, v: 2, savedAt: Date.now() }))
+    const local = storage()
+    if (local?.getItem(oldNewDocKey(userId, workspaceId)) !== readRaw) return false
+    local?.removeItem(oldNewDocKey(userId, workspaceId))
+    local?.removeItem(oldAttemptKey(userId, workspaceId))
     return true
   } catch {
+    // Left where it is: it is offered again, with the same request key.
     return false
   }
+}
+
+/** A copy of a tab that may be open: its request is not this tab's to act on by itself. */
+function asCopy(raw: string): string {
+  const draft = parse(raw)
+  return draft?.attempt ? JSON.stringify({ ...draft, attempt: { ...draft.attempt, unverified: true } }) : raw
+}
+
+/** This tab goes on with the offered draft; false when it could not be taken (see `takeDraft`). */
+export function takeNewDocDraft(userId: string, workspaceId: string, found: FoundNewDocDraft): Promise<boolean> {
+  if (found.from === 'own') return Promise.resolve(true)
+  if (found.from === 'old') return takeOld(userId, workspaceId)
+  return takeDraft(baseOf(userId, workspaceId), found.from, { asCopy })
+}
+
+/** The person discards the one draft that was offered (see `discardOffered`); false when nothing was removed. */
+export async function discardNewDocDraft(userId: string, workspaceId: string, found: Pick<FoundNewDocDraft, 'from' | 'raw'>): Promise<boolean> {
+  if (found.from === 'own') {
+    clearOwnDraft(baseOf(userId, workspaceId))
+    return true
+  }
+  // Whether the earlier version's tab is open cannot be known: the confirmed choice stands for an unchanged draft.
+  if (found.from === 'old') return await withAdoption(oldNewDocKey(userId, workspaceId), '', () => removeOld(userId, workspaceId, found.raw)) === true
+  return discardOffered(baseOf(userId, workspaceId), found.from, found.raw)
+}
+
+/** This tab's draft became a page. */
+export function settleNewDocDraft(userId: string, workspaceId: string): void {
+  settleOwnDraft(baseOf(userId, workspaceId))
 }
 
 /** A readable fallback while the original block draft stays intact on disk. */
@@ -81,49 +209,4 @@ export function legacyDraftText(content: DocContent): string {
     return [extract(item.content) || rows || item.props?.caption || item.props?.name, children].filter(Boolean).join('\n')
   }
   return content.blocks.map(extract).join('\n')
-}
-
-export function clearNewDocDraft(userId: string, workspaceId: string): void {
-  try {
-    storage()?.removeItem(newDocDraftKey(userId, workspaceId))
-  } catch {
-    // A private window can refuse storage. Leaving the key is the same as having none.
-  }
-}
-
-/**
- * The request last sent to make the page of the draft, and the key it was sent with. It stays until that request is
- * answered, also across a reload or leaving the draft, so the same save is answered again instead of making a second
- * page. Like the draft it is kept per person and workspace, and never leaves this browser except as that header.
- */
-export type NewDocAttempt = { key: string; request: string }
-
-const ATTEMPT_PREFIX = 'penfii.doc.newAttempt.v1'
-const attemptKey = (userId: string, workspaceId: string) => `${ATTEMPT_PREFIX}:${userId}:${workspaceId}`
-
-export function readNewDocAttempt(userId: string, workspaceId: string): NewDocAttempt | null {
-  try {
-    const raw = storage()?.getItem(attemptKey(userId, workspaceId))
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<NewDocAttempt>
-    return typeof parsed.key === 'string' && typeof parsed.request === 'string' ? { key: parsed.key, request: parsed.request } : null
-  } catch {
-    return null
-  }
-}
-
-export function writeNewDocAttempt(userId: string, workspaceId: string, attempt: NewDocAttempt): void {
-  try {
-    storage()?.setItem(attemptKey(userId, workspaceId), JSON.stringify(attempt))
-  } catch {
-    // Without storage the attempt is only kept while this screen is open.
-  }
-}
-
-export function clearNewDocAttempt(userId: string, workspaceId: string): void {
-  try {
-    storage()?.removeItem(attemptKey(userId, workspaceId))
-  } catch {
-    // See clearNewDocDraft.
-  }
 }

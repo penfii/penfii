@@ -1,4 +1,5 @@
 import { CountedInput, focusFirstOver } from '../../ui/countedInput'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { newIdempotencyKey } from '@penfii/api-client'
@@ -13,8 +14,8 @@ import { queryKeys } from '../../queryKeys'
 import { TICKET_PANEL } from './panelParam'
 import { errorCode, errorDetails } from './ticketModel'
 import { ReadOnlyBadge } from './ReadOnlyBadge'
+import { LABEL_NAME_MAX } from '../../ui/fieldLimits'
 
-const NAME_MAX = 50
 
 export type GroupConflict = { ticketId: string; key: string; title: string; labelIds: string[] }
 
@@ -144,7 +145,7 @@ function LabelsCardBody({ workspaceId, projectId, canEdit, readOnly = false }: {
                       if (name && name !== group.name) void run(() => api.updateLabelGroup(group.id, { expectedVersion: group.version, name }))
                     }}
                   >
-                    <CountedInput aria-label={t('labelGroups.name')} value={renameText} limit={NAME_MAX} autoFocus onChange={(event) => setRenameText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') setRenaming(null) }} />
+                    <CountedInput aria-label={t('labelGroups.name')} value={renameText} limit={LABEL_NAME_MAX} autoFocus onChange={(event) => setRenameText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') setRenaming(null) }} />
                     <Button type="submit">{t('labelGroups.rename.save')}</Button>
                   </form>
                 ) : (
@@ -175,9 +176,10 @@ function LabelsCardBody({ workspaceId, projectId, canEdit, readOnly = false }: {
             <ul className="label-list">{inGroup(null).map(labelRow)}</ul>
             {all.length === 0 ? <p className="hint">{t('labelGroups.noLabels')}</p> : null}
           </div>
+          {newName.trim() !== '' || (renaming !== null && renameText.trim() !== ((groups.data ?? []).find((group) => group.id === renaming)?.name ?? renameText.trim())) ? <ShortLeaveGuard active /> : null}
           {canEdit ? (
             <form className="label-group-new" onSubmit={(event) => { event.preventDefault(); if (!focusFirstOver(event.currentTarget)) void addGroup() }}>
-              <CountedInput aria-label={t('labelGroups.name')} placeholder={t('labelGroups.namePlaceholder')} value={newName} limit={NAME_MAX} onChange={(event) => setNewName(event.target.value)} />
+              <CountedInput aria-label={t('labelGroups.name')} placeholder={t('labelGroups.namePlaceholder')} value={newName} limit={LABEL_NAME_MAX} onChange={(event) => setNewName(event.target.value)} />
               <Select aria-label={t('labelGroups.selection')} value={newSelection} onChange={(event) => setNewSelection(event.target.value as LabelSelection)}>
                 <option value="MULTIPLE">{t('labelGroups.multiple')}</option>
                 <option value="SINGLE">{t('labelGroups.single')}</option>

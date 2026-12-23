@@ -39,6 +39,7 @@ async fn heard(ws: &mut Ws) -> Heard {
                     return match frame["type"].as_str() {
                         Some("doc.gone") => Heard::Gone,
                         Some("doc.changed") => Heard::Changed,
+                        Some("heartbeat") => continue,
                         other => panic!("unexpected frame {other:?}"),
                     };
                 }
@@ -203,6 +204,7 @@ const CAUSES: &[&str] = &[
     "visibility to another project",
     "visibility narrowed to a team the person is not in",
     "participant removed",
+    "taken off and narrowed in one request",
     "direct project role removed",
     "team member removed",
     "team unlinked from the project",
@@ -216,6 +218,7 @@ const CAUSES: &[&str] = &[
 async fn drop_out(world: &World, live: &Live, cause: &str) -> (Heard, StatusCode) {
     let how = match cause {
         "participant removed" => "restricted",
+        "taken off and narrowed in one request" => "workspace",
         "visibility to private" | "visibility to another project" => "workspace",
         "team member removed" | "team unlinked from the project" | "team participation cleared" => {
             "project"
@@ -265,6 +268,17 @@ async fn drop_out(world: &World, live: &Live, cause: &str) -> (Heard, StatusCode
                 "PUT",
                 &format!("/v1/docs/{page}/participants"),
                 Some(json!({"participants": [{"userId": world.owner_id, "role": "MANAGER"}]})),
+            )
+            .await
+        }
+        "taken off and narrowed in one request" => {
+            let owner = json!({"userId": world.owner_id, "role": "MANAGER"});
+            change(
+                &scene,
+                "PUT",
+                &format!("/v1/docs/{page}/access"),
+                Some(json!({"visibility": "RESTRICTED", "participants": [owner],
+                    "expected": {"visibility": "WORKSPACE", "participants": [owner]}})),
             )
             .await
         }

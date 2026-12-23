@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '../i18n/I18nProvider'
 import { Dialog } from './ui'
 
@@ -51,5 +51,17 @@ describe('a dialog asked again before the close event of its last answer arrives
     // The owner heard it: asking again opens the dialog (its state went back to closed).
     fireEvent.click(screen.getByText('ask'))
     expect(dialog.hasAttribute('open')).toBe(true)
+  })
+})
+
+describe('a dialog closed by its owner (a choice in it was made)', () => {
+  it('is not reported as closed by the person: the close event that comes later must not undo the choice', () => {
+    const closed = vi.fn()
+    const dialog = (open: boolean) => <I18nProvider><Dialog open={open} title="Where?" onClose={closed}><p>body</p></Dialog></I18nProvider>
+    const { rerender } = render(dialog(true))
+    rerender(dialog(false))
+    expect(queued).toHaveLength(1)
+    act(() => { for (const fire of queued.splice(0)) fire() })
+    expect(closed).not.toHaveBeenCalled()
   })
 })

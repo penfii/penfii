@@ -45,4 +45,21 @@ describe('the mark of a write (X-Penfii-Write-Id)', () => {
     await write
     expect(seen).toEqual(['sent', 'settled', 'caller sees the failure'])
   })
+
+  // A write with no answer may still be carried out by the server: the observer must not take it for done.
+  it.each([
+    ['a success', () => Promise.resolve(new Response('{}', { status: 200 })), true],
+    ['a refusal', () => Promise.resolve(new Response('{"code":"forbidden","message":"x"}', { status: 403 })), true],
+    ['a server error', () => Promise.resolve(new Response('{"code":"internal","message":"x"}', { status: 500 })), false],
+    ['a gateway timeout', () => Promise.resolve(new Response('<html></html>', { status: 504 })), false],
+    ['a request timeout', () => Promise.resolve(new Response('', { status: 408 })), false],
+    ['a lost connection', () => Promise.reject(new TypeError('Failed to fetch')), false],
+    ['an abort', () => Promise.reject(new DOMException('aborted', 'AbortError')), false],
+  ])('says whether %s was an answer', async (_name, fetched, answered) => {
+    vi.stubGlobal('fetch', vi.fn(fetched))
+    const seen: boolean[] = []
+    setWriteObserver({ sent: () => undefined, settled: (_id, was) => seen.push(was) })
+    await createPenfiiClient().updateSprint('s1', { expectedVersion: 1, goal: 'G' }).catch(() => undefined)
+    expect(seen).toEqual([answered])
+  })
 })

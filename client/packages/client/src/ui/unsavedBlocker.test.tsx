@@ -35,3 +35,15 @@ describe('the unsaved-changes question and the end of the session (SI-13)', () =
     expect(router.state.location.pathname).toBe('/login')
   })
 })
+
+describe('several guards on one screen (PFI-258)', () => {
+  it('still asks when a guard with nothing to lose was mounted after the one with a draft', async () => {
+    const router = createMemoryRouter([
+      { path: '/doc', element: <><UnsavedBlocker active /><UnsavedBlocker active={false} /></> },
+      { path: '/login', element: <p>sign-in page</p> },
+    ], { initialEntries: ['/doc'] })
+    render(<I18nProvider><RouterProvider router={router} /></I18nProvider>)
+    await act(() => router.navigate('/login'))
+    expect(router.state.location.pathname).toBe('/doc')
+  })
+})

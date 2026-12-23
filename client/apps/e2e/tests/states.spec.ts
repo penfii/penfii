@@ -60,6 +60,14 @@ test.describe('FEA-098: a modal takes the keyboard and gives it back', () => {
     }
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
-    await expect(page.getByRole('button', { name: accountA.name })).toBeFocused()
+    await expect(account).toBeFocused()
+
+    // The other dialog of the same menu gives it back too.
+    await account.click()
+    await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'About' }).click()
+    await expect(dialog).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(account).toBeFocused()
   })
 })

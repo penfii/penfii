@@ -228,3 +228,34 @@ describe('coming back to the tab', () => {
     expect(asked).toEqual([])
   })
 })
+
+describe('a notice that names its Workspace (PFI-243)', () => {
+  it('asks nothing for a Workspace this tab holds no Space of', async () => {
+    await onScreen()
+    unreadChanged(client, ['elsewhere'], 'other')
+    await settle()
+    expect(asked).toHaveLength(0)
+    expect(spaceReads).toHaveLength(1)
+    expect(client.getQueryState(KEY)?.isInvalidated).toBe(false)
+  })
+
+  it('counts into that Space, and reads only it for a conversation it does not list', async () => {
+    await onScreen()
+    client.setQueryData(queryKeys.space('other'), seeded())
+    unreadChanged(client, ['c'], 'w')
+    expect(asked.map((item) => item.ids)).toEqual([['c']])
+    await asked[0]?.answer([count('c', 3)])
+    unreadChanged(client, ['made-since'], 'w')
+    await settle()
+    expect(spaceReads).toHaveLength(2)
+    expect(client.getQueryState(queryKeys.space('other'))?.isInvalidated).toBe(false)
+  })
+
+  it('reads a Space again after its first read, which may have been answered before the message', async () => {
+    const observer = new QueryObserver<Space>(client, { queryKey: KEY, queryFn: () => new Promise<Space>((resolve) => spaceReads.push(async (value) => { resolve(value); await settle() })) })
+    observer.subscribe(() => undefined)
+    unreadChanged(client, ['c'], 'w')
+    await spaceReads[0]?.(seeded())
+    expect(spaceReads).toHaveLength(2)
+  })
+})

@@ -9,6 +9,7 @@ import { queryKeys } from '../../queryKeys'
 import { queries } from '../../queries'
 import { OpenCreate } from '../../shell/WorkspaceShell'
 import { InviteResult } from './InviteResult'
+import { mailReasonKey } from './mailReason'
 import { useAdminAction } from './useAdminAction'
 import '../spaces/teamLifecycle.css'
 
@@ -51,7 +52,7 @@ export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: s
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       {invitations.data && invitations.data.length === 0 ? <p className="hint">{t('admin.invitations.empty')}</p> : null}
       {invitations.data && invitations.data.length > 0 ? (
-        <div className="admin-table-wrap"><table className="record-table permissions-table">
+        <div className="admin-table-wrap"><table className="record-table permissions-table invitations-table">
           <thead>
             <tr>
               <th>{t('admin.invitations.email')}</th>
@@ -79,24 +80,26 @@ export function InvitationsSection({ workspaceId, viewerRole }: { workspaceId: s
                   <td className="cell-invitation-team" data-label={t('admin.invitations.team')}><InvitationTeam invitation={invitation} /></td>
                   <td data-label={t('admin.invitations.status')}><Badge tone={invitation.status === 'PENDING' ? 'accent' : 'neutral'}>{t(`admin.invitations.status.${invitation.status}`)}</Badge></td>
                   <td data-label={t('admin.invitations.expires')}>{formatStamp(invitation.expiresAt, locale)}</td>
-                  <td data-label={t('admin.invitations.mail')}>
+                  <td className="cell-invitation-mail" data-label={t('admin.invitations.mail')}>
                     {invitation.emailStatus ? (
                       <Badge tone={invitation.emailStatus === 'FAILED' ? 'accent' : 'neutral'}>{t(`admin.invitations.mail.${invitation.emailStatus}`)}</Badge>
                     ) : null}
-                    {invitation.emailStatus === 'FAILED' && invitation.emailError ? <small className="hint invitation-team-note">{invitation.emailError}</small> : null}
+                    {invitation.emailStatus === 'FAILED' && invitation.emailError ? <small className="hint invitation-team-note">{t(mailReasonKey(invitation.emailError))}</small> : null}
                   </td>
                   <td data-label={t('admin.invitations.by')}>{invitation.createdByName ?? ''}</td>
                   <td>
-                    {canReissue ? (
-                      <Button variant="secondary" disabled={busy} aria-label={`${t('admin.invitations.reissue')} ${invitation.email}`} onClick={() => void sendAgain(invitation.id, invitation.email)}>
-                        {t('admin.invitations.reissue')}
-                      </Button>
-                    ) : null}
-                    {canRevoke ? (
-                      <Button variant="secondary" disabled={busy} aria-label={`${t('admin.invitations.revoke')} ${invitation.email}`} onClick={() => void revoke(invitation.id, invitation.email)}>
-                        {t('admin.invitations.revoke')}
-                      </Button>
-                    ) : null}
+                    <span className="row-actions">
+                      {canReissue ? (
+                        <Button variant="secondary" disabled={busy} aria-label={`${t('admin.invitations.reissue')} ${invitation.email}`} onClick={() => void sendAgain(invitation.id, invitation.email)}>
+                          {t('admin.invitations.reissue')}
+                        </Button>
+                      ) : null}
+                      {canRevoke ? (
+                        <Button variant="secondary" disabled={busy} aria-label={`${t('admin.invitations.revoke')} ${invitation.email}`} onClick={() => void revoke(invitation.id, invitation.email)}>
+                          {t('admin.invitations.revoke')}
+                        </Button>
+                      ) : null}
+                    </span>
                   </td>
                 </tr>
               )

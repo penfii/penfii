@@ -244,7 +244,7 @@ test('an automation status action reaches another live board, the Plan, and proj
   }
 })
 
-test('Copy, Move and Mirror events run scoped automation with hidden requester data intact', async ({ page, auto }) => {
+test('Copy, Move and Mirror events run scoped automation with hidden requester data intact', async ({ page, auto, allowProblem }) => {
   test.setTimeout(120_000)
   const sourceProject = await auto.project('combined source')
   const copiedProject = await auto.project('combined copy target')
@@ -302,6 +302,10 @@ test('Copy, Move and Mirror events run scoped automation with hidden requester d
   await expect(page).toHaveURL(new RegExp(`panel=ticket(?::|%3A)(?!${source.id})`))
   const copyBoard = await auto.api.board(copiedProject.id)
   const copiedId = copyBoard.columns.flatMap((column) => column.tickets).find((item) => item.title === source.title)!.id
+  // The copy stays open in the panel while it is moved below. The panel learns of that from the heartbeat (the access version
+  // changed): it reads the copy and its Project again while the Ticket's answer already takes it to the next Project, whose first
+  // reads the same catch-up may repeat. The reads that are given up then are those of this Ticket and these two Projects.
+  allowProblem(new RegExp(`^request failed: GET [^ ]*/v1/(tickets/${copiedId}|projects/(${copiedProject.id}|${movedProject.id}))(/[^ ]*)? \\((net::ERR_ABORTED|NS_BINDING_ABORTED|Load request cancelled)\\)$`))
   const copied = await call<{ id: string; key: string; requesterId: string }>(auto.request, 'GET', `/v1/tickets/${copiedId}`)
   expect(copied.requesterId).toBe(auto.meId)
   const copiedWatchers = await call<{ watchers: Array<{ userId: string }> }>(auto.request, 'GET', `/v1/tickets/${copiedId}/watchers`)

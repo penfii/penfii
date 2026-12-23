@@ -337,7 +337,12 @@ async fn work(
             }
             None => None,
         };
-        let names = HashMap::new();
+        let names = views::status_names(
+            pool,
+            &loaded.scope,
+            &[current_view.as_ref(), Some(&before), Some(&after)],
+        )
+        .await?;
         let inputs = run
             .context
             .get("inputs")
@@ -431,7 +436,12 @@ async fn work(
             .as_ref()
             .map(|(_, summary)| summary.ids.clone())
             .unwrap_or_default();
-        let names = HashMap::new();
+        let names = views::status_names(
+            pool,
+            &loaded.scope,
+            &[loaded_ticket.as_ref().map(|(_, view)| view)],
+        )
+        .await?;
         variables = views::variables(&VariableInput {
             ticket: loaded_ticket.as_ref().map(|(t, _)| t),
             current: loaded_ticket.as_ref().map(|(_, v)| v),

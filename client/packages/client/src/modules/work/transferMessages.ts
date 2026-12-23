@@ -126,7 +126,6 @@ export const transferKo = {
   'admin.ticketFields.save': '저장',
   'admin.ticketFields.saved': '저장했습니다.',
   'admin.ticketFields.reset': '되돌리기',
-  'admin.ticketFields.conflict': '다른 사람이 먼저 바꿨습니다. 최신 설정을 불러왔으니 다시 확인하세요.',
   'admin.ticketFields.error': '저장하지 못했습니다.',
   'admin.ticketFields.loadError': '불러오지 못했습니다.',
   'work.mirror.button': '미러',

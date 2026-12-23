@@ -100,6 +100,8 @@ test.describe('Doc trash', () => {
     allowProblem(/^console\.error: Failed to load resource: .* 404 /)
     const { workspaceId, create } = await setup(request)
     const doomed = await create('doomed', null)
+    // Its live connection is ended with it and may ask once more before the page has read that it is gone.
+    allowProblem(new RegExp(`(/v1/ws/docs/${doomed}\\b.*404|404 GET \\S*/v1/ws/docs/${doomed}\\b)`))
     await call(request, 'DELETE', `/v1/docs/${doomed}`)
 
     await logIn(page, accountA.email)

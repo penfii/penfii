@@ -19,7 +19,10 @@ async fn frame_within(ws: &mut Ws, limit: Duration) -> Option<Value> {
         loop {
             match ws.next().await {
                 Some(Ok(WsMessage::Text(text))) => {
-                    return Some(serde_json::from_str(&text).unwrap());
+                    let frame = serde_json::from_str(&text).unwrap();
+                    if !super::board_realtime::is_heartbeat(&frame) {
+                        return Some(frame);
+                    }
                 }
                 Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => {}
                 _ => return None,

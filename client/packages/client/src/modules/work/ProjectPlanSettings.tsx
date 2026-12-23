@@ -1,7 +1,8 @@
 import { ChosenSelect } from '../../design/ChosenSelect'
+import { ShortLeaveGuard } from '../markdown-editor/ShortLeaveGuard'
 import { useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { CalendarDefinition, CalendarHoliday, CalendarInterval, CalendarWeekday, EstimateUnit, ProjectCalendarView } from '@penfii/contracts'
+import type { CalendarInterval, CalendarWeekday, EstimateUnit, ProjectCalendar, ProjectCalendarView } from '@penfii/contracts'
 import { api } from '../../api'
 import { Button } from '../../design/ui'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -15,9 +16,12 @@ import { refreshOwn } from './ownWrites'
 import { CountedInput } from '../../ui/countedInput'
 import { SHORT_NAME_MAX } from '../../ui/fieldLimits'
 import { shortLength } from '../markdown-editor/shortCount'
+import { useVersionedDraft, type Versioned, type VersionedDraft } from '../../app/useVersionedDraft'
+import { AccessEnded } from '../../ui/AccessEnded'
+import { DraftNotice } from '../../ui/DraftNotice'
+import { DAYS, definitionFrom, draftFrom, mergeCalendar, withHoliday, type CalendarDraft } from './calendarDraft'
 
 const UNITS: EstimateUnit[] = ['NONE', 'POINTS', 'HOURS']
-const DAYS: CalendarWeekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 
 /**
  * The Project's estimate unit. Task estimates are written in it. Changing it never converts what
@@ -61,82 +65,108 @@ export function EstimateUnitSection({ projectId, unit, readOnly = false }: { pro
   )
 }
 
-type Draft = { zone: string; week: Record<CalendarWeekday, CalendarInterval[]>; holidays: CalendarHoliday[] }
-
-function draftFrom(zone: string, definition: CalendarDefinition): Draft {
-  const week = Object.fromEntries(DAYS.map((day) => [day, (definition.week[day] ?? []).map((interval) => ({ ...interval }))])) as Draft['week']
-  return { zone, week, holidays: definition.holidays.map((holiday) => ({ ...holiday })) }
-}
-
-function definitionFrom(draft: Draft): CalendarDefinition {
-  const week: CalendarDefinition['week'] = {}
-  for (const day of DAYS) if (draft.week[day].length > 0) week[day] = draft.week[day]
-  return { version: 1, week, holidays: draft.holidays }
-}
-
 /**
  * The Project's work calendar: weekly working hours and whole-day holidays in one time zone. It is
  * created on purpose: with none, the form shows a proposal that does nothing until it is saved.
- * Saving needs the version that was read, so a calendar changed by someone else is never overwritten.
+ * Saving needs the version the editing started from, so a calendar changed by someone else is never overwritten.
  */
 export function CalendarSection({ projectId, readOnly = false }: { projectId: string; readOnly?: boolean }) {
-  const { t } = useI18n()
-  const calendar = useQuery(queries.projectCalendar(projectId))
-  if (calendar.isPending) return <p className="hint" role="status">{t('loading')}</p>
-  if (calendar.isError || !calendar.data) return <p className="board-error" role="alert">{t('projectSettings.calendar.loadError')}</p>
-  const view = calendar.data
-  // The form restarts whenever the stored calendar changes, so it always edits the version it names.
-  return <CalendarForm key={view.calendar?.version ?? 0} projectId={projectId} view={view} readOnly={readOnly} />
+  return <CalendarForm key={projectId} projectId={projectId} readOnly={readOnly} />
 }
 
-function CalendarForm({ projectId, view, readOnly }: { projectId: string; view: ProjectCalendarView; readOnly: boolean }) {
+/** What a read or a save says about the stored calendar, as the form's values. */
+function versionedView(view: ProjectCalendarView): Versioned<CalendarDraft> {
+  const stored = view.calendar
+  if (stored) return versioned(stored)
+  return { value: draftFrom(view.suggestion?.timeZone ?? 'UTC', view.suggestion?.definition ?? { version: 1, week: {}, holidays: [] }), version: 0 }
+}
+function versioned(calendar: ProjectCalendar): Versioned<CalendarDraft> {
+  return { value: draftFrom(calendar.timeZone, calendar.definition), version: calendar.version }
+}
+
+type Sending = { sent: CalendarDraft; version: number; saved: VersionedDraft<CalendarDraft>['saved']; conflict: () => void }
+
+function CalendarForm({ projectId, readOnly }: { projectId: string; readOnly: boolean }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const stored = view.calendar
-  const source = stored ? { zone: stored.timeZone, definition: stored.definition } : { zone: view.suggestion?.timeZone ?? 'UTC', definition: view.suggestion?.definition ?? { version: 1 as const, week: {}, holidays: [] } }
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(source.zone, source.definition))
-  const [holidayDate, setHolidayDate] = useState('')
-  const [holidayName, setHolidayName] = useState('')
+  const calendar = useQuery(queries.projectCalendar(projectId))
+  const view = calendar.data
+  const form = useVersionedDraft<CalendarDraft>({ id: projectId, latest: view ? { ...versionedView(view), readAt: calendar.dataUpdatedAt } : undefined, error: calendar.error, merge: mergeCalendar })
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
-  const manage = view.canManage && !readOnly
-  const known = timeZones()
-  const dirty = JSON.stringify(draft) !== JSON.stringify(draftFrom(source.zone, source.definition))
-  const zoneUnknown = draft.zone.trim() !== '' && known.length > 0 && !known.includes(draft.zone.trim())
-
-  function setInterval(day: CalendarWeekday, index: number, change: Partial<CalendarInterval>) {
-    setDraft((current) => ({ ...current, week: { ...current.week, [day]: current.week[day].map((item, at) => (at === index ? { ...item, ...change } : item)) } }))
-  }
+  const holidayInput = useRef<HTMLInputElement>(null)
 
   const put = useMutation({
-    mutationFn: () => api.putProjectCalendar(projectId, { expectedVersion: stored?.version ?? 0, timeZone: draft.zone.trim(), definition: definitionFrom(draft) }),
-    onSuccess: () => setMessage({ tone: 'ok', text: t('projectSettings.calendar.saved') }),
-    onError: (cause) => {
+    mutationFn: ({ sent, version }: Sending) => api.putProjectCalendar(projectId, { expectedVersion: version, timeZone: sent.zone.trim(), definition: definitionFrom(sent) }),
+    onSuccess: (stored, sending) => {
+      sending.saved(sending.sent, versioned(stored))
+      setMessage({ tone: 'ok', text: t('projectSettings.calendar.saved') })
+    },
+    onError: (cause, sending) => {
       const code = errorCode(cause)
-      setMessage({
-        tone: 'error',
-        text: code === 'calendar_version_conflict' ? t('projectSettings.calendar.conflict') : code === 'validation' || code === 'validation_failed' ? t('projectSettings.calendar.invalid') : t('projectSettings.calendar.error'),
-      })
+      if (code === 'calendar_version_conflict') sending.conflict()
+      else setMessage({ tone: 'error', text: code === 'validation' || code === 'validation_failed' ? t('projectSettings.calendar.invalid') : t('projectSettings.calendar.error') })
     },
     onSettled: () => refreshOwn(queryClient, [queryKeys.projectCalendar(projectId)]),
   })
-  const busy = put.isPending
+  const busy = put.isPending || form.applying
+
+  if (form.closed && calendar.dataUpdatedAt > 0) {
+    const added = form.lost ? form.lost.value.holidays.filter((holiday) => !form.lost!.base.holidays.some((item) => item.date === holiday.date && item.name === holiday.name)).map((holiday) => holiday.name) : []
+    const typed = [...added, form.lost?.value.pendingName.trim() ?? ''].filter(Boolean).join('\n')
+    return <AccessEnded title={t('draft.closed.title')} body={t('draft.closed.body')} texts={typed ? [{ part: 'name', text: typed }] : []} />
+  }
+  const draft = form.value
+  if (!view || !draft) {
+    return calendar.isError
+      ? <p className="board-error" role="alert">{t('projectSettings.calendar.loadError')}</p>
+      : <p className="hint" role="status">{t('loading')}</p>
+  }
+  const stored = view.calendar
+  const manage = view.canManage && !readOnly
+  const known = timeZones()
+  const zoneUnknown = draft.zone.trim() !== '' && known.length > 0 && !known.includes(draft.zone.trim())
+  const holidayDate = draft.pendingDate
+  const holidayName = draft.pendingName
+
+  function edit(update: (current: CalendarDraft) => CalendarDraft) {
+    setMessage(null)
+    form.edit(update)
+  }
+  function setInterval(day: CalendarWeekday, index: number, change: Partial<CalendarInterval>) {
+    edit((current) => ({ ...current, week: { ...current.week, [day]: current.week[day].map((item, at) => (at === index ? { ...item, ...change } : item)) } }))
+  }
 
   function save(event: FormEvent) {
     event.preventDefault()
+    if (!draft) return
     setMessage(null)
-    put.mutate()
+    put.mutate({ sent: draft, version: form.baseVersion, saved: form.saved, conflict: form.conflict })
   }
 
-  const holidayInput = useRef<HTMLInputElement>(null)
   function addHoliday() {
     if (!holidayDate || !holidayName.trim()) return
     if (shortLength(holidayName) > SHORT_NAME_MAX) {
       holidayInput.current?.focus()
       return
     }
-    setDraft((current) => ({ ...current, holidays: [...current.holidays.filter((item) => item.date !== holidayDate), { date: holidayDate, name: holidayName.trim() }].sort((a, b) => a.date.localeCompare(b.date)) }))
-    setHolidayDate('')
-    setHolidayName('')
+    edit((current) => ({ ...current, holidays: withHoliday(current.holidays, holidayDate, holidayName.trim()), pendingDate: '', pendingName: '' }))
+  }
+
+  async function reread() {
+    return versionedView((await calendar.refetch({ throwOnError: true })).data!)
+  }
+
+  function describe(key: string, latest: CalendarDraft) {
+    const [kind, first = '', index = '', field] = key.split(':')
+    if (kind === 'zone') return { name: t('projectSettings.calendar.zone'), latest: latest.zone }
+    if (kind === 'holiday') return { name: `${t('projectSettings.calendar.holidays')} ${first}`, latest: latest.holidays.find((item) => item.date === first)?.name ?? t('draft.none') }
+    const day = first as CalendarWeekday
+    const label = t(`projectSettings.calendar.day.${day}`)
+    if (field === 'from' || field === 'to') {
+      const nth = latest.week[day].length > 1 ? ` ${Number(index) + 1}` : ''
+      return { name: `${label}${nth} ${t(`projectSettings.calendar.${field}`)}`, latest: latest.week[day][Number(index)]?.[field] ?? t('draft.none') }
+    }
+    return { name: label, latest: latest.week[day].map((item) => `${item.from}–${item.to}`).join(', ') || t('projectSettings.calendar.dayOff') }
   }
 
   return (
@@ -146,11 +176,12 @@ function CalendarForm({ projectId, view, readOnly }: { projectId: string; view: 
       <p>{t('projectSettings.calendar.help')}</p>
       {stored ? <small className="hint">{t('projectSettings.calendar.version', { version: String(stored.version) })}</small> : <p className="hint">{t('projectSettings.calendar.missing')}</p>}
       <form onSubmit={save}>
+        {manage && form.dirty ? <ShortLeaveGuard active /> : null}
         <label className="calendar-zone">
           <span>{t('projectSettings.calendar.zone')}</span>
           {readOnly ? <span className="prop-frozen">{draft.zone}</span> : (
             <>
-              <input aria-label={t('projectSettings.calendar.zone')} list="calendar-time-zones" value={draft.zone} disabled={!manage || busy} onChange={(event) => setDraft({ ...draft, zone: event.target.value })} />
+              <input aria-label={t('projectSettings.calendar.zone')} list="calendar-time-zones" value={draft.zone} disabled={!manage || busy} onChange={(event) => edit((current) => ({ ...current, zone: event.target.value }))} />
               <datalist id="calendar-time-zones">{known.map((name) => <option key={name} value={name} />)}</datalist>
               <small className="hint">{zoneUnknown ? t('projectSettings.calendar.zoneUnknown') : t('projectSettings.calendar.zoneHint')}</small>
             </>
@@ -170,12 +201,12 @@ function CalendarForm({ projectId, view, readOnly }: { projectId: string; view: 
                     –
                     <input aria-label={`${label} ${t('projectSettings.calendar.to')}`} value={interval.to} placeholder="18:00" size={5} maxLength={5} disabled={!manage || busy} onChange={(event) => setInterval(day, index, { to: event.target.value })} />
                     {manage ? (
-                      <button type="button" className="icon-button" aria-label={t('projectSettings.calendar.removeInterval', { day: label })} disabled={busy} onClick={() => setDraft((current) => ({ ...current, week: { ...current.week, [day]: current.week[day].filter((_, at) => at !== index) } }))}><CloseIcon /></button>
+                      <button type="button" className="icon-button" aria-label={t('projectSettings.calendar.removeInterval', { day: label })} disabled={busy} onClick={() => edit((current) => ({ ...current, week: { ...current.week, [day]: current.week[day].filter((_, at) => at !== index) } }))}><CloseIcon /></button>
                     ) : null}
                   </span>
                 ))}
                 {manage ? (
-                  <Button type="button" variant="ghost" disabled={busy} onClick={() => setDraft((current) => ({ ...current, week: { ...current.week, [day]: [...current.week[day], { from: '09:00', to: '18:00' }] } }))}>
+                  <Button type="button" variant="ghost" disabled={busy} onClick={() => edit((current) => ({ ...current, week: { ...current.week, [day]: [...current.week[day], { from: '09:00', to: '18:00' }] } }))}>
                     {t('projectSettings.calendar.addInterval', { day: label })}
                   </Button>
                 ) : null}
@@ -191,21 +222,22 @@ function CalendarForm({ projectId, view, readOnly }: { projectId: string; view: 
               <li key={holiday.date}>
                 <time dateTime={holiday.date}>{holiday.date}</time> {holiday.name}
                 {manage ? (
-                  <button type="button" className="icon-button" aria-label={t('projectSettings.calendar.removeHoliday', { name: holiday.name })} disabled={busy} onClick={() => setDraft((current) => ({ ...current, holidays: current.holidays.filter((item) => item.date !== holiday.date) }))}><CloseIcon /></button>
+                  <button type="button" className="icon-button" aria-label={t('projectSettings.calendar.removeHoliday', { name: holiday.name })} disabled={busy} onClick={() => edit((current) => ({ ...current, holidays: current.holidays.filter((item) => item.date !== holiday.date) }))}><CloseIcon /></button>
                 ) : null}
               </li>
             ))}
           </ul>
           {manage ? (
             <div className="prop-inline">
-              <input type="date" aria-label={t('projectSettings.calendar.holidayDate')} value={holidayDate} disabled={busy} onChange={(event) => setHolidayDate(event.target.value)} />
-              <CountedInput ref={holidayInput} aria-label={t('projectSettings.calendar.holidayName')} placeholder={t('projectSettings.calendar.holidayName')} limit={SHORT_NAME_MAX} value={holidayName} disabled={busy} onChange={(event) => setHolidayName(event.target.value)} />
+              <input type="date" aria-label={t('projectSettings.calendar.holidayDate')} value={holidayDate} disabled={busy} onChange={(event) => edit((current) => ({ ...current, pendingDate: event.target.value }))} />
+              <CountedInput ref={holidayInput} aria-label={t('projectSettings.calendar.holidayName')} placeholder={t('projectSettings.calendar.holidayName')} limit={SHORT_NAME_MAX} value={holidayName} disabled={busy} onChange={(event) => edit((current) => ({ ...current, pendingName: event.target.value }))} />
               <Button type="button" variant="secondary" disabled={busy || !holidayDate || !holidayName.trim()} aria-describedby="holiday-needs" onClick={addHoliday}>{t('projectSettings.calendar.addHoliday')}</Button>
             </div>
           ) : null}
           {manage && (!holidayDate || !holidayName.trim()) ? <small className="hint" id="holiday-needs">{t('projectSettings.calendar.holidayNeeds')}</small> : null}
         </fieldset>
-        {manage && dirty && !message ? <p className="hint" role="status">{t('projectSettings.calendar.unsaved')}</p> : null}
+        <DraftNotice draft={form} reread={reread} readFailed={calendar.isError} describe={describe} />
+        {manage && form.dirty && !message && form.phase === 'idle' ? <p className="hint" role="status">{t('projectSettings.calendar.unsaved')}</p> : null}
         {message ? <p className={message.tone === 'error' ? 'board-error' : 'hint'} role={message.tone === 'error' ? 'alert' : 'status'}>{message.text}</p> : null}
         {manage ? <Button type="submit" disabled={busy}>{stored ? t('projectSettings.calendar.save') : t('projectSettings.calendar.create')}</Button> : null}
       </form>

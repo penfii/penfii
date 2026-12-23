@@ -772,6 +772,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     }
     const controller = new AbortController()
     const item: Upload = { key: existing?.key ?? (uploadKey.current += 1), file, status: 'uploading', progress: 0, controller }
+    // An empty file is not sent, as in a message's tray: the server would refuse it without saying why.
+    if (file.size === 0) {
+      updateUploads((list) => [...list, { ...item, status: 'failed', failure: 'empty' }])
+      // No upload, so it never finishes: in a batch it would hold back every file chosen after it.
+      return null
+    }
     updateUploads((list) => [...list.filter((u) => u.key !== item.key), item])
     provider.upload(file, { signal: controller.signal, onProgress: (ratio) => setUploads((list) => list.map((u) => (u.key === item.key ? { ...u, progress: ratio } : u))) }).then(
       (result) => {

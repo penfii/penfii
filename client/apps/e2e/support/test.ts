@@ -142,7 +142,9 @@ export const test = base.extend<Watch, { engineRecord: void }>({
             /^(WebSocket connection to .* failed: WebSocket is closed before the connection is established\.)$/.test(message.text())
             || /^\[JavaScript Error: "(The connection to wss?:\/\/\S+ was interrupted while the page was loading\.|Firefox can.t establish a connection to the server at wss?:\/\/\S+\.)"/.test(message.text())
           )
-          const cutOff = cutOffModule || cutOffSocket || modules.isCutOffWarning(message.text())
+          // WebKit names a Cache Storage write that ended with its page (the push record, which every page load writes again).
+          const cutOffCache = recentNavigation && message.text() === 'Cache API operation failed: Context is stopped'
+          const cutOff = cutOffModule || cutOffSocket || cutOffCache || modules.isCutOffWarning(message.text())
           note(`${sessionCheck ? 'sign-in page session check: ' : cutOff ? 'navigation cancellation: ' : ''}console.${message.type()}: ${message.text()}`)
         })
         target.on('pageerror', (error) => {

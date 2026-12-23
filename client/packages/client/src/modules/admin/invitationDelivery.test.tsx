@@ -74,6 +74,26 @@ describe('the e-mail delivery of invitations', () => {
   })
 })
 
+describe('why a mail failed, in the reader’s language', () => {
+  it('gives the known reasons a text and any other a general one, never the server’s words', async () => {
+    localStorage.setItem('penfii.locale', 'ko-KR')
+    api.listInvitations.mockResolvedValue([
+      row({ id: 'i1', email: 'a@example.com', emailStatus: 'FAILED', emailError: 'no usable service address for the link' }),
+      row({ id: 'i2', email: 'b@example.com', emailStatus: 'FAILED', emailError: 'something new' }),
+    ])
+    renderWithProviders(<InvitationsSection workspaceId="w1" viewerRole="OWNER" />)
+    expect(await screen.findByText('서버의 서비스 주소로 링크를 만들 수 없음')).toBeTruthy()
+    expect(screen.getByText('메일 서버 오류')).toBeTruthy()
+    expect(screen.queryByText(/usable service|something new/)).toBeNull()
+  })
+
+  it('speaks of a link below only when there is one', () => {
+    renderWithProviders(<InviteResult invitation={created({ inviteLink: undefined, linkProblem: 'public_url_loopback', emailStatus: 'FAILED', emailError: 'no usable service address for the link' })} />)
+    expect(screen.queryByText(/could not be sent/)).toBeNull()
+    expect(screen.getByRole('alert')).toBeTruthy()
+  })
+})
+
 describe('the invitation link after creating one', () => {
   it('is shown and copied whether or not the server sends e-mail', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)

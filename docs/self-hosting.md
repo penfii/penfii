@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.7.1, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.7.2, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -44,7 +44,7 @@ Use the corresponding image name and digest for `web` and `opensearch`. To verif
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.7.1      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.7.2      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -362,12 +362,24 @@ For a source install, take a consistent backup with `--pause`, then check out th
 
 ```sh
 git fetch --tags
-git checkout v0.7.1
+git checkout v0.7.2
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.7.1 to v0.7.2
+
+The upgrade is an ordinary one: no setting is required, and there is no database migration.
+
+1. **Back up first** with `scripts/backup.sh --pause` ([Backup](#backup)) and keep the backup until you have checked the result.
+2. **Pull the images, then bring the new version up:** `docker compose pull && docker compose up -d` in the new ZIP's directory, or `docker compose pull && docker compose up -d --build` from a checkout of the release tag. The pull matters: the official PostgreSQL image is rebuilt under the same tag with security fixes, and `up` alone keeps the image you already have.
+3. **Ask people to reload every open Penfii tab.** A tab of v0.7.1 keeps working, but adding people to a Doc or sharing it more widely is refused there until it is reloaded, and unsaved text is protected between two tabs only when both run v0.7.2.
+4. **API and MCP clients that share Docs:** giving more access to a Doc now needs the state that was read; read the changes in the [changelog](../CHANGELOG.md) before you upgrade.
+5. **Check:** core-api answers `/readyz`; open a Project, a Doc and a channel.
+
+**Going back:** the database is unchanged, so stop v0.7.2 (`docker compose down`, without `-v`) and start the v0.7.1 directory on the same volumes; reload the open tabs. Restore the backup only when data was damaged.
 
 ### From v0.7.0 to v0.7.1
 

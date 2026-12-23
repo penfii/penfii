@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { createQueryClient } from '../../app/queryClient'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
@@ -58,5 +59,27 @@ describe('MCP policy settings', () => {
     expect(box('Allow irreversible actions such as delete').checked).toBe(false)
     expect(box('Allow writes (create and edit)').checked).toBe(false)
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('the policy of a Workspace whose settings may no longer be read (PFI-241)', () => {
+  it('shows no checkbox of it, also when a save is answered late', async () => {
+    let answer: (value: ReturnType<typeof policy>) => void = () => undefined
+    api.setMcpPolicy.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const client = createQueryClient()
+    renderWithProviders(<McpPolicySettings workspaceId="w" />, { client })
+    await screen.findByRole('button', { name: 'Save' })
+    fireEvent.click(box('Allow irreversible actions such as delete'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.setMcpPolicy).toHaveBeenCalled())
+    api.mcpPolicy.mockRejectedValue(new ApiError(403, 'forbidden', 'forbidden'))
+    await act(async () => { await client.invalidateQueries({ queryKey: ['mcp-policy'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    await act(async () => { answer(policy(2, true, true)); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    // Asked again, the answer still on the wire: the copy the checkboxes were drawn from does not come back.
+    api.mcpPolicy.mockReturnValue(new Promise(() => undefined))
+    await act(async () => { void client.refetchQueries({ queryKey: ['mcp-policy'] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.queryByRole('checkbox')).toBeNull()
   })
 })

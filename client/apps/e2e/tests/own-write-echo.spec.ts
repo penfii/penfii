@@ -255,3 +255,52 @@ test("a mark copied by another person does not hide their change from the tab th
   expect(theirs).toHaveLength(1)
   expect(theirs[0].writeId, 'another session is never shown this tab\'s mark').toBeUndefined()
 })
+
+// PFI-251: trash keeps the Ticket's revision. A tab that had saved the Ticket before took the frame of the trash for the
+// echo of that save and dropped it, so the overview kept its old count until it was opened or focused again. The control
+// trashes without a save, which was always read. The second tab shows the same counts from frames that are not its own.
+for (const edited of [true, false]) {
+  test(`the overview counts a Ticket out and back in without a reload, ${edited ? 'after a title save in the same tab' : 'with no save before it (control)'}`, async ({ page, request }) => {
+    const owner = await apiAs(request, accountA.email)
+    const workspaceId = await owner.workspaceId()
+    const project = await owner.createProject(workspaceId, `QA echo counts ${randomUUID().slice(0, 6)}`)
+    const ticket = await owner.createTicket(project.id, 'Before')
+    await logIn(page, accountA.email)
+    const overview = `/w/${workspaceId}/projects/${project.id}`
+    // The count's own card: the status summary below has a value that reads "Tickets: 1".
+    const count = (tab: Page) => tab.locator('article.metric').filter({ has: tab.getByText('Tickets', { exact: true }) }).locator('strong')
+    const other = await page.context().newPage()
+    const otherReady = projectSocketReady(other)
+    await other.goto(overview)
+    await otherReady
+    const ready = projectSocketReady(page)
+    await page.goto(`${overview}?panel=ticket:${ticket.id}`)
+    await ready
+    await expect(count(page)).toHaveText('1')
+    // Gone if the document is loaded again.
+    await page.evaluate(() => { (window as Window & { notReloaded?: true }).notReloaded = true })
+
+    if (edited) {
+      const title = page.getByRole('textbox', { name: 'Title' })
+      const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().endsWith(`/v1/tickets/${ticket.id}`))
+      await title.fill('After')
+      await title.press('Enter')
+      expect((await saved).ok()).toBe(true)
+    }
+    await pressInTicketFooter(page.getByRole('button', { name: 'Move to trash' }))
+    await page.getByRole('alertdialog').or(page.getByRole('dialog').filter({ hasText: 'Move to trash' })).last().getByRole('button', { name: 'Move to trash' }).click()
+    await expect(count(page)).toHaveText('0')
+    await expect(count(other)).toHaveText('0')
+
+    // To the trash and back inside the app (history, not a load), and restored by this tab.
+    const go = (path: string) => page.evaluate((to) => { history.pushState(null, '', to); dispatchEvent(new PopStateEvent('popstate')) }, path)
+    await go(`${overview}/settings`)
+    await page.getByRole('region', { name: 'Ticket trash' }).getByRole('button', { name: `Restore ${ticket.key}` }).click()
+    await expect(page.getByRole('region', { name: 'Ticket trash' })).toContainText('The trash is empty.')
+    await go(overview)
+    await expect(count(page)).toHaveText('1')
+    await expect(count(other)).toHaveText('1')
+    expect(await page.evaluate(() => (window as Window & { notReloaded?: true }).notReloaded)).toBe(true)
+    await other.close()
+  })
+}

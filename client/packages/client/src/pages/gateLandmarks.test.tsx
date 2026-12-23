@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../api', () => ({ api: new Proxy({}, { get: () => vi.fn().mockResolvedValue({}) }) }))
 
 import { InvitePage } from './InvitePage'
-import { ForgotPasswordPage, ResetPasswordPage } from './PasswordResetPage'
+import { ConfirmEmailPage, ForgotPasswordPage, ResetPasswordPage } from './PasswordResetPage'
 import { renderWithProviders } from '../test/renderWithProviders'
 
 beforeEach(() => localStorage.setItem('penfii.locale', 'en-US'))
@@ -23,4 +23,10 @@ describe('the pages before sign-in', () => {
     expect(main.querySelector('.gate-panel')).not.toBeNull()
     expect(document.querySelectorAll('main, [role="main"]')).toHaveLength(1)
   })
+})
+
+it('does not call the page that confirms an address a password reset', async () => {
+  renderWithProviders(<ConfirmEmailPage />, { route: '/confirm-email', path: '/confirm-email' })
+  const main = await screen.findByRole('main')
+  expect(main.querySelector('.gate-story p')!.textContent).toBe('Confirm your e-mail address')
 })

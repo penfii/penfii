@@ -1,12 +1,13 @@
 import { useUrlText } from '../../app/useUrlText'
+import { TypedDialog } from '../../ui/TypedDialog'
 import './automation.css'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import type { AutomationRuleSummary } from '@penfii/contracts'
 import { api } from '../../api'
-import { Badge, Button, Dialog, EmptyState, Field, Select, useConfirm } from '../../design/ui'
-import { useCatalogPart, useI18n } from '../../i18n/I18nProvider'
+import { Badge, Button, EmptyState, Field, Select, useConfirm } from '../../design/ui'
+import { CatalogPart, useI18n } from '../../i18n/I18nProvider'
 import type { MessageKey } from '../../i18n/messages'
 import { queries } from '../../queries'
 import { useWorkspaceRole } from '../spaces/useWorkspaceRole'
@@ -32,9 +33,12 @@ const STATES = ['ACTIVE', 'DRAFT', 'DISABLED', 'SUSPENDED'] as const
  * Back reopens that Settings category.
  */
 export function AutomationScreen() {
-  const { workspaceId = '', ruleId } = useParams()
   // The screen's texts are a catalog part of their own: nothing is drawn until they are in.
-  if (!useCatalogPart('automation')) return null
+  return <CatalogPart name="automation"><AutomationBody /></CatalogPart>
+}
+
+function AutomationBody() {
+  const { workspaceId = '', ruleId } = useParams()
   return (
     <div className="page-scroll settings-page automation-page">
       {ruleId === 'runs' ? <RunLog workspaceId={workspaceId} /> : ruleId ? <RuleBuilder workspaceId={workspaceId} ruleId={ruleId} /> : <RuleList workspaceId={workspaceId} />}
@@ -57,6 +61,11 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
   const q = params.get('q') ?? ''
   const space = useQuery(queries.space(workspaceId))
   const role = useWorkspaceRole(workspaceId)
+  // A rule is made by a Workspace manager or the admin of a live Project; nobody else is offered the button (PFI-258).
+  // A space that cannot be read leaves it, and the dialog answers as before.
+  const manages = isWorkspaceManager(role) || liveProjects(space.data?.projects ?? []).some((p) => p.canManage)
+  const mayCreate = space.isError || (space.data !== undefined && manages)
+  const mayNot = space.data !== undefined && role !== undefined && !manages
   const [creating, setCreating] = useState(false)
   const { confirm, dialog } = useConfirm()
   const rules = useQuery({
@@ -93,7 +102,7 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
         {returnTo ? <Button variant="ghost" onClick={() => void navigate(returnTo.to, { state: returnTo.state })}>{t('automation.backToSettings')}</Button> : null}
         <h2>{t('automation.title')}</h2>
         <Link className="btn btn-ghost" to={`/w/${workspaceId}/automation/runs`} state={returnTo ? { returnTo } : undefined}>{t('automation.runs.open')}</Link>
-        <Button onClick={() => setCreating(true)}>{t('automation.new')}</Button>
+        {mayCreate ? <Button onClick={() => setCreating(true)}>{t('automation.new')}</Button> : null}
       </header>
       <p className="hint">{t('automation.list.lead')}</p>
       <div className="automation-filters">
@@ -113,7 +122,8 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
       </div>
       {rules.isPending ? <p className="hint" role="status">{t('loading')}</p> : null}
       {rules.isError ? <p role="alert" className="form-error">{t('automation.error.generic')}</p> : null}
-      {rules.data && rules.data.rules.length === 0 ? <EmptyState title={t('automation.empty.title')} body={t('automation.empty.body')} /> : null}
+      {rules.data && rules.data.rules.length === 0 ? <EmptyState title={t('automation.empty.title')} body={t(mayNot ? 'automation.newWho' : 'automation.empty.body')} /> : null}
+      {mayNot && rules.data && rules.data.rules.length > 0 ? <p className="hint">{t('automation.newWho')}</p> : null}
       <ul className="automation-rules">
         {(rules.data?.rules ?? []).map((rule) => (
           <li key={rule.id} className="automation-rule">
@@ -124,7 +134,7 @@ function RuleList({ workspaceId }: { workspaceId: string }) {
               {rule.state === 'SUSPENDED' && rule.suspendedReason ? <span className="hint">{suspendedText(rule, t)}{suspendedNext(rule, t) ? ` ${suspendedNext(rule, t)}` : ''}</span> : null}
             </div>
             {rule.description ? <p className="hint automation-rule-description">{rule.description}</p> : null}
-            <p className="hint">{projectName(rule.projectId)} · {t('automation.owner')}: {rule.ownerName}{rule.activeVersionNo ? ` · v${rule.activeVersionNo}` : ''}</p>
+            <p className="hint">{[projectName(rule.projectId), `${t('automation.owner')}: ${rule.ownerName}`, rule.activeVersionNo ? `v${rule.activeVersionNo}` : ''].filter(Boolean).join(' · ')}</p>
             {rule.recentProblems.count > 0 ? (
               <p className="automation-recent">
                 <span aria-hidden="true" className="automation-recent-icon">⚠</span>
@@ -227,7 +237,7 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
   const needed = (spec?.inputs ?? []).filter((i) => i.required).every((i) => Boolean(inputs[i.name]))
   const ready = (name.trim().length > 0 || template !== '') && (kind === 'PROJECT' ? chosen !== '' : picked.length > 0) && needed
   return (
-    <Dialog open={open} title={t('automation.new')} size="md" onClose={onClose}>
+    <TypedDialog open={open} title={t('automation.new')} size="md" onClose={onClose}>
       <form onSubmit={(event) => { event.preventDefault(); if (focusFirstOver(event.currentTarget)) return; if (ready) create.mutate() }}>
         <Field label={t('automation.name')} hint={t('automation.name.hint')} error={fieldErrors.name} limit={{ value: name, max: RULE_NAME_MAX }}><input value={name} onChange={(event) => { setName(event.target.value); setFieldErrors({}) }} data-autofocus /></Field>
         {name.trim() === '' && suggestion ? (
@@ -313,6 +323,6 @@ function CreateDialog({ open, workspaceId, defaultProject, isAdmin, onClose, onC
           <Button type="submit" disabled={!ready || create.isPending}>{t('automation.create')}</Button>
         </div>
       </form>
-    </Dialog>
+    </TypedDialog>
   )
 }

@@ -138,6 +138,8 @@ describe('New document with a saved draft', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('You have a document in progress')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard and start new' }))
+    // Written by the earlier version, whose tab may still be open: discarding it is confirmed.
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Discard this draft?' })).getByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(localStorage.getItem('penfii.doc.newDraft.v1:u1:w')).toBeNull())
   })
 
@@ -148,7 +150,8 @@ describe('New document with a saved draft', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('The place this draft was started is not available')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
-    await waitFor(() => expect(localStorage.getItem('penfii.doc.newDraft.v1:u1:w')).toBeNull())
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Discard this draft?' })).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(Object.keys(localStorage).filter((key) => key.startsWith('penfii.doc.'))).toEqual([]))
   })
 })
 
@@ -308,7 +311,8 @@ describe('Resuming a draft checks how its parent page is shared (PFI-078 #9)', (
     mountWithWhere('/w/w/docs?draft=1&parent=p1')
     await screen.findAllByText('Parent')
     fireEvent.change(await screen.findByRole('textbox', { name: 'Title (required)' }), { target: { value: 'New one' } })
-    await waitFor(() => expect(JSON.parse(localStorage.getItem('penfii.doc.newDraft.v1:u1:w') ?? '{}').context).toEqual({ projectId: null, parentId: 'p1', parentVisibility: 'RESTRICTED' }))
+    const own = `penfii.doc.newDraft.v1:u1:w:${sessionStorage.getItem('penfii.tab.id') ?? ''}`
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(own) ?? '{}').context).toEqual({ projectId: null, parentId: 'p1', parentVisibility: 'RESTRICTED' }))
     localStorage.removeItem('penfii.doc.newDraft.v1:u1:w')
   })
 

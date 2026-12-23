@@ -9,6 +9,7 @@ vi.mock('../../api', () => ({ api }))
 import { ShortMarkdownEdit } from './ShortEdit'
 import { TeamInfoForm } from '../spaces/TeamInfoForm'
 import { I18nProvider } from '../../i18n/I18nProvider'
+import { forgetUnsent, planningScope, unsentTextsUnder } from '../../app/unsent'
 
 // PFI-106: a changed short field follows the existing draft-protection contract (the ticket description's): leaving the page by a
 // link, Back or another route asks first; "keep editing" keeps the text, "discard" leaves; an unchanged field never asks.
@@ -85,5 +86,43 @@ describe.each([
     expect(reload()).toBe(false)
     fireEvent.input(box, { target: { value: 'Changed text' } })
     await waitFor(() => expect(reload()).toBe(true))
+  })
+})
+
+// The note that the screen replacing a closed Project shows (PFI-241): what the person gave up must not come back there.
+describe('the kept note of a changed short text', () => {
+  afterEach(forgetUnsent)
+
+  const goal = (id: string) => <ShortMarkdownEdit value="Old goal" label={id} editLabel={`Edit ${id}`} canEdit maxChars={500} save={vi.fn()} errorText={() => 'x'} unsent={{ scope: planningScope('p', id), part: 'body' }} />
+  const noted = () => unsentTextsUnder(planningScope('p', '')).map((entry) => entry.text).sort()
+
+  async function change(...ids: string[]) {
+    for (const id of ids) fireEvent.click(await screen.findByRole('button', { name: `Edit ${id}` }))
+    const boxes = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLTextAreaElement>('textarea.md-textarea')]
+      expect(found).toHaveLength(ids.length)
+      return found
+    })
+    boxes.forEach((box, index) => fireEvent.input(box, { target: { value: `Changed ${String(index)}` } }))
+    await waitFor(() => expect(noted()).toHaveLength(ids.length))
+  }
+
+  it.each([[['s1']], [['s1', 's2']]])('is dropped when the person answers the leave question with "Discard" (%s)', async (ids) => {
+    const router = mount(<>{ids.map((id) => <div key={id}>{goal(id)}</div>)}</>)
+    await change(...ids)
+    await act(() => router.navigate('/elsewhere'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/elsewhere'))
+    expect(noted()).toEqual([])
+  })
+
+  it('stays after "Keep editing", and when the box goes away without a question', async () => {
+    const router = mount(goal('s1'))
+    await change('s1')
+    await act(() => router.navigate('/elsewhere'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    // The Project closes: another screen takes this one's place, and nobody is asked.
+    cleanup()
+    expect(noted()).toEqual(['Changed 0'])
   })
 })

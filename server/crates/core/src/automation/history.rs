@@ -555,7 +555,7 @@ pub async fn preview(
             .bind(actor)
             .fetch_optional(pool)
             .await?;
-    let names = HashMap::new();
+    let names = views::status_names(pool, &def.scope, &[Some(&view), Some(&before_view)]).await?;
     // A change is previewed against the ticket as it is: before and after are the same, so "changed" is false.
     let variables = views::variables(&VariableInput {
         ticket: Some(&ticket),

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within, act } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
@@ -87,10 +87,10 @@ describe('Managing templates (M33)', () => {
     await waitFor(() => expect(text.value).toBe('# Agenda'))
     fireEvent.change(text, { target: { value: 'Mine' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(await screen.findByText(/Someone changed this template in the meantime/)).toBeTruthy()
+    expect(await screen.findByText(/Someone else saved first/)).toBeTruthy()
     expect((screen.getByLabelText('Template content') as HTMLTextAreaElement).value).toBe('Mine')
     api.getDocTemplate.mockResolvedValue({ ...mine, version: 4, contentMd: 'Theirs' })
-    fireEvent.click(screen.getByRole('button', { name: 'Load the latest (discard my changes)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard mine and show the latest' }))
     await waitFor(() => expect((screen.getByLabelText('Template content') as HTMLTextAreaElement).value).toBe('Theirs'))
     api.updateDocTemplate.mockResolvedValue({ ...mine, version: 5, contentMd: 'Theirs!' })
     fireEvent.change(screen.getByLabelText('Template content'), { target: { value: 'Theirs!' } })
@@ -170,3 +170,104 @@ describe('Managing templates (M33)', () => {
     expect(await screen.findByText(/Only the person who made this template/)).toBeTruthy()
   })
 })
+
+describe('Focus after a template is deleted (PFI-258)', () => {
+  it.each([
+    ['the next one', 't1', 'Start from this', 'Retro'],
+    ['the one before', 't2', 'Start from this', 'Weekly'],
+    ['Close when none is left', 'only', 'Close', null],
+  ])('goes to %s', async (_what, gone, label, row) => {
+    asRole('ADMIN')
+    const list = gone === 'only' ? [mine] : [mine, theirs]
+    const victim = gone === 't2' ? theirs : mine
+    api.getDocTemplates.mockResolvedValue(list)
+    api.deleteDocTemplate.mockImplementation(() => {
+      api.getDocTemplates.mockResolvedValue(list.filter((item) => item !== victim))
+      return Promise.resolve()
+    })
+    const dialog = await openManager()
+    fireEvent.click(await within(dialog).findByRole('button', { name: `Delete “${victim.name}”` }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete template' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(document.activeElement?.textContent).toBe(label))
+    expect(document.activeElement?.closest('li')?.querySelector('strong')?.textContent ?? null).toBe(row)
+  })
+})
+
+describe('A template edited while it changes elsewhere (PFI-253)', () => {
+  const token = (name: string) => `[restricted](penfii:restricted/${name.padEnd(12, '0')})`
+  const stored = (version: number, contentMd: string, name = 'Weekly') => ({ ...mine, name, version, contentMd })
+
+  async function edit(first: object) {
+    api.getDocTemplate.mockResolvedValue(first)
+    const view = mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage templates' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit “Weekly”' }))
+    const text = await screen.findByLabelText('Template content') as HTMLTextAreaElement
+    const name = screen.getByLabelText('Template name') as HTMLInputElement
+    const arrives = async (next: object) => {
+      api.getDocTemplate.mockResolvedValue(next)
+      await act(() => view.client.invalidateQueries({ queryKey: ['doc-template'] }))
+      await act(() => new Promise((done) => setTimeout(done, 20)))
+    }
+    return { ...view, text, name, arrives }
+  }
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+  it('sends the version the editing started from, then lays my text on theirs with the hidden link of the new version', async () => {
+    api.updateDocTemplate.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'changed')).mockResolvedValue({})
+    const { text, name, arrives } = await edit(stored(3, `Intro\n\nSee ${token('old')}`))
+    fireEvent.change(text, { target: { value: `My intro\n\nSee ${token('old')}` } })
+    await arrives(stored(4, `Intro\n\nSee ${token('new')}`, 'Weekly sync'))
+    expect(text.value).toBe(`My intro\n\nSee ${token('old')}`)
+    save()
+    await waitFor(() => expect(api.updateDocTemplate).toHaveBeenCalledTimes(1))
+    expect(api.updateDocTemplate.mock.calls[0]![2]).toEqual({ contentMd: `My intro\n\nSee ${token('old')}`, expectedVersion: 3 })
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply my changes to the latest' }))
+    await waitFor(() => expect(text.value).toBe(`My intro\n\nSee ${token('new')}`))
+    expect(name.value).toBe('Weekly sync')
+    save()
+    await waitFor(() => expect(api.updateDocTemplate).toHaveBeenCalledTimes(2))
+    expect(api.updateDocTemplate.mock.calls[1]![2]).toEqual({ contentMd: `My intro\n\nSee ${token('new')}`, expectedVersion: 4 })
+  })
+
+  it('says which links were left out only while the text comes from that merge', async () => {
+    api.updateDocTemplate.mockRejectedValue(new ApiError(409, 'version_conflict', 'changed'))
+    const { text, arrives } = await edit(stored(3, `See ${token('old')}`))
+    fireEvent.change(text, { target: { value: `My note: see ${token('old')}` } })
+    await arrives(stored(4, 'Nothing more'))
+    save()
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply my changes to the latest' }))
+    expect(await screen.findByText(/could not be carried over were left out/)).toBeTruthy()
+    fireEvent.change(text, { target: { value: 'Settled' } })
+    save()
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard mine and show the latest' }))
+    await waitFor(() => expect(text.value).toBe('Nothing more'))
+    expect(screen.queryByText(/were left out/)).toBeNull()
+  })
+
+  it('marks overlapping lines and does not save while a mark is left', async () => {
+    api.updateDocTemplate.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'changed'))
+    const { text, arrives } = await edit(stored(3, 'Agenda'))
+    fireEvent.change(text, { target: { value: 'Mine' } })
+    await arrives(stored(4, 'Theirs'))
+    save()
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply my changes to the latest' }))
+    await waitFor(() => expect(text.value).toContain('Theirs'))
+    expect(text.value).toContain('Mine')
+    expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it.each([
+    ['changed', 'My text', ['My text']],
+    ['left alone', 'Agenda', []],
+  ])('shows nothing of a template that was %s and then deleted, but what was typed', async (_case, typed, boxes) => {
+    const { text, client } = await edit(stored(3, 'Agenda'))
+    fireEvent.change(text, { target: { value: typed } })
+    api.getDocTemplate.mockRejectedValue(new ApiError(404, 'not_found', 'gone'))
+    await act(() => client.invalidateQueries({ queryKey: ['doc-template'] }))
+    expect(await screen.findByText('This template was deleted.')).toBeTruthy()
+    expect(screen.queryByLabelText('Template content')).toBeNull()
+    expect([...document.querySelectorAll<HTMLTextAreaElement>('.access-ended textarea')].map((box) => box.value)).toEqual(boxes)
+  })
+})
+

@@ -36,7 +36,7 @@ export function PersonPicker({
   return (
     <div className="person-picker">
       <Field label={label}>
-        <input value={query} onChange={(event) => setQuery(event.target.value)} />
+        <input data-lookup value={query} onChange={(event) => setQuery(event.target.value)} />
       </Field>
       {results.isError ? (
         // A search the person may not run says so; any other failure keeps the typed name and offers another try (PFI-089).

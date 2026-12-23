@@ -8,6 +8,7 @@ import type { timelineKo } from '../modules/work/timelineMessages'
 import type { reportKo } from '../modules/work/reportMessages'
 import type { consentScreenKo } from '../pages/consentScreenMessages'
 import type { pdfScreenKo } from '../modules/files/pdfScreenMessages'
+import type { auditScreenKo } from '../modules/admin/auditScreenMessages'
 
 export const LOCALE_STORAGE_KEY = 'penfii.locale'
 
@@ -15,7 +16,7 @@ export type Locale = 'ko-KR' | 'en-US'
 
 /**
  * Every text key. The Korean catalog and its lazy parts (see `catalog.ts`) define the set; the English ones must have exactly the same keys.
- * A key of a part is only in the catalog once the part is loaded (`useCatalogPart`).
+ * A key of a part is only in the catalog once the part is loaded (`CatalogPart`).
  */
 export type MessageKey =
   | keyof typeof ko
@@ -28,6 +29,7 @@ export type MessageKey =
   | keyof typeof reportKo
   | keyof typeof consentScreenKo
   | keyof typeof pdfScreenKo
+  | keyof typeof auditScreenKo
 
 export type Catalog = Record<MessageKey, string>
 

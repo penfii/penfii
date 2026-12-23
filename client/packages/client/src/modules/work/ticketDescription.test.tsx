@@ -15,6 +15,7 @@ vi.mock('../../api', () => ({ api }))
 
 import { DescriptionSection } from './TicketPanel'
 import { renderWithProviders } from '../../test/renderWithProviders'
+import { forgetUnsent, unsentTexts } from '../../app/unsent'
 
 const ticket = (descriptionMd: string) => ({ id: 't1', workspaceId: 'w1', revisionNo: 4, descriptionMd } as unknown as Ticket)
 
@@ -69,6 +70,20 @@ describe('Ticket description in Markdown', () => {
     cleanup()
     view('same', vi.fn(), false)
     expect(screen.queryByRole('button', { name: 'Edit description' })).toBeNull()
+  })
+
+  it('says next to Save that a failed file is what stops it, until the file is removed', async () => {
+    api.createFile.mockRejectedValue(new Error('offline'))
+    view('before')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit description' }))
+    const box = await screen.findByRole('textbox', { name: 'Description' })
+    fireEvent.change(box, { target: { value: 'changed' } })
+    fireEvent.drop(box, { dataTransfer: { files: [new File(['x'], 'a.txt')], types: ['Files'] } })
+    expect(await screen.findByText('To save, retry or remove the files that failed to upload.')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file: a.txt' }))
+    await waitFor(() => expect(screen.queryByText('To save, retry or remove the files that failed to upload.')).toBeNull())
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
   it('asks before throwing a changed text away with Escape', async () => {
@@ -128,6 +143,17 @@ describe('Leaving a changed description through the history (PFI-049)', () => {
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the description?' })).getByRole('button', { name: 'Keep editing' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(router.state.location.search).toContain('ticket%3At1')
+  })
+
+  it('drops the note of the text with "Discard", so it does not come back on the screen of a closed Ticket', async () => {
+    forgetUnsent()
+    const router = routed()
+    await edit('changed')
+    await waitFor(() => expect(unsentTexts('ticket:t1')).toHaveLength(1))
+    void router.navigate(-1)
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Leave the description?' })).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(where(router)).toBe(board))
+    expect(unsentTexts('ticket:t1')).toEqual([])
   })
 
   it('lets Back through at once when the text is unchanged', async () => {

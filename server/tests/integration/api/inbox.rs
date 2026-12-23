@@ -1964,3 +1964,195 @@ async fn a_preview_names_only_active_members(pool: PgPool) {
     );
     assert!(after.contains("is on it"), "{after}");
 }
+
+/// The items a person has that are about one comment, as (kind, commentId of the link).
+async fn comment_items(world: &World, cookie: &str, ws: Uuid, comment: &Value) -> Vec<String> {
+    inbox(world, cookie, ws, "").await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["params"]["commentId"] == comment["id"])
+        .map(|i| i["kind"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn comment_on(world: &World, cookie: &str, ticket: &str, body: String) -> Value {
+    let (s, v) = post_as(
+        world,
+        cookie,
+        &format!("/v1/tickets/{ticket}/comments"),
+        &Uuid::new_v4().to_string(),
+        json!({"bodyMd":body}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    v
+}
+
+fn at(user: Uuid) -> String {
+    format!("[@](penfii:user/{user}) ")
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_mention_in_a_ticket_comment_notifies_once_and_only_people_who_may_read(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("mention-{}", Uuid::new_v4())).await;
+    let (w_id, w) = member(world, ws, "watcher").await;
+    let (r_id, r) = member(world, ws, "reader").await;
+    let (q_id, q) = member(world, ws, "quiet").await;
+    let (x_id, x) = member(world, ws, "outside").await;
+    let o = world.owner_cookie.clone();
+    let owner = world.owner_id;
+    let (project_id, _) = new_project(world, ws, "Mentions").await;
+    for user in [w_id, r_id, q_id] {
+        grant_user(world, &project_id, user, "VIEWER").await;
+    }
+    let (_, ticket) = make_ticket(
+        world,
+        &project_id,
+        "mention-1",
+        json!({"title":"Talk here","assigneeId":w_id}),
+    )
+    .await;
+    let id = ticket["id"].as_str().unwrap();
+    let (s, p, _) = call(&world.app, "PUT", "/v1/me/notification-preferences", Some(&q), None,
+        Some(json!({"level":"DIRECT_ONLY","dnd":{"enabled":false,"schedule":null,"snoozeUntil":null},"external":{},"expectedVersion":0}))).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    attention_now(ws, world).await;
+
+    // Someone who does not exist is no reason to refuse what was accepted before.
+    let nobody = Uuid::new_v4();
+    let text = format!(
+        "{}{}{}{}{}hello",
+        at(w_id),
+        at(q_id),
+        at(x_id),
+        at(nobody),
+        at(owner)
+    );
+    let comment = comment_on(world, &o, id, text.clone()).await;
+    attention_now(ws, world).await;
+    // The watcher gets the mention and not also the comment; DIRECT_ONLY keeps a mention.
+    assert_eq!(
+        comment_items(world, &w, ws, &comment).await,
+        ["mention.user"]
+    );
+    assert_eq!(
+        comment_items(world, &q, ws, &comment).await,
+        ["mention.user"]
+    );
+    assert!(comment_items(world, &x, ws, &comment).await.is_empty());
+    assert!(comment_items(world, &o, ws, &comment).await.is_empty());
+    assert!(comment_items(world, &r, ws, &comment).await.is_empty());
+    let item = inbox(world, &w, ws, "?type=mentions").await["items"][0].clone();
+    assert_eq!(
+        item["link"],
+        json!({"type":"ticket","ticketId":id,"projectId":project_id,"commentId":comment["id"]})
+    );
+    assert_eq!(item["params"]["projectId"], json!(project_id));
+
+    // An edit notifies the people it adds, not those who were already there.
+    let (s, edited, _) = call(
+        &world.app,
+        "PATCH",
+        &format!(
+            "/v1/tickets/{id}/comments/{}",
+            comment["id"].as_str().unwrap()
+        ),
+        Some(&o),
+        None,
+        Some(json!({"bodyMd":format!("{text} {}", at(r_id))})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{edited}");
+    attention_now(ws, world).await;
+    assert_eq!(
+        comment_items(world, &r, ws, &comment).await,
+        ["mention.user"]
+    );
+    assert_eq!(
+        comment_items(world, &w, ws, &comment).await,
+        ["mention.user"]
+    );
+
+    // A comment given with a change of status mentions too.
+    let done: Uuid = sqlx::query_scalar(
+        "SELECT id FROM penfii.workflow_statuses WHERE project_id=$1::uuid AND category='DONE' LIMIT 1",
+    )
+    .bind(&project_id)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let (s, moved) = post_as(
+        world,
+        &o,
+        &format!("/v1/tickets/{id}/commands/change-status"),
+        "mention-move",
+        json!({"expectedRevision":ticket["revisionNo"],"statusId":done,"comment":format!("{}finished", at(r_id))}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{moved}");
+    attention_now(ws, world).await;
+    let mentions = inbox(world, &r, ws, "?type=mentions").await;
+    assert_eq!(mentions["items"].as_array().unwrap().len(), 2, "{mentions}");
+
+    // A Ticket of a private channel: a Project member outside the channel learns nothing.
+    let (s, locked, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/channels"),
+        Some(&o),
+        None,
+        Some(json!({"name":"mention-locked","visibility":"PRIVATE","teamId":null,"projectId":project_id})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{locked}");
+    sqlx::query("UPDATE penfii.tickets SET channel_id=$2 WHERE id=$1")
+        .bind(Uuid::parse_str(id).unwrap())
+        .bind(Uuid::parse_str(locked["id"].as_str().unwrap()).unwrap())
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let hidden = comment_on(world, &o, id, format!("{}secret", at(r_id))).await;
+    attention_now(ws, world).await;
+    assert!(comment_items(world, &r, ws, &hidden).await.is_empty());
+}
+
+/// An event written by v0.7.1 has no mentioned ids; it is handled as before.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_comment_event_without_mention_facts_is_still_a_comment(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let ws = workspace(world, &format!("mention-old-{}", Uuid::new_v4())).await;
+    let (w_id, w) = member(world, ws, "watcher").await;
+    let o = world.owner_cookie.clone();
+    let (project_id, _) = new_project(world, ws, "Old events").await;
+    grant_user(world, &project_id, w_id, "VIEWER").await;
+    let (_, ticket) = make_ticket(
+        world,
+        &project_id,
+        "mention-old-1",
+        json!({"title":"Talk here","assigneeId":w_id}),
+    )
+    .await;
+    attention_now(ws, world).await;
+    let comment = comment_on(
+        world,
+        &o,
+        ticket["id"].as_str().unwrap(),
+        format!("{}hello", at(w_id)),
+    )
+    .await;
+    let changed = sqlx::query(
+        "UPDATE penfii.domain_events SET facts = facts - 'mentionedUserIds' WHERE workspace_id=$1 AND event_kind='ticket.commented'",
+    )
+    .bind(ws)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    attention_now(ws, world).await;
+    assert_eq!(
+        comment_items(world, &w, ws, &comment).await,
+        ["ticket.commented"]
+    );
+}

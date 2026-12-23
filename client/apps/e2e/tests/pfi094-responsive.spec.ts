@@ -57,6 +57,7 @@ async function checkScreens(page: Page, theme: 'light' | 'dark', widths: number[
     { url: `${base}/search?q=layout`, ready: '.search-page' },
     { url: chat.path, ready: '.conversation .composer' },
     { url: chat.thread, ready: '.thread-column .composer' },
+    { url: `${base}/directory`, ready: '.teams-page' },
     { url: `${base}/directory?screen=1`, ready: '.teams-page' },
     { url: `${base}/directory/teams`, ready: '.teams-page' },
     { url: `${base}/directory/members`, ready: '.teams-page' },

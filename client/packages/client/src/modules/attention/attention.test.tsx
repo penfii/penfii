@@ -214,6 +214,8 @@ describe('Inbox', () => {
     expect(inboxHref('w', { type: 'message', messageId: 'm', conversationId: 'c', threadRootId: null })).toBe('/w/w/c/c?message=m')
     expect(inboxHref('w', { type: 'message', messageId: 'm', conversationId: null, threadRootId: null })).toBeNull()
     expect(inboxHref('w', { type: 'project', projectId: 'p' })).toBe('/w/w/projects/p')
+    expect(inboxHref('w', { type: 'ticket', ticketId: 't', projectId: 'p' })).toBe('/w/w/projects/p/work?panel=ticket:t')
+    expect(inboxHref('w', { type: 'ticket', ticketId: 't', projectId: 'p', commentId: 'c' })).toBe('/w/w/projects/p/work?panel=ticket:t&comment=c')
   })
 })
 
