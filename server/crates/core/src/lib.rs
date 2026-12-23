@@ -59,6 +59,7 @@ pub mod reference_candidates;
 pub mod references;
 pub mod reminders;
 pub mod reports;
+pub mod retention;
 pub mod scope;
 pub mod search;
 pub mod space_lifecycle;

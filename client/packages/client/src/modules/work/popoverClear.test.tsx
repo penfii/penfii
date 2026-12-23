@@ -5,8 +5,9 @@ import { Popover } from './Popover'
 
 const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) })
 
-/** A button low in a column, a composer standing at the foot of the column, a window 600 px high. */
-function open(naturalHeight: number) {
+/** A button low in a column, a composer standing at the foot of the column, a window 600 px high. The list the button is in
+ * starts at `listTop`, under the header of the column. */
+function open(naturalHeight: number, listTop = 0) {
   vi.stubGlobal('innerHeight', 600)
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
     const limit = Number.parseFloat(this.style.maxHeight)
@@ -15,9 +16,10 @@ function open(naturalHeight: number) {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     if (this.classList.contains('composer')) return rect(525, 600)
     if (this.classList.contains('author-link')) return rect(400, 420)
+    if (this.classList.contains('scroller')) return rect(listTop, 525)
     return rect(424, 424 + naturalHeight)
   })
-  render(<div className="column"><Popover label="Ana" className="author-link" clearOf=".composer">{() => <p>card</p>}</Popover><div className="composer" /></div>)
+  render(<div className="column"><div className="scroller"><Popover label="Ana" className="author-link" clearOf=".composer">{() => <p>card</p>}</Popover></div><div className="composer" /></div>)
   fireEvent.click(screen.getByRole('button', { name: 'Ana' }))
   return screen.getByRole('dialog')
 }
@@ -38,5 +40,17 @@ describe('a Popover that must stay clear of the composer at the foot of its colu
     const panel = open(900)
     expect(panel.classList.contains('above')).toBe(true)
     expect(panel.style.maxHeight).toBe('388px')
+  })
+
+  it('never goes above the list it is in, which would cut it under the header of the column', () => {
+    const panel = open(900, 72)
+    expect(panel.classList.contains('above')).toBe(true)
+    expect(panel.style.maxHeight).toBe('316px')
+  })
+
+  it('opens below its button when the room up to the header is the smaller one', () => {
+    const panel = open(900, 310)
+    expect(panel.classList.contains('above')).toBe(false)
+    expect(panel.style.maxHeight).toBe('96px')
   })
 })

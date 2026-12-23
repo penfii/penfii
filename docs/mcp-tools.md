@@ -273,13 +273,13 @@ from the server: reconnect it, or re-list the tools in the client. Every answer 
 
 ### Catalog size
 
-The full catalog under the standard Workspace policy is 261 tools and 296,260 bytes as a compact JSON
-array (roughly 74,065 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
-measured 2026-12-21 with `measure_catalog` on the v0.7.0 release branch).
-Descriptions are 60,390 bytes, input schemas 131,999, and the rest is annotations, security schemes and
+The full catalog under the standard Workspace policy is 261 tools and 296,556 bytes as a compact JSON
+array (roughly 74,139 tokens if a token is counted as 4 bytes, a rough rule rather than a tokenizer;
+measured 2026-12-22 with `measure_catalog` on the v0.7.1 release branch).
+Descriptions are 60,551 bytes, input schemas 132,134, and the rest is annotations, security schemes and
 `_meta`. The Automation tools (PFI-072, with the parity tools after it) are 19 of them under the standard
 policy (23 when administrative and destructive tools are allowed: activating, enabling, re-approving and
-deleting a rule are hidden by default) and 20,822 bytes, 7.1% of the catalog (measured 2026-12-18).
+deleting a rule are hidden by default) and 20,818 bytes, 7.0% of the catalog.
 From the repository root, `tools/mcp-bench/response-sizes.sh` starts a throwaway PostgreSQL server on a
 random loopback port and prints the measurement. The direct command,
 `cargo test --test integration -- measure_catalog --ignored --nocapture` in `server/`, also needs
@@ -386,13 +386,24 @@ also accept `response: "summary"` to omit the page content from the write answer
 revision, `changed` and warnings. The [fixture measurements](../tools/mcp-bench/README.md#response-size-baseline-pfi-016)
 include the wire size and verify where the notice appears.
 
+`workspace_overview` answers in full while the whole JSON-RPC response body is at most 16 KB (16,384 bytes).
+A larger Workspace is answered in part: every list (`teams`, `projects`, `channels`, `dms`) gets a share of the room, and
+the answer adds `truncated` (cut list -> how many of it you can see), `nextCursor` (cut list -> where to go on) and a
+one-sentence `notice`. Call it again with `section` (one of the four) and `cursor` (that list's `nextCursor`) for the
+rest, until the answer has no `nextCursor`; such an answer holds only the list asked for. Teams, Projects and Channels
+are in name order; direct messages of a cut or paged list are oldest first (the whole answer lists them by last
+message). The cursor is a position in the list as it is when asked, so a list that changes between two calls can
+repeat or skip an item.
+
 ## What a risk class rests on
 
 The class follows what the action does to data, which Core decides, and not who may run it.
 Deleting a Ticket or Doc comment is **Destructive**: the Ticket comment's text is overwritten and its
 files are removed, the Doc comment's files are removed, and the product keeps no copy to restore.
 Deleting a message is **Write**: the earlier text stays in the message history and a repeat is
-harmless. Changing who can read a Doc (`doc_set_visibility`, `doc_set_participants`), Team and channel
+harmless. Its files are not erased either: they are kept with that history, nobody can download them,
+and they are removed only when the channel or its Project is deleted for good (files of deleted direct
+messages stay). Changing who can read a Doc (`doc_set_visibility`, `doc_set_participants`), Team and channel
 members and creating Projects are **Write**, as in the web app, where Core's manage rights and
 self-promotion rules apply unchanged. Because showing a page to more people cannot be taken back, the
 answer of `doc_set_visibility` and `doc_set_participants` has a `change` object (what was added,
@@ -555,7 +566,8 @@ again, so neither is credited to a call. No token or secret is stored with any o
 
 A write that takes `idempotencyKey` returns the first result when the same key comes with the same
 request, refuses the same key with a different request (`idempotency_conflict`), and without a key may
-write twice. Keys belong to the person. Channel names are not unique: `channel_create` with a name that
+write twice. Keys belong to the person and are remembered for **at least 7 days**; after that a repeated call is a
+new one (it writes again, and a write with `expectedRevision` answers `version_conflict`). Channel names are not unique: `channel_create` with a name that
 is already used makes another channel, so a client retries it with the same key, not by its name.
 
 **Which tools take a key.** Every tool whose repeat would make a second thing a person can see, unless the
@@ -897,5 +909,5 @@ Tool names are `<area>_<action>`. Ids come from the tool named in the descriptio
 | Tool | Scope | Risk | What it does |
 | `workspace_list` | `workspace:read` | read | List the Workspaces the signed-in person belongs to and where MCP access is turned on |
 | `workspace_mcp_policy` | `workspace:read` | read | Show which kinds of MCP access (write, destructive, administrative) a Workspace administrator has allowed |
-| `workspace_overview` | `workspace:read` | read | Show the Teams, Projects, Channels and direct messages the person can see in one Workspace |
+| `workspace_overview` | `workspace:read` | read | Show the Teams, Projects, Channels and direct messages the person can see in one Workspace. A large Workspace is answered in part (16 KB): `truncated` gives the totals of the cut lists and `notice` says how to read the rest with `section` and `cursor` |
 | `workspace_web_only` | `workspace:read` | read | List what MCP never does directly (account security, push registration, role changes to OWNER/ADMIN, forced removal, permanent delete, webhook secrets, admin recovery) and where in the web app a person does it |

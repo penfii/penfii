@@ -4,10 +4,11 @@
 //! only parses, requires a recent sign-in for the destructive ones, and tells open sockets that a
 //! person's access changed.
 
-use axum::Json;
-use axum::extract::{Path, State};
+use crate::extract::Path;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use penfii_core::{ChangeNotice, admin, conversation, docs, project_access, ticket_lifecycle};
 use serde::Deserialize;
 use serde_json::json;
@@ -123,6 +124,7 @@ async fn list_members(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TeamMemberBody {
     role: String,
 }
@@ -210,7 +212,9 @@ async fn recover_project_admin(
     RecentActor(user_id): RecentActor,
     Body(body): Body<RecoverAdminBody>,
 ) -> Result<Response, ApiError> {
-    let recovery = project_access::recover_admin(&state.pool, user_id, id, body.user_id).await?;
+    let (recovery, notices) =
+        project_access::recover_admin(&state.pool, user_id, id, body.user_id).await?;
+    state.publish(notices);
     Ok(Json(recovery).into_response())
 }
 
@@ -454,7 +458,7 @@ async fn workspace_ticket_archive(
 /// Liveness: the process answers. It touches nothing else, so a database outage does not make an
 /// orchestrator restart a healthy process.
 async fn healthz() -> Response {
-    Json(json!({"status": "ok"})).into_response()
+    (Extension(crate::Probe), Json(json!({"status": "ok"}))).into_response()
 }
 
 /// How long each readiness check may take. The checks run at the same time, so the answer comes
@@ -552,5 +556,20 @@ async fn readyz(State(state): State<AppState>) -> Response {
             });
         }
     }
-    (code, Json(body)).into_response()
+    // Only differences: how much there is of anything is not for whoever can reach this route.
+    if let Some(check) = state
+        .health
+        .as_ref()
+        .and_then(|health| health.index_check())
+    {
+        body["searchIndex"] = json!({
+            "checkedAt": check.checked_at,
+            "compared": check.pending == 0 && !check.moved,
+            "drift": check.drift().map(|count| json!({
+                "kind": count.kind,
+                "difference": count.indexed - count.expected,
+            })).collect::<Vec<_>>(),
+        });
+    }
+    (code, Extension(crate::Probe), Json(body)).into_response()
 }

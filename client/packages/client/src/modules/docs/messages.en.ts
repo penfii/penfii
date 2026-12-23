@@ -97,7 +97,7 @@ export const docsEn: Record<keyof typeof docsKo, string> = {
   'docs.trash.alreadyRestored': 'Someone else has already restored it.',
   'docs.trash.erased': 'This document was deleted for good and cannot be found.',
   'docs.trash.restoreForbidden': 'Only a manager of the document can restore it.',
-  'docs.trash.projectArchived': 'The Project is archived, so it cannot be restored.',
+  'docs.trash.projectArchived': 'The Project is archived, so it cannot be restored or erased.',
   'docs.trash.pick.title': 'Choose where to restore it',
   'docs.trash.pick.lead': 'The original place cannot be used. Only places you may use are shown.',
   'docs.trash.pick.top': 'Space documents (top level)',

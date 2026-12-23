@@ -94,8 +94,12 @@
   text-align: start;
   overflow-wrap: anywhere;
 }
-/* The name wraps before the key does: a key breaks only when it would take nearly half of the row (large text). */
-.doc-group-key { flex: none; max-width: 45%; overflow-wrap: anywhere; padding: 0 0.35rem; border-radius: 4px; background: var(--bg-muted); color: var(--text-secondary); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; }
+/* The name wraps before the key does. In a narrow heading (the desktop sidebar) the key may take up to 60%, so that the widest
+   one, ten Ws, stays on one line, and on two at twice the text size. */
+.doc-group-key { flex: none; max-width: max(45%, min(60%, 140px)); overflow-wrap: anywhere; padding: 0 0.35rem; border-radius: 4px; background: var(--bg-muted); color: var(--text-secondary); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; }
+/* Where less than 2em is left for the name beside the key (large text in the sidebar), the name takes a line of its own. */
+.doc-group:has(> .doc-group-name) { flex-wrap: wrap; }
+.doc-group-name { flex: 1 1 2em; min-width: 0; }
 .doc-group-count { margin-left: auto; color: var(--text-muted); font-size: 0.75rem; }
 /* Shown only while a Doc is dragged: an empty Project to drop it into. */
 .doc-drop-project { margin-top: 0.2rem; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--text-secondary); cursor: copy; }

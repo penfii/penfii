@@ -171,18 +171,21 @@ pub async fn move_to_project(
     let mut both = [source_project, target];
     both.sort();
     for id in both {
-        sqlx::query("SELECT id FROM penfii.projects WHERE id=$1 FOR NO KEY UPDATE")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+        crate::planning::lock_project(&mut tx, id).await?;
     }
-    let root = locked_editable_ticket(&mut tx, actor_id, ticket_id).await?;
-    if root.project_id != source_project {
+    // Checked before the Ticket is locked: a Ticket that moved while this command waited is in a Project whose lock
+    // this command does not hold.
+    let now: Uuid = sqlx::query_scalar("SELECT project_id FROM penfii.tickets WHERE id=$1")
+        .bind(ticket_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if now != source_project {
         return Err(CoreError::conflict(
             "same_project",
             "the Ticket moved meanwhile",
         ));
     }
+    let root = locked_editable_ticket(&mut tx, actor_id, ticket_id).await?;
     if root.workspace_id != workspace {
         return Err(CoreError::validation(
             "the target project must be in the same workspace",

@@ -3,9 +3,10 @@
 //! A subscription belongs to the person and to one browser; it is not tied to the session, so
 //! signing out does not remove it. Someone else's subscription is not found.
 
+use crate::extract::Path;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
@@ -35,6 +36,7 @@ async fn public_key(State(state): State<AppState>, Actor(_): Actor) -> Result<Re
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Keys {
     p256dh: String,
     auth: String,
@@ -43,9 +45,13 @@ struct Keys {
 /// The shape `PushSubscription.toJSON()` gives, plus an optional label for the device.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct SubscribeBody {
     endpoint: String,
     keys: Keys,
+    /// Part of what `toJSON()` gives; nothing is done with it.
+    #[serde(default, rename = "expirationTime")]
+    _expiration_time: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     user_agent: Option<String>,
     #[serde(default)]

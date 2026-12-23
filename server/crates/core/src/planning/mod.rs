@@ -22,7 +22,7 @@ pub use milestones::{
     set_milestones, update_milestone,
 };
 pub use order::Placement;
-pub(crate) use order::{append_order, lock_project, reposition};
+pub(crate) use order::{append_order, lock_project, lock_ticket_project, reposition};
 pub use sprint_archive::{
     ArchiveCounts, SprintArchive, archive_schedule, cancel_archive, reschedule_archive, run_due,
     run_due_notices, spawn as spawn_archive_scheduler, sprint_project_id,

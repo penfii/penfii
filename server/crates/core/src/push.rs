@@ -729,8 +729,8 @@ pub async fn unsubscribe(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<(), C
     Ok(())
 }
 
-/// The devices a push goes to: those of people whose account is on. A disabled account keeps its
-/// rows (switching it back on resumes them) but is not sent to.
+/// The devices a push goes to: those of people whose account is on. Disabling an account removes its rows
+/// (`admin::end_all_access`); the filter covers a row written while that happens.
 async fn subscriptions_for_push(
     pool: &PgPool,
     user_id: Uuid,

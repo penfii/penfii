@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import type { MessageKey } from '../../i18n/messages'
 import { Link, useSearchParams } from 'react-router'
 import { useIsMobile } from '../../design/useIsMobile'
@@ -418,6 +418,7 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
   const [zone, setZone] = useState('')
   const [unit, setUnit] = useState<'' | EstimateUnit>('')
   const [busy, setBusy] = useState(false)
+  const keyFor = useRetryKey()
   const ready = name.trim() !== '' && starts !== '' && ends !== '' && ends >= starts && shortLength(goal) <= SHORT_TEXT_MAX
 
   async function create(event: FormEvent) {
@@ -425,7 +426,8 @@ function SprintCreateDialog({ projectId, startsAfter, run, onDone }: { projectId
     if (focusFirstOver(event.currentTarget)) return
     if (!ready || busy) return
     setBusy(true)
-    const ok = await run(() => api.createSprint(projectId, { name: name.trim(), ...(shortText(goal) ? { goal: shortText(goal) } : {}), startsOn: starts, endsOn: ends, ...(zone.trim() ? { timeZone: zone.trim() } : {}), ...(unit ? { estimateUnit: unit } : {}) }, newIdempotencyKey()))
+    const body = { name: name.trim(), ...(shortText(goal) ? { goal: shortText(goal) } : {}), startsOn: starts, endsOn: ends, ...(zone.trim() ? { timeZone: zone.trim() } : {}), ...(unit ? { estimateUnit: unit } : {}) }
+    const ok = await run(() => api.createSprint(projectId, body, keyFor(body)))
     setBusy(false)
     if (ok) onDone()
   }
@@ -668,19 +670,34 @@ function MilestoneSection({ projectId, workspaceId, planning, run }: { projectId
   )
 }
 
+/**
+ * The Idempotency-Key of a create form: a retry of the same content reuses it, so a request whose answer was lost does not
+ * create twice (PFI-215); changed content is a new request. The dialog closes on success, which forgets the key.
+ */
+function useRetryKey(): (body: object) => string {
+  const sent = useRef<{ signature: string; key: string } | null>(null)
+  return (body) => {
+    const signature = JSON.stringify(body)
+    if (sent.current?.signature !== signature) sent.current = { signature, key: newIdempotencyKey() }
+    return sent.current.key
+  }
+}
+
 function MilestoneCreateDialog({ projectId, run, onDone }: { projectId: string; run: Run; onDone: () => void }) {
   const { t } = useI18n()
   const [name, setName] = useState('')
   const [target, setTarget] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
+  const keyFor = useRetryKey()
 
   async function create(event: FormEvent) {
     event.preventDefault()
     if (focusFirstOver(event.currentTarget)) return
     if (!name.trim() || busy || shortLength(description) > SHORT_TEXT_MAX) return
     setBusy(true)
-    const ok = await run(() => api.createMilestone(projectId, { name: name.trim(), ...(shortText(description) ? { description: shortText(description) } : {}), targetOn: target || null }, newIdempotencyKey()))
+    const body = { name: name.trim(), ...(shortText(description) ? { description: shortText(description) } : {}), targetOn: target || null }
+    const ok = await run(() => api.createMilestone(projectId, body, keyFor(body)))
     setBusy(false)
     if (ok) onDone()
   }

@@ -579,7 +579,7 @@ async fn full_flow_tokens_tools_refresh_and_revocation(pool: PgPool) {
     .await;
     assert_eq!(
         discover.body["result"]["supportedVersions"],
-        json!(["2026-07-28", "2025-11-25"])
+        json!(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"])
     );
 
     // Refresh rotation: a new pair; the old access token stops working at once.
@@ -1329,7 +1329,7 @@ async fn protocol_eras_and_headers(pool: PgPool) {
     assert_eq!(unsupported.body["error"]["code"], -32022);
     assert_eq!(
         unsupported.body["error"]["data"]["supported"],
-        json!(["2026-07-28", "2025-11-25"])
+        json!(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"])
     );
     // Header mismatch / missing -> 400 -32020.
     let mismatch = mcp(
@@ -4094,4 +4094,62 @@ async fn a_refused_decision_leaves_the_request_and_a_denial_keeps_the_existing_c
     .await;
     assert_eq!(read.status, StatusCode::OK, "{:?}", read.body);
     assert!(read.header("www-authenticate").is_none());
+}
+
+/// PFI-210: a save of the MCP policy that names the version it was made from does not overwrite a change made
+/// meanwhile; one that names none saves as before.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_policy_save_from_an_older_version_is_refused(pool: PgPool) {
+    let env = setup(pool).await;
+    let path = format!("/v1/workspaces/{}/mcp-policy", env.workspace_id);
+    let body = |write: bool, version: Option<i64>| {
+        let mut body = json!({"mcpEnabled": true, "allowWrite": write, "allowDestructive": false, "allowAdministrative": false});
+        if let Some(version) = version {
+            body["expectedVersion"] = json!(version);
+        }
+        body
+    };
+    let put = async |write: bool, version: Option<i64>| {
+        api(
+            &env.app,
+            "PUT",
+            &path,
+            Some(&env.owner_cookie),
+            Some(body(write, version)),
+        )
+        .await
+    };
+    let read = async || api(&env.app, "GET", &path, Some(&env.owner_cookie), None).await;
+    assert_eq!(read().await.body["version"], 0);
+
+    // A version that was never stored is as stale as an old one.
+    assert_eq!(put(true, Some(1)).await.status, StatusCode::CONFLICT);
+    // Two first saves from the same version: one of them is refused.
+    let (first, second) = tokio::join!(put(true, Some(0)), put(false, Some(0)));
+    let mut statuses = [first.status, second.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(read().await.body["version"], 1);
+
+    let saved = put(false, Some(1)).await;
+    assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+    assert_eq!(saved.body["version"], 2);
+    let stale = put(true, Some(1)).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{:?}", stale.body);
+    assert_eq!(stale.body["code"], "version_conflict");
+    assert_eq!(read().await.body["allowWrite"], false);
+
+    // A client of v0.7.0 sends no version and saves as it did.
+    let unversioned = put(true, None).await;
+    assert_eq!(unversioned.status, StatusCode::OK, "{:?}", unversioned.body);
+    assert_eq!(unversioned.body["version"], 3);
+    assert_eq!(unversioned.body["allowWrite"], true);
+    // Refused saves are not in the audit log.
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM penfii.audit_entries WHERE action_code = 'workspace.mcp_policy_changed'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 3);
 }

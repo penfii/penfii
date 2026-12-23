@@ -143,9 +143,12 @@ button.reply-count { border: 0; background: transparent; padding: 0; font: inher
   color: inherit;
   cursor: pointer;
 }
-.person-card { display: grid; gap: var(--space-3); min-width: 14rem; }
-/* A person in many Teams: the list scrolls inside the card, so the card's action stays in reach. */
-.person-card .person-teams { max-height: 9rem; overflow-y: auto; overscroll-behavior: contain; }
+.person-card { display: flex; flex-direction: column; gap: var(--space-3); min-width: 14rem; min-height: 0; }
+.person-card > * { flex: none; }
+/* A person in many Teams: the list scrolls inside the card, and gives way first where the card has little room, so the card's
+   action stays in reach. */
+.person-card > .person-teams { flex: 0 1 auto; min-height: 2.5rem; max-height: 9rem; overflow-y: auto; overscroll-behavior: contain; }
+.pop-panel:has(> .person-card) { display: flex; flex-direction: column; }
 .crop-frame {
   position: relative;
   width: 240px;

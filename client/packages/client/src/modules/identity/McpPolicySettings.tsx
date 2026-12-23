@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { QueryError } from '../../ui/QueryError'
-import type { McpPolicyInput } from '@penfii/api-client'
+import { isApiError, type McpPolicy, type McpPolicyInput } from '@penfii/api-client'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api'
 import { useI18n } from '../../i18n/I18nProvider'
@@ -17,6 +17,17 @@ const FLAGS: { key: keyof McpPolicyInput; label: MessageKey }[] = [
   { key: 'allowAdministrative', label: 'mcpPolicy.administrative' },
 ]
 
+/** The checkboxes, and the stored policy they started from. */
+type Draft = { workspaceId: string; version: number; base: McpPolicyInput; values: McpPolicyInput }
+
+function draftOf(policy: McpPolicy): Draft {
+  const { workspaceId, version, mcpEnabled, allowWrite, allowDestructive, allowAdministrative } = policy
+  const values = { mcpEnabled, allowWrite, allowDestructive, allowAdministrative }
+  return { workspaceId, version, base: values, values }
+}
+
+const edited = (draft: Draft) => FLAGS.some(({ key }) => draft.values[key] !== draft.base[key])
+
 /**
  * Workspace MCP Policy: a switch per class of MCP capability. It can only restrict; it does not
  * grant anything. Everyone in the Workspace can read it, owners and admins can change it.
@@ -30,16 +41,17 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
   const workspaces = useQuery(queries.workspaces())
   const role = workspaces.data?.find((workspace) => workspace.id === workspaceId)?.role
   const canEdit = role === 'OWNER' || role === 'ADMIN'
-  const [draft, setDraft] = useState<McpPolicyInput | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const { run, dialog } = useReauth()
 
+  const [conflict, setConflict] = useState(false)
+
+  // A newer policy replaces the checkboxes only while nobody has changed them.
   useEffect(() => {
-    if (policy.data) {
-      const { mcpEnabled, allowWrite, allowDestructive, allowAdministrative } = policy.data
-      setDraft({ mcpEnabled, allowWrite, allowDestructive, allowAdministrative })
-    }
+    const data = policy.data
+    if (data) setDraft((current) => (current && current.workspaceId === data.workspaceId && edited(current) ? current : draftOf(data)))
   }, [policy.data])
 
   if (info.isError) return <QueryError query={info} compact />
@@ -51,13 +63,22 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
   async function save() {
     setError(null)
     setSaved(false)
+    setConflict(false)
     try {
-      const updated = await run(() => api.setMcpPolicy(workspaceId, current))
+      const updated = await run(() => api.setMcpPolicy(workspaceId, { ...current.values, expectedVersion: current.version }))
       if (!updated) return
       setSaved(true)
-      await queryClient.invalidateQueries({ queryKey: queryKeys.mcpPolicy(workspaceId) })
-    } catch {
-      setError(t('error.generic'))
+      setDraft(draftOf(updated))
+      queryClient.setQueryData(queryKeys.mcpPolicy(workspaceId), updated)
+    } catch (cause) {
+      if (!isApiError(cause) || cause.code !== 'version_conflict') {
+        setError(t('error.generic'))
+        return
+      }
+      // Keep the checkboxes, on top of the policy that is stored now: saving again is then a deliberate replacement.
+      const latest = (await policy.refetch()).data
+      if (latest) setDraft({ ...draftOf(latest), values: current.values })
+      setConflict(true)
     }
   }
 
@@ -73,8 +94,8 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
               <input
                 type="checkbox"
                 disabled={!canEdit}
-                checked={current[flag.key]}
-                onChange={(event) => setDraft({ ...current, [flag.key]: event.target.checked })}
+                checked={current.values[flag.key]}
+                onChange={(event) => setDraft({ ...current, values: { ...current.values, [flag.key]: event.target.checked } })}
               />
               {t(flag.label)}
             </label>
@@ -83,6 +104,12 @@ export function McpPolicySettings({ workspaceId, whenOff }: { workspaceId: strin
       </ul>
       {dialog}
       {error ? <p className="form-error">{error}</p> : null}
+      {conflict ? (
+        <>
+          <p className="form-error" role="alert">{t('mcpPolicy.conflict')}</p>
+          <Button type="button" variant="secondary" onClick={() => { if (policy.data) setDraft(draftOf(policy.data)); setConflict(false) }}>{t('mcpPolicy.showCurrent')}</Button>
+        </>
+      ) : null}
       {saved ? <p>{t('account.saved')}</p> : null}
       {canEdit ? (
         <Button type="button" onClick={() => void save()}>{t('account.save')}</Button>

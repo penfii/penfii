@@ -148,6 +148,11 @@ async fn the_new_address_counts_only_after_its_link_is_opened(pool: PgPool) {
         StatusCode::UNAUTHORIZED
     );
     assert!(verified(&pool, member.id).await);
+    // The link was opened without a session, so the one of before the change ended.
+    let member = common::Person {
+        cookie: common::sign_in(&env.app, "new.mina@penfii.test", PASSWORD).await,
+        ..member
+    };
     assert_eq!(
         env.call(&member, "GET", "/v1/me/email-change", None)
             .await
@@ -347,15 +352,20 @@ async fn the_operators_change_is_unverified_until_the_person_confirms_it(pool: P
         .await
         .unwrap();
     assert!(!verified(&pool, member.id).await);
-    // She signs in with the new address and her session stays.
+    // The sessions of before the change end; she signs in with the new address.
     assert_eq!(
         login(&env.app, "mina.new@penfii.test", PASSWORD).await.0,
         StatusCode::OK
     );
     assert_eq!(
         env.call(&member, "GET", "/v1/me", None).await.status,
-        StatusCode::OK
+        StatusCode::UNAUTHORIZED
     );
+    let member = common::Person {
+        cookie: common::sign_in(&env.app, "mina.new@penfii.test", PASSWORD).await,
+        email: "mina.new@penfii.test".into(),
+        ..member
+    };
     // Nothing is mailed to an address nobody has proved: no reset link.
     let before = smtp.received().len();
     call(
@@ -406,4 +416,100 @@ async fn whether_an_address_is_taken_is_answered_only_within_the_limit(pool: PgP
             );
         }
     }
+}
+
+/// A connected app (MCP) of `user`, written as the grant it is.
+async fn connected_app(pool: &PgPool, user: uuid::Uuid) -> uuid::Uuid {
+    let (client, grant) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO penfii.oauth_clients (id, client_id, kind, client_name, redirect_uris)
+         VALUES ($1, $2, 'preregistered', 'App', '[]')",
+    )
+    .bind(client)
+    .bind(client.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO penfii.oauth_grants (id, user_id, client_pk) VALUES ($1, $2, $3)")
+        .bind(grant)
+        .bind(user)
+        .bind(client)
+        .execute(pool)
+        .await
+        .unwrap();
+    grant
+}
+
+async fn revoked(pool: &PgPool, grant: uuid::Uuid) -> bool {
+    sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM penfii.oauth_grants WHERE id = $1")
+        .bind(grant)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn signed_in(env: &common::Env, cookie: &str) -> bool {
+    call(&env.app, "GET", "/v1/me", Some(cookie), None)
+        .await
+        .status
+        == StatusCode::OK
+}
+
+/// Who opens the link decides which session stays: only one of the account whose address it is. The other web
+/// sessions of the account end, its connected apps stay, and nobody else is touched.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_confirmed_change_ends_the_other_web_sessions_and_keeps_the_connected_apps(pool: PgPool) {
+    let (env, smtp) = with_mail(pool.clone()).await;
+    let other = env.person("juno", "MEMBER").await;
+    let other_app = connected_app(&pool, other.id).await;
+    for (name, opened_with) in [("none", "nobody"), ("own", "herself"), ("else", "another")] {
+        let member = env.person(name, "MEMBER").await;
+        let elsewhere = login(&env.app, &member.email, PASSWORD).await.1.unwrap();
+        let app = connected_app(&pool, member.id).await;
+        let asked = ask(&env, &member, &format!("{name}.new@penfii.test")).await;
+        assert_eq!(asked.status, StatusCode::ACCEPTED, "{}", asked.body);
+        let token = token_of(mails_with(&smtp, "/confirm-email").last().unwrap());
+        let cookie = match opened_with {
+            "herself" => Some(member.cookie.as_str()),
+            "another" => Some(other.cookie.as_str()),
+            _ => None,
+        };
+        let done = call(
+            &env.app,
+            "POST",
+            "/v1/auth/email-change/confirm",
+            cookie,
+            Some(json!({"token": token})),
+        )
+        .await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+
+        assert_eq!(
+            signed_in(&env, &member.cookie).await,
+            opened_with == "herself",
+            "the session the link was opened with, opened by {opened_with}"
+        );
+        assert!(!signed_in(&env, &elsewhere).await, "{opened_with}");
+        assert!(!revoked(&pool, app).await, "{opened_with}");
+        assert!(signed_in(&env, &other.cookie).await, "{opened_with}");
+        assert!(!revoked(&pool, other_app).await, "{opened_with}");
+    }
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_operators_change_of_an_address_ends_the_web_sessions_and_keeps_the_connected_apps(
+    pool: PgPool,
+) {
+    let env = common::Env::new(pool.clone()).await;
+    let member = env.person("mina", "MEMBER").await;
+    let elsewhere = login(&env.app, &member.email, PASSWORD).await.1.unwrap();
+    let app = connected_app(&pool, member.id).await;
+    penfii_core::identity::operator_set_email(&pool, "mina@penfii.test", "mina.new@penfii.test")
+        .await
+        .unwrap();
+    for cookie in [&member.cookie, &elsewhere] {
+        assert!(!signed_in(&env, cookie).await);
+    }
+    assert!(!revoked(&pool, app).await);
+    assert!(signed_in(&env, &env.owner.cookie).await);
 }

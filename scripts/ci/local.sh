@@ -13,7 +13,9 @@
 # Like GitHub's 4-CPU runners, the two server shards and client-check each run on 4 CPUs of their own (taskset), with
 # 4 test threads per shard and 2 vitest workers; the other jobs share the remaining CPUs. JOBS="a b" runs only those jobs
 # (the record is then partial and never counts as a pass). CI_WORK (default ~/.cache/penfii-ci) holds the clone and
-# the Cargo build cache.
+# the Cargo build caches (build-quick, build-shard-1, build-shard-2). A cache is only worth its dependencies (the fresh
+# clone rebuilds every workspace crate), so incremental compilation is off, as on GitHub, and the caches start over when
+# Cargo.lock or the toolchain changes: what a lock file no longer names would otherwise stay for ever.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GIT_DIR="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)"
@@ -69,7 +71,7 @@ PARTIAL=false
 
 CI_WORK="${CI_WORK:-$HOME/.cache/penfii-ci}"
 mkdir -p "$CI_WORK" "$RECORDS"
-# One run at a time: the clone path is fixed so that Cargo's build cache (keyed by the source path) stays valid.
+# One run at a time: the clone path is fixed so that Cargo's build caches (keyed by the source path) stay valid.
 exec 9> "$CI_WORK/lock"
 flock -n 9 || { echo "another local CI run is in progress ($CI_WORK/lock)" >&2; exit 1; }
 RUN="$CI_WORK/run"
@@ -86,9 +88,14 @@ git -C "$SRC" checkout -q --detach "$COMMIT"
 # gitleaks scans the clone's history: it must hold every commit of this repository's branches and tags.
 (( $(git -C "$SRC" rev-list --count --all) >= $(git -C "$ROOT" rev-list --count --branches --tags) )) ||
   { echo "the clone does not hold the whole history" >&2; exit 1; }
+KEY="$(cd "$SRC/server" && cat Cargo.lock rust-toolchain.toml | sha256sum)"
+if [[ "$(cat "$CI_WORK/build.key" 2>/dev/null)" != "$KEY" ]]; then
+  rm -rf "$CI_WORK"/build-{quick,shard-1,shard-2}
+  echo "$KEY" > "$CI_WORK/build.key"
+fi
 # Each Cargo user has its own target directory: Cargo locks a target directory for the whole command, which would run
 # the shards one after the other.
-export COMMIT NPM_CACHE="$CI_WORK/npm" CARGO_TARGET_DIR="$CI_WORK/target-quick"
+export COMMIT NPM_CACHE="$CI_WORK/npm" CARGO_TARGET_DIR="$CI_WORK/build-quick" CARGO_INCREMENTAL=0
 mkdir -p "$NPM_CACHE"
 STARTED="$(date -u +%FT%TZ)"
 
@@ -126,13 +133,13 @@ mkdir -p "$PROOFS" "$SUPPLY"
 # The test binaries are built once with every CPU, so the shards' 4 CPUs time the tests, not the compiler.
 if wanted server-test-shard-1 || wanted server-test-shard-2; then
   JOBS+=(server-test-build)
-  CARGO_TARGET_DIR="$CI_WORK/target-shard-1" run server-test-build "0-$((ncpu - 1))" bash -c \
+  CARGO_TARGET_DIR="$CI_WORK/build-shard-1" run server-test-build "0-$((ncpu - 1))" bash -c \
     'cd server && rustup toolchain install >/dev/null && SQLX_OFFLINE=true cargo test --locked --no-run &&
-     rm -rf "$CARGO_TARGET_DIR/../target-shard-2" && cp -a "$CARGO_TARGET_DIR" "$CARGO_TARGET_DIR/../target-shard-2"'
+     rm -rf "$CARGO_TARGET_DIR/../build-shard-2" && cp -a "$CARGO_TARGET_DIR" "$CARGO_TARGET_DIR/../build-shard-2"'
 fi
 
 shard() {
-  CARGO_TARGET_DIR="$CI_WORK/target-shard-$1" \
+  CARGO_TARGET_DIR="$CI_WORK/build-shard-$1" \
     run "server-test-shard-$1" "$2" scripts/ci/server-test-shard.sh "$1" "$PROOFS/integration-proof-$COMMIT-$1"
 }
 if [[ ! -f "$LOGS/server-test-build.result" || "$(cat "$LOGS/server-test-build.result")" == 0 ]]; then

@@ -86,7 +86,7 @@ async fn a_non_superuser_owner_applies_every_migration_and_the_runtime_role_cann
             .fetch_one(&owner_pool)
             .await
             .unwrap();
-    assert_eq!(applied, 10);
+    assert_eq!(applied, 11);
     // Again: nothing to do.
     apply_migrations(&owner_pool).await.unwrap();
 
@@ -104,6 +104,11 @@ async fn a_non_superuser_owner_applies_every_migration_and_the_runtime_role_cann
     .await
     .unwrap();
     assert_eq!(rows, 1);
+    // A view the owner's migration made is readable too: the channel rule of every read goes through it (PFI-220).
+    sqlx::query("SELECT count(*) FROM penfii.project_participants")
+        .execute(&app)
+        .await
+        .expect("the runtime role reads the view");
     // ... and everything that changes a schema or a role is refused (42501 insufficient_privilege).
     assert_eq!(
         code(

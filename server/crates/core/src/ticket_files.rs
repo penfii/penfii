@@ -101,6 +101,7 @@ pub async fn attach_body(
     file_id: Uuid,
 ) -> Result<(TicketAttachment, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket = readable_ticket(&mut tx, actor, ticket_id, false).await?;
     project_role::require_project_role(&mut tx, ticket.project_id, actor, true).await?;
     let existing = sqlx::query(&format!(
@@ -151,6 +152,7 @@ pub async fn detach_body(
     attachment_id: Uuid,
 ) -> Result<ChangeNotice, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket = readable_ticket(&mut tx, actor, ticket_id, false).await?;
     let (_, role) =
         project_role::require_project_role(&mut tx, ticket.project_id, actor, true).await?;

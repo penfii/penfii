@@ -1052,7 +1052,8 @@ h1 > .pop { display: inline-block; max-width: 100%; }
 /* The dot is a mark beside the name, so it holds 3:1 on the chip in both themes: a ring for a state that has not started or was cancelled. */
 .search-hit .search-state .state-dot { background: transparent; border: 2px solid var(--text-secondary); box-sizing: border-box; }
 .search-hit .search-state .state-dot.state-in_progress { background: transparent; border-color: var(--status-in-progress); }
-.search-hit .search-state .state-dot.state-done { background: var(--success-mark); border-color: var(--success-mark); }
+/* The done chip is a tint of the same green, on which the plain green has only 2.87:1 in the light theme. */
+.search-hit .search-state .state-dot.state-done { background: color-mix(in srgb, var(--success-mark) 80%, var(--text)); border-color: transparent; }
 
 /* PFI-177: the channel list folded keeps the open channel under a dashed rule; unfolded it has a filter and a bounded, scrolling list. */
 .tree-pinned { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px dashed var(--border-strong); }

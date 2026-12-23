@@ -1,8 +1,9 @@
 //! Docs (and later Databases) over HTTP. The handlers only translate JSON to core commands; every
 //! rule lives in `penfii_core::docs` and `penfii_core::visibility`.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use penfii_core::{docs, legacy_markdown};
@@ -118,6 +119,7 @@ async fn doc_tree(
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ParticipantBody {
     #[serde(rename = "userId")]
     user_id: Uuid,

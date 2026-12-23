@@ -25,7 +25,7 @@ async function call<T = unknown>(request: APIRequestContext, method: string, pat
   return (text ? JSON.parse(text) : {}) as T
 }
 
-type Seed = { workspaceId: string; projectId: string; overdueKey: string; channelId: string; channelName: string; dmId: string; docId: string; docTitle: string }
+type Seed = { workspaceId: string; projectId: string; overdueKey: string; channelId: string; channelName: string; dmId: string; docId: string; docTitle: string; tag: string }
 let seed: Seed
 
 test.beforeAll(async () => {
@@ -45,7 +45,7 @@ test.beforeAll(async () => {
   const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
   const tickets: Array<{ id: string; key: string; revisionNo: number }> = []
   for (const [index, priority] of (['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const).entries()) {
-    const ticket = await apiA.createTicket(project.id, `A ${priority.toLowerCase()} ticket`)
+    const ticket = await apiA.createTicket(project.id, `A ${priority.toLowerCase()} ticket ${tag}`)
     const changed = await call<{ revisionNo: number }>(a, 'PATCH', `/v1/tickets/${ticket.id}`, {
       expectedRevision: ticket.revisionNo,
       priority,
@@ -84,7 +84,7 @@ test.beforeAll(async () => {
   const dm = await call<{ id: string }>(b, 'POST', `/v1/workspaces/${workspaceId}/dms`, { userIds: [other.id, me.id] })
   await call(b, 'POST', `/v1/conversations/${dm.id}/messages`, { bodyMd: `An unread note ${tag}`, threadRootId: null, replyToId: null })
 
-  seed = { workspaceId, projectId: project.id, overdueKey: tickets[3]!.key, channelId: channel.conversationId, channelName, dmId: dm.id, docId: doc.id, docTitle }
+  seed = { workspaceId, projectId: project.id, overdueKey: tickets[3]!.key, channelId: channel.conversationId, channelName, dmId: dm.id, docId: doc.id, docTitle, tag }
   await a.dispose()
   await b.dispose()
 })
@@ -223,7 +223,13 @@ function screens(): Screen[] {
     { name: 'docs home', open: go(`${w}/docs`) },
     { name: 'doc', open: go(`${w}/docs?doc=${seed.docId}`) },
     { name: 'directory', open: go(`${w}/directory`) },
-    { name: 'search', open: go(`${w}/search?q=ticket`) },
+    { name: 'search', open: async (page) => {
+      // The index follows the writes: ask again until the tickets in progress, done and cancelled are among the results, so that their marks are measured.
+      await expect(async () => {
+        await page.goto(`${w}/search?q=${seed.tag}`)
+        for (const state of ['in_progress', 'done', 'canceled']) await expect(page.locator(`.search-hit .state-dot.state-${state}`)).toBeVisible({ timeout: 2_000 })
+      }).toPass()
+    } },
     { name: 'settings profile', open: go(`${w}/settings`) },
     { name: 'settings notifications', open: go(`${w}/settings/notifications`) },
     { name: 'settings appearance', open: go(`${w}/settings/appearance`) },

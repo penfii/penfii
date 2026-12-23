@@ -51,16 +51,17 @@ pub const VALIDATE_FIELDS: &[&str] = &[
     deny_unknown_fields
 )]
 pub enum Rule {
+    // Kinds without a field are written `Kind {}`: serde drops unknown keys beside a unit variant.
     /// Restrict: the executing person holds at least this Project role (`EDITOR` or `ADMIN`).
     Role { at_least: String },
     /// Restrict: the executing person is one of these people.
     Users { user_ids: Vec<Uuid> },
     /// Restrict: the executing person is the Ticket's assignee.
-    Assignee,
+    Assignee {},
     /// Restrict: the executing person created the Ticket.
-    Creator,
+    Creator {},
     /// Restrict: the executing person is the Ticket's requester.
-    Requester,
+    Requester {},
     /// Request input: fields that must have a value after the transition, plus an optional reason and
     /// comment.
     Input {
@@ -85,9 +86,9 @@ pub enum Rule {
         negate: bool,
     },
     /// Validate: every child Ticket is finished.
-    ChildrenFinished,
+    ChildrenFinished {},
     /// Validate: no unfinished predecessor (a waived one does not count).
-    NoOpenBlockers,
+    NoOpenBlockers {},
 }
 
 impl Rule {
@@ -96,9 +97,9 @@ impl Rule {
             self,
             Rule::Role { .. }
                 | Rule::Users { .. }
-                | Rule::Assignee
-                | Rule::Creator
-                | Rule::Requester
+                | Rule::Assignee {}
+                | Rule::Creator {}
+                | Rule::Requester {}
         )
     }
 }
@@ -558,8 +559,8 @@ pub(super) async fn restrict_allows(
                 }
             }
             Rule::Users { user_ids } => user_ids.contains(&actor_id),
-            Rule::Assignee => ticket.assignee_id == Some(actor_id),
-            Rule::Creator => {
+            Rule::Assignee {} => ticket.assignee_id == Some(actor_id),
+            Rule::Creator {} => {
                 let creator: Option<Uuid> =
                     sqlx::query_scalar("SELECT created_by FROM penfii.tickets WHERE id=$1")
                         .bind(ticket.id)
@@ -567,7 +568,7 @@ pub(super) async fn restrict_allows(
                         .await?;
                 creator == Some(actor_id)
             }
-            Rule::Requester => {
+            Rule::Requester {} => {
                 let requester: Option<Uuid> =
                     sqlx::query_scalar("SELECT requester_id FROM penfii.tickets WHERE id=$1")
                         .bind(ticket.id)
@@ -588,14 +589,14 @@ fn rule_kind(rule: &Rule) -> &'static str {
     match rule {
         Rule::Role { .. } => "ROLE",
         Rule::Users { .. } => "USERS",
-        Rule::Assignee => "ASSIGNEE",
-        Rule::Creator => "CREATOR",
-        Rule::Requester => "REQUESTER",
+        Rule::Assignee {} => "ASSIGNEE",
+        Rule::Creator {} => "CREATOR",
+        Rule::Requester {} => "REQUESTER",
         Rule::Input { .. } => "INPUT",
         Rule::Field { .. } => "FIELD",
         Rule::WasInState { .. } => "WAS_IN_STATE",
-        Rule::ChildrenFinished => "CHILDREN_FINISHED",
-        Rule::NoOpenBlockers => "NO_OPEN_BLOCKERS",
+        Rule::ChildrenFinished {} => "CHILDREN_FINISHED",
+        Rule::NoOpenBlockers {} => "NO_OPEN_BLOCKERS",
     }
 }
 
@@ -705,7 +706,7 @@ pub(super) async fn approve(
                     expected: Some(json!(status_id)),
                 })
             }
-            Rule::ChildrenFinished => {
+            Rule::ChildrenFinished {} => {
                 let open: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM penfii.tickets c JOIN penfii.workflow_statuses s ON s.id=c.status_id WHERE c.parent_id=$1 AND s.category NOT IN ('DONE','CANCELED') AND c.archived_at IS NULL AND c.trashed_at IS NULL AND c.purged_at IS NULL)",
                 )
@@ -720,7 +721,7 @@ pub(super) async fn approve(
                     expected: None,
                 })
             }
-            Rule::NoOpenBlockers => {
+            Rule::NoOpenBlockers {} => {
                 let (open, _) = planning::open_blockers(&mut *tx, ticket.id).await?;
                 (open > 0).then(|| RuleFailure {
                     rule_index: index,

@@ -82,8 +82,8 @@ export function ConversationFrame() {
     return () => {
       cancelled = true
     }
-  // Any invalidation of the channel list (`unread.changed`, `space.changed`, a reconnect's `user.ready`, a change made on
-  // this screen) can cancel the confirmation read above. The replacement read updates this timestamp; run the unavailable
+  // Any invalidation of the channel list (`unread.changed` when counts cannot go into it, `space.changed`, a reconnect's
+  // `user.ready`, a change made on this screen) can cancel the confirmation read above. The replacement read updates this timestamp; run the unavailable
   // check again if its promise was the one that got cancelled. The first `user.ready` of a page load no longer does that
   // (PFI-137: it reads again only when the access version moved), but the other causes remain, so this stays.
   }, [missing, workspaceId, conversationId, confirmedMissing, queryClient, space.dataUpdatedAt])

@@ -102,6 +102,7 @@ pub async fn trash_ticket(
     let mut tx = pool.begin().await?;
     crate::platform::permission_change_gate(&mut tx, crate::platform::ChangeOf::Ticket(ticket_id))
         .await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
     require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if ticket.purged_at.is_some() {
@@ -152,6 +153,7 @@ pub async fn restore_from_trash(
     let mut tx = pool.begin().await?;
     crate::platform::permission_change_gate(&mut tx, crate::platform::ChangeOf::Ticket(ticket_id))
         .await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
     require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if ticket.purged_at.is_some() {
@@ -304,6 +306,7 @@ pub async fn archive_ticket_checked(
 ) -> Result<(ArchiveOutcome, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
     crate::platform::step_gate(&mut tx).await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
     require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if only_finished
@@ -344,6 +347,7 @@ pub async fn unarchive_ticket(
     ticket_id: Uuid,
 ) -> Result<ChangeNotice, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
     require_ticket_admin(&mut tx, ticket_id, ticket.project_id, actor).await?;
     if ticket.purged_at.is_some() {
@@ -969,6 +973,7 @@ pub async fn purge_ticket(
     let mut tx = pool.begin().await?;
     crate::platform::permission_change_gate(&mut tx, crate::platform::ChangeOf::Ticket(ticket_id))
         .await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket = locked_ticket(&mut tx, ticket_id).await?;
     // Erasing is Project management: the Workspace role opens no Project, so a Workspace admin who is not
     // the Project's admin is refused (or, outside it, told it does not exist).
@@ -1052,6 +1057,12 @@ pub async fn purge_expired(
             crate::platform::ChangeOf::Ticket(ticket_id),
         )
         .await?;
+        match crate::planning::lock_ticket_project(&mut tx, ticket_id).await {
+            Ok(()) => {}
+            // Gone or moved since the list was read: the next pass judges it again.
+            Err(CoreError::NotFound | CoreError::Conflict { .. }) => continue,
+            Err(error) => return Err(error),
+        }
         let ticket = match locked_ticket(&mut tx, ticket_id).await {
             Ok(ticket) => ticket,
             Err(CoreError::NotFound) => continue,

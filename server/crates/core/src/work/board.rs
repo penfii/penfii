@@ -1,12 +1,12 @@
 //! The project Board and the Labels, members and Ticket types it is built from.
 
 use penfii_contracts::{
-    BoardColumn, ChildSummary, ProjectBoard, ProjectMember, Ticket, TicketLabel, TicketType,
-    WorkflowState,
+    BoardCard, BoardCards, BoardColumn, ChildSummary, ProjectBoard, ProjectMember, Ticket,
+    TicketLabel, TicketType, WorkflowState,
 };
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use super::states::{StateRow, state};
@@ -101,6 +101,205 @@ pub async fn full_board(
     load(pool, project_id, actor_id, true).await
 }
 
+/// The Tickets on a Project's Board, in the order their cards stand (`$1`: the Project). The Board and the read of single
+/// cards share it, so that both say the same about what is there and where.
+const ON_BOARD: &str = "LEFT JOIN penfii.project_ticket_order o ON o.ticket_id=t.id
+         WHERE t.project_id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL";
+const BOARD_ORDER: &str = "ORDER BY o.sort_key NULLS LAST,t.created_at,t.id";
+
+async fn board_states(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<(i64, Vec<WorkflowState>), CoreError> {
+    let version: i64 =
+        sqlx::query_scalar("SELECT version FROM penfii.workflows WHERE project_id=$1")
+            .bind(project_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+    let states = sqlx::query_as::<_, StateRow>("SELECT id,project_id,name,category,position,is_initial,wip_limit FROM penfii.workflow_statuses WHERE project_id=$1 AND retired_at IS NULL ORDER BY position,id").bind(project_id).fetch_all(&mut *conn).await?.into_iter().map(state).collect();
+    Ok((version, states))
+}
+
+/// Which of these channels the viewer can read; a Ticket in any other is not on their Board.
+async fn readable_channels(
+    conn: &mut PgConnection,
+    channels: impl Iterator<Item = Option<Uuid>>,
+    actor_id: Uuid,
+) -> Result<HashSet<Uuid>, CoreError> {
+    let mut readable = HashSet::new();
+    for channel_id in channels.flatten().collect::<HashSet<_>>() {
+        if channel_allowed(conn, Some(channel_id), actor_id).await? {
+            readable.insert(channel_id);
+        }
+    }
+    Ok(readable)
+}
+
+/// Child counts per parent, from `(parent, status)` of the Tickets this viewer can see.
+fn child_summaries(
+    states: &[WorkflowState],
+    children: impl Iterator<Item = (Option<Uuid>, Uuid)>,
+) -> HashMap<Uuid, ChildSummary> {
+    let categories: HashMap<Uuid, &str> =
+        states.iter().map(|s| (s.id, s.category.as_str())).collect();
+    let mut summaries: HashMap<Uuid, ChildSummary> = HashMap::new();
+    for (parent_id, status_id) in children {
+        let Some(parent_id) = parent_id else {
+            continue;
+        };
+        let summary = summaries.entry(parent_id).or_default();
+        summary.total += 1;
+        match categories.get(&status_id).copied() {
+            Some("DONE") => summary.done += 1,
+            Some("CANCELED") => summary.canceled += 1,
+            _ => {}
+        }
+    }
+    summaries
+}
+
+/// What a card shows beyond the Ticket's own row.
+async fn attach_card_fields(
+    conn: &mut PgConnection,
+    tickets: &mut [Ticket],
+    actor_id: Uuid,
+) -> Result<(), CoreError> {
+    attach_labels_batch(conn, tickets).await?;
+    planning::attach_planning(conn, tickets, actor_id).await?;
+    super::attach_planned_ends(conn, tickets).await
+}
+
+/// Without the description, an empty document stands in for it so the row type stays the same; it is dropped before
+/// anything is returned.
+fn card_columns() -> String {
+    TICKET_COLUMNS.replacen("t.description_md,", "''::text AS description_md,", 1)
+}
+
+/// The most Tickets `board_cards` answers about; past that the Board is read as a whole.
+pub const MAX_BOARD_CARDS: usize = 50;
+
+#[derive(sqlx::FromRow)]
+struct Placed {
+    id: Uuid,
+    channel_id: Option<Uuid>,
+    status_id: Uuid,
+    parent_id: Option<Uuid>,
+}
+
+/// The cards of these Tickets as the Board lists them now, and of those whose card a change of them can change too:
+/// their parents (child counts), their children (the parent they name, and a Sprint they take from it) and the Tickets
+/// they block or are blocked by (the dependency counts). A Ticket asked for that the viewer's Board does not hold comes
+/// back without a card; the others it does not hold are not named. Mirrors are not Tickets and are not answered.
+pub async fn board_cards(
+    pool: &PgPool,
+    project_id: Uuid,
+    actor_id: Uuid,
+    ids: &[Uuid],
+) -> Result<BoardCards, CoreError> {
+    let asked: HashSet<Uuid> = ids.iter().copied().collect();
+    if asked.is_empty() || asked.len() > MAX_BOARD_CARDS {
+        return Err(CoreError::validation("ids must be 1..50 Tickets"));
+    }
+    let mut tx = pool.begin().await?;
+    // One picture: a card and the place it is given in are read at the same moment.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    require_project_role(&mut tx, project_id, actor_id, false).await?;
+    let (workflow_version, states) = board_states(&mut tx, project_id).await?;
+    let mut placed = sqlx::query_as::<_, Placed>(&format!(
+        "SELECT t.id,t.channel_id,t.status_id,t.parent_id FROM penfii.tickets t {ON_BOARD} {BOARD_ORDER}"
+    ))
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let readable =
+        readable_channels(&mut tx, placed.iter().map(|p| p.channel_id), actor_id).await?;
+    placed.retain(|p| p.channel_id.is_none_or(|id| readable.contains(&id)));
+
+    let asked_list: Vec<Uuid> = asked.iter().copied().collect();
+    let mut wanted = asked.clone();
+    for ticket in &placed {
+        if asked.contains(&ticket.id) {
+            wanted.extend(ticket.parent_id);
+        }
+        if ticket
+            .parent_id
+            .is_some_and(|parent| asked.contains(&parent))
+        {
+            wanted.insert(ticket.id);
+        }
+    }
+    let linked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT successor_id FROM penfii.ticket_dependencies WHERE kind='BLOCKS' AND predecessor_id=ANY($1)
+         UNION SELECT predecessor_id FROM penfii.ticket_dependencies WHERE kind='BLOCKS' AND successor_id=ANY($1)",
+    )
+    .bind(&asked_list)
+    .fetch_all(&mut *tx)
+    .await?;
+    wanted.extend(linked);
+
+    // The card above each wanted one in its column, over every card the viewer's Board holds.
+    let mut last_in: HashMap<Uuid, Uuid> = HashMap::new();
+    let mut places: Vec<(Uuid, Option<Uuid>)> = Vec::new();
+    for ticket in &placed {
+        let above = last_in.insert(ticket.status_id, ticket.id);
+        // A Ticket in a retired state is in no column.
+        if wanted.contains(&ticket.id) && states.iter().any(|s| s.id == ticket.status_id) {
+            places.push((ticket.id, above));
+        }
+    }
+    let shown: Vec<Uuid> = places.iter().map(|(id, _)| *id).collect();
+    let rows = sqlx::query_as::<_, TicketRow>(&format!(
+        "SELECT {} FROM {TICKET_FROM} WHERE t.project_id=$1 AND t.id=ANY($2)",
+        card_columns()
+    ))
+    .bind(project_id)
+    .bind(&shown)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut tickets = rows.into_iter().map(ticket).collect::<Vec<_>>();
+    attach_card_fields(&mut tx, &mut tickets, actor_id).await?;
+    let mut summaries = child_summaries(&states, placed.iter().map(|p| (p.parent_id, p.status_id)));
+    let mut by_id: HashMap<Uuid, Ticket> = tickets
+        .into_iter()
+        .map(|mut item| {
+            if let Some(summary) = summaries.remove(&item.id) {
+                item.child_summary = summary;
+            }
+            (item.id, item)
+        })
+        .collect();
+    tx.commit().await?;
+    let mut cards: Vec<BoardCard> = places
+        .into_iter()
+        .filter_map(|(id, after_id)| {
+            by_id.remove(&id).map(|item| BoardCard {
+                id,
+                ticket: Some(item.into()),
+                after_id,
+            })
+        })
+        .collect();
+    let held: HashSet<Uuid> = cards.iter().map(|card| card.id).collect();
+    cards.extend(
+        asked_list
+            .into_iter()
+            .filter(|id| !held.contains(id))
+            .map(|id| BoardCard {
+                id,
+                ticket: None,
+                after_id: None,
+            }),
+    );
+    Ok(BoardCards {
+        project_id,
+        workflow_version,
+        cards,
+    })
+}
+
 async fn load(
     pool: &PgPool,
     project_id: Uuid,
@@ -109,66 +308,32 @@ async fn load(
 ) -> Result<FullBoard, CoreError> {
     let mut tx = pool.begin().await?;
     let (_, role) = require_project_role(&mut tx, project_id, actor_id, false).await?;
-    let workflow_version: i64 =
-        sqlx::query_scalar("SELECT version FROM penfii.workflows WHERE project_id=$1")
-            .bind(project_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(CoreError::NotFound)?;
-    let states = sqlx::query_as::<_, StateRow>("SELECT id,project_id,name,category,position,is_initial,wip_limit FROM penfii.workflow_statuses WHERE project_id=$1 AND retired_at IS NULL ORDER BY position,id").bind(project_id).fetch_all(&mut *tx).await?.into_iter().map(state).collect::<Vec<_>>();
-    // Without the description, an empty document stands in for it so the row type stays the same; it is dropped
-    // before anything is returned.
+    let (workflow_version, states) = board_states(&mut tx, project_id).await?;
     let columns = if with_description {
         TICKET_COLUMNS.to_owned()
     } else {
-        TICKET_COLUMNS.replacen("t.description_md,", "''::text AS description_md,", 1)
+        card_columns()
     };
-    let rows = sqlx::query_as::<_, TicketRow>(
-        &format!(
-        "SELECT {columns} FROM {TICKET_FROM}
-         LEFT JOIN penfii.project_ticket_order o ON o.ticket_id=t.id
-         WHERE t.project_id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL
-         ORDER BY o.sort_key NULLS LAST,t.created_at,t.id"),
-    ).bind(project_id).fetch_all(&mut *tx).await?;
+    let rows = sqlx::query_as::<_, TicketRow>(&format!(
+        "SELECT {columns} FROM {TICKET_FROM} {ON_BOARD} {BOARD_ORDER}"
+    ))
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await?;
     let mut tickets = rows.into_iter().map(ticket).collect::<Vec<_>>();
-    let mut channel_access = HashMap::new();
-    for item in &tickets {
-        if let Some(channel_id) = item.channel_id
-            && let std::collections::hash_map::Entry::Vacant(entry) =
-                channel_access.entry(channel_id)
-        {
-            entry.insert(channel_allowed(&mut tx, Some(channel_id), actor_id).await?);
-        }
-    }
-    tickets.retain(|item| {
-        item.channel_id
-            .is_none_or(|channel_id| channel_access.get(&channel_id).copied().unwrap_or(false))
-    });
+    let readable =
+        readable_channels(&mut tx, tickets.iter().map(|t| t.channel_id), actor_id).await?;
+    tickets.retain(|item| item.channel_id.is_none_or(|id| readable.contains(&id)));
     // Whole Tickets are read as a single Ticket is: each description masked for this reader (CONTRACT section 4).
     if with_description {
         for item in &mut tickets {
             super::tickets::project_ticket(&mut tx, actor_id, item).await?;
         }
     }
-    attach_labels_batch(&mut tx, &mut tickets).await?;
-    planning::attach_planning(&mut tx, &mut tickets, actor_id).await?;
-    super::attach_planned_ends(&mut tx, &mut tickets).await?;
+    attach_card_fields(&mut tx, &mut tickets, actor_id).await?;
     // Child counts come from the tickets this viewer can already see.
-    let categories: HashMap<Uuid, &str> =
-        states.iter().map(|s| (s.id, s.category.as_str())).collect();
-    let mut summaries: HashMap<Uuid, ChildSummary> = HashMap::new();
-    for item in &tickets {
-        let Some(parent_id) = item.parent_id else {
-            continue;
-        };
-        let summary = summaries.entry(parent_id).or_default();
-        summary.total += 1;
-        match categories.get(&item.status_id).copied() {
-            Some("DONE") => summary.done += 1,
-            Some("CANCELED") => summary.canceled += 1,
-            _ => {}
-        }
-    }
+    let mut summaries =
+        child_summaries(&states, tickets.iter().map(|t| (t.parent_id, t.status_id)));
     for item in &mut tickets {
         if let Some(summary) = summaries.remove(&item.id) {
             item.child_summary = summary;

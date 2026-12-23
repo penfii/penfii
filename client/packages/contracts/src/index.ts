@@ -377,6 +377,22 @@ export type MirrorCard = {
 /** One placement of a Ticket, as its detail lists it. */
 export type TicketMirror = { id: string; project: MirrorProject; status: MirrorStatus; version: number; canPlace: boolean; canRemove: boolean; sourceArchived: boolean }
 
+/** The unread counts and DM previews of some conversations, as the Space gives them (PFI-222). */
+export type ConversationCounts = Schema<'ConversationCounts'>
+
+/** The cards of some Tickets, in Board order with the absent ones last (PFI-221). */
+export type BoardCards = {
+  projectId: string
+  workflowVersion: number
+  cards: Array<{
+    id: string
+    /** `null`: the Board holds no such card for this person. */
+    ticket: BoardTicket | null
+    /** The card just above it in its column, `null` for the first one. */
+    afterId: string | null
+  }>
+}
+
 export type ProjectBoard = {
   projectId: string
   workflowVersion: number

@@ -3,6 +3,7 @@
 
 mod messages;
 mod reads;
+pub(crate) mod unread;
 pub(crate) use reads::{has_read, lock_reader};
 pub mod recovery;
 
@@ -16,6 +17,7 @@ pub use reads::{
     ManualUnread, UpdateRead, get_conversation_read, get_thread_read, manual_conversation_unread,
     manual_thread_unread, update_conversation_read, update_thread_read,
 };
+pub use unread::conversation_counts;
 
 use chrono::{DateTime, Utc};
 use penfii_contracts::{
@@ -473,6 +475,17 @@ pub async fn update_channel(
     } else {
         Vec::new()
     };
+    // What a member may do in the channel changes with the switch for members' invitations.
+    let members: Vec<Uuid> = if changes_switch {
+        sqlx::query_scalar(
+            "SELECT user_id FROM penfii.channel_members WHERE channel_id = $1 ORDER BY user_id",
+        )
+        .bind(channel_id)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
     if let Some(visibility) = visibility {
         sqlx::query("UPDATE penfii.channels SET visibility = $2 WHERE id = $1")
             .bind(channel_id)
@@ -557,6 +570,11 @@ pub async fn update_channel(
         }
         notices.push(ChangeNotice::Space { user_id });
     }
+    notices.extend(
+        members
+            .into_iter()
+            .map(|user_id| ChangeNotice::Space { user_id }),
+    );
     Ok((channel, notices))
 }
 
@@ -1234,35 +1252,39 @@ pub async fn get_conversation(
     Ok(conversation)
 }
 
-/// Whether any of these conversations is one whose unread messages the person's side list counts: a channel they are in
-/// (or a public channel of a Project they are in) and a direct conversation of theirs. The same rule as the Space listing's
-/// `joined_ids`, so a socket tells the person to count again exactly when a count of theirs can have changed.
-pub async fn counts_unread_for(
+/// Which of these conversations are ones whose unread messages the person's side list counts, as of now: a readable
+/// channel they are in (or a public channel of a Project they are in) and a direct conversation of theirs, each in a
+/// Workspace they are an active member of. The same rule as the Space listing ([`crate::access::CHANNEL_COUNTED`]), so
+/// a socket names to the person only what is theirs, and exactly what a count of theirs can have changed for.
+pub async fn counted_unread_for(
     pool: &PgPool,
     user_id: Uuid,
     ids: &[Uuid],
-) -> Result<bool, CoreError> {
+) -> Result<Vec<Uuid>, CoreError> {
     let sql = format!(
-        "SELECT EXISTS (
-             SELECT 1
-             FROM penfii.channels ch
-             JOIN penfii.conversations c ON c.id = ch.id
-             JOIN penfii.workspace_members wm
-               ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
-             LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
-             WHERE ch.id = ANY($1)
-               AND {readable}
-               AND ({role} IS NOT NULL OR (ch.visibility = 'PUBLIC' AND ch.project_id IS NOT NULL))
-         ) OR EXISTS (
-             SELECT 1 FROM penfii.dm_members me WHERE me.conversation_id = ANY($1) AND me.user_id = $2
-         )",
+        "SELECT ch.id
+         FROM penfii.channels ch
+         JOIN penfii.conversations c ON c.id = ch.id
+         JOIN penfii.workspace_members wm
+           ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
+         LEFT JOIN penfii.channel_members cm ON cm.channel_id = ch.id AND cm.user_id = $2
+         WHERE ch.id = ANY($1)
+           AND {readable}
+           AND {counted}
+         UNION ALL
+         SELECT c.id
+         FROM penfii.dm_members me
+         JOIN penfii.conversations c ON c.id = me.conversation_id
+         JOIN penfii.workspace_members wm
+           ON wm.workspace_id = c.workspace_id AND wm.user_id = $2 AND wm.state = 'ACTIVE'
+         WHERE me.conversation_id = ANY($1) AND me.user_id = $2",
         readable = crate::access::CHANNEL_READABLE,
-        role = crate::access::CHANNEL_ROLE,
+        counted = crate::access::CHANNEL_COUNTED,
     );
     Ok(sqlx::query_scalar(&sql)
         .bind(ids)
         .bind(user_id)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await?)
 }
 

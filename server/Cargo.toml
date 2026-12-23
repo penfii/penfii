@@ -51,6 +51,9 @@ rsa = "0.9"
 web-push-native = "0.5.0"
 p256 = { version = "0.14", features = ["ecdh", "pkcs8"] }
 tokio-tungstenite = "0.29"
+# Test only: the integration tests hold every JSON answer against openapi.json. No default features, which would
+# bring an HTTP client and a second TLS stack to fetch remote references the file does not have.
+jsonschema = { version = "0.67", default-features = false }
 # SMTP for invitation and password-reset mail. rustls with the system roots only: no native-tls/openssl/boring backend,
 # and nothing that turns certificate or hostname checks off is enabled or used.
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "rustls-native-certs"] }

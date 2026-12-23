@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use penfii_core::{Limits, connect, require_current_schema};
 
 /// Stack of every runtime thread, the size of a main thread's. The automation worker polls a deep chain of large
@@ -14,12 +16,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let log = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    // Colour codes only for a terminal: in `docker logs` and a log file they are noise. On a terminal the
+    // default stays, which also honours NO_COLOR.
+    if std::io::stdout().is_terminal() {
+        log.init();
+    } else {
+        log.with_ansi(false).init();
+    }
     // Every panic is logged with its place (a worker's panic also ends the process, see `lifecycle`).
     penfii_core::lifecycle::install_panic_hook();
     // A setting that is set and cannot be read stops the start here, with its name (see `config`): nothing is
@@ -185,6 +192,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ));
         workers.push(penfii_core::oauth::retention::spawn(pool.clone()));
         workers.push(penfii_core::automation::retention::spawn(pool.clone()));
+        workers.push(penfii_core::retention::spawn(pool.clone()));
         workers.push(penfii_core::files::spawn_sweeper(
             pool.clone(),
             objects.clone(),
@@ -205,6 +213,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // How far the event consumers are behind, for /readyz. Computed here even when this process runs no worker.
     let health = penfii_core::health::ReceiptHealth::new();
     workers.push(penfii_core::health::spawn(pool.clone(), health.clone()));
+    if let Some(engine) = &search {
+        workers.push(penfii_core::search::drift::spawn(
+            engine.indexer.clone(),
+            health.clone(),
+        ));
+    }
     let providers = penfii_core::identity::provider::AuthProviders::from_env(std::sync::Arc::new(
         penfii_core::identity::provider::HttpTransport::new(),
     ))?;

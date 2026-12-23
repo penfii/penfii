@@ -1160,7 +1160,7 @@ remaining!(
 /// trigger fires only when some columns change (teams, projects, tickets) every column of it that the SQL reads is one of
 /// those columns or one that never changes. A new table or a new column in that SQL fails here until somebody decides
 /// which it is. The SQL is read whole: each function from its start to its closing brace, and the body of
-/// `in_share_scope` from the database.
+/// `in_share_scope` (and the definition of its set form, `project_participants`) from the database.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn every_table_the_permission_reads_use_is_gated_or_reviewed(pool: PgPool) {
     let _world = World::new(pool.clone()).await;
@@ -1192,6 +1192,22 @@ async fn every_table_the_permission_reads_use_is_gated_or_reviewed(pool: PgPool)
     for function in functions {
         sql.push_str(&function);
     }
+    // The set form of `in_share_scope`, which the shared channel condition reads (PFI-220): its tables are read from the
+    // view's definition.
+    // With nothing on the search path every table in it is named with its schema.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL search_path TO pg_catalog")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let view: String =
+        sqlx::query_scalar("SELECT pg_get_viewdef('penfii.project_participants'::regclass)")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(view.contains("penfii.project_user_grants"), "{view}");
+    sql.push_str(&view);
     let mut used = std::collections::BTreeSet::new();
     let mut rest = sql.as_str();
     while let Some(at) = rest.find("penfii.") {
@@ -1215,10 +1231,11 @@ async fn every_table_the_permission_reads_use_is_gated_or_reviewed(pool: PgPool)
         triggers.iter().map(|(table, _)| table.clone()).collect();
     // Not permission data of a step: the function itself, and rows whose workspace and kind never change.
     let reviewed = [
-        "in_share_scope",      // the function: its tables are read here from its body
-        "has_project_role",    // the grants half of it: read here from its body too
-        "permission_gate_key", // the gate's own function
-        "conversations",       // a conversation's workspace and kind never change
+        "in_share_scope",       // the function: its tables are read here from its body
+        "has_project_role",     // the grants half of it: read here from its body too
+        "project_participants", // a view: its tables are read here from its definition
+        "permission_gate_key",  // the gate's own function
+        "conversations",        // a conversation's workspace and kind never change
     ];
     let ungated: Vec<_> = used
         .iter()

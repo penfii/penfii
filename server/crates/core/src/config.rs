@@ -176,6 +176,10 @@ pub fn startup_checks(lookup: Lookup<'_>) -> Result<(), String> {
         "PENFII_MCP_AUDIT_LOG_RETENTION_DAYS",
         "PENFII_MCP_GRANT_RETENTION_DAYS",
         "PENFII_AUTOMATION_RUN_RETENTION_DAYS",
+        crate::retention::EVENT_DAYS_SETTING,
+        crate::retention::IDEMPOTENCY_DAYS_SETTING,
+        crate::retention::SESSION_DAYS_SETTING,
+        crate::retention::BATCH_SETTING,
     ] {
         integer(lookup, name, 0)?;
     }

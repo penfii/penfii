@@ -1,6 +1,172 @@
 //! The API contract against the routes the router serves.
 
-use serde_json::Value;
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use crate::common::{Env, contract};
+
+/// Loose answers there are (`contract::loose_answers`): the number may fall and must not grow. Lower it when a
+/// schema is filled in.
+const LOOSE_ANSWERS: usize = 98;
+
+#[test]
+fn no_schema_uses_the_keyword_nullable() {
+    fn walk(value: &Value, at: &str, found: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                if map.contains_key("nullable") {
+                    found.push(at.to_string());
+                }
+                for (key, value) in map {
+                    walk(value, &format!("{at}/{key}"), found);
+                }
+            }
+            Value::Array(list) => list
+                .iter()
+                .enumerate()
+                .for_each(|(i, value)| walk(value, &format!("{at}/{i}"), found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(&contract::SPEC, "", &mut found);
+    // OpenAPI 3.1 has no `nullable`: a validator ignores it and refuses the null the server sends.
+    assert!(found.is_empty(), "write `type: [.., \"null\"]`: {found:#?}");
+}
+
+#[test]
+fn no_more_success_answers_are_undescribed_than_before() {
+    let loose = contract::loose_answers(&contract::SPEC);
+    println!("{} loose success answers:", loose.len());
+    loose.iter().for_each(|answer| println!("  {answer}"));
+    assert!(
+        loose.len() <= LOOSE_ANSWERS,
+        "{} success answers have no properties, {LOOSE_ANSWERS} are allowed: describe the new one",
+        loose.len()
+    );
+}
+
+#[test]
+fn an_answer_that_does_not_fit_its_schema_is_reported() {
+    let problems = |spec: &Value, body: Value| {
+        let validator = contract::validator(spec, "get", "/v1/me/email-change", 200).unwrap();
+        contract::problems(&validator, &body)
+    };
+    let pending = json!({"email": "a@b.test", "expiresAt": "2026-01-01T00:00:00Z"});
+    assert!(problems(&contract::SPEC, Value::Null).is_empty());
+    assert!(problems(&contract::SPEC, pending.clone()).is_empty());
+    // The same answers against a schema that is wrong about them.
+    let mut wrong = contract::SPEC.clone();
+    let schema = wrong
+        .pointer_mut(
+            "/paths/~1v1~1me~1email-change/get/responses/200/content/application~1json/schema",
+        )
+        .unwrap();
+    schema["type"] = json!("object");
+    schema["properties"]["email"] = json!({"type": "integer"});
+    assert!(!problems(&wrong, Value::Null).is_empty());
+    assert!(!problems(&wrong, pending).is_empty());
+    assert_eq!(
+        contract::template_of(&contract::SPEC, "get", "/v1/me/email-change"),
+        Some("/v1/me/email-change")
+    );
+}
+
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn input_that_does_not_fit_is_refused_in_the_problem_shape(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let cookie = env.owner.cookie.clone();
+    let id = env.ws;
+    // One path per shape the router has: one id, two, an id with a number, and a query.
+    for (method, path, message) in [
+        (
+            "GET",
+            "/v1/tickets/not-a-uuid".to_string(),
+            "invalid path parameter `id`",
+        ),
+        (
+            "GET",
+            format!("/v1/workspaces/{id}/doc-templates/nope"),
+            "invalid path parameter `templateId`",
+        ),
+        (
+            "GET",
+            format!("/v1/docs/{id}/versions/x"),
+            "invalid path parameter `versionNo`",
+        ),
+        (
+            "GET",
+            format!("/v1/workspaces/{id}/views"),
+            "the query parameter `targetKind` is required",
+        ),
+        (
+            "GET",
+            format!("/v1/workspaces/{id}/views?targetKind=TEAM&teamId=nope"),
+            "invalid query parameter `teamId`",
+        ),
+        (
+            "GET",
+            format!("/v1/docs/{id}/ticket-source"),
+            "the query parameter `projectId` is required",
+        ),
+        (
+            "DELETE",
+            format!("/v1/projects/{id}/workflow/states/{id}"),
+            "the query parameter `expectedWorkflowVersion` is required",
+        ),
+    ] {
+        let reply = crate::common::call(&env.app, method, &path, Some(&cookie), None).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{path}: {}",
+            reply.body
+        );
+        assert_eq!(
+            reply.header("content-type"),
+            Some("application/json"),
+            "{path}"
+        );
+        assert_eq!(
+            reply.body,
+            json!({"code": "validation", "message": message}),
+            "{path}"
+        );
+    }
+}
+
+/// An operation that asks for a query parameter refuses a request without it, so the refusal is described.
+#[test]
+fn an_operation_with_a_required_query_parameter_describes_its_refusal() {
+    let mut silent = Vec::new();
+    for (path, item) in contract::SPEC["paths"].as_object().unwrap() {
+        for (verb, operation) in item.as_object().unwrap() {
+            let asks = operation["parameters"].as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|one| one["in"] == "query" && one["required"] == true)
+            });
+            if asks && operation["responses"].get("400").is_none() {
+                silent.push(format!("{verb} {path}"));
+            }
+        }
+    }
+    assert!(silent.is_empty(), "describe the 400 of: {silent:#?}");
+}
+
+/// The lookup of people without `kind`: a person has no excerpt and no archived mark. The answer is held against
+/// openapi.json by the call itself.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_directory_lookup_answers_as_described(pool: PgPool) {
+    let env = Env::new(pool).await;
+    env.person("found", "MEMBER").await;
+    let path = format!("/v1/workspaces/{}/search?types=person", env.ws);
+    let reply = env.call(&env.owner, "GET", &path, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let people = reply.body["results"].as_array().unwrap();
+    assert!(!people.is_empty(), "{}", reply.body);
+    assert_eq!(people[0]["type"], "person");
+}
 
 #[test]
 fn every_route_is_described_in_openapi_and_the_other_way_round() {

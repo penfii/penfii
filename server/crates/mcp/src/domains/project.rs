@@ -1499,7 +1499,7 @@ pub(super) async fn run(
                         .and_then(Value::as_bool)
                         .ok_or_else(|| Failure::invalid(format!("{name} must be true or false")))
                 };
-                let (waive, pins) = personal::set_designation(
+                let ((waive, pins), notices) = personal::set_designation(
                     pool,
                     user,
                     project_id,
@@ -1508,6 +1508,7 @@ pub(super) async fn run(
                     flag("canManagePins")?,
                 )
                 .await?;
+                announce(ctx, notices);
                 Ok(Done::about(
                     json!({"userId": target, "canWaiveDependencies": waive, "canManagePins": pins}),
                     "project",

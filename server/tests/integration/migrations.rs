@@ -58,7 +58,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("first run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname = 'penfii' AND tablename <> '_sqlx_migrations'",
@@ -76,7 +76,7 @@ async fn the_real_history_is_recorded_once_and_applying_again_changes_nothing(po
     apply_migrations(&pool).await.expect("third run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.foundation_state WHERE key = 'kept'")
@@ -132,7 +132,7 @@ async fn instances_that_start_together_apply_each_migration_once(pool: PgPool) {
     }
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
 }
 
@@ -426,7 +426,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("0002 over v0.1.0");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     penfii_core::require_current_schema(&pool)
         .await
@@ -475,7 +475,7 @@ async fn a_v0_1_0_database_upgrades_in_place_and_keeps_its_rows(pool: PgPool) {
     apply_migrations(&pool).await.expect("second run");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
 }
 
@@ -580,7 +580,7 @@ async fn the_split_0003_history_becomes_the_consolidated_0003(pool: PgPool) {
     let after = history(&pool).await;
     // The consolidated 0003 stands in for the five split files, and the build's own later
     // migrations (0004 onward) are applied after it.
-    assert_eq!(after.len(), 10);
+    assert_eq!(after.len(), 11);
     assert_eq!(after[3].0, 4);
     assert_eq!(after[3].1, "after v0 4 1");
     assert_eq!(after[4].0, 5);
@@ -629,7 +629,7 @@ async fn instances_that_start_together_consolidate_the_split_history_once(pool: 
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
 }
 
@@ -771,7 +771,7 @@ async fn the_split_0004_history_becomes_the_consolidated_0004_and_keeps_the_data
     assert!(!run.consolidated_split_0003);
     let after = history(&pool).await;
     // The consolidated 0004 stands in for the two split files; the later ones are applied after it.
-    assert_eq!(after.len(), 10);
+    assert_eq!(after.len(), 11);
     assert_eq!(after[4].0, 5);
     assert_eq!(after[..3], before[..3], "0001 to 0003 are untouched");
     assert_eq!(after[3].0, 4);
@@ -825,7 +825,7 @@ async fn instances_that_start_together_consolidate_the_split_0004_once(pool: PgP
     assert_eq!(rewrote, 1);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
 }
 
@@ -885,7 +885,7 @@ async fn a_v0_4_1_database_upgrades_through_the_consolidated_0004(pool: PgPool) 
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     penfii_core::require_current_schema(&pool).await.unwrap();
     // Existing pages and sessions behave as they did: off and ordinary.
@@ -967,7 +967,7 @@ async fn a_v0_5_0_database_keeps_its_favorites_and_takes_dm_and_doc(pool: PgPool
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     let after: Vec<(String, i64, Option<Uuid>)> =
         sqlx::query_as("SELECT kind, position, folder_id FROM penfii.favorites ORDER BY position")
@@ -1019,7 +1019,7 @@ async fn a_v0_5_1_database_takes_ticket_origins_without_guessing_any(pool: PgPoo
     apply_migrations(&pool).await.expect("upgrade");
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     assert!(exists(&pool, "penfii.ticket_origins").await);
     let origins: i64 = sqlx::query_scalar("SELECT count(*) FROM penfii.ticket_origins")
@@ -1417,7 +1417,7 @@ async fn the_split_0009_history_becomes_the_consolidated_0009_with_the_schema_of
     assert!(!run.consolidated_split_0003 && !run.consolidated_split_0004);
     let after = history(&pool).await;
     // The consolidated 0009 stands in for the two split files.
-    assert_eq!(after.len(), 10);
+    assert_eq!(after.len(), 11);
     assert_eq!(after[..8], before[..8], "0001 to 0008 are untouched");
     assert_eq!(after[8].0, 9);
     assert_eq!(after[8].1, "after v0 6 0");
@@ -1521,7 +1521,7 @@ async fn a_v0_6_0_database_upgrades_through_the_consolidated_0009(pool: PgPool) 
     );
     assert_eq!(
         recorded(&pool, "penfii").await,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     assert_eq!(history(&pool).await[8].2, consolidated_0009_checksum());
     penfii_core::require_current_schema(&pool).await.unwrap();
@@ -1556,6 +1556,68 @@ fn v0_6_1_build() -> Migrator {
         migrations: Cow::Owned(migrations),
         ..Migrator::DEFAULT
     }
+}
+
+fn v0_7_0_build() -> Migrator {
+    let mut migrations = v0_6_1_build().migrations.into_owned();
+    migrations.push(Migration::new(
+        10,
+        Cow::Borrowed("after v0 6 1"),
+        MigrationType::Simple,
+        Cow::Borrowed(include_str!(
+            "../../../database/migrations/0010_after_v0_6_1.sql"
+        )),
+        false,
+    ));
+    Migrator {
+        migrations: Cow::Owned(migrations),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// PFI-219: the receipts of a v0.7.0 database that still have work get their event's `seq`, and those in backoff are
+/// marked as waiting. DONE receipts are not rewritten.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_v0_7_0_database_gets_the_seq_of_its_unfinished_receipts(pool: PgPool) {
+    let _turn = crate::common::MIGRATING.acquire().await.unwrap();
+    run_migrator(&pool, &v0_7_0_build(), "penfii")
+        .await
+        .unwrap();
+    let ws = Uuid::new_v4();
+    let [done, due, backoff, dead, running] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::raw_sql(&format!(
+        "INSERT INTO penfii.workspaces (id, name, time_zone) VALUES ('{ws}', 'Upgrade', 'Asia/Seoul');
+         INSERT INTO penfii.domain_events (event_id, workspace_id, target_kind, target_id, event_kind, actor_kind, command_id)
+             SELECT id, '{ws}', 'TICKET', id, 'ticket.updated', 'SYSTEM', id
+             FROM unnest(ARRAY['{done}', '{due}', '{backoff}', '{dead}', '{running}']::uuid[]) AS id;
+         INSERT INTO penfii.consumer_receipts (event_id, consumer, state, available_at) VALUES
+             ('{done}', 'inbox', 'DONE', now()),
+             ('{due}', 'inbox', 'PENDING', now()),
+             ('{backoff}', 'inbox', 'PENDING', now() + interval '1 hour'),
+             ('{dead}', 'inbox', 'DEAD', now()),
+             ('{running}', 'inbox', 'RUNNING', now());"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    apply_migrations(&pool).await.expect("upgrade");
+    let rows: Vec<(Uuid, bool, bool)> = sqlx::query_as(
+        "SELECT r.event_id, r.seq IS NOT DISTINCT FROM e.seq, r.waiting
+         FROM penfii.consumer_receipts r JOIN penfii.domain_events e USING (event_id)",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let row = |id: Uuid| {
+        let found = rows.iter().find(|r| r.0 == id).unwrap();
+        (found.1, found.2)
+    };
+    assert_eq!(row(done), (false, false));
+    assert_eq!(row(due), (true, false));
+    assert_eq!(row(backoff), (true, true));
+    assert_eq!(row(dead), (true, false));
+    assert_eq!(row(running), (true, false));
 }
 
 /// A v0.6.1 database already holds deleted Doc pages. 0010 gives the pages that one delete moved a batch of their own

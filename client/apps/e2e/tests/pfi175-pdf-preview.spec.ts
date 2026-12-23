@@ -67,7 +67,16 @@ const inked = (page: Page, number: number) => page.evaluate((target) => {
   return dark
 }, number)
 
+// Firefox's warning while PDF.js receives a page from its worker as a stream (`getOperatorList`, `getTextContent`): PDF.js
+// alone on an otherwise empty page gets it too, v0.7.0 did, and the pages are drawn (the pixels are read below). Only
+// this message, only here.
+const PDFJS_IN_FIREFOX = /^console\.warning: \[JavaScript Warning: "The execution of microtasks on this page was reordered to avoid unsafe execution\." \{file: "[^"]*" line: 0\}\]$/
+
 test.describe('PFI-175: PDF preview', () => {
+  test.beforeEach(({ browserName, allowProblem }) => {
+    if (browserName === 'firefox') allowProblem(PDFJS_IN_FIREFOX)
+  })
+
   test('opens from a chat attachment, draws real pages near the view only, pages and zooms, and closes the way a viewer should', async ({ page, request }) => {
     test.setTimeout(240_000)
     const owner = await apiAs(request, accountA.email)
@@ -195,11 +204,11 @@ test.describe('PFI-175: PDF preview', () => {
     await expect(dialog.getByRole('button', { name: 'Fit width' })).toHaveAttribute('aria-pressed', 'true')
     await expect(dialog.getByText('Page 1 of 6')).toBeVisible()
     await expect.poll(() => inked(page, 1), { timeout: 30_000 }).toBeGreaterThan(50)
-    // 44 px targets.
+    // 44 px targets (Firefox measures one as 43.999996: float rounding, far below a pixel).
     for (const name of ['Previous page', 'Next page', 'Zoom in', 'Zoom out']) {
       const box = await dialog.getByRole('button', { name }).boundingBox()
-      expect(box?.width ?? 0, name).toBeGreaterThanOrEqual(44)
-      expect(box?.height ?? 0, name).toBeGreaterThanOrEqual(44)
+      expect(box?.width ?? 0, name).toBeGreaterThanOrEqual(43.99)
+      expect(box?.height ?? 0, name).toBeGreaterThanOrEqual(43.99)
     }
     await page.goBack()
     await expect(dialog).toHaveCount(0)
@@ -229,6 +238,8 @@ test.describe('PFI-175: PDF preview', () => {
     await owner.addChannelMember(channel.id, bravoId)
     await stranger.setViewportSize({ width: 1280, height: 800 })
     await stranger.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
+    // The unread mark goes when the message is read, and the list moves up by its height (PFI-242).
+    await expect(stranger.locator('.unread-flag')).toHaveCount(0)
     await stranger.getByRole('button', { name: 'Preview: e2e-private.pdf' }).click()
     const dialog = stranger.getByRole('dialog', { name: 'PDF viewer' })
     await expect.poll(() => inked(stranger, 1), { timeout: 30_000 }).toBeGreaterThan(200)

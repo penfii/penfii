@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import type { APIRequestContext, Page } from '@playwright/test'
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
@@ -13,7 +13,15 @@ async function makeTree(request: APIRequestContext) {
   const workspaceId = await owner.workspaceId()
   const tag = randomUUID().slice(0, 6)
   const projectName = `e2e-pfi153 a long Project name of several words ${tag} 아주긴프로젝트이름${'x'.repeat(40)}`
-  const project = await owner.createProject(workspaceId, projectName)
+  // The key is the widest there is but for three letters that make it this run's own (the check below shows the widest itself): a
+  // random key was narrow enough to pass or too wide, by chance.
+  const own = Array.from({ length: 3 }, () => String.fromCharCode(65 + randomInt(26))).join('')
+  const created = await request.post(`/v1/workspaces/${workspaceId}/projects`, {
+    headers: { 'x-penfii-client': '1', 'idempotency-key': randomUUID() },
+    data: { name: projectName, teamIds: [], ticketPrefix: `${WIDEST_KEY.slice(0, 7)}${own}` },
+  })
+  expect(created.ok(), `${created.status()}: ${await created.text()}`).toBe(true)
+  const project = (await created.json()) as { id: string }
   const titles = [`Top ${tag} with a title longer than the sidebar is wide`, `Child ${tag}`, `Grandchild ${tag}`]
   let parentId: string | undefined
   for (const title of titles) {
@@ -27,8 +35,45 @@ async function makeTree(request: APIRequestContext) {
   return { workspaceId, projectName, titles }
 }
 
-// The key made for the test has 10 characters, the longest there is: at twice the text size it would take more than half of the
-// row and may break once.
+// Hover and focus show a row's actions. They must not move a row: on a phone the row that lost them grew by a line between the
+// press and the release of a tap on the row below, which then came up beside the button it had gone down on.
+async function checkRowsStayPut(page: Page, titles: string[]) {
+  const tree = page.getByRole('navigation', { name: 'Document list' })
+  const rest = async () => {
+    await page.mouse.move(0, 0)
+    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur() })
+  }
+  // Every row's place and height, from the first row: scrolling a row into view changes none of them.
+  const places = () => tree.evaluate((nav) => {
+    const rows = [...nav.querySelectorAll('.doc-tree-row')].map((row) => row.getBoundingClientRect())
+    return rows.flatMap((box) => [box.top - rows[0]!.top, box.height])
+  })
+  await rest()
+  const atRest = await places()
+  for (const title of titles) {
+    // By the whole title: "Child …" is also part of "Grandchild …".
+    const link = tree.locator(`a.doc-tree-open[title="${title}"]`)
+    const row = tree.locator('.doc-tree-row').filter({ has: page.locator(`a.doc-tree-open[title="${title}"]`) })
+    for (const state of ['hover', 'focus'] as const) {
+      await rest()
+      // The row, not the title: where the pointer can hover, the actions come to lie over the title.
+      await (state === 'hover' ? row.hover() : link.focus())
+      const now = await places()
+      expect(now).toHaveLength(atRest.length)
+      // Up to a pixel is how a scrolled list rounds; a row that wraps once more moves by a line.
+      expect(now.filter((value, index) => Math.abs(value - atRest[index]!) > 1), `no row moves with ${state} on ${title}`).toEqual([])
+      if (page.viewportSize()!.width >= 600) continue
+      const sizes = await row.locator('.doc-tree-actions button').evaluateAll((buttons) => buttons.map((button) => { const box = button.getBoundingClientRect(); return Math.min(box.width, box.height) }))
+      expect(sizes.length, `the actions of ${title}`).toBeGreaterThan(0)
+      expect(Math.min(...sizes), `the actions of ${title} keep their size`).toBeGreaterThanOrEqual(36)
+    }
+  }
+  await rest()
+}
+
+// A key has at most 10 characters and W is the widest: at twice the text size such a key may break once.
+const WIDEST_KEY = 'W'.repeat(10)
+
 async function checkLayout(page: Page, projectName: string, titles: string[], mostKeyLines: number) {
   const tree = page.getByRole('navigation', { name: 'Document list' })
   const group = tree.locator('button.doc-group', { hasText: projectName })
@@ -40,10 +85,15 @@ async function checkLayout(page: Page, projectName: string, titles: string[], mo
   if (!(await tree.isVisible())) await closedBar.click()
   await expect(group).toHaveAttribute('aria-expanded', 'true')
   for (const title of titles.slice(0, -1)) {
-    const toggle = tree.getByRole('button', { name: `Expand: ${title}` })
-    if (await toggle.count()) await toggle.click()
+    // A page's row comes only after its parent was opened: asked before that, a closed page looks like one without a toggle.
+    const closed = tree.getByRole('button', { name: `Expand: ${title}` })
+    const open = tree.getByRole('button', { name: `Collapse: ${title}` })
+    await expect(closed.or(open)).toBeVisible()
+    if (await closed.isVisible()) await closed.click()
+    await expect(open).toBeVisible()
   }
   await expect(tree.locator('.doc-tree-row', { hasText: titles[2] })).toBeVisible()
+  await group.evaluate((heading, key) => { heading.querySelector('.doc-group-key')!.textContent = key }, WIDEST_KEY)
   const box = await group.evaluate((heading, names) => {
     const nav = heading.closest('nav')!
     const rect = (element: Element) => {
@@ -81,9 +131,11 @@ async function checkBothSizes(page: Page, request: APIRequestContext, shot: (nam
   await page.goto(`/w/${workspaceId}/docs`)
   await expect(page.getByRole('heading', { name: 'Doc home' })).toBeVisible()
   await checkLayout(page, projectName, titles, 1)
+  await checkRowsStayPut(page, titles)
   await page.screenshot({ path: shot('100') })
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
   await checkLayout(page, projectName, titles, 2)
+  await checkRowsStayPut(page, titles)
   await page.screenshot({ path: shot('200') })
 }
 

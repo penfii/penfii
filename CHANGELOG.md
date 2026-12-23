@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.7.1
+
+A quality release: no new screens. Search and the other event deliveries keep up with a large backlog and survive an OpenSearch outage without giving changes up, large Boards, the channel list and unread counts load far less data, several races that could lose or duplicate a change are closed, sign-in data is cleaned up more strictly, and the REST and MCP contracts say what the server does.
+
+### Upgrading from 0.7.0
+
+- **Back up first** with `scripts/backup.sh --pause`, and keep the backup until you have checked the result. `db-setup` runs `admin-cli migrate`, which applies **one** migration, `0011_after_v0_7_0.sql`. It:
+  - adds a version number to the Workspace's MCP policy;
+  - adds three columns to the event delivery records (the order of the event, whether a delivery waits for its next attempt, and since when one has been held back), fills them for unfinished deliveries and replaces their indexes;
+  - builds an index over messages for the unread counts, and a view of who takes part in which Project.
+- **The API is down while the migration runs.** It took under 1.5 seconds on a test installation with 100,000 messages and 434,000 delivery records, about 22 seconds from stop to healthy. The time grows with the number of unfinished deliveries. It is one transaction: if it fails, nothing has changed.
+- **Pull the images before `up`:** `docker compose pull && docker compose up -d`. The official PostgreSQL image is rebuilt under the same tag with security fixes, and `up` alone keeps the one you have.
+- **Only from 0.7.0.** The upgrade was tested from v0.7.0 (the release candidate was installed from the v0.7.0 ZIP, seeded, upgraded and checked). Coming from an older release, upgrade to 0.7.0 first (its section below) and check it.
+- **Going back is a restore, never a downgrade.** There is no down migration: restore the pre-upgrade backup (PostgreSQL **and** the file store) and start the 0.7.0 directory; what was written since is lost. The 0.7.0 images do not run on the upgraded database: their `db-setup` stops with "migration 11 was previously applied but is missing in the resolved migrations", so core-api is not started. Do not start the 0.7.0 `core-api` by hand on that database: it accepts writes, but search, the Inbox and notifications are no longer updated.
+- **The migration deletes nothing, but the server now cleans up internal records** (see *Changed*): the first pass starts a minute after the start, and a large installation takes several hourly passes.
+- **Search changes given up in an earlier outage:** run `admin-cli search-status` once; if deliveries are `DEAD`, run `admin-cli events-retry --consumer search`.
+- **Settings:** no new setting is required. New and optional: `PENFII_EVENT_RECORD_RETENTION_DAYS`, `PENFII_IDEMPOTENCY_RETENTION_DAYS`, `PENFII_SESSION_RETENTION_DAYS` and `PENFII_RETENTION_BATCH` ([Configuration](docs/configuration.md)).
+- **Scripts and API clients:** a write that names an unknown field is now refused (see *Changed*).
+- The procedure is in [Self-hosting](docs/self-hosting.md#from-v070-to-v071).
+
+### Supported platforms and known limitations
+
+- The images are `linux/amd64` only, for Docker with Compose v2; other platforms are not tested and not supported.
+- The web app is tested with Chromium, Firefox and WebKit (Playwright) on desktop and phone sizes. Safari on an iPhone or iPad, Korean input with a real input method, high-contrast mode on a real system and screen readers were not tested on devices for this release.
+- See [Known limitations](docs/known-limitations.md) for the full list.
+
+### Changed (API and MCP clients: read this)
+
+- **An unknown field in a JSON write is refused** (PFI-223). A write by a signed-in person that names a field the operation does not have answers `400 validation` naming the field, and nothing is written; it used to be dropped without a word. The request bodies in `openapi.json` say so (`additionalProperties: false`). Not affected: the routes used before sign-in, the OAuth endpoints and client registration, and the queries. The web client of v0.7.0 sends no such field.
+- **An id or query parameter that does not fit** answers `400 validation` as JSON and names the parameter; a bad id in a path used to answer `text/plain` (PFI-223).
+- **An `Idempotency-Key` is remembered for at least 7 days** (PFI-217). After that the same key is a new request. The keys of Automation steps stay as long as their run does.
+- **The Workspace's MCP policy has a `version`** (PFI-210). `PUT` takes an optional `expectedVersion` and answers `409 version_conflict` when it is stale; without it the policy is saved as before.
+- **`workspace_overview`** (MCP) answers within 16 KB for a Workspace of any size, says what it left out, and reads the rest with `section` and `cursor` (PFI-224).
+- **MCP protocol:** the unsupported-version error and `server/discover` list every version the server accepts, and `tools/list` refuses a cursor it never gave with `-32602` (PFI-224).
+- **New reads:** `GET /v1/projects/{id}/board/cards` gives the cards of named Tickets as the Board shows them (PFI-221); `POST /v1/workspaces/{id}/conversation-counts` gives the unread counts of named conversations (PFI-220). The `unread.changed` frame of the user socket names the changed conversations in `conversationIds` when it can; a client that does not know the field reads as before (PFI-222).
+- **`openapi.json` matches the answers** (PFI-223): nullable fields are written the OpenAPI 3.1 way; the Views, Doc templates and Doc participants answers are arrays; `/mcp`, client registration, the OAuth metadata documents and several error statuses are described; `snippet` and `archived` of a search result are optional, as a person or an organization never had them. A generated client may need to be generated again.
+- The MCP catalog has 261 tools under the standard policy, as before.
+
+### Changed
+
+- **Search and event deliveries keep up with a backlog** (PFI-219). Claiming work no longer slows down as the backlog grows, and the search index is written in bulk requests. In a test with a backlog of 100,000 search deliveries the server worked through about 1,500 events a second instead of 30.
+- **A search outage gives nothing up** (PFI-214). While OpenSearch cannot be used, indexing pauses and spends no attempts, then catches up by itself. A document that cannot be indexed is given up alone, after its attempts, and does not hold up the others.
+- **`admin-cli search-status` and `/readyz` say more:** the pending search deliveries, how long the oldest has been due, and documents missing from, or left over in, the search index (PFI-214, PFI-219).
+- **The app reads less** (PFI-201, PFI-212, PFI-221, PFI-222):
+  - it no longer reads the same data again on every screen, section change and return to the tab: data is read again after 30 seconds (5 minutes for the Board and the Docs tree) or when the server says it changed. When what you may open changes, everything loaded before counts as out of date at once;
+  - a teammate's change updates the open Board with that card alone instead of the whole Board (about 1 KB instead of 1.9 MB on a Board of 2,150 Tickets);
+  - a new message updates the unread counts without reading the whole channel list, and coming back to a tab counts them again, so that what you read in another tab or on another device shows;
+  - the Project overview no longer loads the Board;
+  - the unread Inbox is checked every five minutes instead of every minute; new items still arrive at once.
+- **The channel list is faster** on installations with many channels and messages (PFI-220). With 916 channels and 200,000 messages it answers in 14 ms instead of 56 ms for a member who has read most of them.
+- **Internal records are cleaned up** (PFI-217): event delivery records after 30 days, idempotency records after 7 days and ended sessions after 30 days. Unfinished and failed deliveries are never removed.
+- **Logs** (PFI-217): every service of the Compose files keeps at most three 10 MB log files (applied when the containers are created again), a health probe no longer writes a line at the default level, and a log that is not a terminal has no colour codes.
+
+### Fixed
+
+- Editing, moving, assigning or commenting on a Ticket while its Sprint was being completed, or while a finished Sprint's scheduled archive ran, could deadlock and answer 503 (PFI-210). Writes to the Tickets of one Project now wait for each other: 20 writers saving in one Project without a pause get about 300 saves a second instead of 400; with ordinary use, or in different Projects, nothing is slower.
+- Two administrators who changed the MCP policy at the same time could overwrite each other; the settings screen now keeps your choices and says that it changed (PFI-210).
+- Submitting a new Sprint or Milestone again after a lost answer no longer creates a second one (PFI-215).
+- Documents could be missing from the search index, without any error, when OpenSearch refused a whole request (PFI-219).
+- Another person's reordering of a card you had edited did not move it on your Board until a later reload, and a change made while a Project screen was still opening could be missing until the next refresh (PFI-201).
+- A Doc of an archived or trashed Project can no longer be erased from the trash, and no page can be made in, or shared into, an archived Project through its sharing setting (PFI-209).
+- In high-contrast (forced colours) mode the workflow graph, the chart and timeline labels and the sidebar chevrons use the system's colours (PFI-226).
+- On a phone, a tap on a page in the Docs tree could do nothing after another page had been tapped, because the rows moved under the finger.
+- In the Docs tree, a long Project key no longer breaks over several lines and squeezes the Project's name.
+- An open screen was not told when a Team was given a Project role or another one, or when your Team role, your right to waive dependencies or manage pins, or a channel's "members may invite" switch changed, or when you were made the admin of a Project that had none: it went on offering the old actions until it was next read. Your browser is now told at once (PFI-201).
+- While the app's live connection is down, a screen you go back to, or a tab you come back to, is read again instead of shown from memory, so what you lost access to meanwhile is not shown. A connection that stops without closing is not noticed (PFI-201).
+- The "Let members add other people" switch of a private channel always showed off, so it could not be seen or turned off, and members were never offered "add" (PFI-201).
+- In search results, the mark of a finished Ticket's state is dark enough to see on its green background in the light theme.
+- In a low window, a person's card opened from a name in the middle of a conversation no longer goes under the header, and its Team list gives way so that the card's button stays in view.
+- An image, video, table or PDF that was open in the viewer no longer stays on screen over the sign-in page after signing out or when the session ends (PFI-201).
+
+### Security
+
+- **Changing your e-mail address signs your other devices out,** as changing the password does; connected apps stay connected (PFI-213).
+- **A password reset, a two-step sign-in reset, an operator's password change and disabling an account** also remove the account's push subscriptions (PFI-213).
+- **A signed incoming-webhook request is accepted once,** whatever its delivery header says (PFI-213).
+- **When someone else signs in in another tab,** a tab no longer keeps showing the earlier person's data (PFI-201).
+- **The web server (Caddy) is built with OpenTelemetry 1.47.0,** which fixes GHSA-q7gw-24fr-5p69 and GO-2026-6975 (PFI-200). A scan of the other images against 0.7.0 found nothing new.
+
+### Documentation
+
+- What happens to the files of a deleted message (PFI-209); that math is not rendered and that images from other sites are shown as links (PFI-215); monitoring, log rotation and what to do when mail cannot be sent (PFI-217).
+
 ## 0.7.0
 
 Projects, channels, Docs and Tickets can be deleted for good from a single Archive and trash screen (by hand, or by an opt-in clean-up), Docs have a trash of their own, canceled Milestones and unused Sprints can be deleted without losing Tickets, a person who cannot enter a Project is shown whom to ask, PDFs open in a viewer, search finds a Ticket by its number however it is typed, and the legacy `richtext` MCP input is refused as announced in 0.6.0 and 0.6.1.

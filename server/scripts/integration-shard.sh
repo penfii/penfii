@@ -23,7 +23,10 @@ printf 'Integration shard %s/%s (%s of %s tests):\n' "$index" "$count" "${#selec
 printf '  %s\n' "${selected[@]}"
 
 log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
+# The operations whose answers this shard checks against openapi.json.
+ops="$(mktemp -d)"
+trap 'rm -rf "$log" "$ops"' EXIT
+export PENFII_CONTRACT_OPS_DIR="$ops"
 if ((index == 1)); then
   # All other binaries and the doctests run once. Exact matching keeps a skip from
   # also excluding any test whose name merely contains the selected integration name.
@@ -43,4 +46,5 @@ if [[ -n "${INTEGRATION_SHARD_PROOF:-}" ]]; then
   mkdir -p "$INTEGRATION_SHARD_PROOF"
   printf '%s\n' "${names[@]}" > "$INTEGRATION_SHARD_PROOF/all.txt"
   printf '%s\n' "$observed" > "$INTEGRATION_SHARD_PROOF/selected.txt"
+  sort -u "$ops"/* > "$INTEGRATION_SHARD_PROOF/operations.txt"
 fi

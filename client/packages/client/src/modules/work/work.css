@@ -1294,3 +1294,8 @@ span.list-row-check { display: inline-block; }
 .label-group { display: grid; gap: 4px; }
 .label-group-head, .label-group-new { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .conflict-row { flex-wrap: wrap; }
+/* Forced colours do not replace an SVG's fill: chart and timeline labels name the system colours themselves. */
+@media (forced-colors: active) {
+  .report-chart .axis-label, .gantt-svg .axis-label { fill: CanvasText; }
+  .gantt-svg .today-label { fill: CanvasText; stroke: Canvas; }
+}

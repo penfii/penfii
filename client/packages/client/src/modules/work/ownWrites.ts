@@ -1,5 +1,6 @@
 import type { Query, QueryClient } from '@tanstack/react-query'
 import { setWriteObserver } from '@penfii/api-client'
+import { queryKeys } from '../../queryKeys'
 
 /**
  * This tab's own writes and the Project socket's echo of them.
@@ -48,6 +49,11 @@ export function noteWriteSent(writeId: string): void {
     if (oldest === undefined) break
     writes.delete(oldest)
   }
+}
+
+/** Whether this mark is of a write this tab sent. */
+export function isOwnWrite(writeId: string | undefined): boolean {
+  return writeId !== undefined && writes.has(writeId)
 }
 
 /**
@@ -155,8 +161,19 @@ export async function afterOwnWrite<T>(queryClient: QueryClient, keys: readonly 
   }
 }
 
-/** Marks every write this page sends, from now on. */
-export function watchOwnWrites(): () => void {
-  setWriteObserver({ sent: noteWriteSent, settled: noteWriteSettled })
+/**
+ * Marks every write this page sends, from now on. An answered write (also a failed one) also marks every query that no
+ * screen is showing as out of date, without reading it: the next screen that shows one reads it, whatever its freshness
+ * time (PFI-201), so what a person changed here is never shown from before the change. The profile is read again on
+ * session events only.
+ */
+export function watchOwnWrites(queryClient: QueryClient): () => void {
+  setWriteObserver({
+    sent: noteWriteSent,
+    settled: (writeId) => {
+      noteWriteSettled(writeId)
+      void queryClient.invalidateQueries({ type: 'inactive', refetchType: 'none', predicate: (query) => query.queryKey[0] !== queryKeys.me[0] })
+    },
+  })
   return () => setWriteObserver(null)
 }

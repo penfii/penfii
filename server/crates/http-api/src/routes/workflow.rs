@@ -1,18 +1,19 @@
 //! A Project's workflow states.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_core::platform::ChangeNotice;
-use penfii_core::work::workflow_definition::{self as definition, DraftBody};
+use penfii_core::work::workflow_definition::{self as definition, DraftBody, DraftTransition};
 use penfii_core::work::{self, StateInput, StateUpdate};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{Actor, Body, present_or_null};
+use crate::extract::{Actor, Body, Q, present_or_null};
 
 use axum::Router;
 use axum::routing::put;
@@ -42,6 +43,7 @@ pub(super) fn routes() -> Router<AppState> {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct CreateStateBody {
     expected_workflow_version: i64,
     name: String,
@@ -53,6 +55,7 @@ struct CreateStateBody {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct UpdateStateBody {
     expected_workflow_version: i64,
     name: Option<String>,
@@ -73,10 +76,12 @@ async fn project_workflow(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct SaveDraftBody {
     base_version: i64,
-    #[serde(flatten)]
-    draft: DraftBody,
+    // The fields of `DraftBody`, written out: `flatten` cannot refuse an unknown field.
+    mode: String,
+    transitions: Vec<DraftTransition>,
 }
 
 async fn save_workflow_draft(
@@ -90,7 +95,10 @@ async fn save_workflow_draft(
         actor_id,
         project_id,
         body.base_version,
-        body.draft,
+        DraftBody {
+            mode: body.mode,
+            transitions: body.transitions,
+        },
     )
     .await?;
     Ok(Json(draft).into_response())
@@ -116,12 +124,13 @@ async fn validate_workflow(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct ApplyBody {
     expected_workflow_version: i64,
     #[serde(default)]
     acknowledged_warnings: Vec<String>,
-    #[serde(flatten)]
-    draft: DraftBody,
+    mode: String,
+    transitions: Vec<DraftTransition>,
 }
 
 async fn apply_workflow(
@@ -135,7 +144,10 @@ async fn apply_workflow(
         actor_id,
         project_id,
         body.expected_workflow_version,
-        body.draft,
+        DraftBody {
+            mode: body.mode,
+            transitions: body.transitions,
+        },
         &body.acknowledged_warnings,
     )
     .await?;
@@ -216,7 +228,7 @@ struct DeleteStateQuery {
 async fn delete_workflow_state(
     State(state): State<AppState>,
     Path((project_id, state_id)): Path<(Uuid, Uuid)>,
-    axum::extract::Query(query): axum::extract::Query<DeleteStateQuery>,
+    Q(query): Q<DeleteStateQuery>,
     Actor(actor_id): Actor,
 ) -> Result<Response, ApiError> {
     let version = work::delete_state(

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { isUnauthorized } from '@penfii/api-client'
 import { useLocation, useNavigate } from 'react-router'
 import { takeReturn } from '../../app/returnTo'
-import { signedOutHere } from '../../app/userBoundary'
+import { sessionRefusedAt, signedOutHere } from '../../app/userBoundary'
 import { queries } from '../../queries'
+import { queryKeys } from '../../queryKeys'
 
 /**
  * What the sign-in page does with a person who may already be signed in:
@@ -16,6 +17,9 @@ import { queries } from '../../queries'
  *  - `form`: nobody is signed in (no session, an expired or revoked one), so the form is shown.
  *  - `failed`: the server could not say (the network, the server). That is not "signed out": the page says so and offers
  *    to ask again, instead of a form that would fail the same way.
+ *
+ * The one answer taken without asking: the server refused this tab a moment ago (`REFUSAL_FRESH_MS`), which is why the
+ * page was opened (a signed-out visit of a signed-in page). The form is shown at once.
  *
  * Right after the person signed out, in this tab or in another one of this browser (`signedOutHere`), the page shows the
  * form without asking: the server may not have ended the session yet when the page stopped waiting for the sign-out, and
@@ -34,10 +38,21 @@ export type SignInGate = {
   setSigningIn: (active: boolean) => void
 }
 
+/** How long a refusal of the server answers the sign-in page's question. */
+export const REFUSAL_FRESH_MS = 5000
+
+function refusedJustNow(queryClient: QueryClient): boolean {
+  const state = queryClient.getQueryState(queryKeys.me)
+  const cached = state?.status === 'error' && isUnauthorized(state.error) ? state.errorUpdatedAt : 0
+  return Date.now() - Math.max(cached, sessionRefusedAt()) < REFUSAL_FRESH_MS
+}
+
 export function useSignInGate(): SignInGate {
   // Read once, when the page opens: signing in on the form (which ends the state) does not start a check here.
   const [justSignedOut] = useState(signedOutHere)
-  const session = useQuery({ ...queries.me(), refetchOnMount: 'always', enabled: !justSignedOut })
+  const queryClient = useQueryClient()
+  const [justRefused] = useState(() => refusedJustNow(queryClient))
+  const session = useQuery({ ...queries.me(), refetchOnMount: 'always', enabled: !justSignedOut && !justRefused })
   const navigate = useNavigate()
   const location = useLocation()
   const [signingIn, setSigningIn] = useState(false)
@@ -56,6 +71,7 @@ export function useSignInGate(): SignInGate {
 
   let phase: SignInGate['phase']
   if (signingIn || showsAuthError || justSignedOut) phase = 'form'
+  else if (justRefused && !session.isFetchedAfterMount) phase = 'form'
   else if (!answered) phase = 'checking'
   else if (session.isSuccess) phase = 'redirecting'
   else if (session.isError && isUnauthorized(session.error)) phase = 'form'

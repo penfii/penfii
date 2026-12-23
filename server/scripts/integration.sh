@@ -67,7 +67,10 @@ if ((index == 1)); then
   env -u SQLX_OFFLINE cargo sqlx prepare --check --workspace -- --locked
 fi
 if ((count == 1)); then
-  cargo test --locked
+  ops="$(mktemp -d)"
+  PENFII_CONTRACT_OPS_DIR="$ops" cargo test --locked
+  scripts/contract-coverage.sh "$ops"/*
+  rm -r "$ops"
 else
   scripts/integration-shard.sh "$index" "$count"
 fi

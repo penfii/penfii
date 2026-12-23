@@ -318,6 +318,9 @@ pub async fn post_webhook(
     let delivery = delivery_key(post.delivery.as_deref())?;
     let actor_key = format!("webhook:{}", authed.id);
     let digest = platform::fingerprint("webhook.post", &Value::String(body_text));
+    // A signature is taken once, whatever the delivery header says: the header is not signed, so a captured request
+    // could otherwise be posted again by changing or dropping it. An honest retry signs a new timestamp.
+    let signature_actor = format!("{actor_key}:signature");
 
     let mut tx = pool.begin().await?;
     let Some(locked) = lock_webhook(&mut tx, authed.id).await? else {
@@ -340,6 +343,21 @@ pub async fn post_webhook(
         .bind(locked.channel_id)
         .fetch_one(&mut *tx)
         .await?;
+    if let Some(signature) = authed.signature.as_deref()
+        && command_exists(&mut tx, locked.workspace_id, &signature_actor, signature).await?
+        && let Some(outcome) = platform::replay_outcome(
+            &mut tx,
+            locked.workspace_id,
+            &signature_actor,
+            signature,
+            "webhook.post",
+            &digest,
+        )
+        .await?
+    {
+        tx.commit().await?;
+        return Ok(outcome);
+    }
     // Replay is checked before a rate slot is taken, and only when the delivery was already seen:
     // `replay_outcome` claims a fresh key, and a rate-limited post commits, which would keep that claim.
     if command_exists(&mut tx, locked.workspace_id, &actor_key, &delivery).await?
@@ -353,6 +371,15 @@ pub async fn post_webhook(
         )
         .await?
     {
+        remember_signature(
+            &mut tx,
+            locked.workspace_id,
+            &signature_actor,
+            &authed,
+            &digest,
+            &outcome,
+        )
+        .await?;
         tx.commit().await?;
         return Ok(outcome);
     }
@@ -373,6 +400,15 @@ pub async fn post_webhook(
     )
     .await?
     {
+        remember_signature(
+            &mut tx,
+            locked.workspace_id,
+            &signature_actor,
+            &authed,
+            &digest,
+            &outcome,
+        )
+        .await?;
         tx.commit().await?;
         return Ok(outcome);
     }
@@ -407,6 +443,21 @@ pub async fn post_webhook(
         &stored,
     )
     .await?;
+    let outcome = crate::Outcome {
+        http_status: 201,
+        value: message,
+        changes: Vec::new(),
+    };
+    remember_signature(
+        &mut tx,
+        locked.workspace_id,
+        &signature_actor,
+        &authed,
+        &digest,
+        &outcome,
+    )
+    .await?;
+    let message = outcome.value;
     let message_id = message.id;
     let message_version = message.version;
     tx.commit().await?;
@@ -422,6 +473,41 @@ pub async fn post_webhook(
             change_kind: "message.created".to_string(),
         }],
     })
+}
+
+/// Keeps the receipt of the signature of a signed post, holding the outcome the post was answered with.
+async fn remember_signature(
+    conn: &mut PgConnection,
+    workspace_id: Uuid,
+    signature_actor: &str,
+    authed: &Authed,
+    digest: &[u8],
+    outcome: &crate::Outcome<penfii_contracts::Message>,
+) -> Result<(), CoreError> {
+    let Some(signature) = authed.signature.as_deref() else {
+        return Ok(());
+    };
+    // Claims the key; the signature was looked up before under the same lock of the webhook, so it is new.
+    platform::replay_outcome::<penfii_contracts::Message>(
+        conn,
+        workspace_id,
+        signature_actor,
+        signature,
+        "webhook.post",
+        digest,
+    )
+    .await?;
+    let stored = serde_json::to_value(&outcome.value)
+        .map_err(|error| CoreError::Internal(error.to_string()))?;
+    platform::complete(
+        conn,
+        workspace_id,
+        signature_actor,
+        signature,
+        outcome.http_status,
+        &stored,
+    )
+    .await
 }
 
 #[derive(sqlx::FromRow)]
@@ -470,6 +556,8 @@ struct WebhookRow {
 
 struct Authed {
     id: Uuid,
+    /// The signature of a signed post, in one spelling (the header may write its hex in either case).
+    signature: Option<String>,
 }
 
 async fn authenticate(
@@ -500,7 +588,10 @@ async fn authenticate_url(pool: &PgPool, token: &str) -> Result<Option<Authed>, 
     .bind(hash)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(id,)| Authed { id }))
+    Ok(row.map(|(id,)| Authed {
+        id,
+        signature: None,
+    }))
 }
 
 async fn authenticate_signature(
@@ -542,11 +633,12 @@ async fn authenticate_signature(
         tracing::warn!("webhook signature secret could not be decrypted");
         return Ok(None);
     };
-    if verify_signature(&secret, timestamp, &post.raw_body, signature) {
-        Ok(Some(Authed { id: webhook_id }))
-    } else {
-        Ok(None)
-    }
+    Ok(
+        verify_signature(&secret, timestamp, &post.raw_body, signature).map(|signature| Authed {
+            id: webhook_id,
+            signature: Some(signature),
+        }),
+    )
 }
 
 fn timestamp_fresh(raw: &str) -> bool {
@@ -556,23 +648,18 @@ fn timestamp_fresh(raw: &str) -> bool {
     (Utc::now().timestamp() - seconds).abs() <= TIMESTAMP_SKEW_SECONDS
 }
 
-fn verify_signature(secret: &str, timestamp: &str, body: &[u8], header: &str) -> bool {
-    let Some(encoded) = header.strip_prefix("v1=") else {
-        return false;
-    };
-    let Ok(sig) = hex::decode(encoded) else {
-        return false;
-    };
+/// The signature of `header` in lower-case hex, when it is the one of this timestamp and body.
+fn verify_signature(secret: &str, timestamp: &str, body: &[u8], header: &str) -> Option<String> {
+    let sig = hex::decode(header.strip_prefix("v1=")?).ok()?;
     if sig.len() != 32 {
-        return false;
+        return None;
     }
-    let Ok(mut mac) = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes()).ok()?;
     mac.update(timestamp.as_bytes());
     mac.update(b".");
     mac.update(body);
-    mac.verify_slice(&sig).is_ok()
+    mac.verify_slice(&sig).ok()?;
+    Some(hex::encode(sig))
 }
 
 /// `{"text": "..."}` or `{"text": "...", "format": "plain" | "markdown"}`, and nothing else.
@@ -914,13 +1001,8 @@ mod tests {
         mac.update(b".");
         mac.update(body);
         let header = format!("v1={}", hex::encode(mac.finalize().into_bytes()));
-        assert!(verify_signature(secret, ts, body, &header));
-        assert!(!verify_signature(
-            secret,
-            ts,
-            br#"{"text":"hello "} "#,
-            &header
-        ));
-        assert!(!verify_signature(secret, "1700000001", body, &header));
+        assert!(verify_signature(secret, ts, body, &header).is_some());
+        assert!(verify_signature(secret, ts, br#"{"text":"hello "} "#, &header).is_none());
+        assert!(verify_signature(secret, "1700000001", body, &header).is_none());
     }
 }

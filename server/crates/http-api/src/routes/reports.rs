@@ -1,7 +1,8 @@
 //! Sprint, velocity, schedule and status reports.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use penfii_core::project_schedule;
 use penfii_core::reports;

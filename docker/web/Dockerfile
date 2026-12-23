@@ -12,9 +12,10 @@ RUN npm run build
 
 # Caddy is built here, not taken from the caddy image: its release (2.11.9) is compiled with Go 1.27.3 and bundles
 # golang.org/x/net v0.60.0 and klauspost/compress v1.20.1, which Grype reports (Go standard library and x/net fixed in
-# Go 1.27.5 / x/net v0.64.0, compress fixed in v1.20.2). The pins below are the lowest versions without those findings;
+# Go 1.27.5 / x/net v0.64.0, compress fixed in v1.20.2). It also bundles OpenTelemetry 1.46.0, with findings fixed
+# in 1.47.0. The pins below are the lowest versions without those findings;
 # Caddy itself stays at the tag in CADDY_VERSION and the same standard modules (what `caddy:2.11.9-alpine` ships).
-# Raise a pin when a scan reports a newer fix; drop the two `go get` pins when a Caddy release carries them.
+# Raise a pin when a scan reports a newer fix; drop the `go get` pins when a Caddy release carries them.
 FROM golang:1.27.5-alpine AS caddy-build
 ARG CADDY_VERSION=2.11.9
 WORKDIR /build
@@ -23,6 +24,8 @@ RUN printf '%s\n' 'package main' '' 'import (' \
       '	_ "github.com/caddyserver/caddy/v2/modules/standard"' ')' '' 'func main() { caddycmd.Main() }' > main.go \
     && go mod init penfii/caddy \
     && go get "github.com/caddyserver/caddy/v2@v${CADDY_VERSION}" golang.org/x/net@v0.64.0 github.com/klauspost/compress@v1.20.2 \
+      go.opentelemetry.io/otel@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 \
+      go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/sdk/log@v1.47.0 \
     && go mod tidy \
     && go mod verify \
     && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/caddyserver/caddy/v2.CustomVersion=v${CADDY_VERSION}" -o /caddy . \

@@ -1,7 +1,8 @@
 //! The Workspace-wide work dataset and bulk Ticket changes.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use penfii_core::scope;
@@ -121,6 +122,22 @@ fn bulk_change_from(value: &Value) -> Result<scope::BulkChange, ApiError> {
     }
 }
 
+/// The change is read by hand, so a field its type does not have is refused here.
+fn refuse_unknown_change_fields(change: &Value) -> Result<(), ApiError> {
+    let field = match change.get("type").and_then(Value::as_str) {
+        Some("STATUS") => "statusId",
+        Some("ASSIGNEE") => "assigneeId",
+        Some("PRIORITY") => "priority",
+        Some("ADD_LABELS" | "REMOVE_LABELS") => "labelIds",
+        Some("SPRINT") => "sprintId",
+        Some("ADD_MILESTONES" | "REMOVE_MILESTONES") => "milestoneIds",
+        Some("ARCHIVE") => "onlyFinished",
+        _ => "type",
+    };
+    let known = serde_json::json!({"type": null, field: null});
+    extract::refuse_unknown_keys(change, &known)
+}
+
 async fn bulk_tickets(
     State(state): State<AppState>,
     Path(workspace_id): Path<Uuid>,
@@ -129,6 +146,7 @@ async fn bulk_tickets(
     Body(body): Body<BulkBody>,
 ) -> Result<Response, ApiError> {
     let change = bulk_change_from(&body.change)?;
+    refuse_unknown_change_fields(&body.change)?;
     let (result, changes) = scope::bulk_change(
         &state.pool,
         user_id,

@@ -57,13 +57,26 @@ async function setup(request: APIRequestContext) {
 const panel = (page: Page) => page.locator('aside.ticket-panel')
 const chip = (page: Page) => page.locator('.conversation a.link-chip-ticket').first()
 
+/**
+ * Opens the channel and waits until its rows are where they stay. A channel opens as unread, under a header that says so; the
+ * automatic read takes the header away and every row moves up by more than a chip's height, so that a press made across that
+ * moment reaches no chip (as in v0.7.0).
+ */
+async function openSettled(page: Page, workspaceId: string, conversationId: string) {
+  const read = page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === `/v1/conversations/${conversationId}/read`)
+  await page.goto(`/w/${workspaceId}/c/${conversationId}`)
+  expect((await read).ok()).toBe(true)
+  await expect(chip(page)).toBeVisible()
+  await expect(page.locator('.transcript > .transcript-head')).toHaveCount(0)
+}
+
 for (const how of ['click', 'Enter'] as const) {
   test(`a ${how} on a chip whose Ticket is still being read opens the panel once, when the read is back`, async ({ page, request }) => {
     const { workspaceId, channel, tag } = await setup(request)
     await logIn(page, accountA.email)
     await page.setViewportSize({ width: 1440, height: 900 })
     const reads = await holdReads(page)
-    await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
+    await openSettled(page, workspaceId, channel.conversationId)
     // The chip is a link already, busy, with its placeholder look; nothing is added around it.
     await expect(chip(page)).toHaveAttribute('data-ref-state', 'loading')
     await expect(chip(page)).toHaveAttribute('aria-busy', 'true')
@@ -98,7 +111,7 @@ test('Esc before the read is back drops the kept click: the panel does not open 
   await logIn(page, accountA.email)
   await page.setViewportSize({ width: 1440, height: 900 })
   const reads = await holdReads(page)
-  await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
+  await openSettled(page, workspaceId, channel.conversationId)
   await expect.poll(() => reads.held.length).toBeGreaterThan(0)
   await chip(page).click()
   await expect(chip(page)).toHaveAttribute('data-ref-pending', 'true')
@@ -116,7 +129,7 @@ test('going to another page before the read is back drops the kept click', async
   await logIn(page, accountA.email)
   await page.setViewportSize({ width: 1440, height: 900 })
   const reads = await holdReads(page)
-  await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
+  await openSettled(page, workspaceId, channel.conversationId)
   await expect.poll(() => reads.held.length).toBeGreaterThan(0)
   await chip(page).click()
   await expect(chip(page)).toHaveAttribute('data-ref-pending', 'true')

@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { currentFor, setNoticesUp } from '../../app/freshness'
 import { queryKeys } from '../../queryKeys'
-import { useUserSocket } from './useUserSocket'
+import { ACCESS_FREE, useUserSocket } from './useUserSocket'
 
 class FakeSocket {
   static last: FakeSocket | null = null
@@ -55,14 +56,41 @@ describe('the signed-in person’s socket', () => {
     const { client, socket } = open((c) => { for (const key of [...keys, ['doc', 'd1']]) c.setQueryData(key, []) })
     ;(await socket()).say({ v: 1, type: 'space.changed' })
     for (const key of keys) expect(client.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(true)
-    expect(client.getQueryState(['doc', 'd1'])?.isInvalidated).toBe(false)
+    // PFI-201: anything else held may show what is no longer the person's: marked, for the next screen that uses it.
+    expect(client.getQueryState(['doc', 'd1'])?.isInvalidated).toBe(true)
   })
 
   it('counts the unread messages again on unread.changed, without the access re-check space.changed brings', async () => {
-    const { spy, socket } = open()
-    ;(await socket()).say({ v: 1, type: 'unread.changed' })
-    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.all.space })
-    expect(spy).not.toHaveBeenCalledWith({ queryKey: queryKeys.all.inbox })
+    // A Space nobody shows is marked stale rather than counted into.
+    const { client, spy, socket } = open((c) => c.setQueryData(queryKeys.space('w1'), { teams: [], projects: [], channels: [], dms: [] }))
+    ;(await socket()).say({ v: 1, type: 'unread.changed', conversationIds: ['c1'] })
+    expect(client.getQueryState(queryKeys.space('w1'))?.isInvalidated).toBe(true)
+    expect(spy).not.toHaveBeenCalledWith(expect.objectContaining({ queryKey: queryKeys.all.inbox }))
+  })
+
+  it('takes nothing as current from a close until the next user.ready is handled', async () => {
+    const up = () => currentFor(1)() === 1
+    setNoticesUp(true)
+    const { socket } = open()
+    const first = await socket()
+    expect(up(), 'still connecting for the first time').toBe(true)
+    first.say({ v: 1, type: 'user.ready' })
+    expect(up()).toBe(true)
+    first.onclose?.({ code: 1006 })
+    expect(up(), 'closed').toBe(false)
+    await waitFor(() => expect(FakeSocket.last).not.toBe(first), { timeout: 5000 })
+    expect(up(), 'connecting again').toBe(false)
+    ;(FakeSocket.last as FakeSocket).say({ v: 1, type: 'user.ready' })
+    expect(up()).toBe(true)
+    cleanup()
+    expect(up(), 'no socket at all').toBe(false)
+  })
+
+  it('counts a first connection that fails as down', async () => {
+    setNoticesUp(true)
+    const { socket } = open()
+    ;(await socket()).onclose?.({ code: 1006 })
+    expect(currentFor(1)()).toBe(0)
   })
 
   it('still reads the Inbox on inbox.changed, and leaves the channel list alone', async () => {
@@ -92,7 +120,11 @@ describe('the signed-in person’s socket', () => {
   // A role given or taken changes which Docs the tree, the Docs home and the recent list hold; no Doc socket is open for a tree.
   it('reads the Docs tree, home, recent and activity again when the socket opens again after a role change, and leaves other Doc data alone', async () => {
     const keys = [['doc-tree', 'w1', 'all'], ['doc-home', 'w1'], ['doc-recent', 'w1'], ['doc-activity', 'w1', 'all', 'any', 'all']]
-    const { client, socket } = open((c) => { for (const key of [...keys, ['doc', 'd1']]) c.setQueryData(key, []) })
+    const read = vi.fn(async () => [])
+    const { client, socket } = open((c) => {
+      for (const key of [...keys, ['doc', 'd1']]) c.setQueryData(key, [])
+      new QueryObserver(c, { queryKey: ['doc', 'd1'], queryFn: read, staleTime: Infinity }).subscribe(() => {})
+    })
     const invalidated = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated
     const first = await socket()
     first.say({ v: 1, type: 'user.ready' })
@@ -101,7 +133,48 @@ describe('the signed-in person’s socket', () => {
     await waitFor(() => expect(FakeSocket.last).not.toBe(first), { timeout: 5000 })
     ;(FakeSocket.last as FakeSocket).say({ v: 1, type: 'user.ready' })
     for (const key of keys) expect(invalidated(key), 'after reconnect ' + JSON.stringify(key)).toBe(true)
-    expect(invalidated(['doc', 'd1']), 'an open page has its own socket').toBe(false)
+    expect(invalidated(['doc', 'd1']), 'marked for the next screen that uses it (PFI-201)').toBe(true)
+    expect(read, 'an open page has its own socket, which reads it').not.toHaveBeenCalled()
+  })
+
+  // PFI-201: a Board stays current for minutes, and a role change ends its Project socket without reading it again.
+  it('reads the Board again after a role change', async () => {
+    const { client, socket } = open((c) => { c.setQueryData(queryKeys.projectBoard('p1'), {}) })
+    ;(await socket()).say({ v: 1, type: 'user.ready' })
+    expect(client.getQueryState(queryKeys.projectBoard('p1'))?.isInvalidated).toBe(true)
+  })
+
+  // A designation or a role changes what these answers allow; the screen that holds one is read again at once.
+  it('reads again every open answer that says what the person may do, and not those of a Project they lost', async () => {
+    const keys = [
+      ['project-pins', 'kept'], ['project-planning', 'kept'], ['project-calendar', 'kept'], ['project-schedule', 'kept'],
+      ['ticket-dependencies', 't1'], ['ticket-comments', 't1'],
+      ['ticket-mirrors', 't1'], ['ticket-watchers', 't1'], ['space-trash', 'w1'], ['doc-trash', 'w1', 'all'],
+      ['doc-conflicts', 'w1'], ['trash-settings', 'w1'], ['team-projects', 'w1', 'team'], ['automation-run', 'r1'],
+    ]
+    const reads = keys.map(() => vi.fn(async () => ({})))
+    const lost = vi.fn(async () => ({}))
+    const unavailable = vi.fn(async () => ({}))
+    const { client, socket } = open((c) => {
+      for (const key of [...keys, ['project-pins', 'lost'], ['channel-lifecycle', 'c1']]) c.setQueryData(key, {})
+      c.setQueryData(['space', 'w1'], { projects: [{ id: 'kept', participating: true }] })
+      c.setQueryData(['me'], { id: 'u1', email: 'a@b.c', displayName: 'A', accessVersion: 'v1' })
+    })
+    const watch = (queryKey: readonly unknown[], queryFn: () => Promise<unknown>) => new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity, retry: false }).subscribe(() => undefined)
+    const stops = [
+      ...keys.map((key, index) => watch(key, reads[index]!)),
+      watch(['project-pins', 'lost'], lost),
+      watch(['channel-lifecycle', 'c1'], unavailable),
+      watch(['space', 'w1'], async () => ({ projects: [{ id: 'kept', participating: true }] })),
+    ]
+    ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v2' })
+    await waitFor(() => expect(reads.filter((read) => read.mock.calls.length === 0).length).toBe(0))
+    expect(client.getQueryState(['project-pins', 'lost'])?.isInvalidated).toBe(true)
+    expect(lost).not.toHaveBeenCalled()
+    // The screen of a channel that cannot be opened: marked old, not asked about again.
+    expect(client.getQueryState(['channel-lifecycle', 'c1'])?.isInvalidated).toBe(true)
+    expect(unavailable).not.toHaveBeenCalled()
+    for (const stop of stops) stop()
   })
 
   describe('the Docs of one Project, after the access of the person changed', () => {
@@ -171,6 +244,25 @@ describe('the signed-in person’s socket', () => {
       await waitFor(() => expect(t.spaceFn).toHaveBeenCalledTimes(1))
       t.answer(space(true))
       await waitFor(() => { expect(t.kept).toHaveBeenCalledTimes(1); expect(t.lost).toHaveBeenCalledTimes(1) })
+      t.stop()
+    })
+
+    it.each([
+      ['another role in the Project', true, 1],
+      ['a Project taken away', false, 0],
+    ])('reads the open Board only after the Space has answered: %s', async (_name, stillIn, reads) => {
+      const board = vi.fn(async () => ({}))
+      const t = setup()
+      t.client.setQueryData(['project-board', 'lost'], {})
+      const stop = new QueryObserver(t.client, { queryKey: ['project-board', 'lost'], queryFn: board, staleTime: Infinity }).subscribe(() => {})
+      ;(await t.socket()).say({ v: 1, type: 'user.ready', accessVersion: 'v2' })
+      await waitFor(() => expect(t.spaceFn).toHaveBeenCalledTimes(1))
+      expect(board, 'not before the Space answered').not.toHaveBeenCalled()
+      t.answer(space(stillIn))
+      await waitFor(() => expect(t.kept).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(board).toHaveBeenCalledTimes(reads))
+      expect(t.client.getQueryState(['project-board', 'lost'])?.isInvalidated, 'what was not read stays marked').toBe(!stillIn)
+      stop()
       t.stop()
     })
   })
@@ -368,6 +460,59 @@ describe('the signed-in person’s socket', () => {
       ;(FakeSocket.last as FakeSocket).say({ v: 1, type: 'user.ready', accessVersion: 'v3' })
       expect(invalidated(client, TICKET)).toBe(true)
       expect(invalidated(client, DOCS)).toBe(true)
+    })
+  })
+
+  // PFI-201: an answer is current for a while, so whatever access may have changed must not be served from the cache.
+  describe('marks what is held as out of date when access may have changed', () => {
+    // One key of every entry of `queryKeys`, so that a key added later is here without anyone thinking of it.
+    const build = (entry: unknown): readonly unknown[] => typeof entry === 'function'
+      ? (entry as (...args: unknown[]) => readonly unknown[])('w1', 'w1', ['p1'], ['p1'])
+      : entry as readonly unknown[]
+    const keys = [...Object.entries(queryKeys).filter(([name]) => name !== 'all').map(([, entry]) => build(entry)), ...Object.values(queryKeys.all).map(build)]
+    const seed = (client: QueryClient) => { for (const key of keys) client.setQueryData(key, key[0] === 'space' ? { projects: [] } : {}, { updatedAt: 1 }) }
+    const unmarked = (client: QueryClient) => keys.filter((key) => !client.getQueryState(key)?.isInvalidated && !ACCESS_FREE.has(String(key[0])))
+
+    it.each([
+      ['a ready with another version', { v: 1, type: 'user.ready', accessVersion: 'new' }],
+      ['a ready without a version', { v: 1, type: 'user.ready' }],
+      ['space.changed', { v: 1, type: 'space.changed' }],
+    ])('every key but the named exceptions, on %s', async (_name, frame) => {
+      const { client, socket } = open(seed)
+      ;(await socket()).say(frame)
+      expect(unmarked(client)).toEqual([])
+      expect(client.getQueryState(queryKeys.serverInfo)?.isInvalidated).toBe(false)
+    })
+
+    it('what was read before /v1/me, on the first ready with the same version', async () => {
+      const { client, socket } = open((c) => { seed(c); c.setQueryData(queryKeys.me, { accessVersion: 'same' }) })
+      ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'same' })
+      expect(unmarked(client)).toEqual([])
+    })
+
+    it('a read that was on the wire, once it is answered', async () => {
+      let answer: (value: string) => void = () => {}
+      const key = queryKeys.adminMembers('w1')
+      const { client, socket } = open((c) => {
+        c.setQueryData(key, 'held', { updatedAt: 1 })
+        void c.fetchQuery({ queryKey: key, queryFn: () => new Promise<string>((resolve) => { answer = resolve }), staleTime: 0 })
+      })
+      ;(await socket()).say({ v: 1, type: 'space.changed' })
+      answer('answered as before the change')
+      await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe('idle'))
+      await waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true))
+    })
+
+    it('reads an open administration screen at once', async () => {
+      const read = vi.fn(async () => 'answer')
+      const { socket } = open((c) => {
+        for (const key of [queryKeys.adminInvitations('w1'), queryKeys.adminAudit('w1', ''), queryKeys.workspaces]) {
+          c.setQueryData(key, 'held')
+          new QueryObserver(c, { queryKey: key, queryFn: read, staleTime: Infinity }).subscribe(() => {})
+        }
+      })
+      ;(await socket()).say({ v: 1, type: 'user.ready', accessVersion: 'new' })
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(3))
     })
   })
 })

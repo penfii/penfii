@@ -155,6 +155,14 @@ async fn locked_sprint_even_if_deleted(
     actor_id: Uuid,
     sprint_id: Uuid,
 ) -> Result<(sqlx::postgres::PgRow, Uuid), CoreError> {
+    // The Project lock before the Sprint's row: an assignment into this Sprint holds the Project lock and then needs a
+    // key-share lock on the row. A Sprint never changes its Project.
+    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM penfii.sprints WHERE id=$1")
+        .bind(sprint_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(CoreError::NotFound)?;
+    lock_project(tx, project).await?;
     let row = sqlx::query(&format!(
         "SELECT {SPRINT_COLUMNS},workspace_id,deleted_at IS NOT NULL AS deleted
          FROM penfii.sprints WHERE id=$1 FOR UPDATE"
@@ -226,7 +234,6 @@ pub async fn delete_sprint(
     if version != expected_version {
         return Err(version_conflict(version));
     }
-    lock_project(&mut tx, project).await?;
     let target = carry_target(&mut tx, project, id, reassign_to).await?;
     let links = sprint_links(&mut tx, id).await?;
     super::check_delete_impact(&mut tx, actor, version, &links, expected_linked_count).await?;
@@ -446,8 +453,6 @@ pub async fn sprint_command(
             ));
         }
     };
-    // Every Sprint command serializes on the Project, so carry-over sees one consistent picture.
-    lock_project(&mut tx, project_id).await?;
     let target = carry_target(&mut tx, project_id, sprint_id, carry_to).await?;
     let updated = sqlx::query(&format!(
         "UPDATE penfii.sprints SET state=$2,version=version+1,
@@ -1001,7 +1006,6 @@ pub async fn assign_sprint(
             ));
         }
     }
-    lock_project(&mut tx, ticket.project_id).await?;
     let current = sqlx::query(
         "SELECT a.id, s.id AS sprint_id, s.name FROM penfii.sprint_assignments a
          JOIN penfii.sprints s ON s.id=a.sprint_id WHERE a.ticket_id=$1 AND a.ended_at IS NULL",

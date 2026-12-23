@@ -130,3 +130,28 @@ describe('the next person on this browser (M62)', () => {
     expect(keptDrafts()).toEqual({ docs: 1, tickets: 0, comments: 1 })
   })
 })
+
+describe('another person signs in in another tab (PFI-201)', () => {
+  const signIn = (before: string | null, userId: string) => {
+    localStorage.setItem('penfii.lastUserId', userId)
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'penfii.lastUserId', oldValue: before, newValue: userId }))
+    })
+  }
+
+  it('leaves the earlier person’s screen for the sign-in page, which takes the tab on', () => {
+    mount()
+    expect(screen.getByText('writing')).toBeTruthy()
+    signIn('u1', 'u2')
+    expect(screen.getByText('sign-in page')).toBeTruthy()
+    expect(sessionExpired()).toBe(true)
+    // The new person's kept text is theirs: nothing is purged from here.
+    expect(localStorage.getItem('penfii.lastUserId')).toBe('u2')
+  })
+
+  it('does nothing when the same person signs in again', () => {
+    mount()
+    signIn('u1', 'u1')
+    expect(screen.getByText('writing')).toBeTruthy()
+  })
+})

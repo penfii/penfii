@@ -1,6 +1,6 @@
 import { Route, RouterProvider, Routes, createBrowserRouter } from 'react-router'
 import { registerServiceWorker } from '../modules/push/registerServiceWorker'
-import { QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useLayoutEffect, type ComponentType, type ReactNode } from 'react'
 import { watchUserInput } from '@penfii/api-client'
 import { useLocation } from 'react-router'
@@ -90,7 +90,8 @@ function AuthBridge() {
   useSessionEnd()
   useRefusalNotice()
   // Every write of this page is marked, so the Project socket's echo of it does not read the same again.
-  useEffect(() => watchOwnWrites(), [])
+  const queryClient = useQueryClient()
+  useEffect(() => watchOwnWrites(queryClient), [queryClient])
   return null
 }
 

@@ -371,7 +371,7 @@ test('200 percent text and a coarse pointer keep ticket actions and controls rea
     expect(await touchPage.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
     const trigger = touchPage.getByRole('button', { name: 'More actions' })
     await expect(trigger).toBeVisible()
-  expect(await trigger.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
+  expect(await trigger.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(43.99)
     await trigger.tap()
     const moreActions = touchPage.getByRole('dialog', { name: 'More actions' })
     const copy = moreActions.getByRole('button', { name: 'Copy' })

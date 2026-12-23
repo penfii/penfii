@@ -23,7 +23,7 @@ docker compose run --rm admin-cli --help
 | `user-identities --email` | Show how an account can sign in (password, linked providers) |
 | `user-mfa-reset --email` | Recovery for a person locked out of two-step verification (lost authenticator **and** recovery codes): turns it off and ends all web sessions and connected apps (OAuth/MCP grants) of the account. The person signs in with the password (or provider) and sets it up again. Asks for no secret and shows none. Written to the audit log (`user.mfa_reset`). `user-identities` shows `mfa=true` or `mfa=false` |
 | `user-set-password --email [--password-stdin \| --password]` | Set a password and end all sessions and connected apps (OAuth/MCP grants) of the account. Written to the audit log |
-| `user-set-email --email --new-email` | Change an account's e-mail address when the person cannot (the server sends no e-mail). The new address is **unverified**: the account signs in with it, but no password reset is mailed to it until the person confirms it from their account page (which needs e-mail on). Closes waiting e-mail changes and reset links; sessions stay. Written to the audit log |
+| `user-set-email --email --new-email` | Change an account's e-mail address when the person cannot (the server sends no e-mail). The new address is **unverified**: the account signs in with it, but no password reset is mailed to it until the person confirms it from their account page (which needs e-mail on). Closes waiting e-mail changes and reset links and signs the account out on every device; connected apps stay. Written to the audit log |
 | `user-disable --email`, `user-enable --email` | Disable or enable an account when no workspace owner can. Disabling ends its sessions and connected apps for good: enabling it again brings none of them back. Disabling lists the projects it leaves without an admin; it is never refused for that |
 | `convert-markdown [--batch N]` | The data step of the Markdown release (`migrate` runs it by itself): converts bodies still stored as JSON to Markdown, in batches, safe to repeat. Prints a report and exits with an error when a row cannot be converted or Doc pages have unsaved co-editing changes. See [Self-hosting](self-hosting.md#from-v054-to-v060) |
 | `search-status`, `search-reindex [--kind]` | Inspect or rebuild the search index |
@@ -67,7 +67,27 @@ Both are served by core-api and are reachable through the web container.
 - `GET /readyz`: readiness. `200` while PostgreSQL answers. With search configured, an unreachable or red OpenSearch is reported as `"status": "degraded"` (still `200`; chat, projects and docs keep working). With object storage configured, `checks.storage` is `unavailable` when it does not answer a metadata request for a key that is never written (nothing is read or written), which also marks the instance `degraded`. `503` when PostgreSQL does not answer. The checks run at the same time and each gives up after 2 seconds, so the answer comes well inside the 5-second timeout of the Compose health checks even when every service hangs.
 - **When the object storage is down**, everything but files keeps working. Opening or downloading a file the person may read answers `503 storage_unavailable` (the web app and MCP say the storage is temporarily unavailable, try again), not "not found"; a readable file whose object is missing is logged and answered `500`. Unknown or unreadable files return `404`. The server log names the cause (`object storage unavailable for this request`) with the endpoint, which the client never sees. When the storage is back, the same request works again without a restart.
 
-`/readyz` also says how far the event consumers are behind: `checks.workers` is `ok`, `degraded`, or `unknown` (no reading yet, in the first minute after the start), and `receipts` carries `oldestWaitingSeconds` (the oldest delivery that is due and not done, per consumer), `dead` (deliveries given up on) and `takenAt`. The instance is `degraded` when a due delivery has waited more than 5 minutes or a delivery is `DEAD`; the status code stays `200`, so a health check never restarts the container for it. The numbers are read once a minute by a background task and kept; a request does not read the receipts table (it is never emptied). Use `/readyz` as a readiness probe only, never as a liveness probe (Kubernetes: `/healthz` for liveness).
+`/readyz` also says how far the event consumers are behind: `checks.workers` is `ok`, `degraded`, or `unknown` (no reading yet, in the first minute after the start), and `receipts` carries `oldestWaitingSeconds` (the oldest delivery that is due and not done, per consumer), `dead` (deliveries given up on) and `takenAt`. The instance is `degraded` when a due delivery has waited more than 5 minutes or a delivery is `DEAD`; the status code stays `200`, so a health check never restarts the container for it. The numbers are read once a minute by a background task and kept; a request does not read the receipts table (it can be large). Use `/readyz` as a readiness probe only, never as a liveness probe (Kubernetes: `/healthz` for liveness).
+
+**Monitoring.** Point an external monitor at `GET /readyz` through the web container (or your reverse proxy) and alert on a non-`200` answer **and** on `"status": "degraded"`: a lost search or object storage and stuck deliveries keep the status code `200`, so a monitor that only reads the code, and Docker's health state, do not see them. The Compose health checks are a slow, coarse signal for start order and `docker compose ps`: core-api is marked `unhealthy` only after 12 failed probes 10 seconds apart (about 2 minutes), and Docker does not restart an unhealthy container. `/readyz` does not check the mail server (see [When mail cannot be sent](#when-mail-cannot-be-sent)).
+
+## Logs
+
+core-api writes one `info` line per request (method, route template, status, latency; `error` for a 5xx) to standard output, without colour codes unless it is a terminal. The lines of `/healthz` and `/readyz` are `debug`, so they are not there at the default level (to see them, set `RUST_LOG=info,tower_http=debug` on the core-api container, for example in a Compose override file).
+
+The Compose files keep at most three log files of 10 MB for every service (`json-file` with `max-size` and `max-file`); older lines are removed. A change of these limits, also the one that comes with an upgrade, applies only when a container is re-created (`docker compose up -d`; `docker inspect --format '{{.HostConfig.LogConfig}}' <container>` shows what a container has). Ship the lines to your own log store if you need them for longer.
+
+## When mail cannot be sent
+
+A message is sent **once**: there is no queue and no automatic retry, also not after a restart. A failure writes one `WARN` line, `SMTP send failed` with a fixed `reason` and the reply code (`docker compose logs core-api | grep 'SMTP send failed'`); the address and the server's reply are not logged. What else you see depends on the mail:
+
+| Mail | What happens when it fails |
+|---|---|
+| Invitation | Sent while the request is answered, which can take up to `PENFII_SMTP_TIMEOUT_SECONDS`. The invitation and its link are kept; the list shows the delivery as failed. Copy the link, or choose "New link" to send a new one |
+| E-mail address change | The person is told that the mail was not sent (`email_not_sent`) and nothing is left pending: ask again. The notice to the old address after a confirmed change is only logged |
+| Password reset | The person is answered before the mail is sent and sees no error. Only the log line shows it: after the mail server works again the person asks again, or an operator uses `admin-cli user-set-password` |
+
+A start-up line `e-mail is off: <reason>` means a setting is missing and nothing is being sent.
 
 ## Diagnosing a failed MCP request
 
@@ -105,7 +125,13 @@ The workers (event consumers, reminders, Sprint archive, retention, sweepers, se
 PostgreSQL is the source of truth; the OpenSearch index is derived data and can always be rebuilt (`admin-cli search-reindex`).
 
 - **Without OpenSearch**, core-api starts, logs a warning, and content search answers `503 search_unavailable`. Finding people, teams, projects and channels comes from PostgreSQL and keeps working.
-- **Keeping the index right.** Index updates are an event consumer: while OpenSearch is down, a delivery is retried up to 12 times with growing delays and then marked `DEAD`. A background task also rebuilds any index that is missing or has an old mapping (an upgrade that changes how text is analyzed does this once on start-up: the old index keeps answering until the new one is promoted, and the previous generation is kept until the next rebuild). After an outage, or after changing the analyzer, run `admin-cli search-status` and, if needed, `admin-cli events-retry --consumer search` or `admin-cli search-reindex`.
+- **Keeping the index right.** Index updates are an event consumer. A delivery is charged an attempt only when the failure is shown to be its document's own, so a long outage never gives a healthy delivery up, and one bad document never holds up the rest.
+  - **OpenSearch does not answer** (or refuses the credentials): nothing is charged, indexing pauses and asks every 5 seconds whether it answers, and goes on by itself. No command is needed. The log says `search indexing is paused` and later `search indexing goes on`.
+  - **It answers, but a write fails** (5xx, 429, a time-out, a disk watermark's `cluster_block_exception`, an index that is blocked or missing): a request that failed as a whole is sent again in halves. A document that fails while a write to the same index succeeds after it is charged an attempt, retried with growing delays and marked `DEAD` after 12. When no write to that index succeeds, nothing is charged: its deliveries are left alone for 30 seconds while the others go on, and the log says `held back`. Answering is not taken as proof that writes work.
+  - **A document is refused for its content** (a mapping error, or a request too large or malformed): it is charged, as above; see [Event deliveries that were given up on](#event-deliveries-that-were-given-up-on).
+
+  In every case `search-status` shows how long the oldest delivery has waited and `/readyz` is `degraded` after 5 minutes, or once a delivery is `DEAD`. If a kind holds no other document to compare with, a document that always fails is never given up; it shows as that age. A background task rebuilds any index that is missing or has an old mapping (an upgrade that changes how text is analyzed does this once on start-up: the old index keeps answering until the new one is promoted, and the previous generation is kept until the next rebuild). After changing the analyzer, run `admin-cli search-reindex`. Deliveries that an earlier release marked `DEAD` during an outage stay so: run `admin-cli events-retry --consumer search` once.
+- **Missing or left-over documents.** Every 10 minutes core-api compares, for each kind, how many documents PostgreSQL has with how many the index holds; `admin-cli search-status` does the same at once and prints both numbers. A difference is reported (`search-status` marks it `DIFFERS`, `/readyz` lists it under `searchIndex.drift` without changing `status`, and the log warns) only when no change is waiting for the index and nothing changed while counting; a busy server is often not comparable. It finds missing or left-over documents, not ones whose content is old. Nothing is repaired by itself: run `admin-cli search-reindex --kind <kind>`.
 - **One kind rebuilt on upgrade.** When a release changes which objects one kind holds, only that kind is rebuilt once on start-up, the same way (its index name carries the new version). The file index is rebuilt this way after the upgrade that adds files in Doc pages and on Doc comments; until the new index is promoted those files are not found, and nothing else changes. `admin-cli search-status` shows the progress; `admin-cli search-reindex --kind file` starts the same rebuild by hand.
 
 ### Search index prefix
@@ -126,7 +152,7 @@ A statement that is supposed to run longer sets a higher limit inside its own tr
 
 ## Event deliveries that were given up on
 
-A consumer (Inbox, Watch, search, and `storage`, which deletes a retired file's object) tries an event up to 12 times. For a consumer that works outside the database, each claim counts, including a claim that happens because the previous worker's lease ran out without a report; a worker that keeps dying reaches `DEAD` instead of being claimed forever. A failure of the handler does not add another count on top of the claim. For a consumer whose work is only rows, the count goes up when the handler fails, inside the same transaction. After 12 the delivery is `DEAD` and the others carry on. Nothing is removed. `events-dead` prints that count.
+A consumer (Inbox, Watch, search, and `storage`, which deletes a retired file's object) tries an event up to 12 times (search charges an attempt only for a failure that is shown to be the document's own, see [Search](#search)). For a consumer that works outside the database, each claim counts, including a claim that happens because the previous worker's lease ran out without a report; a worker that keeps dying reaches `DEAD` instead of being claimed forever. A failure of the handler does not add another count on top of the claim. For a consumer whose work is only rows, the count goes up when the handler fails, inside the same transaction. After 12 the delivery is `DEAD` and the others carry on. Nothing is removed. `events-dead` prints that count.
 
 ```sh
 admin-cli events-dead                         # list them
@@ -134,6 +160,19 @@ admin-cli events-retry --consumer inbox       # or --event <id>, or --all
 ```
 
 `events-retry` only changes `DEAD` deliveries back to pending with new attempts, and a running core-api picks them up. Consumers are safe to run twice for the same event.
+
+## Records that are removed by themselves
+
+core-api removes records that only serve processing, about a minute after it starts and then every hour. None of them is history:
+
+| Records | Removed |
+|---|---|
+| Delivery receipts of an event that every consumer has finished | 30 days after the last delivery |
+| Dispatched outbox rows | 30 days after the dispatch |
+| Idempotency records (`commands`) | after 7 days. Those of an Automation step stay as long as the run does (365 days). Those of incoming webhook deliveries go after 7 days whatever the setting says |
+| Sessions that ran out or were revoked, with their sign-in attempts | 30 days later |
+
+A receipt that is pending, running or `DEAD` is never removed, nor any receipt of the same event. Events, change feeds, activity, revisions and the audit log are history and stay. The settings are in [Configuration](configuration.md). One pass removes at most 20 batches of 5,000 rows from each table, so the first clean-up of an old installation is spread over several hours. A delete frees space for PostgreSQL to use again (autovacuum) and does not make the database smaller on disk; if you need the disk back, run `VACUUM FULL` or `pg_repack` on those tables in a maintenance window.
 
 ## Running more than one core-api
 

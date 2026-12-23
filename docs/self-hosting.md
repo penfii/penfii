@@ -2,7 +2,7 @@
 
 Docker Compose is the supported way to run Penfii. It starts PostgreSQL, OpenSearch (with the Korean analyzer), MinIO (S3-compatible file storage), the server (`core-api`) and the web app. There are two ways to get it: the **release ZIP** (prebuilt images from `ghcr.io/penfii`, nothing to build; [below](#install-from-the-release-zip)) or `docker/compose.yaml` in a clone of this repository, which builds the images from source ([Install](#install)).
 
-Penfii is at v0.7.0, an early release: read [Known limitations](known-limitations.md) first.
+Penfii is at v0.7.1, an early release: read [Known limitations](known-limitations.md) first.
 
 ## What you need
 
@@ -44,7 +44,7 @@ Use the corresponding image name and digest for `web` and `opensearch`. To verif
 ```sh
 git clone https://github.com/penfii/penfii.git
 cd penfii
-git checkout v0.7.0      # a release tag; leave this out to run the latest commit of the default branch
+git checkout v0.7.1      # a release tag; leave this out to run the latest commit of the default branch
 cd docker
 cp .env.example .env
 ```
@@ -95,6 +95,8 @@ Health probes, through the web container:
 curl http://localhost:8080/healthz     # liveness
 curl http://localhost:8080/readyz      # readiness: PostgreSQL, search, and background workers
 ```
+
+For monitoring, watch `/readyz` and alert on `"status": "degraded"` too, not only on the status code or on Docker's health state: see [Health checks](operations.md#health-checks) and [Logs](operations.md#logs).
 
 ## Where the data lives
 
@@ -360,12 +362,25 @@ For a source install, take a consistent backup with `--pause`, then check out th
 
 ```sh
 git fetch --tags
-git checkout v0.7.0
+git checkout v0.7.1
 cd docker
 docker compose up -d --build
 ```
 
 `docker compose up` runs the one-shot `db-setup` service again before core-api starts (it is started again when its image is unchanged and re-created when the image changed), and `db-setup` applies pending database migrations with the schema owner's credential. core-api itself never migrates: it checks the history and refuses to start when it is behind. There is no upgrade guarantee between 0.x releases: read the [changelog](../CHANGELOG.md) of every release you move across before you start.
+
+### From v0.7.0 to v0.7.1
+
+The upgrade is an ordinary one: no setting is required, and the migration deletes nothing. It has a database migration, so the API is down while the migration runs. On a test installation with 100,000 messages and 434,000 delivery records (about 170,000 of them unfinished) the migration took under 1.5 seconds and the whole upgrade about 22 seconds from stop to healthy. The time grows with the number of unfinished deliveries; the index over 5 million messages took about 2.5 seconds.
+
+1. **Back up first** with `scripts/backup.sh --pause` ([Backup](#backup)) and keep the backup until you have checked the result.
+2. **Pull the images, then bring the new version up:** `docker compose pull && docker compose up -d` in the new ZIP's directory, or `docker compose pull && docker compose up -d --build` from a checkout of the release tag. The pull matters: the official PostgreSQL image is rebuilt under the same tag with security fixes, and `up` alone keeps the image you already have. `db-setup` runs `admin-cli migrate`, which applies the one migration `0011_after_v0_7_0.sql` (a version number for the Workspace's MCP policy, so that two administrators do not overwrite each other's change; the order, the waiting mark and the hold time of event deliveries, with new indexes, so that a backlog does not slow them down; an index over messages that makes unread counts cheap; and a view of who takes part in which Project, for the channel list). It is one transaction: if it fails or the database stops half way, nothing has changed, and v0.7.0 starts again on the same volumes.
+3. **Search deliveries that were given up on:** run `admin-cli search-status`; if any are `DEAD`, run `admin-cli events-retry --consumer search` once.
+4. **API and MCP clients:** read the changes in the [changelog](../CHANGELOG.md) before you upgrade. A JSON write with a field the operation does not have is now refused with `400 validation`; it used to be dropped.
+5. **Old internal records** (delivered event records, idempotency records, ended sessions) are now removed by the server, starting a minute after it starts and then hourly; see [Configuration](configuration.md) for how long they are kept.
+6. **Check:** core-api answers `/readyz`; open a Project, a Doc and a channel; `docker compose logs db-setup` shows the migration applied.
+
+**Going back is a restore, never a downgrade.** There is no down migration: restore the backup taken before the upgrade (PostgreSQL **and** the file store) and start the v0.7.0 directory. The v0.7.0 images do not run on the upgraded database: their `db-setup` stops with "migration 11 was previously applied but is missing in the resolved migrations", so core-api is not started; what was written since the backup is lost. Do not start the v0.7.0 `core-api` by hand (`--no-deps`) on the upgraded database: it starts and accepts writes, but the search index, the Inbox and notifications are no longer updated. A backup made after the upgrade restores only into v0.7.1.
 
 ### From v0.6.1 to v0.7.0
 
@@ -373,7 +388,7 @@ v0.7.0 adds permanent deletion and an opt-in clean-up of the Project and channel
 
 1. **Back up first** with `scripts/backup.sh --pause` ([Backup](#backup)) and keep the backup until you have checked the result.
 2. **Bring the new version up** (`docker compose up -d --build` from a checkout of the release tag, or the ZIP's *Upgrade* steps). `db-setup` runs `admin-cli migrate`, which applies the one migration `0010_after_v0_6_1.sql`: the trash clean-up setting and retired ticket prefixes, the Sprint deletion marker, the Doc trash columns (pages deleted before are put in trash batches) and the automation reason `TARGET_ARCHIVED`.
-3. **The images of PostgreSQL and the object store** do not change.
+3. **The tags of the PostgreSQL and object store images** do not change. The PostgreSQL image is rebuilt under its tag with security fixes: `docker compose pull` fetches the current one, `up` alone keeps the one you have.
 4. **The clean-up of the trash is off.** A Workspace owner or admin turns it on under Settings › Automatic trash clean-up (30 days when turned on). Tickets keep `PENFII_TRASH_RETENTION_DAYS`; Docs are never removed automatically.
 5. **MCP clients** must send `markdown` or `plain`: `{"format": "richtext", ...}` is refused with `content_format_removed`.
 6. **Check:** core-api answers `/readyz`; open a Project, a Doc and a channel; `docker compose logs db-setup` shows the migration applied.

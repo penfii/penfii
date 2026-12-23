@@ -731,16 +731,86 @@ async fn a_message_in_a_conversation_the_person_is_in_tells_their_user_socket_to
         .expect("an unread frame");
     assert_eq!(frame["type"], "unread.changed", "{frame}");
     assert_eq!(
-        frame.as_object().unwrap().len(),
-        2,
-        "version and type only, nothing about the conversation: {frame}"
+        frame["conversationIds"],
+        json!([ours]),
+        "the counted conversation, once: {frame}"
     );
+    assert_eq!(frame.as_object().unwrap().len(), 3, "{frame}");
     assert!(
         next_frame_for(&mut ws, Duration::from_millis(2500))
             .await
             .is_none(),
         "one frame for both messages"
     );
+    live.stop();
+}
+
+/// The frame names conversations, so it is held to what the person may read at the moment it is sent: of the
+/// conversations that changed within one window, not a private channel they are not in, nor one they have been removed
+/// from since its message (PFI-222).
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn the_unread_frame_names_only_what_the_person_may_read_now(pool: PgPool) {
+    let world = &World::new(pool).await;
+    let live = Live::start(world, 64).await;
+    let ws_id = world.workspace_id;
+    let (writer_id, writer) = super::invite_member(world, ws_id, "ADMIN").await;
+    let owner = world.owner_cookie.clone();
+    let make = |cookie: String, name: &'static str| {
+        let app = live.app.clone();
+        async move {
+            let (status, body, _) = call(
+                &app,
+                "POST",
+                &format!("/v1/workspaces/{ws_id}/channels"),
+                Some(&cookie),
+                None,
+                Some(json!({"name": name, "visibility": "PRIVATE", "teamId": null, "projectId": null})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            body["id"].as_str().unwrap().parse::<Uuid>().unwrap()
+        }
+    };
+    let never = make(owner.clone(), "not-theirs").await;
+    let lost = make(owner.clone(), "left-again").await;
+    let kept = make(owner.clone(), "still-theirs").await;
+    let member = |method: &'static str, channel: Uuid| {
+        let app = live.app.clone();
+        let owner = owner.clone();
+        async move {
+            let (status, body, _) = call(
+                &app,
+                method,
+                &format!("/v1/channels/{channel}/members/{writer_id}"),
+                Some(&owner),
+                None,
+                (method == "PUT").then(|| json!({})),
+            )
+            .await;
+            assert!(status.is_success(), "{status} {body}");
+        }
+    };
+    member("PUT", lost).await;
+    member("PUT", kept).await;
+    member("DELETE", lost).await;
+    // Opened after the membership changes: their notices would end this socket.
+    let mut ws = open_user(&live, &writer).await;
+    for conversation_id in [never, lost, kept] {
+        live.changes
+            .send(ChangeNotice::Conversation {
+                conversation_id,
+                workspace_id: ws_id,
+                change_seq: 1,
+                message_id: Uuid::new_v4(),
+                message_version: 1,
+                change_kind: "message.created".to_string(),
+            })
+            .unwrap();
+    }
+    let frame = next_frame_for(&mut ws, Duration::from_millis(5000))
+        .await
+        .expect("an unread frame");
+    assert_eq!(frame["conversationIds"], json!([kept]), "{frame}");
     live.stop();
 }
 
@@ -769,6 +839,7 @@ async fn a_burst_over_the_window_capacity_still_tells_the_socket_to_count_again(
         .await
         .expect("an unread frame for a burst whose conversations were not all kept");
     assert_eq!(frame["type"], "unread.changed", "{frame}");
+    assert!(frame.get("conversationIds").is_none(), "{frame}");
     live.stop();
 }
 
@@ -817,7 +888,7 @@ async fn a_notice_of_another_workspace_makes_no_count_for_the_socket(pool: PgPoo
 }
 
 /// Step 22: the web route announces the notices core returns for a person added to a Team (the MCP tool is tested in
-/// `mcp_org`): an Access and a Space notice for the added person after the commit; a role change inside the Team tells nobody.
+/// `mcp_org`): an Access and a Space notice for the added person after the commit; the same role again tells nobody.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn adding_a_team_member_through_the_route_tells_the_person_s_open_screens(pool: PgPool) {
     let world = &World::new(pool).await;
@@ -868,10 +939,10 @@ async fn adding_a_team_member_through_the_route_tells_the_person_s_open_screens(
             .any(|n| matches!(n, ChangeNotice::Space { user_id } if *user_id == member_id)),
         "{told:?}"
     );
-    put("MANAGER").await;
+    put("MEMBER").await;
     assert!(
         realtime.try_recv().is_err(),
-        "a role change inside the Team tells nobody"
+        "the same role again tells nobody"
     );
     live.stop();
 }

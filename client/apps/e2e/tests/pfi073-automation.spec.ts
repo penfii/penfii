@@ -309,10 +309,8 @@ test('Copy, Move and Mirror events run scoped automation with hidden requester d
   await expect.poll(async () => (await auto.runs(copyRuleId)).map((run) => run.state), RUN_WAIT).toEqual(['SUCCEEDED'])
   expect(await auto.comments(copiedId)).toContain(copyText)
 
-  const moveBoard = await auto.api.board(movedProject.id)
   await call(auto.request, 'POST', `/v1/tickets/${copiedId}/commands/move-to-project`, {
     targetProjectId: movedProject.id, expectedRevision: (await call<{ revisionNo: number }>(auto.request, 'GET', `/v1/tickets/${copiedId}`)).revisionNo,
-    statusId: moveBoard.columns[0]!.stateId,
   })
   await expect.poll(async () => (await auto.runs(movedRule.id)).map((run) => run.state), RUN_WAIT).toEqual(['SUCCEEDED'])
   const moved = await call<{ projectId: string; requesterId: string }>(auto.request, 'GET', `/v1/tickets/${copiedId}`)

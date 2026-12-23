@@ -6,6 +6,7 @@
 //! database when the test passes, so tests run side by side and nothing they write is seen by
 //! another test.
 
+pub mod contract;
 pub mod smtp;
 pub mod write_fixtures;
 
@@ -210,7 +211,10 @@ impl Reply {
     }
 }
 
+/// Every JSON answer of success that passes here is held against its operation in `openapi.json` ([`contract`]).
 pub async fn send(app: &axum::Router, request: Request<Body>) -> Reply {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
     let response = app.clone().oneshot(request).await.expect("response");
     let status = response.status();
     let headers = response.headers().clone();
@@ -227,6 +231,7 @@ pub async fn send(app: &axum::Router, request: Request<Body>) -> Reply {
         serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes)}))
     };
+    contract::check_reply(&method, &path, status, &headers, &body);
     let header = |name: &str| {
         headers
             .get(name)
@@ -341,6 +346,29 @@ pub struct Person {
     pub id: Uuid,
     pub email: String,
     pub cookie: String,
+}
+
+/// Registers a device of `user` for Web Push, as the row the API writes.
+pub async fn add_push_subscription(pool: &PgPool, user: Uuid) {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO penfii.push_subscriptions (id, user_id, endpoint, p256dh, auth)
+         VALUES ($1, $2, $3, 'p256dh', 'auth')",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(format!("https://push.example.com/{id}"))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+pub async fn push_subscriptions(pool: &PgPool, user: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM penfii.push_subscriptions WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 /// A migrated database with the bootstrap owner signed in, and the router over it. A test file that

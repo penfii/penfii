@@ -550,6 +550,26 @@ pub struct BoardColumn {
     pub mirrors: Vec<MirrorCard>,
 }
 
+/// One Ticket's card as the Board lists it now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCard {
+    pub id: Uuid,
+    /// `None`: the Board has no such card for this viewer (not there, archived, trashed, or not theirs to see).
+    pub ticket: Option<BoardTicket>,
+    /// The card just above it in its column, `None` for the first one.
+    pub after_id: Option<Uuid>,
+}
+
+/// The cards of some Tickets of a Project's Board, in Board order with the absent ones last.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCards {
+    pub project_id: Uuid,
+    pub workflow_version: i64,
+    pub cards: Vec<BoardCard>,
+}
+
 /// A Project and its name, as a Mirror shows where a Ticket belongs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -789,6 +809,30 @@ pub struct DirectMessage {
     pub unread_count: i64,
 }
 
+/// Which conversations to count again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConversationCountsRequest {
+    pub conversation_ids: Vec<Uuid>,
+}
+
+/// One conversation as the Space listing shows it now: absolute values, not changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationCount {
+    pub conversation_id: Uuid,
+    pub unread_count: i64,
+    /// Direct messages only; null with no message to show, which clears what a screen had.
+    pub last_message_preview: Option<String>,
+    pub last_message_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationCounts {
+    pub items: Vec<ConversationCount>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationPeer {
@@ -961,6 +1005,7 @@ pub struct MessageLocation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateWebhookRequest {
     pub name: String,
     pub auth_mode: String,
@@ -1097,6 +1142,7 @@ pub struct LoginRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
     pub time_zone: String,
@@ -1104,6 +1150,7 @@ pub struct CreateWorkspaceRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateInvitationRequest {
     pub email: String,
     pub role: String,
@@ -1123,6 +1170,7 @@ pub struct AcceptInvitationRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateTeamRequest {
     pub name: String,
     /// Optional plain text, like the description edited later; empty is none.
@@ -1135,6 +1183,7 @@ pub struct CreateTeamRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct TeamMemberInput {
     pub user_id: Uuid,
     pub role: String,
@@ -1142,6 +1191,7 @@ pub struct TeamMemberInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateProjectRequest {
     pub name: String,
     pub team_ids: Vec<Uuid>,
@@ -1168,6 +1218,7 @@ pub struct PrefixStatus {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateChannelRequest {
     pub name: String,
     pub description: Option<String>,
@@ -1178,6 +1229,7 @@ pub struct CreateChannelRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct UpdateChannelRequest {
     pub visibility: Option<String>,
     pub description: Option<String>,
@@ -1186,12 +1238,14 @@ pub struct UpdateChannelRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateDmRequest {
     pub user_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct SendMessageRequest {
     /// Markdown (`CONTRACT.md` section 5).
     pub body_md: String,
@@ -1208,8 +1262,11 @@ pub struct SendMessageRequest {
 /// may be sent as well; ending a session does not depend on it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct SentDraft {
     pub generation: Option<Uuid>,
+    #[serde(default, rename = "version")]
+    pub _version: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1221,6 +1278,7 @@ pub struct CreateFileRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct EditMessageRequest {
     pub expected_version: i64,
     pub body_md: String,
@@ -1228,12 +1286,14 @@ pub struct EditMessageRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct ReactionRequest {
     pub emoji: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct UpdateReadRequest {
     pub generation: i64,
     pub read_through_seq: i64,
@@ -1243,6 +1303,7 @@ pub struct UpdateReadRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct ManualUnreadRequest {
     pub from_seq: i64,
 }
@@ -2318,6 +2379,7 @@ pub struct AutomationValidation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateAutomationRuleRequest {
     pub workspace_id: Uuid,
     pub scope_kind: String,
@@ -2336,6 +2398,7 @@ pub struct CreateAutomationRuleRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct UpdateAutomationRuleRequest {
     #[serde(default)]
     pub name: Option<String>,
@@ -2361,6 +2424,7 @@ where
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct ConfirmAutomationScopeRequest {
     pub confirm_scope_hash: String,
 }
@@ -2387,6 +2451,7 @@ pub struct AutomationManualRuns {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct RunAutomationRuleRequest {
     /// One id per click; sending the same one again queues nothing new.
     pub request_id: Uuid,
@@ -2464,6 +2529,7 @@ pub struct AutomationRunList {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct AutomationPreviewRequest {
     /// The ticket to judge the draft against (required for event, due-date and manual-ticket rules).
     #[serde(default)]
@@ -2476,6 +2542,7 @@ pub struct AutomationPreviewRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct AutomationExampleEvent {
     /// A field of the condition vocabulary (`status`, `assignee`, `priority`, `dueOn`, ...).
     pub field: String,
@@ -2544,6 +2611,7 @@ pub struct AutomationTemplates {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct CreateFromTemplateRequest {
     pub workspace_id: Uuid,
     pub project_id: Uuid,

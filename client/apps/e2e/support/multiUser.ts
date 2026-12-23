@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { passwordFor } from './accounts'
-import { isSignInSessionCheck } from './browserProblems'
+import { isSignInSessionCheck, LazyModules } from './browserProblems'
 import { chromium, expect, firefox, webkit, type APIResponse, type Browser, type BrowserContext, type BrowserType, type Page } from '@playwright/test'
 
 /**
@@ -102,9 +102,11 @@ export class Actor {
   }
 
   private watch(page: Page) {
+    const modules = new LazyModules()
     const during = <T>(navigate: () => Promise<T>): Promise<T> => {
+      modules.navigationStarts()
       this.explicitNavigations += 1
-      return navigate().finally(() => { this.explicitNavigations -= 1 })
+      return navigate().finally(() => { modules.navigationArrived(); this.explicitNavigations -= 1 })
     }
     const goto = page.goto.bind(page)
     page.goto = (...args) => during(() => goto(...args))
@@ -115,18 +117,23 @@ export class Actor {
     const goForward = page.goForward.bind(page)
     page.goForward = (...args) => during(() => goForward(...args))
     page.on('request', (request) => {
+      modules.requested(request)
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) this.lastNavigation = Date.now()
     })
+    page.on('requestfinished', (request) => modules.settled(request))
     // React Router changes history without a document request. Reads owned by the old screen can be aborted after
     // that same-document route change too, so treat it as navigation when classifying those expected cancellations.
     page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) this.lastNavigation = Date.now()
+      if (frame !== page.mainFrame()) return
+      modules.navigationArrived()
+      this.lastNavigation = Date.now()
     })
     page.on('console', (message) => {
       if (message.type() !== 'error' && message.type() !== 'warning') return
       const where = message.location().url
       const sessionCheck = /status of 401/.test(message.text()) && Boolean(where) && isSignInSessionCheck(page.url(), where)
-      this.note(`console.${message.type()}`, message.text(), sessionCheck)
+      if (modules.isCutOffWarning(message.text())) this.journal.write(this.tag, 'navigation cancellation', `console.${message.type()}: ${message.text()}`)
+      else this.note(`console.${message.type()}`, message.text(), sessionCheck)
     })
     page.on('pageerror', (error) => {
       // WebKit reports a fetch that a navigation cut off as "... due to access control checks"; the app's query
@@ -138,6 +145,7 @@ export class Actor {
       }
     })
     page.on('requestfailed', (request) => {
+      modules.settled(request)
       const reason = request.failure()?.errorText ?? 'unknown'
       if (this.navigating() && /cancel|ABORTED/i.test(reason)) {
         this.journal.write(this.tag, 'navigation cancellation', `${request.method()} ${request.url()} (${reason})`)

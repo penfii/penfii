@@ -1,9 +1,7 @@
-# Lifecycle of resources: states, permissions, deletion and retention (v0.7.0)
+# Lifecycle of resources: states, permissions, deletion and retention (v0.7.1)
 
 The shared contract of PFI-170 and PFI-189 to PFI-196. It says what each resource supports, who may do it, what a deletion
-takes and what it keeps, when a restore is possible, and how long things stay. It was written from the code of this branch;
-rows marked **other branch** are owned by the work on Milestones, Sprints (PFI-190, PFI-191), Docs (PFI-193) and the
-automation and archived-UI follow-ups (PFI-178), which this branch does not change.
+takes and what it keeps, when a restore is possible, and how long things stay.
 
 Three ideas are kept apart everywhere:
 
@@ -13,6 +11,15 @@ Three ideas are kept apart everywhere:
 - **Trash**: hidden from everyone who cannot restore it; restore returns the state it had. **Purge** is the one step that
   cannot be undone.
 
+## Records that only serve processing (PFI-217)
+
+These are not part of any resource's life: `server/crates/core/src/retention.rs` removes them by age. An event is
+**delivered** when its outbox row is dispatched (or gone) and none of its receipts is pending, running or `DEAD`; no code
+makes work out of an event without a receipt (a new consumer gets events from its registration on), so the receipts and the
+outbox row of a delivered event may go. Idempotency records go after 7 days, except those of an Automation step (`auto:`)
+whose run is still there: they are what keeps a re-run from applying a step twice. `domain_events`, the change feeds,
+activity, revisions and the audit log stay.
+
 ## Resources
 
 | Resource | Archive | Trash | Restore | Purge by hand | Purge by the system |
@@ -20,10 +27,14 @@ Three ideas are kept apart everywhere:
 | Project | yes (read-only) | yes, keeps the archive flag | returns to ACTIVE or ARCHIVED | Project ADMIN **and** Workspace OWNER/ADMIN, web only, recent sign-in, typed name | Workspace setting, off by default |
 | Channel | yes | yes, keeps the archive flag | same | channel MANAGER **and** Workspace OWNER/ADMIN, same conditions | same setting |
 | Ticket | yes; refused while a child is unfinished (`open_children`, with the count) | yes; keeps the archive flag | restore first, unarchive after | Project ADMIN, recent sign-in; blocked by children and dependencies; keeps a marker row | `PENFII_TRASH_RETENTION_DAYS` (server, off by default); waits while the Project is archived or trashed |
-| Doc | **other branch** (PFI-193) | **other branch** | **other branch** | **other branch** | no automatic deletion |
-| Milestone, Sprint | **other branch** (PFI-190, PFI-191) | not a trash: delete only CANCELED milestones and PLANNED/CANCELED sprints | n/a | n/a | n/a |
-| Message | none (no archive state is forced on it) | none | n/a | existing delete; goes with its channel | goes with its channel |
+| Doc | none (read-only while its Project is archived) | yes, with the subpages its manager may manage | a manager of the page, to its old place or a chosen one; not while its Project is archived or trashed | a manager of the page, web only, recent sign-in; same Project condition; keeps a marker row and files something else names | no automatic deletion |
+| Milestone, Sprint | none (a closed Sprint may schedule the archive of its finished Tickets) | not a trash: delete only CANCELED milestones and PLANNED/CANCELED sprints | n/a | n/a | n/a |
+| Message | none (no archive state is forced on it) | none | n/a | existing delete (the text is hidden; its files stay with its history, unreadable); goes with its channel | goes with its channel |
 | Attachment | follows its parent | follows its parent | follows its parent | retired when the last thing that names it is gone | same |
+
+A deleted message still names its files (its history does), so they are not retired: the file rows and stored objects stay, and
+no route gives them to anyone (the uploader included), until the channel or its Project is deleted for good. A direct
+message has no permanent deletion, so the files of messages deleted there stay without limit.
 
 ## Project and channel (PFI-156, PFI-170, PFI-195)
 

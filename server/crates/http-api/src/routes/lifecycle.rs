@@ -1,8 +1,9 @@
 //! Archive, unarchive, trash and restore of Projects and channels, the state a link reads, and the Workspace trash
 //! (PFI-156). The rules are in `penfii_core::space_lifecycle`.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use penfii_contracts::{SpaceLifecycleRequest, SpacePurgeRequest, TrashSettingsUpdate};

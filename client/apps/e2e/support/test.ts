@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test as base, type Page, type Request } from '@playwright/test'
-import { isSignInSessionCheck } from './browserProblems'
+import { expect, test as base, type Page } from '@playwright/test'
+import { isSignInSessionCheck, LazyModules } from './browserProblems'
 
 type Watch = {
   /** Starts watching another page (one made with `browser.newContext()`); the test's own `page` is watched already. */
@@ -76,17 +76,17 @@ export const test = base.extend<Watch, { engineRecord: void }>({
         let lastMainNavigationAt = Number.NEGATIVE_INFINITY
         let explicitNavigationCount = 0
         const documentRequests: number[] = []
-        const pendingInboxModules = new Set<Request>()
-        const inboxModulesCutOffByNavigation = new WeakSet<Request>()
+        const modules = new LazyModules()
         const inaccessibleWorkspaces = new Set<string>()
         const unexplainedCloses: Array<{ at: number; description: string }> = []
         const duringExplicitNavigation = async <T>(navigate: () => Promise<T>): Promise<T> => {
-          // Only requests already pending when this explicit navigation starts can be cut off by it.
-          for (const request of pendingInboxModules) inboxModulesCutOffByNavigation.add(request)
+          // Only what the old document asked for, before this navigation starts or until it arrives, can be cut off by it.
+          modules.navigationStarts()
           explicitNavigationCount += 1
           try {
             return await navigate()
           } finally {
+            modules.navigationArrived()
             explicitNavigationCount -= 1
           }
         }
@@ -101,18 +101,17 @@ export const test = base.extend<Watch, { engineRecord: void }>({
         // A navigation (goto, reload, a link) ends the old document's requests and sockets before the new one
         // commits, so its start counts as well as its commit.
         target.on('request', (request) => {
-          const requestPath = new URL(request.url()).pathname
-          if (request.method() === 'GET' && /^\/assets\/InboxPage-[\w-]+\.js$/.test(requestPath)) {
-            pendingInboxModules.add(request)
-          }
+          modules.requested(request)
           if (request.isNavigationRequest() && request.frame() === target.mainFrame()) {
             lastMainNavigationAt = performance.now()
             documentRequests.push(lastMainNavigationAt)
           }
         })
-        target.on('requestfinished', (request) => pendingInboxModules.delete(request))
+        target.on('requestfinished', (request) => modules.settled(request))
         target.on('framenavigated', (frame) => {
-          if (frame === target.mainFrame()) lastMainNavigationAt = performance.now()
+          if (frame !== target.mainFrame()) return
+          modules.navigationArrived()
+          lastMainNavigationAt = performance.now()
         })
         // Only `/v1/me`, only answered 401, only while the sign-in page is open: any other failure there still counts.
         target.on('console', (message) => {
@@ -143,7 +142,7 @@ export const test = base.extend<Watch, { engineRecord: void }>({
             /^(WebSocket connection to .* failed: WebSocket is closed before the connection is established\.)$/.test(message.text())
             || /^\[JavaScript Error: "(The connection to wss?:\/\/\S+ was interrupted while the page was loading\.|Firefox can.t establish a connection to the server at wss?:\/\/\S+\.)"/.test(message.text())
           )
-          const cutOff = cutOffModule || cutOffSocket
+          const cutOff = cutOffModule || cutOffSocket || modules.isCutOffWarning(message.text())
           note(`${sessionCheck ? 'sign-in page session check: ' : cutOff ? 'navigation cancellation: ' : ''}console.${message.type()}: ${message.text()}`)
         })
         target.on('pageerror', (error) => {
@@ -162,7 +161,7 @@ export const test = base.extend<Watch, { engineRecord: void }>({
             && request.method() === 'GET'
             && /^\/assets\/InboxPage-[\w-]+\.js$/.test(requestUrl.pathname)
             && explicitNavigation
-            && inboxModulesCutOffByNavigation.has(request)
+            && modules.wasCutOff(request)
           // A read of a Workspace whose /space the page has already been refused: the page shows "You cannot open this
           // workspace" and the screens that asked for the read are gone, so the app gives it up (pfi121-access-loss-reads
           // holds the Home reads on the wire to prove the order in every engine; security-flows:275 met it by chance).
@@ -177,7 +176,7 @@ export const test = base.extend<Watch, { engineRecord: void }>({
           } else {
             note(`request failed: ${request.method()} ${request.url()} (${reason})`)
           }
-          pendingInboxModules.delete(request)
+          modules.settled(request)
         })
         target.on('response', (response) => {
           if (response.status() === 403 || response.status() === 404) {

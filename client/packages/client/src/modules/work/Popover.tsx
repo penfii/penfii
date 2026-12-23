@@ -109,7 +109,9 @@ export function Popover({
       if (anchor && !floating && clearOf) {
         const natural = box.offsetHeight
         const below = floor - anchor.bottom - 12
-        const over = anchor.top - 12
+        // The list the button is in clips what goes above it, under the header of the column.
+        const ceiling = Math.max(0, ref.current?.closest('.scroller')?.getBoundingClientRect().top ?? 0)
+        const over = anchor.top - ceiling - 12
         const up = natural > below && over > below
         setAbove((now) => (now === up ? now : up))
         const room = up ? over : below

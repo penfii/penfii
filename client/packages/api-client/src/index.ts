@@ -140,6 +140,8 @@ import type {
   TicketDependencies,
   ViewDefinition,
   ProjectBoard,
+  BoardCards,
+  ConversationCounts,
   ActivityPage,
   PrefixCheck,
   HierarchyKind,
@@ -233,7 +235,8 @@ export type ConsentView = {
 }
 export type OAuthGrant = { id: string; clientName: string; clientId: string; scopes: string[]; createdAt: string; lastUsedAt: string | null }
 export type McpPolicyInput = { mcpEnabled: boolean; allowWrite: boolean; allowDestructive: boolean; allowAdministrative: boolean }
-export type McpPolicy = McpPolicyInput & { workspaceId: string; isDefault: boolean; updatedAt: string | null }
+/** `version` is 0 while nothing is stored; a save that names another version than the stored one is a 409 `version_conflict`. */
+export type McpPolicy = McpPolicyInput & { workspaceId: string; isDefault: boolean; updatedAt: string | null; version: number }
 
 /** Where a status change goes when several transitions lead to the target, and what it asks for (PFI-064). */
 export type TransitionExtra = {
@@ -454,6 +457,8 @@ function subscriptionPath(kind: WatchTargetKind, targetId: string): string {
 type Query = Record<string, string | number | boolean | undefined>
 
 type RequestOptions = {
+  /** A POST that changes nothing. */
+  reads?: boolean
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   /** Sent as the body instead of JSON. Used for the profile photo. */
@@ -539,7 +544,9 @@ function errorBody(text: string, status: number): { code: string; message: strin
 
 async function request(path: string, options: RequestOptions = {}): Promise<unknown> {
   const method = options.method ?? 'GET'
-  if (method !== 'GET') assertWritable()
+  // A read sent as a POST (its question is too long for an address) is not a write: nothing is blocked or marked for it.
+  const writes = method !== 'GET' && !options.reads
+  if (writes) assertWritable()
   const headers = new Headers()
   headers.set('Accept', 'application/json')
   if (options.rawBody) headers.set('Content-Type', options.contentType ?? 'application/octet-stream')
@@ -547,7 +554,7 @@ async function request(path: string, options: RequestOptions = {}): Promise<unkn
   if (method !== 'GET') headers.set('X-Penfii-Client', '1')
   if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey)
   if (Date.now() - lastUserInput > BACKGROUND_AFTER_MS) headers.set('X-Penfii-Background', '1')
-  const observer = method === 'GET' ? null : writeObserver
+  const observer = writes ? writeObserver : null
   const writeId = observer ? crypto.randomUUID() : undefined
   if (writeId) headers.set('X-Penfii-Write-Id', writeId)
 
@@ -722,6 +729,7 @@ function normalizeChannel(payload: unknown): Channel {
     archivedAt: typeof payload.archivedAt === 'string' ? payload.archivedAt : null,
     archivedBy: typeof payload.archivedBy === 'string' ? payload.archivedBy : null,
   }
+  if (typeof payload.allowMemberInvites === 'boolean') channel.allowMemberInvites = payload.allowMemberInvites
   if (typeof payload.joined === 'boolean') channel.joined = payload.joined
   else if ('role' in payload) channel.joined = typeof payload.role === 'string'
   return channel
@@ -1428,7 +1436,7 @@ export function createPenfiiClient() {
     mcpPolicy(workspaceId: string): Promise<McpPolicy> {
       return request(`/v1/workspaces/${workspaceId}/mcp-policy`) as Promise<McpPolicy>
     },
-    setMcpPolicy(workspaceId: string, body: McpPolicyInput): Promise<McpPolicy> {
+    setMcpPolicy(workspaceId: string, body: McpPolicyInput & { expectedVersion?: number }): Promise<McpPolicy> {
       return request(`/v1/workspaces/${workspaceId}/mcp-policy`, { method: 'PUT', body }) as Promise<McpPolicy>
     },
     // What the link is for, before anyone signs in: the invited e-mail, the workspace, and whether that e-mail has an account.
@@ -1561,8 +1569,16 @@ export function createPenfiiClient() {
     getSpace(workspaceId: string): Promise<Space> {
       return request(`/v1/workspaces/${workspaceId}/space`).then(normalizeSpace)
     },
+    /** The unread counts (and DM previews) of these conversations as the Space gives them now (PFI-222). */
+    getConversationCounts(workspaceId: string, conversationIds: string[]): Promise<ConversationCounts> {
+      return request(`/v1/workspaces/${workspaceId}/conversation-counts`, { method: 'POST', body: { conversationIds }, reads: true }) as Promise<ConversationCounts>
+    },
     getProjectBoard(projectId: string): Promise<ProjectBoard> {
       return request(`/v1/projects/${projectId}/board`) as Promise<ProjectBoard>
+    },
+    /** The cards of some Tickets as the Board lists them now, with those their change can change too (PFI-221). */
+    getProjectBoardCards(projectId: string, ticketIds: string[]): Promise<BoardCards> {
+      return request(`/v1/projects/${projectId}/board/cards?ids=${ticketIds.join(',')}`) as Promise<BoardCards>
     },
     getTicket(ticketId: string): Promise<Ticket> {
       return request(`/v1/tickets/${ticketId}`) as Promise<Ticket>

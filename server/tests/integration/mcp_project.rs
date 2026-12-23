@@ -467,8 +467,20 @@ async fn changing_who_has_access_is_administrative_and_cannot_escalate(pool: PgP
     )
     .await;
     assert!(web.body.to_string().contains(&editor_id), "{}", web.body);
+    // The person's open screens are told of it, as the web route does.
+    let mut realtime = env.changes.subscribe();
     let designated = mcp_ok(&env, &owner, "project_designation_set", json!({"projectId": project_id, "userId": editor_id, "canWaiveDependencies": true, "canManagePins": false})).await;
     assert_eq!(designated["canWaiveDependencies"], true);
+    let person = Uuid::parse_str(&editor_id).unwrap();
+    let sent: Vec<_> = std::iter::from_fn(|| realtime.try_recv().ok()).collect();
+    assert!(
+        sent.iter().any(
+            |n| matches!(n, penfii_core::ChangeNotice::Access { user_id } if *user_id == person)
+        ) && sent.iter().any(
+            |n| matches!(n, penfii_core::ChangeNotice::Space { user_id } if *user_id == person)
+        ),
+        "{sent:?}"
+    );
     assert_eq!(
         mcp_err(
             &env,

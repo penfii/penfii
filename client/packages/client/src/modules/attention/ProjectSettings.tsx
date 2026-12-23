@@ -34,12 +34,12 @@ function managesProject(projects: Array<{ id: string; canManage?: boolean }> | u
   return project ? project.canManage === true : boardFlag === true
 }
 
-/** A link to the Project's settings, shown only to someone who administers the Project. */
+/**
+ * A link to the Project's settings, for the header of a Project the person takes part in (the header is drawn for nobody
+ * else). Everyone taking part may open them; the cards shown there depend on what the person may do (PFI-169).
+ */
 export function SettingsLink({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
   const { t } = useI18n()
-  const board = useQuery(queries.projectBoard(projectId))
-  // Everyone who takes part in the Project can open it: the cards shown depend on what the person may do (PFI-169).
-  if (!board.data) return null
   return (
     <Link className="btn icon-outline" to={`/w/${workspaceId}/projects/${projectId}/settings`} title={t('projectSettings.open')}>
       <GearIcon />

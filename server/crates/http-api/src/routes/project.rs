@@ -1,7 +1,8 @@
 //! Projects: creation, settings, calendar, permissions, Team links, pins and designations.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_contracts::CreateProjectRequest;
@@ -287,7 +288,7 @@ async fn set_designation(
     Actor(user_id): Actor,
     Body(body): Body<DesignationBody>,
 ) -> Result<Response, ApiError> {
-    let (waive, pins) = personal::set_designation(
+    let ((waive, pins), notices) = personal::set_designation(
         &state.pool,
         user_id,
         project_id,
@@ -296,6 +297,7 @@ async fn set_designation(
         body.can_manage_pins,
     )
     .await?;
+    state.publish(notices);
     Ok(
         Json(json!({"userId":member_id,"canWaiveDependencies":waive,"canManagePins":pins}))
             .into_response(),

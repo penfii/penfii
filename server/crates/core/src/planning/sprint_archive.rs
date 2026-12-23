@@ -307,10 +307,11 @@ pub async fn run_due_notices(
         if may {
             // A panic archiving this Sprint is its failure like an error is: the schedule stays SCHEDULED and is
             // skipped for the rest of the pass, so the other Sprints still run.
-            let outcome = crate::lifecycle::guarded(
-                "sprint archive scheduler",
-                archive_finished(&mut tx, by, sprint_id, true),
-            )
+            // The Project lock before the Tickets' row locks, as every Ticket write takes them.
+            let outcome = crate::lifecycle::guarded("sprint archive scheduler", async {
+                super::lock_project(&mut tx, project_id).await?;
+                archive_finished(&mut tx, by, sprint_id, true).await
+            })
             .await;
             let counts = match outcome {
                 Ok(counts) => counts,

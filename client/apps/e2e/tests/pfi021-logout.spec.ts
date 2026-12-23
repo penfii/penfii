@@ -36,7 +36,9 @@ test.describe('PFI-021: signing out', () => {
     })
     await page.getByRole('menu', { name: accountA.name }).getByRole('menuitem', { name: 'Sign out' }).click()
     await ended
-    // The things that make the screens read again: the tab coming back and getting focus.
+    // The things that make the screens read again: the tab coming back and getting focus. Only what is old is read then
+    // (PFI-201), so the app's clock is first moved past the longest fresh time.
+    await page.clock.setFixedTime(Date.now() + 6 * 60_000)
     await page.evaluate(() => {
       document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
       window.dispatchEvent(new Event('focus'))

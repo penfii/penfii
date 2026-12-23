@@ -1,4 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
+import { COVERED_STALE_MS, currentFor } from './app/freshness'
 import type { ArchiveSort, LaterState, ProjectSchedule, RecentVisitKind, ScopeLens, TrashSort, WatchTargetKind } from '@penfii/contracts'
 import { withSignal } from '@penfii/api-client'
 import { api } from './api'
@@ -33,7 +34,8 @@ const LIFECYCLE_PAGE = 100
 
 export const queries = {
   // Session and server
-  me: () => queryOptions({ queryKey: queryKeys.me, queryFn: ({ signal }) => withSignal(signal, () => api.me()), retry: false }),
+  // Read again on session events (they invalidate it); the sign-in gate asks on every open.
+  me: () => queryOptions({ queryKey: queryKeys.me, queryFn: ({ signal }) => withSignal(signal, () => api.me()), retry: false, staleTime: currentFor(COVERED_STALE_MS) }),
   people: (workspaceId: string) => queryOptions({ queryKey: queryKeys.people(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.listPeople(workspaceId)) }),
   departments: (workspaceId: string) => queryOptions({ queryKey: queryKeys.departments(workspaceId), queryFn: ({ signal }) => withSignal(signal, () => api.listDepartments(workspaceId)) }),
   identities: () => queryOptions({ queryKey: queryKeys.identities, queryFn: ({ signal }) => withSignal(signal, () => api.identities()), retry: false }),
@@ -41,7 +43,7 @@ export const queries = {
   sessions: () => queryOptions({ queryKey: queryKeys.sessions, queryFn: ({ signal }) => withSignal(signal, () => api.sessions()), retry: false }),
   oauthGrants: () => queryOptions({ queryKey: queryKeys.oauthGrants, queryFn: ({ signal }) => withSignal(signal, () => api.oauthGrants()), retry: false }),
   oauthRequest: (id: string) => queryOptions({ queryKey: queryKeys.oauthRequest(id), queryFn: ({ signal }) => withSignal(signal, () => api.consentRequest(id)), retry: false }),
-  serverInfo: () => queryOptions({ queryKey: queryKeys.serverInfo, queryFn: ({ signal }) => withSignal(signal, () => api.serverInfo()) }),
+  serverInfo: () => queryOptions({ queryKey: queryKeys.serverInfo, queryFn: ({ signal }) => withSignal(signal, () => api.serverInfo()), staleTime: COVERED_STALE_MS }),
   /** The sign-in providers and whether "keep me signed in" is offered (one public request for the sign-in page). */
   authOptions: () => queryOptions({ queryKey: queryKeys.authProviders, queryFn: ({ signal }) => withSignal(signal, () => api.authOptions()), retry: false }),
   invitationPreview: (token: string) =>
@@ -118,7 +120,7 @@ export const queries = {
       queryKey: queryKeys.scopeDataset(workspaceId, scope, lens, projectIds),
       queryFn: ({ signal }) => withSignal(signal, () => api.getScopeDataset(workspaceId, scope, lens, projectIds)),
     }),
-  projectBoard: (projectId: string) => queryOptions({ queryKey: queryKeys.projectBoard(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectBoard(projectId)) }),
+  projectBoard: (projectId: string) => queryOptions({ queryKey: queryKeys.projectBoard(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectBoard(projectId)), staleTime: currentFor(COVERED_STALE_MS) }),
   projectPlanning: (projectId: string) => queryOptions({ queryKey: queryKeys.projectPlanning(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.getProjectPlanning(projectId)) }),
   ticketTemplates: (projectId: string) => queryOptions({ queryKey: queryKeys.ticketTemplates(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.listTicketTemplates(projectId)) }),
   labelGroups: (projectId: string) => queryOptions({ queryKey: queryKeys.labelGroups(projectId), queryFn: ({ signal }) => withSignal(signal, () => api.listLabelGroups(projectId)) }),
@@ -185,8 +187,9 @@ export const queries = {
       // A Project's side list starts this read before its Docs chunk is there (PFI-176) and watches it as long as the Project is open;
       // the tree it then mounts uses that answer, unless the read was marked old. The Workspace's tree has no such watcher: what is
       // in the cache may come from a screen that was still mounted while the next one loaded (the Doc home, then the Docs list on a
-      // phone) and from before a page was made, so every list that mounts reads it again.
-      refetchOnMount: projectId ? (query) => query.getObserversCount() <= 1 || query.state.isInvalidated : true,
+      // phone) and from before a page was made, so every list that mounts reads it again, however recent ('always').
+      refetchOnMount: projectId ? (query) => query.getObserversCount() <= 1 || query.state.isInvalidated : 'always',
+      staleTime: currentFor(COVERED_STALE_MS),
     }),
   doc: (docId: string) => queryOptions({ queryKey: queryKeys.doc(docId), queryFn: ({ signal }) => withSignal(signal, () => api.getDoc(docId)) }),
   /** The Workspace's Doc trash: the pages the person may read that were moved there. */

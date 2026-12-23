@@ -113,6 +113,8 @@ export function LoginForm({
       if (rememberId) rememberEmail(typedEmail)
       setLastMethod('password')
       await queryClient.invalidateQueries({ queryKey: queryKeys.me })
+      // The invalidation reads only for a mounted reader, and the sign-in page may have none (see `useSignInGate`).
+      await queryClient.prefetchQuery(queries.me())
       clearSessionExpired()
       signedIn = true
       void navigate(takeReturn('/', queryClient.getQueryData<Me>(queryKeys.me)?.id))

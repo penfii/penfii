@@ -78,7 +78,7 @@ describe('a page in the trash', () => {
     api.getDoc.mockResolvedValue(trashed({}, { canRestore: false, restoreBlocked: 'project_archived', restoreTo: null }))
     mount()
     const closed = (await banner()).closest('[role="status"]') as HTMLElement
-    expect(within(closed).getByText('프로젝트가 보관되어 있어 복원할 수 없습니다.')).toBeTruthy()
+    expect(within(closed).getByText('프로젝트가 보관되어 있어 복원하거나 영구 삭제할 수 없습니다.')).toBeTruthy()
     expect(within(closed).queryByRole('button', { name: '복원' })).toBeNull()
     expect(within(closed).getByRole('button', { name: '영구 삭제…' })).toBeTruthy()
   })
@@ -148,7 +148,7 @@ describe('restoring', () => {
     [409, 'not_trashed', '다른 사람이 이미 복원했습니다.'],
     [404, 'not_found', '이 문서는 영구 삭제되어 찾을 수 없습니다.'],
     [403, 'forbidden', '복원은 문서 관리자만 할 수 있습니다.'],
-    [409, 'project_archived', '프로젝트가 보관되어 있어 복원할 수 없습니다.'],
+    [409, 'project_archived', '프로젝트가 보관되어 있어 복원하거나 영구 삭제할 수 없습니다.'],
     [500, 'internal', '복원하지 못했습니다. 문서는 휴지통에 그대로 있습니다.'],
   ])('answers a refusal (%i %s) in words and leaves the page as it was', async (status, code, message) => {
     api.restoreDoc.mockRejectedValue(refusal(status, code))

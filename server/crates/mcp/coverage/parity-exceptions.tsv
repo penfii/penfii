@@ -34,3 +34,4 @@ toolfield	ticket_list	hierarchyKind	MCP-only server-side filter: GET /v1/project
 toolfield	ticket_list	priority	MCP-only server-side filter: GET /v1/projects/{id}/tickets takes no query and returns every Ticket of the Project (the web filters in the browser); the tool filters so that a capped answer holds what was asked for.
 toolfield	ticket_list	text	MCP-only server-side filter: GET /v1/projects/{id}/tickets takes no query and returns every Ticket of the Project (the web filters in the browser); the tool filters so that a capped answer holds what was asked for.
 toolfield	workflow_apply	validateOnly	One tool for POST workflow/validate and POST workflow/apply; `validateOnly` chooses the route.
+toolfield	workspace_overview	section	MCP answers are capped (PFI-224): a large overview is cut to 16 KB, and section and cursor read one list on. The route answers the web app in full and takes neither.

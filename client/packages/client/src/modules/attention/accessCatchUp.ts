@@ -1,4 +1,4 @@
-import type { QueryCache, QueryClient } from '@tanstack/react-query'
+import type { QueryCache, QueryClient, QueryState } from '@tanstack/react-query'
 import type { Space } from '@penfii/contracts'
 import { queryKeys } from '../../queryKeys'
 
@@ -57,30 +57,45 @@ export function readEarlier(query: object & { state: { dataUpdatedAt: number; fe
   return dataUpdatedAt > 0 && dataUpdatedAt < at
 }
 
-/** The Docs tree of one Project (`['doc-tree', workspaceId, projectId]`), not the Workspace's whole tree. */
-export function docsOfOneProject(query: { queryKey: readonly unknown[] }): boolean {
-  const [root, workspaceId, projectId] = query.queryKey
-  return root === 'doc-tree' && typeof workspaceId === 'string' && typeof projectId === 'string' && projectId !== 'all'
+type Keyed = { queryKey: readonly unknown[] }
+
+/** Root keys that name one Project and nothing else first. */
+const ONE_PROJECT: ReadonlySet<string> = new Set(['project-board', 'project-views', 'project-pins', 'project-planning', 'project-calendar', 'project-schedule'])
+
+/** The one Project a query is about, with its Workspace where the key names it; `null` for every other query. */
+function projectOf({ queryKey }: Keyed): { workspaceId: string | null; projectId: string } | null {
+  const [root, first, second] = queryKey
+  // `['project-board', projectId]` and the like. Not its lifecycle: that is read for a Project the Space no longer lists.
+  if (ONE_PROJECT.has(String(root))) return typeof first === 'string' ? { workspaceId: null, projectId: first } : null
+  // The Docs of one Project (`['doc-tree', workspaceId, projectId]` and the like), not those of the whole Workspace ('all').
+  if (root !== 'doc-tree' && root !== 'doc-home' && root !== 'doc-recent' && root !== 'doc-activity' && root !== 'doc-trash') return null
+  return typeof first === 'string' && typeof second === 'string' && second !== 'all' ? { workspaceId: first, projectId: second } : null
 }
+
+/** Whether a query is about one Project, so that a person let out of it would be answered "not found" (PFI-178). */
+export const ofOneProject = (query: Keyed): boolean => projectOf(query) !== null
 
 /**
- * Whether the Space, read for this catch-up, no longer lists the Project of a Docs tree, or lists it without the person taking
- * part in it. The side list of that Project shows nothing of it then, and a read of its Docs would be answered "not found".
- * Only an answer of the Space that came at or after `since` (the start of the catch-up) says so: a read that failed, is still
- * on its way or never came leaves the older answer, which is no proof that the Project is lost (access may have been given
- * back meanwhile), so the Docs are read as before.
+ * Whether the Space, read for this catch-up, no longer lists the Project of a query, or lists it without the person taking
+ * part in it. Nothing of that Project is shown then, and a read of it would be answered "not found". Only an answer of the
+ * Space that came at or after `since` (the start of the catch-up) says so: a read that failed, is still on its way or never
+ * came leaves the older answer, which is no proof that the Project is lost (access may have been given back meanwhile), so
+ * the query is read as before. A key that names no Workspace is looked up in every Space held.
  */
-export function docsOfLostProject(client: QueryClient, query: { queryKey: readonly unknown[] }, since: number): boolean {
-  if (!docsOfOneProject(query)) return false
-  const [, workspaceId, projectId] = query.queryKey as [string, string, string]
-  const key = queryKeys.space(workspaceId)
-  const state = client.getQueryState<Space>(key)
-  if (!state?.data || state.status === 'error' || state.fetchStatus === 'fetching' || state.dataUpdatedAt < since) return false
-  const project = state.data.projects.find((candidate) => candidate.id === projectId)
-  return project === undefined || project.participating === false
+export function ofLostProject(client: QueryClient, query: Keyed, since: number): boolean {
+  const of = projectOf(query)
+  if (!of) return false
+  const spaces = of.workspaceId
+    ? [client.getQueryState<Space>(queryKeys.space(of.workspaceId))]
+    : client.getQueryCache().findAll({ queryKey: queryKeys.all.space }).map((space) => space.state as QueryState<Space>)
+  const answered = (state: QueryState<Space> | undefined) => !!state?.data && state.status !== 'error' && state.fetchStatus !== 'fetching' && state.dataUpdatedAt >= since
+  const listing = spaces.find((state) => state?.data?.projects.some((project) => project.id === of.projectId))
+  if (listing) return answered(listing) && listing.data?.projects.find((project) => project.id === of.projectId)?.participating === false
+  // Listed by none: proof only when no Space that could be the Project's is still waiting for, or was refused, its answer.
+  return spaces.some(answered) && !spaces.some((state) => state?.status === 'error' || state?.fetchStatus === 'fetching')
 }
 
-/** How long the Docs of a Project wait for the Space to answer before they are read without it. */
+/** How long the queries of one Project wait for the Space to answer before they are read without it. */
 export const SPACE_WAIT_MS = 5000
 
 /** `read` settled, or `ms` passed: whichever is first. A read that never settles must not hold back what waits for it. */

@@ -1,7 +1,8 @@
 //! What a person keeps for themselves: favorites, Later, reminders and drafts.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_core::drafts;
@@ -235,7 +236,7 @@ async fn add_favorite(
     State(state): State<AppState>,
     Path(workspace_id): Path<Uuid>,
     Actor(user_id): Actor,
-    Body(body): Body<SavedTargetBody>,
+    Body(body): Body<FavoriteRef>,
 ) -> Result<Response, ApiError> {
     let item = personal::add_favorite(
         &state.pool,
@@ -377,7 +378,7 @@ struct SaveDraftBody {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SaveDraftPayload {
     schema_version: i16,
     body: String,
@@ -490,6 +491,7 @@ async fn list_drafts(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct ReminderBody {
     due_at: chrono::DateTime<chrono::Utc>,
     time_zone: String,

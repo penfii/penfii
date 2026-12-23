@@ -31,6 +31,7 @@ pub fn is_watcher_kind(kind: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct Dnd {
     pub enabled: bool,
     /// Weekly quiet hours in the person's own time zone.
@@ -41,6 +42,7 @@ pub struct Dnd {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct Schedule {
     /// 0 = Monday … 6 = Sunday
     pub days: Vec<u32>,

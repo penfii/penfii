@@ -3,3 +3,10 @@
 disallowed-methods = [
     { path = "sqlx::Row::get", reason = "panics on a missing or mistyped column: use `try_get(..)?`" },
 ]
+
+# `axum::extract::Path` and `Query` refuse a bad value with a `text/plain` framework sentence instead of the
+# `{code, message}` problem shape.
+disallowed-types = [
+    { path = "axum::extract::Path", reason = "answers text/plain: use `crate::extract::Path` (400 `validation`)" },
+    { path = "axum::extract::Query", reason = "answers text/plain: use `crate::extract::Q` (400 `validation`)" },
+]

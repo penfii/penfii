@@ -6,6 +6,7 @@
 
 pub mod client;
 pub mod docs;
+pub mod drift;
 pub mod identifier;
 pub mod index;
 pub mod korean;
@@ -1128,10 +1129,11 @@ pub async fn search(
         result.archived = archived_ids.contains(&result.id);
     }
     let stale = {
-        let oldest: Option<i64> = sqlx::query_scalar(
-            "SELECT extract(epoch FROM now() - min(updated_at))::bigint FROM penfii.consumer_receipts
-             WHERE consumer='search' AND state IN ('PENDING','RUNNING')",
-        )
+        let oldest: Option<i64> = sqlx::query_scalar(&format!(
+            "SELECT extract(epoch FROM now() - min(COALESCE(held_since, updated_at)))::bigint FROM penfii.consumer_receipts
+             WHERE consumer='search' AND {}",
+            crate::events::UNFINISHED
+        ))
         .fetch_one(pool)
         .await?;
         oldest.is_some_and(|age| age > 60)
@@ -1704,9 +1706,7 @@ pub async fn refresh_all(engine: &SearchEngine) -> Result<(), CoreError> {
 }
 
 pub fn consumer(engine: &SearchEngine) -> Arc<index::SearchConsumer> {
-    Arc::new(index::SearchConsumer {
-        indexer: engine.indexer.clone(),
-    })
+    Arc::new(index::SearchConsumer::new(engine.indexer.clone()))
 }
 
 /// Keeps indices created and built while the process runs. A failure is logged by code and tried

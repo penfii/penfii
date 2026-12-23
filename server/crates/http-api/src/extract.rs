@@ -1,4 +1,8 @@
-use axum::extract::{FromRequest, FromRequestParts, OptionalFromRequestParts, Query, Request};
+use axum::extract::path::ErrorKind;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{
+    FromRequest, FromRequestParts, MatchedPath, OptionalFromRequestParts, Request,
+};
 use axum::http::request::Parts;
 use http::HeaderMap;
 use penfii_contracts::User;
@@ -210,6 +214,19 @@ where
         refuse_renamed_fields(&value, T::RENAMED)?;
         parse(value).map(MdBody)
     }
+}
+
+/// Refuses a key that `known` does not have, for a body whose type is also read where other keys are expected (an MCP
+/// tool hands it all of its arguments), so the type itself cannot refuse them.
+pub fn refuse_unknown_keys(value: &Value, known: &impl serde::Serialize) -> Result<(), ApiError> {
+    let known =
+        serde_json::to_value(known).map_err(|error| CoreError::Internal(error.to_string()))?;
+    for key in value.as_object().into_iter().flat_map(|map| map.keys()) {
+        if known.get(key).is_none() {
+            return Err(ApiError::validation(format!("unknown field `{key}`")));
+        }
+    }
+    Ok(())
 }
 
 pub fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
@@ -433,8 +450,10 @@ pub fn clear_cookie(secure: bool) -> String {
     session_cookie("", 0, secure)
 }
 
+/// `axum::extract::Query`, refused like every other input: `400 validation` naming the parameter.
 pub struct Q<T>(pub T);
 
+#[allow(clippy::disallowed_types)]
 impl<S, T> FromRequestParts<S> for Q<T>
 where
     S: Send + Sync,
@@ -443,9 +462,82 @@ where
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        match Query::<T>::from_request_parts(parts, state).await {
-            Ok(Query(value)) => Ok(Self(value)),
-            Err(error) => Err(ApiError::validation(error.body_text())),
+        match axum::extract::Query::<T>::from_request_parts(parts, state).await {
+            Ok(axum::extract::Query(value)) => Ok(Self(value)),
+            Err(error) => Err(ApiError::validation(query_message(&error.body_text()))),
+        }
+    }
+}
+
+/// Names the query parameter that was refused and nothing else: the rest of the rejection is the deserializer's
+/// own sentence. It reads `…: missing field `name``, or `…: name: <why>`.
+fn query_message(rejection: &str) -> String {
+    let detail = rejection
+        .split_once(": ")
+        .map_or(rejection, |(_, detail)| detail);
+    if let Some(name) = detail
+        .strip_prefix("missing field `")
+        .and_then(|rest| rest.split('`').next())
+    {
+        return format!("the query parameter `{name}` is required");
+    }
+    match detail.split_once(": ") {
+        Some((name, _))
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            format!("invalid query parameter `{name}`")
+        }
+        _ => "invalid query string".to_string(),
+    }
+}
+
+/// The name of the `index`th parameter of the route that matched, for a tuple of parameters.
+fn parameter_at(parts: &Parts, index: usize) -> Option<String> {
+    parts
+        .extensions
+        .get::<MatchedPath>()?
+        .as_str()
+        .split('/')
+        .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
+        .nth(index)
+        .map(str::to_string)
+}
+
+/// `axum::extract::Path`, refusing a value that does not fit with `400 validation` like any other bad input,
+/// not with the framework's `text/plain` sentence.
+pub struct Path<T>(pub T);
+
+// The one place that may name axum's extractor: it is what this one wraps.
+#[allow(clippy::disallowed_types)]
+impl<S, T> FromRequestParts<S> for Path<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Send,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match <axum::extract::Path<T> as FromRequestParts<S>>::from_request_parts(parts, state)
+            .await
+        {
+            Ok(axum::extract::Path(value)) => Ok(Self(value)),
+            Err(PathRejection::FailedToDeserializePathParams(error)) => {
+                Err(ApiError::validation(match error.kind() {
+                    ErrorKind::ParseErrorAtKey { key, .. }
+                    | ErrorKind::InvalidUtf8InPathParam { key }
+                    | ErrorKind::DeserializeError { key, .. } => {
+                        format!("invalid path parameter `{key}`")
+                    }
+                    ErrorKind::ParseErrorAtIndex { index, .. } => parameter_at(parts, *index)
+                        .map_or_else(
+                            || "invalid path parameter".to_string(),
+                            |name| format!("invalid path parameter `{name}`"),
+                        ),
+                    _ => "invalid path parameter".to_string(),
+                }))
+            }
+            // The route and its handler disagree about the parameters: the server's mistake, not the caller's.
+            Err(error) => Err(CoreError::Internal(error.body_text()).into()),
         }
     }
 }

@@ -96,7 +96,7 @@ export const docsKo = {
   'docs.trash.alreadyRestored': '다른 사람이 이미 복원했습니다.',
   'docs.trash.erased': '이 문서는 영구 삭제되어 찾을 수 없습니다.',
   'docs.trash.restoreForbidden': '복원은 문서 관리자만 할 수 있습니다.',
-  'docs.trash.projectArchived': '프로젝트가 보관되어 있어 복원할 수 없습니다.',
+  'docs.trash.projectArchived': '프로젝트가 보관되어 있어 복원하거나 영구 삭제할 수 없습니다.',
   'docs.trash.pick.title': '복원할 위치를 선택해 주세요',
   'docs.trash.pick.lead': '원래 위치를 사용할 수 없습니다. 권한이 있는 위치만 보여 드립니다.',
   'docs.trash.pick.top': '공간 문서 (최상위)',

@@ -1,7 +1,8 @@
 //! Ticket templates (PFI-150) and label groups (PFI-169): Project settings that shape how Tickets are made and labelled.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use penfii_core::work::{self, TemplateInput, TemplateUpdate, label_groups};
@@ -40,6 +41,7 @@ pub(super) fn routes() -> Router<AppState> {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct CreateTemplateBody {
     name: String,
     #[serde(default)]
@@ -64,6 +66,7 @@ impl extract::Renamed for CreateTemplateBody {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct UpdateTemplateBody {
     expected_version: i64,
     name: Option<String>,

@@ -149,6 +149,12 @@ export const SKIPS: readonly SkipEntry[] = [
     gap: 'favorite Team search on a deployment where account A is not allowed to make Teams',
   },
   {
+    reason: 'needs the second Workspace that run.sh seeds (E2E_SECOND_WORKSPACE=1)',
+    kind: 'environment',
+    coveredBy: 'the disposable stack of run.sh (seed-second-workspace.sh)',
+    gap: 'links into another Workspace are not checked on an external stack',
+  },
+  {
     reason: 'the second test account is not a member of this workspace',
     kind: 'environment',
     coveredBy: 'the disposable stack of run.sh (both owners are seeded into one Workspace)',

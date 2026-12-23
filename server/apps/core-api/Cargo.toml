@@ -1,6 +1,6 @@
 [package]
 name = "core-api"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -34,6 +34,7 @@ futures-util = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
 http-body-util = { workspace = true }
+jsonschema = { workspace = true }
 jsonwebtoken = { workspace = true }
 penfii-contracts = { workspace = true }
 penfii-core = { workspace = true, features = ["test-hooks"] }
@@ -44,6 +45,9 @@ serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
+# The same tokio features as the dev-dependencies of penfii-core and penfii-mcp: `cargo test -p core-api` then reuses
+# what the workspace build of the test binaries compiled instead of building tokio and everything above it again.
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { workspace = true }
 tower = { workspace = true }
 url = { workspace = true }

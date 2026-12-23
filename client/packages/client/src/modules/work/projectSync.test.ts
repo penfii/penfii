@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { queryKeys } from '../../queryKeys'
 import { FakeWebSocket, installFakeWebSocket } from '../../test/fakeWebSocket'
 import { acquireProjectLive, closeAllProjectLive } from './live'
 import { clearProjectGone } from './projectGone'
+import { noteWriteSent, noteWriteSettled } from './ownWrites'
 import { noteOwnChange } from './refresh'
 import { BATCH_MS, handleProjectFrame, helloFor, newSyncState } from './projectSync'
 
@@ -31,8 +32,30 @@ describe('applying the frames of a Project socket', () => {
       key(queryKeys.projectSchedule('p')),
       key(queryKeys.projectCalendar('p')),
       key(queryKeys.projectWorkflow('p')),
+      // PFI-212: the counts of the Project page come from here, and it may be shown from the cache.
+      key(queryKeys.projectStatusSummary('p')),
     ])
     expect(state.lastSeq).toBe(7)
+  })
+
+  // PFI-221 (e): a read with no answer yet is shared by an invalidation, so the one sent before the socket listened would stand.
+  it('reads the Board anew when the first connection is ready while its first read is still on the wire', async () => {
+    const client = new QueryClient()
+    const answers: Array<(board: string) => void> = []
+    const signals: AbortSignal[] = []
+    const observer = new QueryObserver(client, { queryKey: queryKeys.projectBoard('p'), queryFn: ({ signal }) => { signals.push(signal); return new Promise<string>((resolve) => answers.push(resolve)) } })
+    const stop = observer.subscribe(() => undefined)
+    handleProjectFrame(client, 'p', newSyncState(), { type: 'project.ready', projectId: 'p', headSeq: 7 })
+    // The first request is not cut off; the second is made once it has answered.
+    expect(answers).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(false)
+    answers[0]!('before')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answers).toHaveLength(2)
+    answers[1]!('after the socket listened')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.getQueryData(queryKeys.projectBoard('p'))).toBe('after the socket listened')
+    stop()
   })
 
   it('also reads the Tickets of the Project this tab holds when the first connection is ready (a change between the read and the socket is not replayed), and no Ticket of another Project', () => {
@@ -299,14 +322,28 @@ describe('reading changes together', () => {
     const state = newSyncState()
     handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 0 })
     invalidate.mockClear()
+    noteWriteSent('own-w1')
+    noteWriteSettled('own-w1')
     noteOwnChange('own-t1', 4)
-    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 1, changeKind: 'ticket.status_changed', ticketRevisionNo: 4 })
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 1, changeKind: 'ticket.status_changed', ticketRevisionNo: 4, writeId: 'own-w1' })
     vi.advanceTimersByTime(BATCH_MS)
     expect(invalidate).not.toHaveBeenCalled()
     handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 2, changeKind: 'ticket.commented', ticketRevisionNo: 4 })
     handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'own-t1', changeSeq: 3, changeKind: 'ticket.status_changed', ticketRevisionNo: 5 })
     vi.advanceTimersByTime(BATCH_MS)
     expect(keys()).toContain(key(queryKeys.ticketComments('own-t1')))
+    expect(keys()).toContain(key(queryKeys.projectBoard('p')))
+  })
+
+  // PFI-221 (221-A): a reorder keeps the Ticket's revision, so the revision of this tab's last edit says nothing about it.
+  it("reads another person's reorder of a Ticket this tab changed before", () => {
+    const { client, keys, reset } = spy()
+    const state = newSyncState()
+    handleProjectFrame(client, 'p', state, { type: 'project.ready', projectId: 'p', headSeq: 0 })
+    reset()
+    noteOwnChange('reordered-t1', 5)
+    handleProjectFrame(client, 'p', state, { type: 'project.ticket.change', projectId: 'p', ticketId: 'reordered-t1', changeSeq: 1, changeKind: 'ticket.reordered', ticketRevisionNo: 5 })
+    vi.advanceTimersByTime(BATCH_MS)
     expect(keys()).toContain(key(queryKeys.projectBoard('p')))
   })
 

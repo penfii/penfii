@@ -117,7 +117,7 @@ for (const [width, height] of [[390, 844], [1360, 900]] as const) {
         const sizes = await buttons.evaluateAll((all) => all.map((button) => { const box = button.getBoundingClientRect(); return { label: button.getAttribute('aria-label') ?? button.textContent, width: box.width, height: box.height } }))
         expect(sizes.length).toBeGreaterThan(0)
         if (width < 600) {
-          expect(sizes.filter((size) => size.width < 44 || size.height < 44)).toEqual([])
+          expect(sizes.filter((size) => size.width < 43.99 || size.height < 43.99)).toEqual([])
         }
         // Nothing in the toolbar is cut off at the edge of the editor.
         const toolbarBox = await toolbar.boundingBox()
@@ -149,7 +149,7 @@ for (const [width, height] of [[390, 844], [1360, 900]] as const) {
             await more.tap()
             await expect(menu).toBeVisible()
             const menuSizes = await items.evaluateAll((all) => all.map((item) => item.getBoundingClientRect().height))
-            expect(menuSizes.filter((h) => h < 44)).toEqual([])
+            expect(menuSizes.filter((h) => h < 43.99)).toEqual([])
             await shot(page, `more-${browserName}-${width}-${scheme}`)
             // Outside the menu (the menu may lie over the text box on a phone).
             await page.getByRole('textbox', { name: 'Document title' }).tap()

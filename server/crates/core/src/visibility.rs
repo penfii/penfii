@@ -685,6 +685,18 @@ pub async fn check_share_scope(
         return Err(CoreError::validation("unknown Project"));
     }
     crate::access::require_project_participant(conn, project, actor).await?;
+    // Sharing a page with an archived Project's people writes into it, as filing it there would.
+    let archived: bool =
+        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM penfii.projects WHERE id=$1")
+            .bind(project)
+            .fetch_one(&mut *conn)
+            .await?;
+    if archived {
+        return Err(CoreError::conflict(
+            "project_archived",
+            "the Project is archived and takes no changes",
+        ));
+    }
     if let Some(team) = team {
         let linked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM penfii.project_teams WHERE project_id=$1 AND team_id=$2)",

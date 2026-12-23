@@ -106,6 +106,10 @@ async fn a_mailed_link_sets_a_new_password_once_and_signs_the_account_out_everyw
     .unwrap();
     assert_eq!(stored, 0);
 
+    for user in [member.id, env.owner.id] {
+        common::add_push_subscription(&env.pool, user).await;
+    }
+
     // A password that breaks the rule is refused and the link stays usable.
     let weak = confirm(&env, &token, "short").await;
     assert_eq!(weak.status, StatusCode::BAD_REQUEST, "{}", weak.body);
@@ -125,6 +129,10 @@ async fn a_mailed_link_sets_a_new_password_once_and_signs_the_account_out_everyw
         let me = call(&env.app, "GET", "/v1/me", Some(cookie), None).await;
         assert_eq!(me.status, StatusCode::UNAUTHORIZED);
     }
+
+    // A device registered while the account was taken over is not told anything any more.
+    assert_eq!(common::push_subscriptions(&env.pool, member.id).await, 0);
+    assert_eq!(common::push_subscriptions(&env.pool, env.owner.id).await, 1);
 
     // The link works once.
     let again = confirm(&env, &token, "yet another passphrase here").await;

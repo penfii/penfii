@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use crate::extract::Path;
+use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
@@ -16,7 +17,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{self, SocketActor};
+use crate::extract::{self, Q, SocketActor};
 use crate::origin::AllowedOrigin;
 
 use axum::Router;
@@ -148,7 +149,7 @@ const EVENT_SOCKET_MAX_MESSAGE: usize = 8 * 1024;
 
 pub(crate) async fn ws(
     State(state): State<AppState>,
-    Query(query): Query<WsQuery>,
+    Q(query): Q<WsQuery>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
     _: AllowedOrigin,
@@ -567,9 +568,9 @@ where
     sink.send(Message::Text(text.into())).await.map_err(|_| ())
 }
 
-/// One socket per signed-in session. It carries "your Inbox changed" and "your channels changed"
-/// and nothing else; the client
-/// then asks the API what changed, so nothing private travels on the socket.
+/// One socket per signed-in session. It carries "your Inbox changed", "your channels changed" and "unread messages
+/// changed" (with the ids of conversations the person may read) and nothing else; the client then asks the API what
+/// changed, so no content travels on the socket.
 pub(crate) async fn user_ws(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -597,7 +598,8 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
     }
     let _ = send_json(&mut sink, &ready).await;
     // Conversations that changed since the last "unread.changed": looked at together, at most once per window, so a busy
-    // channel costs one membership check and one frame a second, and the frame names nothing.
+    // channel costs one membership check and one frame a second. The frame names the changed conversations the person
+    // counts and may read at that moment, and no other; when that cannot be said it names none.
     let mut window = UnreadWindow::default();
     let mut workspaces = WorkspaceSet::load(&state.pool, user_id).await;
     let mut flush_at: Option<tokio::time::Instant> = None;
@@ -605,14 +607,18 @@ async fn handle_user(socket: WebSocket, state: AppState, mut watch: SessionWatch
         tokio::select! {
             _ = async { match flush_at { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
                 flush_at = None;
-                let tell = match window.take() {
-                    Flush::Nothing => false,
-                    // Too many to keep: it can no longer be said which changed, so the screen counts again.
-                    Flush::Tell => true,
-                    // Not knowing is told as a change: the screen counts again.
-                    Flush::Ask(ids) => conversation::counts_unread_for(&state.pool, user_id, &ids).await.unwrap_or(true),
+                let frame = match window.take() {
+                    Flush::Nothing => None,
+                    // Too many to keep: it can no longer be said which changed, so the screen counts everything again.
+                    Flush::Tell => Some(json!({"v":1,"type":"unread.changed"})),
+                    Flush::Ask(ids) => match conversation::counted_unread_for(&state.pool, user_id, &ids).await {
+                        Ok(counted) if counted.is_empty() => None,
+                        Ok(counted) => Some(json!({"v":1,"type":"unread.changed","conversationIds":counted})),
+                        // Not knowing is told as a change of anything.
+                        Err(_) => Some(json!({"v":1,"type":"unread.changed"})),
+                    },
                 };
-                if tell && send_json(&mut sink, &json!({"v":1,"type":"unread.changed"})).await.is_err() { return; }
+                if let Some(frame) = frame && send_json(&mut sink, &frame).await.is_err() { return; }
             },
             incoming = stream.next() => match incoming {
                 Some(Ok(Message::Ping(payload))) => { if sink.send(Message::Pong(payload)).await.is_err() { return; } },

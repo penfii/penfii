@@ -1,7 +1,9 @@
 import { partialMatchKey, type Query, type QueryClient } from '@tanstack/react-query'
 import { isOwnEcho, refreshProject, refreshProjectTickets, refreshTicketChanges, ticketChangeKeys, type TicketChange } from './refresh'
 import { queryKeys } from '../../queryKeys'
-import { invalidateNoted, ownEcho } from './ownWrites'
+import { ownEcho } from './ownWrites'
+import { applyBoardChanges, changedCards } from './boardCards'
+import { readAgain } from '../../app/readAgain'
 
 /**
  * How a client keeps one Project's screens in step with the server.
@@ -58,12 +60,22 @@ export function flushChanges(queryClient: QueryClient, projectId: string, state:
   state.pending.clear()
   // One read for the batch: reading a query twice would cancel the first read. What this tab read after the answers of
   // its own writes in the batch is left alone, unless a change by somebody else in the same batch touches it too.
-  const read = (skip?: Skip) => void refreshTicketChanges(queryClient, projectId, changes, skip)
+  const read = (cards: string[] | null, skip?: Skip) => {
+    void refreshTicketChanges(queryClient, projectId, changes, skip, { board: cards === null })
+    if (cards) applyBoardChanges(queryClient, projectId, cards)
+  }
   const marked = changes.filter((change) => change.writeId !== undefined)
-  if (marked.length === 0) return read()
-  const othersTouch = ticketChangeKeys(queryClient, projectId, changes.filter((change) => change.writeId === undefined))
+  if (marked.length === 0) return read(changedCards(changes))
+  const others = changes.filter((change) => change.writeId === undefined)
+  const othersTouch = ticketChangeKeys(queryClient, projectId, others)
   const touchedByOthers = (query: Query) => othersTouch.some((key) => partialMatchKey(query.queryKey, key))
-  if (!ownEcho(marked.map((change) => change.writeId), (skip) => read((query) => skip(query) && !touchedByOthers(query)))) read()
+  const echo = (skip: Skip) => {
+    // When the Board was read after this tab's writes were answered it holds them, and only the others' cards are
+    // missing. So a change by somebody else is read the same way whether or not it shares a batch with an echo.
+    const board = queryClient.getQueryCache().find({ queryKey: queryKeys.projectBoard(projectId), exact: true })
+    read(board && skip(board) ? changedCards(others) : null, (query) => skip(query) && !touchedByOthers(query))
+  }
+  if (!ownEcho(marked.map((change) => change.writeId), echo)) read(null)
 }
 
 /** Forgets what was collected and not yet read (the Project is read as a whole instead, or nobody looks any more). */
@@ -138,8 +150,8 @@ export function handleProjectFrame(queryClient: QueryClient, projectId: string, 
       // The page read its data before the socket opened, and the first connection replays nothing (a Sprint, Milestone
       // or workflow change has no record at all): read what the Project's screens and its open Tickets show once
       // more, so nothing in between is missed.
-      for (const key of [queryKeys.projectBoard(projectId), queryKeys.projectPlanning(projectId), queryKeys.projectSchedule(projectId), queryKeys.projectCalendar(projectId), queryKeys.projectWorkflow(projectId)]) {
-        void invalidateNoted(queryClient, key)
+      for (const key of [queryKeys.projectBoard(projectId), queryKeys.projectPlanning(projectId), queryKeys.projectSchedule(projectId), queryKeys.projectCalendar(projectId), queryKeys.projectWorkflow(projectId), queryKeys.projectStatusSummary(projectId)]) {
+        void readAgain(queryClient, key)
       }
       void refreshProjectTickets(queryClient, projectId)
     } else if (state.askedAfter === 0 && !state.rebaseline) {

@@ -36,8 +36,9 @@ test('a visited ticket is on the Recent visits page, can be removed, and recordi
   const ticket = await owner.createTicket(project.id, title)
   await logIn(page, accountA.email)
   // The visit is sent after the ticket was read and nothing waits for it: leaving the page before the answer would cancel the request
-  // and no visit would be written, so the test waits for that answer, not for a moment.
-  const recorded = page.waitForResponse((response) => response.url().endsWith('/v1/recent-visits') && response.request().method() === 'POST' && response.ok())
+  // and no visit would be written, so the test waits for that answer, not for a moment. The Project under the ticket notes its own visit.
+  const recorded = page.waitForResponse((response) => response.url().endsWith('/v1/recent-visits') && response.request().method() === 'POST'
+    && (response.request().postDataJSON() as { targetId?: string }).targetId === ticket.id && response.ok())
   await page.goto(`/w/${workspace}/projects/${project.id}/work?panel=ticket:${ticket.id}`)
   await expect(page.getByText(ticket.key).first()).toBeVisible()
   await recorded

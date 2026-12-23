@@ -1649,3 +1649,110 @@ async fn unread_from_a_message_counts_that_message(pool: PgPool) {
         .unwrap();
     assert_eq!(row["unreadCount"], 2, "two and three: {row}");
 }
+
+/// PFI-209: what stays of a deleted message's file. The deleted message's history still names it, so the row and the
+/// stored bytes stay until the channel is deleted for good; nobody can download it meanwhile. A direct message has no
+/// permanent deletion, so its files stay.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_deleted_messages_file_stays_unreadable_until_its_channel_is_erased(pool: PgPool) {
+    let world = &World::with_objects(pool.clone()).await;
+    let ws = world.workspace_id;
+    let owner = &world.owner_cookie;
+    let channel = channel(world, ws, "qa-deleted-files", "PUBLIC").await;
+    let (reader_id, reader) = invite_member(world, ws, "MEMBER").await;
+    let (status, joined, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/channels/{channel}/join"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    let (status, dm, _) = call(
+        &world.app,
+        "POST",
+        &format!("/v1/workspaces/{ws}/dms"),
+        Some(owner),
+        None,
+        Some(json!({"userIds": [world.owner_id, reader_id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{dm}");
+    let dm: Uuid = dm["id"].as_str().unwrap().parse().unwrap();
+
+    let mut posted = Vec::new();
+    for conversation in [channel, dm] {
+        let file = upload(world, owner, ws, "qa.txt", b"qa").await;
+        let (status, sent, _) = call(
+            &world.app,
+            "POST",
+            &format!("/v1/conversations/{conversation}/messages"),
+            Some(owner),
+            Some(&Uuid::new_v4().to_string()),
+            Some(json!({"bodyMd": "with a file", "fileIds": [file]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let attachment = sent["attachments"][0]["id"].as_str().unwrap().to_string();
+        let message = sent["id"].as_str().unwrap().to_string();
+        let route = format!("/v1/attachments/{attachment}/content");
+        let (status, _, _) = call(&world.app, "GET", &route, Some(&reader), None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, gone, _) = call(
+            &world.app,
+            "DELETE",
+            &format!("/v1/messages/{message}"),
+            Some(owner),
+            Some(&Uuid::new_v4().to_string()),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{gone}");
+        for (who, path) in [
+            (owner, route.clone()),
+            (&reader, route.clone()),
+            (owner, format!("/v1/files/{file}/content")),
+            (&reader, format!("/v1/files/{file}/content")),
+        ] {
+            let (status, body, _) = call(&world.app, "GET", &path, Some(who), None, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        }
+        posted.push(file);
+    }
+
+    let kept = |file: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (bool, i64, i64)>(
+                "SELECT f.deleted_at IS NULL,
+                        (SELECT count(*) FROM penfii.message_attachments WHERE file_id = f.id),
+                        (SELECT count(*) FROM penfii.domain_events
+                          WHERE target_id = f.id AND event_kind = 'storage.file_delete')
+                 FROM penfii.files f WHERE f.id = $1",
+            )
+            .bind(file)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for file in &posted {
+        assert_eq!(kept(*file).await, (true, 1, 0));
+    }
+
+    for (path, body) in [
+        (format!("/v1/channels/{channel}/commands/trash"), None),
+        (
+            format!("/v1/channels/{channel}/purge"),
+            Some(json!({"confirmName": "qa-deleted-files"})),
+        ),
+    ] {
+        let (status, reply, _) = call(&world.app, "POST", &path, Some(owner), None, body).await;
+        assert!(status.is_success(), "{path}: {reply}");
+    }
+    // The channel's file is retired and its object queued for deletion; the direct message's file is still there.
+    assert_eq!(kept(posted[0]).await, (false, 0, 1));
+    assert_eq!(kept(posted[1]).await, (true, 1, 0));
+}

@@ -708,6 +708,9 @@ async fn the_operator_recovers_a_locked_out_account_and_ends_everything(pool: Pg
         identity::operator_reset_mfa(&env.pool, "nobody@penfii.test").await,
         Err(penfii_core::CoreError::NotFound)
     ));
+    for user in [mina.id, sibling.id] {
+        common::add_push_subscription(&env.pool, user).await;
+    }
     let user = identity::operator_reset_mfa(&env.pool, "MINA@penfii.test")
         .await
         .unwrap();
@@ -720,6 +723,8 @@ async fn the_operator_recovers_a_locked_out_account_and_ends_everything(pool: Pg
         "of that account only"
     );
     assert!(alive(&env, &sibling.cookie).await);
+    assert_eq!(common::push_subscriptions(&env.pool, mina.id).await, 0);
+    assert_eq!(common::push_subscriptions(&env.pool, sibling.id).await, 1);
     let reason: Option<String> =
         sqlx::query_scalar("SELECT revoked_reason FROM penfii.oauth_grants WHERE id = $1")
             .bind(mcp)
@@ -812,9 +817,11 @@ async fn no_other_password_path_signs_in_or_skips_the_code(pool: PgPool) {
     assert_ne!(accepted.status, StatusCode::CREATED, "{}", accepted.body);
     // A password reset sets a password and signs nobody in; the next sign-in still needs the code.
     // (The reset by link needs e-mail; the operator's password change is the same write.)
+    common::add_push_subscription(&env.pool, mina.id).await;
     identity::admin_set_password(&env.pool, &mina.email, "a brand new passphrase for mina")
         .await
         .unwrap();
+    assert_eq!(common::push_subscriptions(&env.pool, mina.id).await, 0);
     let after = login_with(&env, &mina, "a brand new passphrase for mina", None).await;
     assert_eq!(after.body["code"], "mfa_required");
     forget_used_steps(&env).await;

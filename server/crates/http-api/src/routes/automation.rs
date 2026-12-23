@@ -1,9 +1,10 @@
 //! Automation rule management: list, edit the draft, validate, activate (approve), disable, re-approve.
 //! Everything is decided in `penfii_core::automation`; these handlers only map HTTP to it.
 
+use crate::extract::Path;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};

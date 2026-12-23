@@ -148,6 +148,15 @@ pub async fn delete_milestone(
     expected_linked_count: Option<i64>,
 ) -> Result<Vec<ChangeNotice>, CoreError> {
     let mut tx = pool.begin().await?;
+    // The unlinked Tickets' changes need the Project lock, which comes before the Milestone's rows (a Ticket's own
+    // Milestone change holds it first).
+    let project_of: Uuid =
+        sqlx::query_scalar("SELECT project_id FROM penfii.milestones WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+    super::lock_project(&mut tx, project_of).await?;
     let (workspace, project, name, version) = locked_canceled_milestone(&mut tx, actor, id).await?;
     if version != expected_version {
         return Err(version_conflict(version));

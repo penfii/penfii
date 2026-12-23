@@ -61,9 +61,11 @@ test.describe('PFI-025: the @ list while the workspace data loads', () => {
 
     // A change of the workspace's data (another channel) makes the space come again with a different content.
     await api.createChannel(workspaceId, `qa-mention-new-${word}`)
+    // Coming back to the tab reads only what is old (PFI-201), so the app's clock is moved past the longest fresh time.
+    await page.clock.setFixedTime(Date.now() + 6 * 60_000)
     const again = page.waitForResponse((response) => isSpace(response.url()) && response.ok())
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
-    await again
+    expect(await (await again).text()).toContain(`qa-mention-new-${word}`)
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     await expect(tickets).toContainText(`Fix the ${word} login`)
     // Typing on still searches: the word is not in the state of a closed list.

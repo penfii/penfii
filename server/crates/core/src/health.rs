@@ -1,6 +1,7 @@
 //! How far the event consumers are behind, for `/readyz` and the operator.
 //!
-//! The numbers come from `consumer_receipts`, which is never emptied, so they are not read per request:
+//! The numbers come from `consumer_receipts`, which keeps delivered receipts for weeks (`crate::retention`), so they
+//! are not read per request:
 //! a background pass computes them every [`REFRESH`] and keeps the last answer ([`ReceiptHealth`]). The
 //! age of the oldest waiting receipt uses the partial index of the receipts that still have work to do;
 //! the count of `DEAD` ones reads the table once per pass (a delivery gives up after twelve attempts, and
@@ -13,6 +14,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
 use crate::error::CoreError;
+use crate::search::drift::IndexCheck;
 
 /// How often the numbers are computed.
 pub const REFRESH: Duration = Duration::from_secs(60);
@@ -58,11 +60,24 @@ impl Snapshot {
 #[derive(Default)]
 pub struct ReceiptHealth {
     last: RwLock<Option<Snapshot>>,
+    index: RwLock<Option<IndexCheck>>,
 }
 
 impl ReceiptHealth {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// The last comparison of the search index with PostgreSQL (`search::drift`); `None` when there is none.
+    pub fn index_check(&self) -> Option<IndexCheck> {
+        self.index.read().ok().and_then(|index| index.clone())
+    }
+
+    /// Keeps a comparison, or forgets the last one when it could not be made again.
+    pub fn set_index_check(&self, check: Option<IndexCheck>) {
+        if let Ok(mut index) = self.index.write() {
+            *index = check;
+        }
     }
 
     /// The last reading; `None` before the first pass has finished.
@@ -82,13 +97,15 @@ impl ReceiptHealth {
 
 /// Reads the receipts once.
 pub async fn read(pool: &PgPool) -> Result<Snapshot, CoreError> {
-    // Due and not done: PENDING past `available_at`, RUNNING past its lease. The partial index of the
-    // receipts that have work to do serves this.
+    // Due and not done: PENDING past `available_at` (waiting or not), RUNNING past its lease, and what was given back
+    // for an outage (`held_since`). Each arm is within the
+    // predicate of one of the claim indexes.
     let rows = sqlx::query(
         "SELECT consumer,
-                extract(epoch FROM now() - min(CASE WHEN state = 'PENDING' THEN available_at ELSE lease_until END))::bigint AS waited
+                extract(epoch FROM now() - min(COALESCE(held_since, CASE WHEN state = 'PENDING' THEN available_at ELSE lease_until END)))::bigint AS waited
          FROM penfii.consumer_receipts
-         WHERE (state = 'PENDING' AND available_at <= now()) OR (state = 'RUNNING' AND lease_until <= now())
+         WHERE (state = 'PENDING' AND NOT waiting AND available_at <= now()) OR (waiting AND (available_at <= now() OR held_since IS NOT NULL))
+            OR (state = 'RUNNING' AND (lease_until <= now() OR held_since IS NOT NULL))
          GROUP BY consumer
          ORDER BY waited DESC, consumer",
     )

@@ -90,3 +90,5 @@
 .workspace-nav .tree-link { align-items: flex-start; }
 .workspace-nav .tree-link > .hash { flex: none; }
 .workspace-nav .tree-link > .unread-count { flex: none; margin-left: auto; }
+/* Forced colours keep a colour set on an svg itself: the chevron takes its button's system colour. */
+@media (forced-colors: active) { .side-section-chevron { color: inherit; } }

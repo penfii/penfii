@@ -1,7 +1,8 @@
 //! The Inbox, subscriptions and notification preferences.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use penfii_core::CoreError;
 use serde_json::json;
@@ -97,6 +98,7 @@ async fn inbox_list(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct InboxCommandBody {
     expected_version: i64,
     #[serde(default)]
@@ -130,6 +132,7 @@ async fn inbox_command(
 
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct ReadAllBody {
     #[serde(default)]
     filter: Option<String>,
@@ -269,9 +272,12 @@ async fn get_preferences(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct PreferencesBody {
-    #[serde(flatten)]
-    preferences: penfii_core::preferences::Preferences,
+    // The fields of `Preferences`, written out: `flatten` cannot refuse an unknown field.
+    level: String,
+    dnd: penfii_core::preferences::Dnd,
+    external: serde_json::Value,
     expected_version: i64,
 }
 
@@ -283,7 +289,11 @@ async fn put_preferences(
     let saved = penfii_core::preferences::save(
         &state.pool,
         user_id,
-        body.preferences,
+        penfii_core::preferences::Preferences {
+            level: body.level,
+            dnd: body.dnd,
+            external: body.external,
+        },
         body.expected_version,
     )
     .await?;

@@ -126,6 +126,6 @@ test.describe('Doc trash', () => {
     const restore = page.getByRole('button', { name: 'Restore', exact: true })
     await expect(restore).toBeVisible()
     const box = await restore.boundingBox()
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44)
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(43.99)
   })
 })

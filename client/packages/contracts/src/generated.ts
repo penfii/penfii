@@ -401,6 +401,15 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description Not available: no photo, or a person who shares no Workspace with the caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 503: components["responses"]["DbUnavailable"];
             };
         };
@@ -1557,6 +1566,85 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspaces/{id}/conversation-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unread counts (and direct-message previews) of the named conversations, as the Space listing gives them. A conversation the caller may not read, of another Workspace or unknown is left out of the answer. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ConversationCountsRequest"];
+                };
+            };
+            responses: {
+                /** @description counts */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ConversationCounts"];
+                    };
+                };
+                /** @description validation */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description not_found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                503: components["responses"]["DbUnavailable"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{id}/channels": {
         parameters: {
             query?: never;
@@ -1922,6 +2010,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2079,6 +2168,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2136,6 +2226,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2350,6 +2441,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2410,6 +2502,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2533,6 +2626,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2616,6 +2710,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2740,6 +2835,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -2823,6 +2919,7 @@ export interface paths {
                 header: {
                     /** @description Required on every mutation. Missing yields 403 csrf. */
                     "X-Penfii-Client": components["parameters"]["Client"];
+                    /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
                     "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 };
                 path: {
@@ -3127,6 +3224,15 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description validation (`conversationId` is missing or not an id) */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
                 };
                 503: components["responses"]["DbUnavailable"];
             };
@@ -3627,6 +3733,23 @@ export interface paths {
         };
         /** @description The board carries estimateUnit (NONE, POINTS or HOURS), the Project's estimate unit. */
         get: operations["projectBoard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/board/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The cards of some Tickets as GET /v1/projects/{id}/board lists them now, so that a client can bring a Board it holds up to date without reading all of it. Besides the Tickets asked for it answers those whose card their change can change too: their parents, their children and the Tickets they block or are blocked by. Same rules as the Board; Mirrors are not Tickets and are not answered. */
+        get: operations["projectBoardCards"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5106,7 +5229,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes, {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one), and {type:'unread.changed'} (at most about once a second) when a message came to a conversation whose unread messages the caller counts; the frame names no conversation; The client then reads the Inbox or the Space through the API. The first frame is {type:'user.ready', accessVersion}: `accessVersion` is the version of the caller's access that `GET /v1/me` also returns (schema `Me`), read after the socket was subscribed. A client that holds the version from `/v1/me` and gets the same one needs no catch-up read of what depends on access; a different version, or none, means it was out of date or could not be read. A change to who may read or write ends this socket (the client reconnects and compares again). */
+        /** WebSocket for the signed-in session. It sends {type:'inbox.changed'} when the caller's Inbox changes, {type:'space.changed'} when the channels the caller can see change (they were put into a private channel or left one), and {type:'unread.changed'} (at most about once a second) when a message came to a conversation whose unread messages the caller counts; its `conversationIds` names the changed conversations the caller counts and may read, and a frame without `conversationIds` means any of them may have changed. The client then reads the Inbox, the Space or the counts through the API. The first frame is {type:'user.ready', accessVersion}: `accessVersion` is the version of the caller's access that `GET /v1/me` also returns (schema `Me`), read after the socket was subscribed. A client that holds the version from `/v1/me` and gets the same one needs no catch-up read of what depends on access; a different version, or none, means it was out of date or could not be read. A change to who may read or write ends this socket (the client reconnects and compares again). */
         get: operations["userSocket"];
         put?: never;
         post?: never;
@@ -7231,6 +7354,11 @@ export interface paths {
                             isDefault?: boolean;
                             /** Format: date-time */
                             updatedAt?: string | null;
+                            /**
+                             * Format: int64
+                             * @description 0 while nothing is stored
+                             */
+                            version?: number;
                         };
                     };
                 };
@@ -7275,6 +7403,11 @@ export interface paths {
                         allowWrite: boolean;
                         allowDestructive: boolean;
                         allowAdministrative: boolean;
+                        /**
+                         * Format: int64
+                         * @description The version the change was made from; optional. A save that names another version than the stored one is 409 version_conflict, a save without it replaces what is stored.
+                         */
+                        expectedVersion?: number;
                     };
                 };
             };
@@ -7295,6 +7428,11 @@ export interface paths {
                             isDefault?: boolean;
                             /** Format: date-time */
                             updatedAt?: string | null;
+                            /**
+                             * Format: int64
+                             * @description 0 while nothing is stored
+                             */
+                            version?: number;
                         };
                     };
                 };
@@ -7318,6 +7456,15 @@ export interface paths {
                 };
                 /** @description not a member */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description version_conflict: the policy is not at expectedVersion */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -7553,7 +7700,16 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            client_id: string;
+                            client_name: string;
+                            redirect_uris: string[];
+                            token_endpoint_auth_method: string;
+                            grant_types: string[];
+                            response_types: string[];
+                        };
+                    };
                 };
                 /** @description OAuth error */
                 400: {
@@ -7604,7 +7760,15 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            resource: string;
+                            authorization_servers: string[];
+                            scopes_supported: string[];
+                            bearer_methods_supported: string[];
+                            resource_name: string;
+                        };
+                    };
                 };
                 /** @description MCP is not enabled */
                 404: {
@@ -7645,7 +7809,15 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            resource: string;
+                            authorization_servers: string[];
+                            scopes_supported: string[];
+                            bearer_methods_supported: string[];
+                            resource_name: string;
+                        };
+                    };
                 };
                 /** @description MCP is not enabled */
                 404: {
@@ -7686,7 +7858,22 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            issuer: string;
+                            authorization_endpoint: string;
+                            token_endpoint: string;
+                            revocation_endpoint: string;
+                            response_types_supported: string[];
+                            grant_types_supported: string[];
+                            code_challenge_methods_supported: string[];
+                            token_endpoint_auth_methods_supported: string[];
+                            client_id_metadata_document_supported: boolean;
+                            authorization_response_iss_parameter_supported: boolean;
+                            scopes_supported: string[];
+                            registration_endpoint?: string;
+                        };
+                    };
                 };
                 /** @description MCP is not enabled */
                 404: {
@@ -7727,7 +7914,22 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            issuer: string;
+                            authorization_endpoint: string;
+                            token_endpoint: string;
+                            revocation_endpoint: string;
+                            response_types_supported: string[];
+                            grant_types_supported: string[];
+                            code_challenge_methods_supported: string[];
+                            token_endpoint_auth_methods_supported: string[];
+                            client_id_metadata_document_supported: boolean;
+                            authorization_response_iss_parameter_supported: boolean;
+                            scopes_supported: string[];
+                            registration_endpoint?: string;
+                        };
+                    };
                 };
                 /** @description MCP is not enabled */
                 404: {
@@ -7796,6 +7998,21 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            jsonrpc: "2.0";
+                            id: string | number | null;
+                            result?: {
+                                [key: string]: unknown;
+                            };
+                            error?: {
+                                code: number;
+                                message: string;
+                                data?: {
+                                    [key: string]: unknown;
+                                };
+                            };
+                        };
                         "text/event-stream": string;
                     };
                 };
@@ -9451,6 +9668,23 @@ export interface components {
             states: components["schemas"]["WorkflowState"][];
             columns: components["schemas"]["BoardColumn"][];
         };
+        BoardCards: {
+            /** Format: uuid */
+            projectId: string;
+            workflowVersion: number;
+            cards: components["schemas"]["BoardCard"][];
+        };
+        BoardCard: {
+            /** Format: uuid */
+            id: string;
+            /** @description null: the Board holds no such card for this person (archived, trashed, moved away or not theirs to see). */
+            ticket: components["schemas"]["BoardTicket"] | null;
+            /**
+             * Format: uuid
+             * @description The card just above this one in its column (its State); null for the first.
+             */
+            afterId: string | null;
+        };
         /** @description A Ticket as the Board lists it: every field of Ticket but description. No card or row shows the description, so the list leaves it out; read the Ticket (GET /v1/tickets/{id}) for it. Its absence here never means an empty description. */
         BoardTicket: {
             /** Format: uuid */
@@ -10177,6 +10411,11 @@ export interface components {
             /** Format: int64 */
             durationMinutes?: number | null;
             isScheduleMilestone?: boolean;
+            /**
+             * Format: date-time
+             * @description Ignored: the end is derived.
+             */
+            plannedEndAt?: string | null;
         };
         CalendarInterval: {
             /** @description HH:MM */
@@ -10910,6 +11149,18 @@ export interface components {
             projectName?: string | null;
         };
         Readiness: {
+            /** @description The last comparison of the document counts of the search index with PostgreSQL, made every 10 minutes; absent when there is none. It does not change `status`. */
+            searchIndex?: {
+                /** Format: date-time */
+                checkedAt: string;
+                /** @description False when changes were waiting or being made, so the counts could not be compared. */
+                compared: boolean;
+                drift: {
+                    kind: string;
+                    /** @description Documents in the index minus documents in the database. */
+                    difference: number;
+                }[];
+            };
             /** @enum {string} */
             status: "ok" | "degraded" | "unavailable";
             checks: {
@@ -10943,6 +11194,22 @@ export interface components {
             attachedBy: string;
             /** Format: date-time */
             attachedAt: string;
+        };
+        ConversationCountsRequest: {
+            conversationIds: string[];
+        };
+        ConversationCount: {
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: int64 */
+            unreadCount: number;
+            /** @description Direct messages only; null when there is no message to show. */
+            lastMessagePreview: string | null;
+            /** Format: date-time */
+            lastMessageAt: string | null;
+        };
+        ConversationCounts: {
+            items: components["schemas"]["ConversationCount"][];
         };
         ConversationPeer: {
             /** Format: uuid */
@@ -11011,6 +11278,63 @@ export interface components {
         WebhookList: {
             items: components["schemas"]["Webhook"][];
         };
+        /** @description One rule of a transition. A field its kind does not have is refused. */
+        WorkflowRuleInput: {
+            /** @enum {string} */
+            kind: "ROLE";
+            atLeast: string;
+        } | {
+            /** @enum {string} */
+            kind: "USERS";
+            userIds: string[];
+        } | {
+            /** @enum {string} */
+            kind: "ASSIGNEE";
+        } | {
+            /** @enum {string} */
+            kind: "CREATOR";
+        } | {
+            /** @enum {string} */
+            kind: "REQUESTER";
+        } | {
+            /** @enum {string} */
+            kind: "INPUT";
+            fields?: string[];
+            reason?: boolean;
+            comment?: boolean;
+        } | {
+            /** @enum {string} */
+            kind: "FIELD";
+            field: string;
+            op: string;
+            value?: unknown;
+        } | {
+            /** @enum {string} */
+            kind: "WAS_IN_STATE";
+            /** Format: uuid */
+            statusId: string;
+            negate?: boolean;
+        } | {
+            /** @enum {string} */
+            kind: "CHILDREN_FINISHED";
+        } | {
+            /** @enum {string} */
+            kind: "NO_OPEN_BLOCKERS";
+        };
+        WorkflowTransitionInput: {
+            /** Format: uuid */
+            id?: string | null;
+            name: string;
+            /** Format: uuid */
+            fromStatusId?: string | null;
+            /** Format: uuid */
+            toStatusId: string;
+            typeIds?: string[] | null;
+            hierarchyKinds?: string[] | null;
+            rules?: components["schemas"]["WorkflowRuleInput"][];
+            /** @description What a read returns; accepted and not used. */
+            position?: number | null;
+        };
     };
     responses: {
         /** @description db_unavailable: the database could not serve this request right now because of its availability or of contention (a lock not granted in time, a deadlock, no connection to be had, a connection that was lost). It says nothing about the database and gives no retry hint: no Retry-After header and no extra fields. Any operation that reads or writes the database can answer it; try the request again later. It is not the answer to a request that failed for another reason (those stay 4xx or an internal error). */
@@ -11030,6 +11354,7 @@ export interface components {
         };
     };
     parameters: {
+        /** @description A fresh value for each new change. The same key with the same request returns the first result for at least 7 days; after that it is a new request. */
         IdempotencyKey: string;
         /** @description Required on every mutation. Missing yields 403 csrf. */
         Client: "1";
@@ -11299,7 +11624,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    [key: string]: unknown;
+                    displayName: string;
+                    email: string;
+                    currentPassword?: string | null;
+                    newPassword?: string | null;
                 };
             };
         };
@@ -12307,9 +12635,7 @@ export interface operations {
                 "application/json": {
                     /** @enum {string} */
                     mode: "FLEXIBLE" | "CONTROLLED";
-                    transitions: {
-                        [key: string]: unknown;
-                    }[];
+                    transitions: components["schemas"]["WorkflowTransitionInput"][];
                     /** Format: int64 */
                     baseVersion: number;
                 };
@@ -12365,9 +12691,7 @@ export interface operations {
                 "application/json": {
                     /** @enum {string} */
                     mode: "FLEXIBLE" | "CONTROLLED";
-                    transitions: {
-                        [key: string]: unknown;
-                    }[];
+                    transitions: components["schemas"]["WorkflowTransitionInput"][];
                 };
             };
         };
@@ -12400,9 +12724,7 @@ export interface operations {
                 "application/json": {
                     /** @enum {string} */
                     mode: "FLEXIBLE" | "CONTROLLED";
-                    transitions: {
-                        [key: string]: unknown;
-                    }[];
+                    transitions: components["schemas"]["WorkflowTransitionInput"][];
                     /** Format: int64 */
                     expectedWorkflowVersion: number;
                     acknowledgedWarnings?: string[];
@@ -12519,6 +12841,15 @@ export interface operations {
                     };
                 };
             };
+            /** @description validation (`expectedWorkflowVersion` is missing or not a number) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description Not a project admin */
             403: {
                 headers: {
@@ -12610,6 +12941,41 @@ export interface operations {
             503: components["responses"]["DbUnavailable"];
         };
     };
+    projectBoardCards: {
+        parameters: {
+            query: {
+                /** @description 1 to 50 Ticket ids, separated by commas. */
+                ids: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cards, in Board order with the absent ones last */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardCards"];
+                };
+            };
+            /** @description validation (no Ticket ids, more than 50, or one that is not an id) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["DbUnavailable"];
+        };
+    };
     listProjectTickets: {
         parameters: {
             query?: never;
@@ -12687,6 +13053,8 @@ export interface operations {
                         /** Format: uuid */
                         commentId?: string | null;
                     } | null;
+                    /** Format: uuid */
+                    typeId?: string | null;
                 };
             };
         };
@@ -12804,9 +13172,13 @@ export interface operations {
                     dueOn?: string;
                     labelIds?: string[];
                     /** @description Task only, in the Project's unit; null (PATCH) clears it. estimate_not_allowed, estimate_unit_mismatch (422) */
-                    estimate?: components["schemas"]["EstimateInput"];
+                    estimate?: components["schemas"]["EstimateInput"] | null;
                     /** @description null (PATCH) clears the schedule. schedule_invalid (422) */
-                    schedule?: components["schemas"]["ScheduleInput"];
+                    schedule?: components["schemas"]["ScheduleInput"] | null;
+                    /** Format: uuid */
+                    typeId?: string | null;
+                    /** Format: uuid */
+                    parentId?: string | null;
                 };
             };
         };
@@ -13378,6 +13750,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description validation (`expectedVersion` is missing or not a number) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description Only a Project admin writes templates */
             403: {
                 headers: {
@@ -13607,6 +13988,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description validation (`expectedVersion` is missing or not a number) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
             /** @description Project editor required */
             403: {
@@ -14589,7 +14979,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
-                    };
+                    }[];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -14691,6 +15081,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description validation (`expectedVersion` is missing or not a number) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
             /** @description version_conflict */
             409: {
@@ -15679,6 +16078,15 @@ export interface operations {
                     }[];
                 };
             };
+            /** @description validation: targetKind is required; teamId goes with TEAM. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             503: components["responses"]["DbUnavailable"];
         };
     };
@@ -15825,9 +16233,41 @@ export interface operations {
             content: {
                 "application/json": {
                     ticketIds: string[];
-                    /** @description {type: STATUS|ASSIGNEE|PRIORITY|ADD_LABELS|REMOVE_LABELS|SPRINT|ADD_MILESTONES|REMOVE_MILESTONES|ARCHIVE|TRASH, ...}. Each Ticket goes through the single-Ticket command; ARCHIVE and TRASH are Project admin only and report each Ticket on its own (open_children, forbidden...). ARCHIVE takes an optional onlyFinished: true, which makes the archive of a Ticket that is not Completed or Canceled when it is processed fail for that Ticket alone as not_finished (the State is read under the Ticket's row lock, so a concurrent reopen cannot slip through). Without it, ARCHIVE accepts any State, as the single-Ticket archive does. */
+                    /** @description {type: STATUS|ASSIGNEE|PRIORITY|ADD_LABELS|REMOVE_LABELS|SPRINT|ADD_MILESTONES|REMOVE_MILESTONES|ARCHIVE|TRASH, ...}. Each Ticket goes through the single-Ticket command; ARCHIVE and TRASH are Project admin only and report each Ticket on its own (open_children, forbidden...). ARCHIVE takes an optional onlyFinished: true, which makes the archive of a Ticket that is not Completed or Canceled when it is processed fail for that Ticket alone as not_finished (the State is read under the Ticket's row lock, so a concurrent reopen cannot slip through). Without it, ARCHIVE accepts any State, as the single-Ticket archive does. A field its type does not have is refused. */
                     change: {
-                        [key: string]: unknown;
+                        /** @enum {string} */
+                        type: "STATUS";
+                        /** Format: uuid */
+                        statusId: string;
+                    } | {
+                        /** @enum {string} */
+                        type: "ASSIGNEE";
+                        /** Format: uuid */
+                        assigneeId?: string | null;
+                    } | {
+                        /** @enum {string} */
+                        type: "PRIORITY";
+                        priority?: string | null;
+                    } | {
+                        /** @enum {string} */
+                        type: "ADD_LABELS" | "REMOVE_LABELS";
+                        labelIds: string[];
+                    } | {
+                        /** @enum {string} */
+                        type: "SPRINT";
+                        /** Format: uuid */
+                        sprintId?: string | null;
+                    } | {
+                        /** @enum {string} */
+                        type: "ADD_MILESTONES" | "REMOVE_MILESTONES";
+                        milestoneIds: string[];
+                    } | {
+                        /** @enum {string} */
+                        type: "ARCHIVE";
+                        onlyFinished?: boolean | null;
+                    } | {
+                        /** @enum {string} */
+                        type: "TRASH";
                     };
                 };
             };
@@ -16562,10 +17002,10 @@ export interface operations {
                 content: {
                     "application/json": {
                         results?: ({
-                            /** @description True for a hit inside an archived Project or channel (the place itself, its Tickets, pages, views and messages); such hits are returned only with includeArchived=true. Files carry no mark. */
-                            archived: boolean;
-                            /** @description Plain-text excerpt segments derived from Markdown, with search matches marked. */
-                            snippet: {
+                            /** @description True for a hit inside an archived Project or channel (the place itself, its Tickets, pages, views and messages); such hits are returned only with includeArchived=true. Files carry no mark. Left out for a person and an organization. */
+                            archived?: boolean;
+                            /** @description Plain-text excerpt segments derived from Markdown, with search matches marked. Left out for a person and an organization. */
+                            snippet?: {
                                 text: string;
                                 hit: boolean;
                             }[];
@@ -17058,7 +17498,15 @@ export interface operations {
                     /** @enum {string} */
                     level: "ALL" | "DIRECT_ONLY";
                     dnd: {
-                        [key: string]: unknown;
+                        enabled: boolean;
+                        schedule?: {
+                            days: number[];
+                            start: string;
+                            end: string;
+                            timeZone: string;
+                        } | null;
+                        /** Format: date-time */
+                        snoozeUntil?: string | null;
                     };
                     external?: Record<string, never>;
                     expectedVersion: number;
@@ -17175,6 +17623,8 @@ export interface operations {
                     };
                     userAgent?: string;
                     label?: string;
+                    /** @description Part of PushSubscription.toJSON(); not used. */
+                    expirationTime?: number | null;
                 };
             };
         };
@@ -18741,6 +19191,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description not_trashed: the page is not in the trash (told only to a person who reads it). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             503: components["responses"]["DbUnavailable"];
         };
     };
@@ -18867,6 +19326,15 @@ export interface operations {
             };
             /** @description Not available (no access, unknown, or erased). Existence is not revealed. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description not_trashed: the page is not in the trash (told only to a person who reads it). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19134,7 +19602,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
-                    };
+                    }[];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19179,7 +19647,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
-                    };
+                    }[];
                 };
             };
             /** @description Not available (no access, deleted, or unknown). Existence is not revealed. */
@@ -19426,7 +19894,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
-                    };
+                    }[];
                 };
             };
             503: components["responses"]["DbUnavailable"];
@@ -19782,6 +20250,24 @@ export interface operations {
                     "application/json": {
                         safe: boolean;
                     };
+                };
+            };
+            /** @description validation: projectId is required. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not available (no access, deleted, or unknown). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             503: components["responses"]["DbUnavailable"];

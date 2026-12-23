@@ -177,11 +177,16 @@ pub async fn request(
 
 /// Uses the link: the new address becomes the account's, verified. Every refusal of the token
 /// (unknown, used, replaced, expired, account disabled) is the same `email_change_token_invalid`.
+///
+/// Like a changed password, the change ends the account's other web sessions and keeps its connected apps (MCP).
+/// `signed_in` is the person and session the link was opened with, if any: that session stays only when it is the
+/// account's own. Returns the account's id, so that its open sockets can be told.
 pub async fn confirm(
     pool: &PgPool,
     mailer: Option<Arc<Mailer>>,
     token: &str,
-) -> Result<(), CoreError> {
+    signed_in: Option<(Uuid, Uuid)>,
+) -> Result<Uuid, CoreError> {
     if token.is_empty() || token.len() > 256 {
         return Err(invalid_token());
     }
@@ -230,6 +235,8 @@ pub async fn confirm(
     .bind(user_id)
     .execute(&mut *tx)
     .await?;
+    let keep = signed_in.and_then(|(person, session)| (person == user_id).then_some(session));
+    super::end_sessions(&mut tx, user_id, keep).await?;
     audit(&mut tx, user_id, "user.email_changed", "email").await?;
     tx.commit().await?;
 
@@ -246,13 +253,14 @@ pub async fn confirm(
             let _ = mailer.send(&old_email, &subject, body).await;
         });
     }
-    Ok(())
+    Ok(user_id)
 }
 
 /// `admin-cli user-set-email`: the operator sets the address of an account. It is not a proof that the
 /// new address belongs to the person, so the account's address becomes *unverified* (it signs in with
 /// it, but no password reset is mailed to it until the person confirms it from their account page).
-/// Waiting changes and reset links are closed. Returns the account's id.
+/// Waiting changes and reset links are closed, and every web session of the account ends (connected apps stay), as
+/// when the person confirms a change. Returns the account's id.
 pub async fn operator_set_email(
     pool: &PgPool,
     current_email: &str,
@@ -304,6 +312,7 @@ pub async fn operator_set_email(
     .bind(user_id)
     .execute(&mut *tx)
     .await?;
+    super::end_sessions(&mut tx, user_id, None).await?;
     audit(&mut tx, user_id, "user.email_set", "admin-cli").await?;
     tx.commit().await?;
     Ok(user_id)

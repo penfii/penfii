@@ -592,6 +592,51 @@ async fn main() {
                     state.last_error_code.as_deref().unwrap_or("-")
                 );
             }
+            // Deliveries still to be made, and for how long the oldest due one has waited (as /readyz reads it).
+            let pending: Vec<(String, i64)> = sqlx::query_as(&format!(
+                "SELECT consumer, count(*) FROM penfii.consumer_receipts WHERE {}
+                 GROUP BY consumer ORDER BY consumer",
+                penfii_core::events::UNFINISHED
+            ))
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
+            let waits = penfii_core::health::read(&pool)
+                .await
+                .map(|snapshot| snapshot.consumers)
+                .unwrap_or_default();
+            for (consumer, count) in pending {
+                let waited = waits
+                    .iter()
+                    .find(|w| w.consumer == consumer)
+                    .map_or(0, |w| w.oldest_waiting_seconds);
+                println!("pending deliveries: {consumer} {count}, oldest due for {waited}s");
+            }
+            match penfii_core::search::drift::check(&engine.indexer).await {
+                Ok(check) => {
+                    let note = if check.pending > 0 {
+                        format!(
+                            " (not comparable: {} deliveries are pending)",
+                            check.pending
+                        )
+                    } else if check.moved {
+                        " (not comparable: something changed while counting; run again)".into()
+                    } else {
+                        String::new()
+                    };
+                    for count in &check.kinds {
+                        let differs = check.drift().any(|d| d.kind == count.kind);
+                        println!(
+                            "index count: {:8} database={} index={}{}{note}",
+                            count.kind,
+                            count.expected,
+                            count.indexed,
+                            if differs { " DIFFERS" } else { "" }
+                        );
+                    }
+                }
+                Err(error) => println!("index count: could not be read ({error:?})"),
+            }
             let dead: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT consumer, count(*) FROM penfii.consumer_receipts WHERE state='DEAD' GROUP BY consumer",
             )

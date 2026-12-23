@@ -35,14 +35,51 @@ impl Placement {
 
 /// The Project row lock that serializes a Project's writers. `FOR NO KEY UPDATE`, like the change feed's lock: it never
 /// waits for another writer's foreign-key (key-share) lock on the row, which could deadlock.
+///
+/// Lock order (PFI-210): a transaction that writes a Ticket, or rows that refer to one, takes this lock before any
+/// Ticket row lock. It also comes before a row lock of a Sprint, a Milestone or a Workflow (State delete), because a
+/// writer that holds it needs those rows, and a scheduled archive takes it after it has claimed its schedule row
+/// (`SKIP LOCKED`; no command holds this lock and then waits for a schedule row). The write guard's shared lock on the Project's state comes first, as in an archive or trash of the
+/// Project, so the guard does not wait behind such a command while this transaction holds the row it needs.
 pub(crate) async fn lock_project(
     conn: &mut PgConnection,
     project_id: Uuid,
 ) -> Result<(), CoreError> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(penfii.project_state_key($1))")
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("SELECT id FROM penfii.projects WHERE id=$1 FOR NO KEY UPDATE")
         .bind(project_id)
         .fetch_one(&mut *conn)
         .await?;
+    Ok(())
+}
+
+/// [`lock_project`] for the Project a Ticket is in, for a command on that Ticket. A move to another Project holds both
+/// Project locks, so the Ticket stays where it is once its Project is locked; one that moved while this command waited
+/// is a conflict.
+pub(crate) async fn lock_ticket_project(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+) -> Result<(), CoreError> {
+    const PROJECT: &str = "SELECT project_id FROM penfii.tickets WHERE id=$1";
+    let project_id: Uuid = sqlx::query_scalar(PROJECT)
+        .bind(ticket_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(CoreError::NotFound)?;
+    lock_project(conn, project_id).await?;
+    let now: Uuid = sqlx::query_scalar(PROJECT)
+        .bind(ticket_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if now != project_id {
+        return Err(CoreError::conflict(
+            "version_conflict",
+            "the Ticket moved meanwhile; read it again",
+        ));
+    }
     Ok(())
 }
 

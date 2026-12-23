@@ -1537,3 +1537,71 @@ async fn the_receipt_sweep_removes_old_webhook_receipts_over_many_batches(pool: 
         ]
     );
 }
+
+/// The delivery header is not signed, so a captured request could be posted again by changing or dropping it: a
+/// signature is taken once, whatever the header says.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_signature_is_taken_once_whatever_the_delivery_header_says(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (channel_id, _) = channel_with_hook(&env, "signed").await;
+    let created = env
+        .call(
+            &env.owner,
+            "POST",
+            &format!("/v1/channels/{channel_id}/webhooks"),
+            Some(serde_json::json!({"name": "ci", "authMode": "SIGNATURE", "displayName": "CI"})),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let secret = created.body["secret"].as_str().unwrap().to_string();
+    let hook = created.body["webhook"]["id"].as_str().unwrap().to_string();
+    let body = r#"{"text":"build passed"}"#;
+    let now = Utc::now().timestamp();
+    let post = async |timestamp: i64, signature: &str, delivery: Option<&str>| {
+        let timestamp = timestamp.to_string();
+        let mut headers = vec![
+            ("x-penfii-timestamp", timestamp.as_str()),
+            ("x-penfii-signature", signature),
+        ];
+        headers.extend(delivery.map(|delivery| ("x-penfii-delivery", delivery)));
+        post_hook(&env, &hook, body, &headers, None).await
+    };
+
+    // (request sent first, the replays of the same signature)
+    for (age, first_delivery, replays) in [
+        (0, None, [None, Some("other"), None]),
+        (1, Some("build-1"), [None, Some("build-2"), Some("build-1")]),
+    ] {
+        let signature = sign(&secret, now - age, body);
+        let first = post(now - age, &signature, first_delivery).await;
+        assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+        let before = stored_messages(&env, &channel_id).await;
+        // The hex of a signature can be written in either case; it is the same signature.
+        let shouted = format!("v1={}", signature[3..].to_uppercase());
+        for (delivery, signature) in replays
+            .into_iter()
+            .map(|delivery| (delivery, &signature))
+            .chain([(None, &shouted)])
+        {
+            let again = post(now - age, signature, delivery).await;
+            assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+            assert_eq!(again.body, first.body, "delivery {delivery:?}");
+        }
+        assert_eq!(stored_messages(&env, &channel_id).await, before);
+    }
+    assert_eq!(stored_messages(&env, &channel_id).await, 2);
+
+    // A retry signed anew under a known delivery is that delivery, and its signature is taken as well.
+    let signature = sign(&secret, now - 2, body);
+    let retried = post(now - 2, &signature, Some("build-1")).await;
+    assert_eq!(retried.status, StatusCode::CREATED, "{}", retried.body);
+    let dropped = post(now - 2, &signature, None).await;
+    assert_eq!(dropped.body, retried.body);
+    assert_eq!(stored_messages(&env, &channel_id).await, 2);
+
+    // A new timestamp is a new request.
+    let signature = sign(&secret, now - 3, body);
+    let new = post(now - 3, &signature, None).await;
+    assert_eq!(new.status, StatusCode::CREATED, "{}", new.body);
+    assert_eq!(stored_messages(&env, &channel_id).await, 3);
+}

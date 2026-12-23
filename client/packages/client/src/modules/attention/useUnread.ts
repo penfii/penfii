@@ -6,7 +6,8 @@ export function useUnread(workspaceId: string) {
   const unread = useQuery({
     ...queries.inboxUnread(workspaceId),
     enabled: workspaceId.length > 0,
-    refetchInterval: 60_000,
+    // The socket says when the Inbox changed; this is only for a socket that died without telling (PFI-212).
+    refetchInterval: 5 * 60_000,
     refetchOnWindowFocus: true,
   })
   return { count: unread.data?.unreadCount ?? 0, capped: unread.data?.unreadCapped ?? false }

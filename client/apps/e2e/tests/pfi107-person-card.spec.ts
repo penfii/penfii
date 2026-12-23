@@ -8,6 +8,9 @@ import { expect, test } from '../support/test'
 /**
  * The profile card of a message's author lists the person's Teams. A person in many Teams must not push the card under the
  * composer or off the window: the list scrolls inside the card and the card's action ("Profile" for oneself) stays in reach.
+ * Every message has its author's name (another person's message stands between each two), so the card is opened from the top,
+ * the middle and the foot of the list whatever minute the messages are sent in: messages of one author and one minute are grouped
+ * under a single name, and a run that crossed a minute opened the card from the middle, where its top went under the header.
  * The person is made for the test and is in exactly 15 Teams (an explicit fixture): the shared accounts gain no Teams, so other
  * specs, engines and repeats see the same data (PFI-121).
  */
@@ -35,16 +38,22 @@ for (const size of [{ width: 1280, height: 600 }, { width: 390, height: 844 }]) 
     }
     const channel = await owner.createChannel(workspaceId, `e2e-card-${tag}`)
     await owner.addChannelMember(channel.id, me.id)
+    let lastSeq = 0
     for (let index = 1; index <= 12; index += 1) {
       await call(page.request, 'POST', `/v1/conversations/${channel.conversationId}/messages`, { bodyMd: `message ${String(index)} ${tag}`, threadRootId: null, replyToId: null })
+      lastSeq = (await call<{ streamSeq: number }>(request, 'POST', `/v1/conversations/${channel.conversationId}/messages`, { bodyMd: `between ${String(index)} ${tag}`, threadRootId: null, replyToId: null })).streamSeq
     }
+    // Read before it is opened: the unread mark above the list goes when the messages are read, and moves the list (PFI-242).
+    const { generation } = await call<{ generation: number }>(page.request, 'GET', `/v1/conversations/${channel.conversationId}/read`)
+    await call(page.request, 'POST', `/v1/conversations/${channel.conversationId}/read`, { generation, readThroughSeq: lastSeq, scope: 'explicit', observed: true })
     await page.goto(`/w/${workspaceId}/c/${channel.conversationId}`)
     const column = page.locator('.conversation > .column:not(.thread-column)')
     await expect(column.locator('.message').last()).toBeVisible()
-    for (const which of ['last', 'first'] as const) {
-      // Messages by the same author in a row are grouped and only the first of a group has the name.
-      const named = column.locator('.message.group-start')
-      const message = which === 'last' ? named.last() : named.first()
+    await expect(column.locator('.unread-flag')).toHaveCount(0)
+    const named = column.locator('.message', { hasText: new RegExp(`message \\d+ ${tag}`) })
+    await expect(named).toHaveCount(12)
+    for (let index = 11; index >= 0; index -= 1) {
+      const message = named.nth(index)
       await message.scrollIntoViewIfNeeded()
       await message.locator('.message-meta .author-link').first().click()
       const card = page.locator('.person-card')
@@ -71,12 +80,14 @@ for (const size of [{ width: 1280, height: 600 }, { width: 390, height: 844 }]) 
       const place = await page.evaluate(() => {
         const box = document.querySelector('.person-card')!.closest('[role="dialog"]')!.getBoundingClientRect()
         const composer = document.querySelector('.conversation > .column:not(.thread-column) .composer')!.getBoundingClientRect()
-        return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, composerTop: composer.top, width: innerWidth, height: innerHeight }
+        const list = document.querySelector('.conversation > .column:not(.thread-column) .scroller')!.getBoundingClientRect()
+        return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, listTop: list.top, composerTop: composer.top, width: innerWidth, height: innerHeight }
       })
       expect(place.top).toBeGreaterThanOrEqual(0)
       expect(place.left).toBeGreaterThanOrEqual(0)
       expect(place.right).toBeLessThanOrEqual(place.width)
       expect(place.bottom).toBeLessThanOrEqual(place.height)
+      if (size.width > 600) expect(place.top, 'the card does not go under the header').toBeGreaterThanOrEqual(place.listTop)
       if (size.width > 600) expect(place.bottom <= place.composerTop + 1 || place.top >= place.composerTop, 'the card does not cover the composer').toBe(true)
       await page.keyboard.press('Escape')
       await expect(card).toHaveCount(0)

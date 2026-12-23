@@ -1,4 +1,64 @@
+import type { Request } from '@playwright/test'
+
 /** The sign-in page checks for an existing session. A 401 from this one endpoint is expected. */
 export function isSignInSessionCheck(pageUrl: string, requestUrl: string): boolean {
   return new URL(pageUrl).pathname === '/login' && new URL(requestUrl).pathname === '/v1/me'
+}
+
+const LAZY_MODULE = /^\/assets\/[\w.-]+\.js$/
+const FIREFOX_MODULE_WARNING = /^\[JavaScript Warning: "Loading failed for the module with source “([^”]+)”\." \{file: "[^"]*" line: \d+\}\]$/
+
+/**
+ * The script modules one page has on the wire, and those an explicit navigation (goto, reload, back, forward) found there or
+ * that the old document still asked for before the new one took its place: only those can be cut off by it. Firefox reports
+ * such a cut-off as a console warning that names the module's address.
+ */
+export class LazyModules {
+  private readonly pending = new Set<Request>()
+  private readonly cutOff = new WeakSet<Request>()
+  /** Addresses whose warning is still to come, one for each cut-off load. */
+  private unwarned: string[] = []
+  /** From the start of an explicit navigation until the new document is in place (or the navigation is over). */
+  private leaving = false
+
+  requested(request: Request) {
+    if (request.method() !== 'GET' || !LAZY_MODULE.test(new URL(request.url()).pathname)) return
+    // Asked for again (by the next document): what that load says is its own.
+    this.unwarned = this.unwarned.filter((url) => url !== request.url())
+    this.pending.add(request)
+    if (this.leaving) this.cutsOff(request)
+  }
+
+  settled(request: Request) {
+    this.pending.delete(request)
+  }
+
+  navigationStarts() {
+    this.leaving = true
+    for (const request of this.pending) this.cutsOff(request)
+  }
+
+  /** The new document is in place, or the navigation is over: what is asked for from now on is not cut off by it. */
+  navigationArrived() {
+    this.leaving = false
+  }
+
+  private cutsOff(request: Request) {
+    if (this.cutOff.has(request)) return
+    this.cutOff.add(request)
+    this.unwarned.push(request.url())
+  }
+
+  wasCutOff(request: Request): boolean {
+    return this.cutOff.has(request)
+  }
+
+  /** Whether this console text is Firefox's warning of a load that a navigation cut off; each cut-off has one. */
+  isCutOffWarning(text: string): boolean {
+    const url = FIREFOX_MODULE_WARNING.exec(text)?.[1]
+    const at = url === undefined ? -1 : this.unwarned.indexOf(url)
+    if (at < 0) return false
+    this.unwarned.splice(at, 1)
+    return true
+  }
 }

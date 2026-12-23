@@ -140,6 +140,17 @@ async fn project_closed(conn: &mut PgConnection, row: &TrashRow) -> Result<bool,
     .await?)
 }
 
+/// A page of an archived or trashed Project is neither restored nor erased: the Project is read-only until it is back.
+async fn require_open(conn: &mut PgConnection, row: &TrashRow) -> Result<(), CoreError> {
+    if project_closed(conn, row).await? {
+        return Err(CoreError::conflict(
+            "project_archived",
+            "the Project is archived and takes no changes",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the person may put a page at the top of the tree (of its Project, for a page that belongs to one).
 async fn top_allowed(
     conn: &mut PgConnection,
@@ -290,7 +301,7 @@ pub(super) async fn get_trashed(
         "trashedAt": row.deleted_at.map(time),
         "trashedBy": person(conn, row.trashed_by).await?,
         "canRestore": can_restore,
-        "canPurge": rights.manage,
+        "canPurge": rights.manage && !closed,
         "restoreBlocked": closed.then_some("project_archived"),
         "restorePages": restorable,
         "restoreTo": restore_to,
@@ -592,12 +603,7 @@ pub async fn restore(
             "only a manager of the page can restore it",
         ));
     }
-    if project_closed(&mut tx, &row).await? {
-        return Err(CoreError::conflict(
-            "project_archived",
-            "the Project is archived and takes no changes",
-        ));
-    }
+    require_open(&mut tx, &row).await?;
     let parent: Option<Uuid> = match place {
         Place::Original => match original_place(&mut tx, actor, &row).await? {
             Some(place) => place,
@@ -747,6 +753,7 @@ pub async fn purge_preview(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<
             "only a manager of the page can erase it",
         ));
     }
+    require_open(&mut conn, &row).await?;
     let versions: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.doc_versions WHERE page_id=$1")
             .bind(page_id)
@@ -811,6 +818,7 @@ pub async fn purge(pool: &PgPool, actor: Uuid, page_id: Uuid) -> Result<Value, C
             "only a manager of the page can erase it",
         ));
     }
+    require_open(&mut tx, &row).await?;
     let (on_page, on_comments) = page_files(&mut tx, page_id).await?;
     let versions: i64 =
         sqlx::query_scalar("SELECT count(*) FROM penfii.doc_versions WHERE page_id=$1")

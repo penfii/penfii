@@ -1,17 +1,19 @@
 //! Index lifecycle: creation, live updates from events, and the full (re)build.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::client::{OsClient, OsError};
+use super::client::{Failure, OsClient, OsError};
 use super::docs::{self, Built};
 use super::mapping::{KINDS, index_body, version_of};
 use crate::error::CoreError;
-use crate::events::{EventRow, ExternalConsumer, HandlerFuture};
+use crate::events::{BatchFuture, EventRow, ExternalConsumer, HandlerFuture, ReadyFuture};
 
 pub fn map_os(error: OsError) -> CoreError {
     CoreError::Internal(error.code())
@@ -260,11 +262,8 @@ impl Indexer {
         Ok(())
     }
 
-    /// Writes documents to the live index and to the index being built, if any.
-    pub async fn write(&self, kind: &str, built: Vec<Built>) -> Result<(), CoreError> {
-        if built.is_empty() {
-            return Ok(());
-        }
+    /// The live index and the one being built, if any.
+    async fn write_targets(&self, kind: &str) -> Result<Vec<String>, CoreError> {
         let state = self.state(kind).await?;
         let targets: Vec<String> = state
             .live_index
@@ -275,30 +274,29 @@ impl Indexer {
         if targets.is_empty() {
             return Err(CoreError::Internal("search_index_missing".into()));
         }
-        let mut lines = String::new();
-        for target in &targets {
-            for item in &built {
-                let version = item.version;
-                match &item.doc {
-                    Some(doc) => {
-                        lines.push_str(&json!({"index": {"_index": target, "_id": item.id, "version": version, "version_type": "external_gte"}}).to_string());
-                        lines.push('\n');
-                        lines.push_str(&doc.to_string());
-                        lines.push('\n');
-                    }
-                    None => {
-                        lines.push_str(&json!({"delete": {"_index": target, "_id": item.id, "version": version, "version_type": "external_gte"}}).to_string());
-                        lines.push('\n');
-                    }
-                }
-            }
+        Ok(targets)
+    }
+
+    /// Writes documents to the live index and to the index being built, if any.
+    pub async fn write(&self, kind: &str, built: Vec<Built>) -> Result<(), CoreError> {
+        if built.is_empty() {
+            return Ok(());
         }
+        let targets = self.write_targets(kind).await?;
+        let lines: String = built
+            .iter()
+            .map(|item| bulk_lines(&targets, item))
+            .collect();
         let response = self.client.bulk(lines).await.map_err(map_os)?;
-        let failed = bulk_failures(&response);
-        if failed > 0 {
-            return Err(CoreError::Internal(format!(
-                "search_bulk_items_failed_{failed}"
-            )));
+        let failed = failed_items(&response);
+        if !failed.is_empty() {
+            return Err(CoreError::Internal(
+                if failed.values().all(|f| *f == Failure::Service) {
+                    "search_unavailable".into()
+                } else {
+                    format!("search_bulk_items_failed_{}", failed.len())
+                },
+            ));
         }
         Ok(())
     }
@@ -373,7 +371,258 @@ impl Indexer {
         Ok(())
     }
 
-    /// Builds every kind that has an index under construction. Returns kinds finished.
+    /// [`Self::apply`] for a batch: each object is built once, from the state PostgreSQL has now, and each kind is
+    /// written by bulk request. One result per event, in order: an event fails when one of its objects did, so a
+    /// document that cannot be indexed does not take the others with it. When OpenSearch cannot be used at all, every
+    /// event not yet written gets that error, no further request is made and the second value is its code.
+    pub async fn apply_batch(
+        &self,
+        events: &[EventRow],
+    ) -> (Vec<Result<(), CoreError>>, Option<String>) {
+        let mut results: Vec<Result<(), CoreError>> = events.iter().map(|_| Ok(())).collect();
+        // kind -> object -> the events that changed it
+        let mut wanted: BTreeMap<&'static str, BTreeMap<Uuid, Vec<usize>>> = BTreeMap::new();
+        for (index, event) in events.iter().enumerate() {
+            match self.targets(event).await {
+                Ok(targets) => {
+                    for (kind, ids) in targets {
+                        for id in ids {
+                            wanted
+                                .entry(kind)
+                                .or_default()
+                                .entry(id)
+                                .or_default()
+                                .push(index);
+                        }
+                    }
+                }
+                Err(error) => results[index] = Err(error),
+            }
+        }
+        let mut unavailable: Option<String> = None;
+        for (kind, objects) in wanted {
+            let failed = match &unavailable {
+                None => {
+                    let ids: Vec<Uuid> = objects.keys().copied().collect();
+                    match self.refresh_each(kind, &ids).await {
+                        Ok(failed) => failed,
+                        Err(code) => {
+                            unavailable = Some(code);
+                            HashMap::new()
+                        }
+                    }
+                }
+                Some(_) => HashMap::new(),
+            };
+            for (id, indices) in objects {
+                let Some(code) = unavailable.as_ref().or_else(|| failed.get(&id)) else {
+                    continue;
+                };
+                for index in indices {
+                    // A document's own failure is not hidden behind one that says nothing about it.
+                    let kept = matches!(&results[index], Err(CoreError::Internal(old)) if !SearchConsumer::service_code(old));
+                    if !kept {
+                        results[index] = Err(CoreError::Internal(code.clone()));
+                    }
+                }
+            }
+        }
+        (results, unavailable)
+    }
+
+    /// Builds and writes the objects of one kind. `Ok`: the error code of each object that failed. `Err`: the error
+    /// code of a failure that stops the batch (OpenSearch cannot be used at all, or the database).
+    async fn refresh_each(
+        &self,
+        kind: &str,
+        ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, String>, String> {
+        let mut pass = Pass::default();
+        let built = match self.build(kind, ids).await {
+            Ok(built) => built,
+            Err(CoreError::DbUnavailable(_)) => return Err("db_unavailable".into()),
+            // One object may be what cannot be built: find it.
+            Err(_) => {
+                let mut built = Vec::new();
+                for id in ids {
+                    match self.build(kind, std::slice::from_ref(id)).await {
+                        Ok(one) => built.extend(one),
+                        Err(error) => {
+                            tracing::warn!(kind, %id, ?error, "search document could not be built");
+                            pass.failed.insert(*id, "search_build_failed".into());
+                        }
+                    }
+                }
+                built
+            }
+        };
+        if built.is_empty() {
+            return Ok(pass.failed);
+        }
+        let targets = match self.write_targets(kind).await {
+            Ok(targets) => targets,
+            Err(CoreError::DbUnavailable(_)) => return Err("db_unavailable".into()),
+            // This kind has no index to write: the other kinds go on.
+            Err(_) => {
+                for item in &built {
+                    pass.failed.insert(item.id, "search_index_missing".into());
+                }
+                return Ok(pass.failed);
+            }
+        };
+        // Requests of a bounded size: a large one could time out or be refused as a whole, again and again.
+        let mut chunk: Vec<(Uuid, String)> = Vec::new();
+        let mut size = 0;
+        let mut items = built.iter().peekable();
+        while let Some(item) = items.next() {
+            let lines = bulk_lines(&targets, item);
+            size += lines.len();
+            chunk.push((item.id, lines));
+            if size < BULK_BYTES && items.peek().is_some() {
+                continue;
+            }
+            self.send_chunk(&chunk, &mut pass).await?;
+            chunk.clear();
+            size = 0;
+        }
+        self.judge_suspects(kind, &targets, &mut pass).await;
+        Ok(pass.failed)
+    }
+
+    async fn build(&self, kind: &str, ids: &[Uuid]) -> Result<Vec<Built>, CoreError> {
+        let mut conn = self.pool.acquire().await?;
+        docs::build(&mut conn, kind, ids, &self.limits).await
+    }
+
+    /// Whether OpenSearch answers at all. It says nothing about whether writes work.
+    pub async fn answers(&self) -> bool {
+        matches!(
+            self.client
+                .request(Method::GET, "/", None, self.client.config.search_timeout)
+                .await,
+            Ok((200, _))
+        )
+    }
+
+    /// One bulk request. One refused as a whole for its content (400, 413) is sent again object by object. One that
+    /// fails as a whole while OpenSearch answers is sent again in halves, to find what it fails for.
+    async fn send_chunk(&self, chunk: &[(Uuid, String)], pass: &mut Pass) -> Result<(), String> {
+        if pass.failures_in_a_row >= GIVE_UP_AFTER {
+            for (id, _) in chunk {
+                pass.failed.insert(*id, pass.last_code.clone());
+            }
+            return Ok(());
+        }
+        let lines: String = chunk.iter().map(|(_, lines)| lines.as_str()).collect();
+        match self.client.bulk(lines).await {
+            Ok(response) => {
+                // An answer with errors that names no object leaves none of them known to be written.
+                if response["errors"] == json!(true) && response["items"].as_array().is_none() {
+                    return Err("search_bulk_answer_unreadable".into());
+                }
+                pass.failures_in_a_row = 0;
+                let failures = failed_items(&response);
+                if let Some((_, lines)) = chunk.iter().find(|(id, _)| !failures.contains_key(id)) {
+                    pass.written = Some(lines.clone());
+                }
+                for (id, failure) in failures {
+                    match failure {
+                        Failure::Poison => {
+                            pass.failed.insert(id, "search_bulk_item_failed".into());
+                        }
+                        Failure::Service => pass
+                            .suspects
+                            .push((id, "search_bulk_item_unavailable".into())),
+                    }
+                }
+            }
+            Err(error) if error.failure() == Failure::Service => {
+                if !self.answers().await {
+                    return Err(error.code());
+                }
+                pass.failures_in_a_row += 1;
+                pass.last_code = error.code();
+                if chunk.len() == 1 {
+                    pass.suspects.push((chunk[0].0, error.code()));
+                } else {
+                    let (first, second) = chunk.split_at(chunk.len() / 2);
+                    Box::pin(self.send_chunk(first, pass)).await?;
+                    Box::pin(self.send_chunk(second, pass)).await?;
+                }
+            }
+            Err(error) if chunk.len() == 1 => {
+                pass.failed.insert(chunk[0].0, error.code());
+            }
+            Err(_) => {
+                for one in chunk {
+                    Box::pin(self.send_chunk(std::slice::from_ref(one), pass)).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A failure that could be the service's is the document's own only with evidence: a write to the same index that
+    /// succeeds after it. Then the document is charged an attempt; otherwise nothing is.
+    async fn judge_suspects(&self, kind: &str, targets: &[String], pass: &mut Pass) {
+        if pass.suspects.is_empty() {
+            return;
+        }
+        let lines = match pass.written.take() {
+            Some(lines) => Some(lines),
+            None => self
+                .another_document(kind, &pass.suspects)
+                .await
+                .map(|item| bulk_lines(targets, &item)),
+        };
+        let writes_work = match lines {
+            Some(lines) => self.client.bulk(lines).await.is_ok_and(|response| {
+                response["errors"] != json!(true)
+                    || response["items"].is_array() && failed_items(&response).is_empty()
+            }),
+            None => false,
+        };
+        if !writes_work {
+            // Nothing is charged, so this line is what says why the documents wait.
+            tracing::warn!(
+                kind,
+                documents = pass.suspects.len(),
+                code = %pass.suspects[0].1,
+                "search documents could not be written and are held back"
+            );
+        }
+        for (id, code) in std::mem::take(&mut pass.suspects) {
+            let code = if writes_work {
+                "search_document_failed".into()
+            } else {
+                code
+            };
+            pass.failed.insert(id, code);
+        }
+    }
+
+    /// Some document of the kind that is none of the suspects, to see whether the index takes a write.
+    async fn another_document(&self, kind: &str, suspects: &[(Uuid, String)]) -> Option<Built> {
+        let limit = i64::try_from(suspects.len()).ok()?.saturating_add(1);
+        let mut conn = self.pool.acquire().await.ok()?;
+        // From a random place first, so that it is not always the same one.
+        for after in [Some(Uuid::new_v4()), None] {
+            let ids: Vec<Uuid> = docs::scan(&mut conn, kind, after, limit)
+                .await
+                .ok()?
+                .into_iter()
+                .filter(|id| suspects.iter().all(|(suspect, _)| suspect != id))
+                .collect();
+            let built = docs::build(&mut conn, kind, &ids, &self.limits)
+                .await
+                .ok()?;
+            if let Some(item) = built.into_iter().find(|item| item.doc.is_some()) {
+                return Some(item);
+            }
+        }
+        None
+    }
+
     pub async fn backfill_all(&self) -> Result<Vec<String>, CoreError> {
         self.ensure().await?;
         let mut finished = Vec::new();
@@ -584,6 +833,58 @@ impl Indexer {
     }
 }
 
+/// What one pass over the objects of one kind has learned.
+#[derive(Default)]
+struct Pass {
+    /// Error code of each object that failed.
+    failed: HashMap<Uuid, String>,
+    /// Failures that could be the service's or the document's own.
+    suspects: Vec<(Uuid, String)>,
+    /// The bulk lines of an object that was written.
+    written: Option<String>,
+    failures_in_a_row: u32,
+    last_code: String,
+}
+
+/// After this many requests failing as a whole with none succeeding in between, the rest of the kind is not sent: the
+/// halving of one batch needs fewer to reach a document that works.
+const GIVE_UP_AFTER: u32 = 16;
+
+/// The bulk size at which a batch is sent in more than one request.
+const BULK_BYTES: usize = 5 * 1024 * 1024;
+
+/// The bulk lines of one object, for every index it is written to.
+fn bulk_lines(targets: &[String], item: &Built) -> String {
+    let mut lines = String::new();
+    for target in targets {
+        let version = item.version;
+        match &item.doc {
+            Some(doc) => {
+                lines.push_str(&json!({"index": {"_index": target, "_id": item.id, "version": version, "version_type": "external_gte"}}).to_string());
+                lines.push('\n');
+                lines.push_str(&doc.to_string());
+                lines.push('\n');
+            }
+            None => {
+                lines.push_str(&json!({"delete": {"_index": target, "_id": item.id, "version": version, "version_type": "external_gte"}}).to_string());
+                lines.push('\n');
+            }
+        }
+    }
+    lines
+}
+
+/// The status of one bulk item that was not applied and was not already done: 409 says a newer version is there, and
+/// 404 says of a delete that there is nothing to delete. A 404 of a write says the index is not there.
+fn item_failure(item: &Value) -> Option<u64> {
+    let (action, body) = item.as_object().and_then(|o| o.iter().next()).unzip();
+    let status = body.and_then(|body| body["status"].as_u64()).unwrap_or(0);
+    let done = (200..300).contains(&status)
+        || status == 409
+        || (status == 404 && action.is_some_and(|action| action == "delete"));
+    (!done).then_some(status)
+}
+
 fn bulk_failures(response: &Value) -> usize {
     if response["errors"] != json!(true) {
         return 0;
@@ -593,23 +894,93 @@ fn bulk_failures(response: &Value) -> usize {
         .map(|items| {
             items
                 .iter()
-                .filter(|item| {
-                    let (_, body) = item
-                        .as_object()
-                        .and_then(|o| o.iter().next())
-                        .unwrap_or((&String::new(), &Value::Null));
-                    let status = body["status"].as_i64().unwrap_or(0);
-                    !((200..300).contains(&status) || status == 404 || status == 409)
-                })
+                .filter(|item| item_failure(item).is_some())
                 .count()
         })
         .unwrap_or(1)
+}
+
+/// The objects of a bulk response's failed items, each once. An object written to two indices is poison if either says
+/// so.
+fn failed_items(response: &Value) -> HashMap<Uuid, Failure> {
+    let mut failed = HashMap::new();
+    if response["errors"] != json!(true) {
+        return failed;
+    }
+    for item in response["items"].as_array().into_iter().flatten() {
+        let Some(status) = item_failure(item) else {
+            continue;
+        };
+        let id = item
+            .as_object()
+            .and_then(|o| o.values().next())
+            .and_then(|body| body["_id"].as_str()?.parse::<Uuid>().ok());
+        let Some(id) = id else { continue };
+        let class = Failure::of_item(status);
+        let kept = failed.entry(id).or_insert(class);
+        if class == Failure::Poison {
+            *kept = class;
+        }
+    }
+    failed
 }
 
 /// The Search consumer: it only learns *which object changed* and rebuilds that object's
 /// document from PostgreSQL, so create, edit, restore and a repeated event are the same step.
 pub struct SearchConsumer {
     pub indexer: Arc<Indexer>,
+    /// How long after an outage was seen, or after a probe that failed, before OpenSearch is asked again.
+    probe_after: Duration,
+    /// Set while the consumer is paused: when to ask next.
+    paused_until: Mutex<Option<Instant>>,
+}
+
+/// The pause between two probes of an OpenSearch that cannot be used.
+const PROBE_AFTER: Duration = Duration::from_secs(5);
+
+impl SearchConsumer {
+    pub fn new(indexer: Arc<Indexer>) -> Self {
+        Self {
+            indexer,
+            probe_after: PROBE_AFTER,
+            paused_until: Mutex::new(None),
+        }
+    }
+
+    /// Tests use zero, to have the probe asked on every round.
+    pub fn probing_after(mut self, pause: Duration) -> Self {
+        self.probe_after = pause;
+        self
+    }
+
+    fn pause(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.paused_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn went_down(&self, code: &str) {
+        let mut paused = self.pause();
+        if paused.is_none() {
+            tracing::warn!(code, "search indexing is paused: OpenSearch cannot be used");
+        }
+        *paused = Some(Instant::now() + self.probe_after);
+    }
+
+    /// The codes that say nothing about a document: see [`Failure::Service`].
+    fn service_code(code: &str) -> bool {
+        matches!(
+            code,
+            "search_unavailable"
+                | "search_bulk_item_unavailable"
+                | "search_index_missing"
+                | "search_bulk_answer_unreadable"
+        ) || code
+            .strip_prefix("search_rejected_")
+            .and_then(|rest| rest.split('_').next())
+            .and_then(|status| status.parse::<u16>().ok())
+            .is_some_and(|status| !matches!(status, 400 | 413))
+    }
 }
 
 impl ExternalConsumer for SearchConsumer {
@@ -649,5 +1020,88 @@ impl ExternalConsumer for SearchConsumer {
 
     fn handle<'a>(&'a self, _pool: &'a PgPool, event: &'a EventRow) -> HandlerFuture<'a> {
         Box::pin(async move { self.indexer.apply(event).await })
+    }
+
+    fn handle_batch<'a>(
+        &'a self,
+        _pool: &'a PgPool,
+        events: &'a [EventRow],
+    ) -> Option<BatchFuture<'a>> {
+        Some(Box::pin(async move {
+            let (results, down) = self.indexer.apply_batch(events).await;
+            if let Some(code) = down.filter(|code| Self::service_code(code)) {
+                self.went_down(&code);
+            }
+            results
+        }))
+    }
+
+    fn is_outage(&self, error: &CoreError) -> bool {
+        matches!(error, CoreError::Internal(code) if Self::service_code(code))
+    }
+
+    fn is_down(&self) -> bool {
+        self.pause().is_some()
+    }
+
+    /// While paused nothing is claimed: OpenSearch is asked whether it answers, and no more often than the pause.
+    fn ready(&self) -> ReadyFuture<'_> {
+        Box::pin(async move {
+            let until = *self.pause();
+            let Some(until) = until else { return true };
+            if Instant::now() < until {
+                return false;
+            }
+            let answers = self.indexer.answers().await;
+            let mut paused = self.pause();
+            if answers {
+                *paused = None;
+                tracing::info!("search indexing goes on: OpenSearch answers again");
+            } else {
+                *paused = Some(Instant::now() + self.probe_after);
+            }
+            answers
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 404 is done for a delete only: for a write it says the index is missing, which is the service's failure.
+    #[test]
+    fn a_missing_index_fails_a_write_and_not_a_delete() {
+        let id = Uuid::new_v4();
+        let answer =
+            |action: &str| json!({"errors": true, "items": [{action: {"_id": id, "status": 404}}]});
+        assert!(failed_items(&answer("delete")).is_empty());
+        assert_eq!(
+            failed_items(&answer("index")).get(&id),
+            Some(&Failure::Service)
+        );
+        assert_eq!(bulk_failures(&answer("index")), 1);
+        assert_eq!(bulk_failures(&answer("delete")), 0);
+    }
+
+    #[test]
+    fn only_what_says_nothing_about_a_document_is_an_outage() {
+        for code in [
+            "search_unavailable",
+            "search_bulk_item_unavailable",
+            "search_index_missing",
+            "search_rejected_403_cluster_block_exception",
+        ] {
+            assert!(SearchConsumer::service_code(code), "{code}");
+        }
+        for code in [
+            "search_bulk_item_failed",
+            "search_build_failed",
+            "search_rejected_400_unknown",
+            "search_rejected_413_unknown",
+            "db_unavailable",
+        ] {
+            assert!(!SearchConsumer::service_code(code), "{code}");
+        }
     }
 }

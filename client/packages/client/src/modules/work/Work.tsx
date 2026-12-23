@@ -92,7 +92,7 @@ function ProjectWork({ target, view, message, setMessage }: { target: Extract<Wo
   const full = useWorkFullScreen(layout === 'TABLE' && !mobile, view.loaded)
   const { projectId, workspaceId } = target
   const queryClient = useQueryClient()
-  const board = useProjectBoard(projectId, { refetchOnWindowFocus: true })
+  const board = useProjectBoard(projectId)
   const planning = useQuery(queries.projectPlanning(projectId))
   const labels = useQuery(queries.projectLabels(projectId))
   const members = useQuery(queries.projectMembers(projectId))

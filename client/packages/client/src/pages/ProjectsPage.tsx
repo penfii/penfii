@@ -12,7 +12,6 @@ import { ArchivedChip } from '../modules/spaces/ArchivedChip'
 import { JoinGuideBody, joinGuideIsGone, useJoinGuide } from '../modules/spaces/JoinGuide'
 import { isArchived } from '../modules/spaces/lifecycle'
 import { SpaceUnavailable } from '../modules/spaces/SpaceUnavailable'
-import { useProjectBoard } from '../modules/work/useProjectBoard'
 import { useI18n } from '../i18n/I18nProvider'
 import { previewSlots } from '../preview/slots'
 import { queries } from '../queries'
@@ -101,17 +100,16 @@ const PROJECT_TABS = [
  * people who manage the Project) and the primary action. They never shrink or cut their labels; where the name needs the
  * width they move to their own line, and on a narrow phone the primary action takes a line of its own.
  */
-function ProjectHeaderActions({ workspaceId, projectId, children }: { workspaceId: string; projectId: string; children: ReactNode }) {
+function ProjectHeaderActions({ workspaceId, projectId, canEdit, children }: { workspaceId: string; projectId: string; canEdit: boolean; children: ReactNode }) {
   const { t } = useI18n()
   const members = useQuery(queries.projectMembers(projectId))
-  const board = useProjectBoard(projectId)
   const { openCreate } = useTicketPanel()
   return (
     <div className="project-title-right">
       {children}
       <MemberStack members={members.data ?? []} />
       <SettingsLink workspaceId={workspaceId} projectId={projectId} />
-      {board.data?.canEdit ? (
+      {canEdit ? (
         <button type="button" className="btn btn-primary create-ticket" onClick={() => openCreate({ projectId })}>
           <span aria-hidden="true">+</span> {t('work.createTicket')}
         </button>
@@ -168,7 +166,7 @@ function ProjectScreen({ workspaceId, projectId, view }: { workspaceId: string; 
             <h1><ProjectTitle workspaceId={workspaceId} projectId={projectId} name={name ?? t('loading')} section={view} projects={space.data?.projects ?? []} />{archived ? <ArchivedChip /> : null}</h1>
           </div>
           {apiProject ? (
-            <ProjectHeaderActions workspaceId={workspaceId} projectId={projectId}>
+            <ProjectHeaderActions workspaceId={workspaceId} projectId={projectId} canEdit={apiProject.canEdit === true && !archived}>
               {archived ? null : <FavoriteButton workspaceId={workspaceId} kind="PROJECT" targetId={projectId} label={name} />}
               <WatchButton kind="PROJECT" targetId={projectId} className="btn watch-chip" />
             </ProjectHeaderActions>
@@ -198,12 +196,11 @@ function Overview({ workspaceId, projectId, name }: { workspaceId: string; proje
   // The counts below are the Project's Tickets: a change by a teammate or a rule reaches them through the live feed,
   // as it reaches the Board and the Plan.
   useProjectLive(projectId)
-  const board = useQuery(queries.projectBoard(projectId))
+  // The counts come from the status summary (also shown below), not from the whole Board (PFI-212).
+  const summary = useQuery(queries.projectStatusSummary(projectId))
   const members = useQuery(queries.projectMembers(projectId))
-  const real = board.data ? board.data.columns.flatMap((column) => column.tickets) : []
-  const done = real.filter((ticket) => board.data?.states.find((state) => state.id === ticket.statusId)?.category === 'DONE').length
-  const progress = real.length > 0 ? `${Math.round((done / real.length) * 100)}%` : '0%'
-  const count = real.length
+  const count = summary.data?.distribution.total ?? 0
+  const progress = count > 0 ? `${Math.round(((summary.data?.distribution.done ?? 0) / count) * 100)}%` : '0%'
   const memberCount = members.data?.length ?? 0
   // A demo build gives its sample Projects an overview of their own; for every other Project this is `null`.
   const demo = previewSlots.overview?.(projectId)

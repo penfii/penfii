@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-async fn active_rule(world: &World, project: &str, definition: Value) -> Uuid {
+pub(super) async fn active_rule(world: &World, project: &str, definition: Value) -> Uuid {
     let rule = rules::create_rule(
         &world.pool,
         world.owner_id,
@@ -124,7 +124,7 @@ async fn prioritise(world: &World, ticket: Uuid, revision: i64, priority: &str) 
 }
 
 /// Delivers the pending events to the consumers, then runs what they queued.
-async fn settle(world: &World) -> usize {
+pub(super) async fn settle(world: &World) -> usize {
     let mut registry = penfii_core::consumers::registry(None, None);
     registry.workspace = Some(world.workspace_id);
     registry.backoff_base_secs = 0;

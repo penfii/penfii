@@ -60,6 +60,18 @@ impl ReadOnlyBy {
     }
 }
 
+/// The set form of `penfii.in_share_scope(ch.project_id, ch.team_id, $2)`, over `penfii.project_participants`: a list
+/// of channels is then answered from one set of the person's Projects, not one function call per channel. It must say
+/// what the function says (`conversation_counts` in the integration tests compares them).
+macro_rules! channel_share_scope_sql {
+    () => {
+        "(EXISTS (SELECT 1 FROM penfii.project_participants scope_p
+                  WHERE scope_p.project_id = ch.project_id AND scope_p.user_id = $2)
+      AND (ch.team_id IS NULL OR EXISTS (SELECT 1 FROM penfii.team_members scope_t
+                  WHERE scope_t.team_id = ch.team_id AND scope_t.user_id = $2)))"
+    };
+}
+
 /// The channel row of the reader counts only while it is allowed to: in a Project's channel, the
 /// reader still has to be one of the Project's people (and the Team's, for a Team's channel). A
 /// `penfii.channel_members cm` row left behind by a participation that is gone (a removed grant, an
@@ -67,8 +79,12 @@ impl ReadOnlyBy {
 /// SQL over `penfii.channels ch` and `cm` (joined on `cm.channel_id = ch.id AND cm.user_id = $2`).
 macro_rules! channel_member_sql {
     () => {
-        "(cm.user_id IS NOT NULL
-    AND (ch.project_id IS NULL OR penfii.in_share_scope(ch.project_id, ch.team_id, $2)))"
+        concat!(
+            "(cm.user_id IS NOT NULL
+    AND (ch.project_id IS NULL OR ",
+            channel_share_scope_sql!(),
+            "))"
+        )
     };
 }
 
@@ -81,7 +97,9 @@ macro_rules! channel_access_sql {
             "
     OR (ch.visibility = 'PUBLIC'
         AND ((ch.project_id IS NULL AND ch.team_id IS NULL)
-             OR penfii.in_share_scope(ch.project_id, ch.team_id, $2))))"
+             OR ",
+            channel_share_scope_sql!(),
+            ")))"
         )
     };
 }
@@ -95,6 +113,21 @@ pub(crate) const CHANNEL_MEMBER: &str = channel_member_sql!();
 /// instead of `cm.role`.
 pub(crate) const CHANNEL_ROLE: &str =
     concat!("(CASE WHEN ", channel_member_sql!(), " THEN cm.role END)");
+
+/// Whether the person's side list counts a readable channel's unread messages: an effective member, or anyone who may
+/// read a public channel of a Project. The one rule of the Space listing, the small unread read and the user socket's
+/// "count again" notice. Over `ch` and `cm` like [`CHANNEL_READABLE`].
+pub(crate) const CHANNEL_COUNTED: &str = concat!(
+    "((CASE WHEN ",
+    channel_member_sql!(),
+    " THEN cm.role END) IS NOT NULL
+      OR (ch.visibility = 'PUBLIC' AND ch.project_id IS NOT NULL))"
+);
+
+/// A channel that takes no new messages because it, or its Project, is archived: it shows no unread count (its messages
+/// stay readable and are marked read as always). A channel of an archived Team is not one of these.
+pub(crate) const CHANNEL_CLOSED: &str = "(ch.archived_at IS NOT NULL
+      OR EXISTS (SELECT 1 FROM penfii.projects ap WHERE ap.id = ch.project_id AND ap.archived_at IS NOT NULL))";
 
 /// Who may read a channel, as one SQL condition over `penfii.channels ch` and the reader's row
 /// `penfii.channel_members cm` (joined on `cm.channel_id = ch.id AND cm.user_id = $2`): an effective

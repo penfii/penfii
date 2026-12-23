@@ -11,7 +11,11 @@ test.describe('FEA-097: a failed load says so and can be retried', () => {
     allowProblem(/^500 GET .*\/docs\/tree/)
     const api = await apiAs(request, accountA.email)
     const workspaceId = await api.workspaceId()
+    // The list is only visible with a page in it, and this test may be the first to run.
+    await api.createDoc(workspaceId, `e2e-states-${Date.now().toString(36)}`)
     await logIn(page, accountA.email)
+    // The page after sign-in reads the Docs tree too. Leave it before the answers are faked, so that it cannot use one up.
+    await page.goto('about:blank')
 
     let failures = 2
     await page.route(new RegExp(`/v1/workspaces/${workspaceId}/docs/tree`), async (route) => {

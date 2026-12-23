@@ -1,3 +1,4 @@
+import type { Page, Route } from '@playwright/test'
 import { test, expect } from '../support/test'
 import { accountA } from '../support/accounts'
 import { apiAs, logIn } from '../support/api'
@@ -35,4 +36,60 @@ test('an aborted request without an explicit navigation is a problem for the bro
 
   await page.evaluate(async (target) => { await fetch(target).catch(() => undefined) }, url)
   expect(intercepted).toBe(true)
+})
+
+// A lazy screen module that is still on the wire when the page is left is cut off with the old document. The order is fixed by
+// holding the module's request. The sign-in goes through the page's own request context (it shares the cookies), so the page
+// has not loaded the module before the route is in place.
+const homeChunk = '**/assets/HomePage-*.js'
+const moduleWarning = String.raw`console\.warning: \[JavaScript Warning: "Loading failed for the module with source “\S+/assets/HomePage-\S+\.js”\.`
+
+async function openHomeWithItsModuleHeld(page: Page, onRequest: (route: Route, nth: number) => unknown) {
+  const workspaceId = await (await apiAs(page.request, accountA.email)).workspaceId()
+  let requested = 0
+  await page.route(homeChunk, (route) => onRequest(route, ++requested))
+  await page.goto(`/w/${workspaceId}/inbox`)
+  await expect(page.locator('.product-shell')).toBeVisible()
+  await page.getByRole('link', { name: 'Home', exact: true }).first().click()
+  await expect.poll(() => requested).toBe(1)
+  return { requested: () => requested }
+}
+
+test('a reload that cuts off a lazy module on the wire is a navigation cancellation', async ({ page, browserName, expectProblem }) => {
+  if (browserName === 'firefox') expectProblem(new RegExp(`^navigation cancellation: ${moduleWarning}`))
+  // The first request is never answered; the next document's is.
+  await openHomeWithItsModuleHeld(page, (route, nth) => (nth > 1 ? route.continue() : undefined))
+  await page.reload()
+  await expect(page.locator('.home-columns')).toBeVisible()
+})
+
+test('a lazy module that fails without a navigation is a problem for the browser watch', async ({ page, browserName, expectProblem, allowProblem }) => {
+  expectProblem(/^request failed: GET \S+\/assets\/HomePage-\S+\.js /)
+  if (browserName === 'firefox') expectProblem(new RegExp(`^${moduleWarning}`))
+  // What each engine and the app say besides about a module that could not be loaded.
+  allowProblem(/^console\.error: .*(Failed to load resource|Importing a module script failed|[Ee]rror loading dynamically imported module|Failed to fetch dynamically imported module|JSHandle@object)/)
+  allowProblem(/^page error: .*(Importing a module script failed|error loading dynamically imported module|Failed to fetch dynamically imported module)/)
+  let fail = () => {}
+  const failed = new Promise<void>((resolve) => { fail = resolve })
+  // Refused while the page stays: the load and the app's one more try.
+  const home = await openHomeWithItsModuleHeld(page, async (route) => {
+    await failed
+    await route.abort('failed')
+  })
+  fail()
+  await expect.poll(home.requested).toBe(2)
+  await expect(page.getByRole('alert').first()).toBeVisible()
+})
+
+test('a lazy module that fails in the document loaded by a reload is a problem for the browser watch', async ({ page, browserName, expectProblem, allowProblem }) => {
+  expectProblem(/^request failed: GET \S+\/assets\/HomePage-\S+\.js /)
+  if (browserName === 'firefox') expectProblem(new RegExp(`^${moduleWarning}`))
+  // What each engine and the app say besides about a module that could not be loaded.
+  allowProblem(/^console\.error: .*(Failed to load resource|Importing a module script failed|[Ee]rror loading dynamically imported module|Failed to fetch dynamically imported module|JSHandle@object)/)
+  allowProblem(/^page error: .*(Importing a module script failed|error loading dynamically imported module|Failed to fetch dynamically imported module)/)
+  // The first load is cut off by the reload; the same address is then refused to the new document.
+  const home = await openHomeWithItsModuleHeld(page, (route, nth) => (nth > 1 ? route.abort('failed') : undefined))
+  await page.reload()
+  await expect.poll(home.requested).toBeGreaterThanOrEqual(2)
+  await expect(page.getByRole('alert').first()).toBeVisible()
 })

@@ -1,7 +1,7 @@
 import type { Query, QueryClient } from '@tanstack/react-query'
 import type { Ticket } from '@penfii/contracts'
 import { queryKeys } from '../../queryKeys'
-import { invalidateNoted } from './ownWrites'
+import { invalidateNoted, isOwnWrite } from './ownWrites'
 
 /** What the feed says kind of change a Ticket had. Comments and files change what a Ticket's tabs show, not the Ticket. */
 const COMMENT_KINDS = new Set(['ticket.commented', 'ticket.comment_edited', 'ticket.comment_deleted'])
@@ -19,7 +19,8 @@ function invalidate(queryClient: QueryClient, queryKey: readonly unknown[], skip
 
 /**
  * Revisions of Tickets this tab changed itself, as the server answered them. The feed announces the same change a moment
- * later; that echo carries nothing the answer did not, so it is not read again.
+ * later; that echo carries nothing the answer did not, so it is not read again. Only a frame that names a write of this
+ * tab can be that echo: somebody else's reorder keeps the revision, and the server names a write to its own session only.
  */
 const ownRevisions = new Map<string, number>()
 const OWN_REMEMBERED = 200
@@ -36,7 +37,7 @@ export function noteOwnChange(ticketId: string, revisionNo: number): void {
 export function isOwnEcho(change: TicketChange): boolean {
   const own = ownRevisions.get(change.ticketId)
   const kind = change.kind ?? ''
-  if (own === undefined || change.revisionNo === undefined || COMMENT_KINDS.has(kind) || FILE_KINDS.has(kind)) return false
+  if (!isOwnWrite(change.writeId) || own === undefined || change.revisionNo === undefined || COMMENT_KINDS.has(kind) || FILE_KINDS.has(kind)) return false
   return change.revisionNo <= own
 }
 
@@ -88,7 +89,7 @@ export function holdBoardRefresh(queryClient: QueryClient, projectId: string): (
 }
 
 /** Whether a Board read is to be held back now (and remembered for later). */
-function boardHeld(projectId: string): boolean {
+export function boardHeld(projectId: string): boolean {
   const entry = heldBoards.get(projectId)
   if (!entry) return false
   entry.stale = true
@@ -156,8 +157,14 @@ function listQueries(projectId: string): Array<readonly unknown[]> {
  * Marks stale what shows these changed Tickets, each query once however many Tickets changed (a bulk change of a hundred
  * is one read of the Board, not a hundred). Comment and file changes touch only the Ticket's own tabs.
  */
-export function refreshTicketChanges(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[], skip?: Skip): Promise<unknown> {
-  return Promise.all(ticketChangeKeys(queryClient, projectId, changes).map((queryKey) => invalidateTicketReads(queryClient, queryKey, skip)))
+export function refreshTicketChanges(queryClient: QueryClient, projectId: string, changes: readonly TicketChange[], skip?: Skip, options: { board?: boolean } = {}): Promise<unknown> {
+  let keys = ticketChangeKeys(queryClient, projectId, changes)
+  // The caller brings the Board up to date itself (boardCards.ts).
+  if (options.board === false) {
+    const board = JSON.stringify(queryKeys.projectBoard(projectId))
+    keys = keys.filter((queryKey) => JSON.stringify(queryKey) !== board)
+  }
+  return Promise.all(keys.map((queryKey) => invalidateTicketReads(queryClient, queryKey, skip)))
 }
 
 /** What shows these changed Tickets, each key once (the Board left out while a card move holds it back). */

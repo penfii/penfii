@@ -755,7 +755,8 @@ pub struct WorkspaceImpact {
     pub channels: Vec<crate::conversation::recovery::ChannelImpact>,
 }
 
-/// Revokes every session, OAuth grant and token of the user. What a disabled account, a password reset
+/// Revokes every session, OAuth grant and token of the user, and removes their push subscriptions (a device that
+/// someone else registered must not go on being told what happens). What a disabled account, a password reset
 /// (by link or by the operator) and the operator's recovery do: the person signs in and connects again.
 /// `reason` is kept on the grants. Enabling the account later brings none of it back (a revoked row is
 /// never un-revoked).
@@ -781,6 +782,10 @@ pub(crate) async fn end_all_access(
     .bind(reason)
     .execute(&mut *conn)
     .await?;
+    sqlx::query("DELETE FROM penfii.push_subscriptions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -1110,14 +1115,11 @@ pub async fn add_team_member(
     .await?;
     tx.commit().await?;
     let added = before.is_none();
-    let notices = if added {
-        vec![
-            crate::platform::ChangeNotice::Access { user_id },
-            crate::platform::ChangeNotice::Space { user_id },
-        ]
-    } else {
-        Vec::new()
-    };
+    // A new member and a new role alike change what the person may do; the same role again returned above.
+    let notices = vec![
+        crate::platform::ChangeNotice::Access { user_id },
+        crate::platform::ChangeNotice::Space { user_id },
+    ];
     Ok((added, notices))
 }
 

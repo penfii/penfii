@@ -83,6 +83,7 @@ pub async fn create_comment(
 ) -> Result<(TicketComment, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
     crate::platform::step_gate(&mut tx).await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let ticket=sqlx::query("SELECT workspace_id,project_id,channel_id FROM penfii.tickets WHERE id=$1 AND archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL").bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
     let workspace: Uuid = ticket.try_get("workspace_id")?;
     let project: Uuid = ticket.try_get("project_id")?;
@@ -169,6 +170,7 @@ async fn writable_comment(
     ticket_id: Uuid,
     comment_id: Uuid,
 ) -> Result<(Uuid, Uuid, Uuid, Option<Uuid>, String), CoreError> {
+    crate::planning::lock_ticket_project(&mut *tx, ticket_id).await?;
     let ticket=sqlx::query("SELECT workspace_id,project_id,channel_id FROM penfii.tickets WHERE id=$1 AND archived_at IS NULL AND trashed_at IS NULL AND purged_at IS NULL").bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
     let workspace: Uuid = ticket.try_get("workspace_id")?;
     let project: Uuid = ticket.try_get("project_id")?;

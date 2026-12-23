@@ -562,6 +562,8 @@ pub(crate) async fn create_in_tx(
         return Err(CoreError::NotFound);
     }
     crate::platform::step_guard(&mut *tx).await?;
+    // Before the parent's row lock below (the lock order of every Ticket write).
+    planning::lock_project(tx, project_id).await?;
     let description = match origin_kind {
         CreateOrigin::New => restricted::restore(tx, actor_id, None, &input.description).await?,
         CreateOrigin::Copy { .. } => input.description.clone(),
@@ -699,6 +701,7 @@ pub async fn update_ticket(
 ) -> Result<(Ticket, Option<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
     crate::platform::step_gate(&mut tx).await?;
+    planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let existing = sqlx::query_as::<_, TicketRow>(&format!("SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL FOR UPDATE OF t")).bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
     let mut old = ticket(existing);
     require_ticket_editor(&mut tx, old.project_id, old.channel_id, actor_id).await?;
@@ -1160,6 +1163,9 @@ pub(crate) async fn load_live_ticket(
     ticket_id: Uuid,
     lock: bool,
 ) -> Result<Ticket, CoreError> {
+    if lock {
+        planning::lock_ticket_project(&mut *conn, ticket_id).await?;
+    }
     let lock = if lock { " FOR UPDATE OF t" } else { "" };
     let row=sqlx::query_as::<_,TicketRow>(&format!("SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL{lock}")).bind(ticket_id).fetch_optional(&mut *conn).await?.ok_or(CoreError::NotFound)?;
     let mut value = ticket(row);
@@ -1184,6 +1190,7 @@ pub(super) async fn locked_editable_ticket(
     actor_id: Uuid,
     ticket_id: Uuid,
 ) -> Result<Ticket, CoreError> {
+    planning::lock_ticket_project(&mut *tx, ticket_id).await?;
     let row=sqlx::query_as::<_,TicketRow>(&format!("SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL FOR UPDATE OF t")).bind(ticket_id).fetch_optional(&mut *tx).await?.ok_or(CoreError::NotFound)?;
     let mut old = ticket(row);
     require_ticket_editor(&mut *tx, old.project_id, old.channel_id, actor_id).await?;
@@ -1355,8 +1362,6 @@ pub async fn move_ticket_with(
             "expectedRevision is required when the status changes",
         ));
     }
-    // The Project row lock serializes order writers; take it before touching rows that follow it.
-    planning::lock_project(&mut tx, project_id).await?;
     let mut current = old.clone();
     let mut notice = None;
     if changes_status {

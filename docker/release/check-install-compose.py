@@ -3,8 +3,8 @@
 
 Both files are rendered by `docker compose config --format json` with docker/.env.example, then the parts that are
 meant to differ are removed (a service's `build`, its `image`, and the absolute paths of bind mounts), and what is
-left must be equal: services, dependencies, networks, volumes, capabilities, read-only file systems, health checks
-and settings. Run from the repository root:  docker/release/check-install-compose.py
+left must be equal: services (with the `cli` profile), dependencies, networks, volumes, capabilities, read-only file systems,
+health checks, log limits and settings. Run from the repository root:  docker/release/check-install-compose.py
 """
 import json, os, subprocess, sys
 
@@ -12,7 +12,7 @@ root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 env = os.path.join(root, "docker/.env.example")
 
 def render(path, *overlays, extra_env=None):
-    command = ["docker", "compose", "--env-file", env, "-f", path]
+    command = ["docker", "compose", "--env-file", env, "--profile", "cli", "-f", path]
     for overlay in overlays:
         command.extend(["-f", overlay])
     out = subprocess.run([*command, "config", "--format", "json"], check=True, capture_output=True,
@@ -29,6 +29,10 @@ def normal(cfg):
     return cfg
 
 a = normal(render(os.path.join(root, "docker/compose.yaml")))
+for name, svc in a["services"].items():
+    # Without a limit Docker's json-file log grows until the disk is full (PFI-217). The install file equals this one.
+    options = svc.get("logging", {}).get("options", {})
+    assert options.get("max-size") and options.get("max-file"), f"service {name} has no log size limit"
 b = normal(render(os.path.join(root, "docker/install/compose.yaml")))
 if a != b:
     for key in sorted(set(a) | set(b)):

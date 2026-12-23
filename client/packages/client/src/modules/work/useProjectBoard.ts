@@ -10,7 +10,7 @@ import { isArchived } from '../spaces/lifecycle'
  * Space learning of the archive (a live event) and the Board being read again. It reads the Space that the sidebar has
  * loaded already, so it costs no request, and it keeps this one place rather than a check at each button.
  */
-export function useProjectBoard(projectId: string, options: { enabled?: boolean; refetchOnWindowFocus?: boolean } = {}) {
+export function useProjectBoard(projectId: string, options: { enabled?: boolean } = {}) {
   const { workspaceId = '' } = useParams()
   const space = useQuery({ ...queries.space(workspaceId), enabled: workspaceId.length > 0 })
   const archived = isArchived(space.data?.projects.find((project) => project.id === projectId))

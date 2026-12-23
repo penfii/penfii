@@ -39,6 +39,8 @@ export type LiveSocketOptions = {
   onFrame: (data: string) => void
   /** The socket opened; `reconnected` is false for the first connection. */
   onOpen?: (reconnected: boolean) => void
+  /** The connection closed, or a new attempt failed. Not called for `close()`. */
+  onDown?: () => void
   /** One ordinary request that fails (401, 403, 404) when this person may not use the socket. */
   probe?: () => Promise<unknown>
   /** The probe said the person may not open it: no more attempts. */
@@ -156,6 +158,7 @@ export function openLiveSocket(options: LiveSocketOptions): LiveSocket {
       if (socket === current) socket = null
       window.clearTimeout(stableTimer)
       if (stopped) return
+      options.onDown?.()
       if (event.code === CLOSE_GONE) {
         stopped = true
         clearTimers()

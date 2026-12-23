@@ -1,7 +1,8 @@
 //! Tickets: the Board, Labels, the Ticket commands, comments, revisions and activity.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -13,7 +14,7 @@ use uuid::Uuid;
 use super::key;
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{self, Actor, Body, MdBody, present_or_null};
+use crate::extract::{self, Actor, Body, MdBody, RawJson, present_or_null};
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -21,6 +22,7 @@ use axum::routing::{get, patch, post};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/projects/{id}/board", get(project_board))
+        .route("/v1/projects/{id}/board/cards", get(project_board_cards))
         .route(
             "/v1/projects/{id}/labels",
             get(project_labels).post(create_project_label),
@@ -89,6 +91,7 @@ pub(super) fn routes() -> Router<AppState> {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct CreateTicketBody {
     title: String,
     #[serde(default)]
@@ -124,6 +127,7 @@ struct DerivedFromBody {
 /// An estimate as sent: a decimal string and, optionally, the unit it is written in.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct EstimateBody {
     value: String,
     unit: Option<String>,
@@ -141,7 +145,11 @@ impl From<EstimateBody> for plan_fields::EstimateInput {
 /// A schedule as sent. A `plannedEndAt` echoed back from a read is ignored: the end is derived.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct ScheduleBody {
+    /// Accepted from a caller that echoes a read back, and not used.
+    #[serde(default, rename = "plannedEndAt")]
+    _planned_end_at: Option<serde::de::IgnoredAny>,
     planned_start_at: Option<DateTime<Utc>>,
     duration_minutes: Option<i64>,
     #[serde(default)]
@@ -164,6 +172,7 @@ fn default_hierarchy() -> String {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct UpdateTicketBody {
     expected_revision: i64,
     title: Option<String>,
@@ -188,6 +197,7 @@ struct UpdateTicketBody {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct RestoreTicketBody {
     expected_revision: i64,
     source_revision: i64,
@@ -203,6 +213,7 @@ struct PageQuery {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct ChangeStatusBody {
     expected_revision: i64,
     status_id: Uuid,
@@ -220,6 +231,7 @@ struct ChangeStatusBody {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct EditCommentBody {
     expected_version: Option<i64>,
     #[serde(default)]
@@ -230,6 +242,7 @@ struct EditCommentBody {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct CreateCommentBody {
     #[serde(default)]
     body_md: String,
@@ -239,6 +252,7 @@ struct CreateCommentBody {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct CreateProjectLabelBody {
     name: String,
     color: Option<String>,
@@ -250,6 +264,27 @@ async fn project_board(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     Ok(Json(work::board(&state.pool, project_id, user_id).await?).into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct BoardCardsQuery {
+    /// Ticket ids, separated by commas.
+    ids: String,
+}
+
+async fn project_board_cards(
+    State(state): State<AppState>,
+    Path(project_id): Path<Uuid>,
+    Actor(user_id): Actor,
+    extract::Q(query): extract::Q<BoardCardsQuery>,
+) -> Result<Response, ApiError> {
+    let ids = query
+        .ids
+        .split(',')
+        .map(|id| Uuid::parse_str(id.trim()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| penfii_core::CoreError::validation("ids must be Ticket ids"))?;
+    Ok(Json(work::board_cards(&state.pool, project_id, user_id, &ids).await?).into_response())
 }
 
 async fn project_labels(
@@ -600,6 +635,7 @@ async fn project_activity(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct CopyTicketBody {
     target_project_id: Uuid,
     title: Option<String>,
@@ -635,6 +671,7 @@ async fn copy_ticket(
 
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct MirrorPlacementBody {
     after_id: Option<Uuid>,
     before_id: Option<Uuid>,
@@ -669,6 +706,7 @@ async fn list_mirrors(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct AddMirrorBody {
     project_id: Uuid,
     status_id: Uuid,
@@ -700,6 +738,7 @@ async fn add_mirror(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct PlaceMirrorBody {
     status_id: Option<Uuid>,
     placement: Option<MirrorPlacementBody>,
@@ -748,8 +787,11 @@ async fn move_ticket_to_project(
     Path(ticket_id): Path<Uuid>,
     headers: HeaderMap,
     Actor(user_id): Actor,
-    Body(body): Body<work::MoveInput>,
+    RawJson(raw): RawJson,
 ) -> Result<Response, ApiError> {
+    // MCP reads the same type from all of a tool's arguments, so the type cannot refuse unknown keys itself.
+    extract::refuse_unknown_keys(&raw, &work::MoveInput::default())?;
+    let body: work::MoveInput = extract::parse(raw)?;
     let (result, notices) =
         work::move_to_project(&state.pool, user_id, ticket_id, body, &key(&headers)?).await?;
     for notice in notices {
@@ -794,6 +836,7 @@ async fn ticket_watchers(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct AddWatcherBody {
     user_id: Uuid,
 }
@@ -832,6 +875,7 @@ async fn ticket_field_settings(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct PutFieldSettingsBody {
     expected_version: i64,
     groups: Vec<penfii_core::ticket_fields::GroupInput>,

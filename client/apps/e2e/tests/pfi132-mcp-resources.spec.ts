@@ -1,7 +1,7 @@
 import { expect, test } from '../support/test'
 import { accountA } from '../support/accounts'
 import { apiAs } from '../support/api'
-import { SdkOAuth, connectWithConsent, gatewayUrl, type SdkConnection } from '../support/mcpSdk'
+import { SdkOAuth, connectWithConsent, gatewayUrl, listStatus, type SdkConnection } from '../support/mcpSdk'
 
 // PFI-132/133: MCP Resources and `subscriptions/listen`, spoken by the official TypeScript SDK through the web container (Caddy) of the
 // disposable stack: the stream has to cross the proxy unbuffered and uncompressed for a notice to arrive when it is made. The SDK is
@@ -39,6 +39,25 @@ async function json(result: { contents: Array<{ uri: string } & ({ text: string 
   const first = result.contents[0]!
   if (!('text' in first)) throw new Error('a Resource of this server is JSON text, not a blob')
   return JSON.parse(first.text) as Record<string, any>
+}
+
+/** `subscriptions/listen` without the SDK, so a test sees the response body itself. */
+function listenRaw(token: string, uri: string, signal?: AbortSignal): Promise<Response> {
+  return fetch(gatewayUrl(), {
+    method: 'POST',
+    signal,
+    headers: {
+      'content-type': 'application/json', accept: 'application/json, text/event-stream', 'accept-encoding': 'zstd, gzip',
+      authorization: `Bearer ${token}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 5, method: 'subscriptions/listen',
+      params: {
+        notifications: { resourceSubscriptions: [uri] },
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'e2e-raw', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} },
+      },
+    }),
+  })
 }
 
 test.describe('SDK client, 2026-07-28', () => {
@@ -118,21 +137,7 @@ test.describe('SDK client, 2026-07-28', () => {
     try {
       const token = provider.stored!.access_token
       const abort = new AbortController()
-      const response = await fetch(gatewayUrl(), {
-        method: 'POST',
-        signal: abort.signal,
-        headers: {
-          'content-type': 'application/json', accept: 'application/json, text/event-stream', 'accept-encoding': 'zstd, gzip',
-          authorization: `Bearer ${token}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen',
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0', id: 5, method: 'subscriptions/listen',
-          params: {
-            notifications: { resourceSubscriptions: [`penfii://tickets/${ticket.id}`] },
-            _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'e2e-raw', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} },
-          },
-        }),
-      })
+      const response = await listenRaw(token, `penfii://tickets/${ticket.id}`, abort.signal)
       expect(response.status).toBe(200)
       expect(response.headers.get('content-type')).toContain('text/event-stream')
       expect(response.headers.get('content-encoding'), 'the proxy must not compress the stream').toBeNull()
@@ -187,6 +192,49 @@ test.describe('SDK client, 2026-07-28', () => {
     }
     expect(await subscription.closed).toBe('remote')
     await client.close().catch(() => undefined)
+  })
+
+  // PFI-226 item 4. The end of a stream is the end of the response body: the TCP connection stays for keep-alive.
+  test('after a revocation the stream is told nothing more, its body ends, and the token gets a 401 challenge', async ({ browser, request }) => {
+    // The server ends a stream at its next 30 second check; the body's end is awaited, not a length of time.
+    test.setTimeout(180_000)
+    const provider = new SdkOAuth('e2e-sdk-revoke-raw', READ.join(' '))
+    const { client } = await connectWithConsent(browser, accountA.email, provider, READ, 'auto')
+    await client.close()
+    const api = await apiAs(request, accountA.email)
+    const workspaceId = await api.workspaceId()
+    const project = await api.createProject(workspaceId, `e2e-res-after-${Date.now().toString(36)}`)
+    const ticket = await api.createTicket(project.id, 'e2e-res-after')
+    const token = provider.stored!.access_token
+    const response = await listenRaw(token, `penfii://tickets/${ticket.id}`)
+    expect(response.status).toBe(200)
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    const notices = () => text.split('notifications/resources/updated').length - 1
+    const next = async () => {
+      const { value, done } = await reader.read()
+      if (value) text += decoder.decode(value, { stream: true })
+      return !done
+    }
+    while (!text.includes('notifications/subscriptions/acknowledged')) expect(await next(), 'the stream is open').toBe(true)
+    const changed = await api.updateTicket(ticket.id, ticket.revisionNo, 'before the revocation')
+    while (notices() === 0) expect(await next(), 'the stream is open').toBe(true)
+
+    const grants = await request.get('/v1/me/oauth-grants', { headers: { 'x-penfii-client': '1' } })
+    const mine = ((await grants.json()) as { items: Array<{ id: string; clientName: string }> }).items.filter((grant) => grant.clientName === 'e2e-sdk-revoke-raw')
+    expect(mine.length).toBeGreaterThan(0)
+    for (const grant of mine) {
+      const revoked = await request.delete(`/v1/me/oauth-grants/${grant.id}`, { headers: { 'x-penfii-client': '1', 'idempotency-key': crypto.randomUUID() } })
+      expect(revoked.status()).toBe(204)
+    }
+    await api.updateTicket(ticket.id, changed.revisionNo, 'after the revocation')
+    while (await next()) { /* until the body ends */ }
+    expect(notices(), 'the change made after the revocation was not told').toBe(1)
+
+    const refused = await listStatus(token)
+    expect(refused.status).toBe(401)
+    expect(refused.challenge).toContain('Bearer')
   })
 })
 

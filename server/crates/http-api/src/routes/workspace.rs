@@ -1,7 +1,8 @@
 //! The Workspace itself: server info, creation, settings and invitations.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use penfii_contracts::{

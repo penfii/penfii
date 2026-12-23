@@ -180,6 +180,9 @@ html.m-scroll-locked .mobile-main :is(.page-scroll, .work-scroll, .workspace-nav
 .mobile-shell[data-thread] .conversation-frame > .context-bar { display: none; }
 /* A phone has no hover: the page actions of a doc in the tree (add a child, move, delete) are always shown. */
 .mobile-shell .doc-tree-actions { display: inline-flex; }
+/* They keep their place in the row also while it has hover or focus: taken out of it (as over a desktop row), the title of the
+   row that lost them wrapped onto one more line during the next tap, and that tap's target moved from under the finger. */
+.mobile-shell .doc-tree-row:hover .doc-tree-actions, .mobile-shell .doc-tree-row:focus-within .doc-tree-actions { position: static; padding-left: 0; background: none; }
 .mobile-shell .doc-tree-row button { min-width: 36px; min-height: 36px; }
 .mobile-shell .card-top { width: 2.2rem; height: 2.2rem; }
 .mobile-shell .ticket-card-top { padding-inline-end: 5.4rem; }

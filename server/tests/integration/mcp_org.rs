@@ -733,7 +733,7 @@ async fn an_admin_losing_an_invite_insert_race_cannot_see_the_privileged_invite(
 
 /// Step 22: a person added to a Team is told on whichever path adds them. The notices are made by core after the commit, so
 /// the MCP tool announces them as the web route does; before, only the route did and an open screen of the person kept
-/// the old reach until a reload. A role change inside the Team tells nobody (it changes no Project role).
+/// the old reach until a reload. A role change inside the Team is told as well; the same role again is not.
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn adding_a_team_member_through_mcp_tells_the_person_s_open_screens(pool: PgPool) {
     use penfii_core::ChangeNotice;
@@ -778,8 +778,8 @@ async fn adding_a_team_member_through_mcp_tells_the_person_s_open_screens(pool: 
             .any(|n| matches!(n, ChangeNotice::Space { user_id } if *user_id == mina_id)),
         "a Space notice for the added person: {told:?}"
     );
-    // A role change inside the Team, and the same role again, tell nobody.
-    for role in ["MANAGER", "MANAGER"] {
+    // A role change inside the Team is told; the same role again is not.
+    for (role, told) in [("MANAGER", true), ("MANAGER", false)] {
         mcp_ok(
             &env,
             &token,
@@ -787,9 +787,12 @@ async fn adding_a_team_member_through_mcp_tells_the_person_s_open_screens(pool: 
             json!({"workspaceId": ws, "teamId": team_id, "userId": mina, "role": role}),
         )
         .await;
+        let sent = drain(&mut realtime);
+        assert_eq!(
+            sent.iter()
+                .any(|n| matches!(n, ChangeNotice::Access { user_id } if *user_id == mina_id)),
+            told,
+            "{role}: {sent:?}"
+        );
     }
-    assert!(
-        drain(&mut realtime).is_empty(),
-        "a role change tells nobody"
-    );
 }

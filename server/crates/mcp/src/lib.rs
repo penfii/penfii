@@ -15,6 +15,7 @@ pub mod content_input;
 mod coverage;
 mod domains;
 mod listen;
+mod overview;
 #[cfg(test)]
 mod parity_table;
 mod resources;
@@ -46,6 +47,7 @@ const CALLS_PER_MINUTE: u32 = 120;
 /// Server instructions. The first 512 characters stand on their own (Codex relies on them).
 const INSTRUCTIONS: &str = "Penfii is a work-management workspace: Workspaces hold Projects, Tickets, Docs, files and chat (Channels, DMs, threads). \
 Start with workspace_list, then workspace_overview (ids of Projects, Channels, Teams), search / member_search (ids of Tickets, Docs, messages, people), ticket_get (revisionNo), doc_get (revisionNo) and project_workflow (state ids). \
+A large Workspace's overview is partial: its truncated and notice say so and how to read the rest. \
 You act as the signed-in person and see only what they may see. A listed tool may need a permission this connection does not have yet: insufficient_scope names it; the person approves it in the client (not you), then call again. not_found, forbidden and policy_denied are final for that call. \
 Writes: send idempotencyKey to retry safely and expectedRevision/expectedVersion to avoid overwriting; a version_conflict means read again and merge. Reading a channel, thread, Inbox or search never marks anything read; mark_read tools do that on request. \
 Some things are done only in the web app (account security, OWNER/ADMIN roles, forced removal, permanent delete, webhook secrets, recovery, Push): call workspace_web_only, tell the person where, then continue with what they did. \
@@ -261,8 +263,13 @@ fn decode_header_value(raw: &str) -> Option<String> {
     }
 }
 
+/// Every version this server answers: the modern one and those of the legacy era.
 fn supported_versions() -> Value {
-    json!([MODERN_VERSION, LEGACY_VERSION])
+    json!(
+        std::iter::once(MODERN_VERSION)
+            .chain(LEGACY_ACCEPTED.iter().copied())
+            .collect::<Vec<_>>()
+    )
 }
 
 fn server_info() -> Value {
@@ -391,6 +398,10 @@ pub async fn handle(
             complete(&mut result, era);
             Reply::ok(json!({"jsonrpc": "2.0", "id": id_value, "result": result}))
         }
+        // The list is not paged, so this server never gave out a cursor: one that arrives is not ours.
+        "tools/list" if params.get("cursor").is_some_and(|cursor| !cursor.is_null()) => {
+            Reply::rpc_error(200, &id_value, -32602, "cursor is not valid", None)
+        }
         "tools/list" => {
             let mut result = json!({"tools": list_tools(ctx, principal).await,
                                     "_meta": {"penfii/catalogVersion": catalog_version(ctx)}});
@@ -420,6 +431,22 @@ pub async fn handle(
             None,
         ),
     }
+}
+
+/// The result of a call that worked: the value, and a JSON text copy of it for a client that reads only text.
+fn tool_result(structured: Value, request_id: &str) -> Value {
+    let text = serde_json::to_string(&structured).unwrap_or_default();
+    let content_text = if text.len() > 200_000 {
+        "The result is large; read structuredContent.".to_string()
+    } else {
+        text
+    };
+    json!({
+        "content": [{"type": "text", "text": content_text}],
+        "structuredContent": structured,
+        "isError": false,
+        "_meta": {"penfii/requestId": request_id},
+    })
 }
 
 fn complete(result: &mut Value, era: Era) {
@@ -630,29 +657,31 @@ async fn call_tool(
             }
         },
     };
+    // The overview is cut to the size of the response it goes out in, which only this function knows.
+    let outcome = outcome.and_then(|mut done| {
+        tools::markdown_keys(&mut done.value);
+        if op.id == "workspace.overview" {
+            done.value = overview::fit(done.value, &args, |structured| {
+                let mut result = tool_result(structured.clone(), &request_id);
+                complete(&mut result, era);
+                json!({"jsonrpc": "2.0", "id": id, "result": result})
+                    .to_string()
+                    .len()
+            })?;
+        }
+        Ok(done)
+    });
     let mut reply_challenge = None;
     let mut failure_code = "";
     let (result, log_outcome, resource) = match outcome {
-        Ok(mut done) => {
-            tools::markdown_keys(&mut done.value);
+        Ok(done) => {
             // `structuredContent` is an object in MCP: a list is handed over as {"items": [...]}.
             let structured = match done.value {
-                Value::Object(_) => done.value.clone(),
+                Value::Object(_) => done.value,
                 other => json!({"items": other}),
             };
-            let text = serde_json::to_string(&structured).unwrap_or_default();
-            let content_text = if text.len() > 200_000 {
-                "The result is large; read structuredContent.".to_string()
-            } else {
-                text
-            };
             (
-                json!({
-                    "content": [{"type": "text", "text": content_text}],
-                    "structuredContent": structured,
-                    "isError": false,
-                    "_meta": {"penfii/requestId": request_id},
-                }),
+                tool_result(structured, &request_id),
                 "ok",
                 (done.resource_type, done.resource_id, done.resource_revision),
             )

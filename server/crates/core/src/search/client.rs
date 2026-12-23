@@ -13,7 +13,35 @@ pub enum OsError {
     Rejected(u16, String),
 }
 
+/// Whose failure it is. What is sent again, and how (and what an attempt is worth), hangs on this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The content's own: this document (or a request this large or this malformed) is refused however often it is
+    /// sent. A batch is split to find the one that is.
+    Poison,
+    /// The service's state (unreachable, overloaded, not permitted, not there): nothing about any one document. The
+    /// batch is given back as it is.
+    Service,
+}
+
+impl Failure {
+    /// The class of the status of one bulk item.
+    pub fn of_item(status: u64) -> Self {
+        match status {
+            401 | 403 | 404 | 429 | 500.. => Failure::Service,
+            _ => Failure::Poison,
+        }
+    }
+}
+
 impl OsError {
+    pub fn failure(&self) -> Failure {
+        match self {
+            OsError::Rejected(400 | 413, _) => Failure::Poison,
+            _ => Failure::Service,
+        }
+    }
+
     pub fn code(&self) -> String {
         match self {
             OsError::Unavailable(_) => "search_unavailable".into(),
@@ -150,8 +178,9 @@ impl OsClient {
             .await
     }
 
+    /// A request refused as a whole (4xx) is an error: its answer names no item, and nothing was written.
     pub async fn bulk(&self, ndjson: String) -> Result<Value, OsError> {
-        let (_, value) = self
+        let (status, value) = self
             .send(
                 Method::POST,
                 "/_bulk",
@@ -160,6 +189,13 @@ impl OsClient {
                 self.config.bulk_timeout,
             )
             .await?;
+        if status == 429 {
+            return Err(OsError::Unavailable(format!("status {status}")));
+        }
+        if !(200..300).contains(&status) {
+            let kind = value["error"]["type"].as_str().unwrap_or("unknown");
+            return Err(OsError::Rejected(status, kind.to_owned()));
+        }
         Ok(value)
     }
 

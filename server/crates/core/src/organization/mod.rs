@@ -70,6 +70,9 @@ struct ChannelRow {
     archived_at: Option<DateTime<Utc>>,
     archived_by: Option<Uuid>,
     role: Option<String>,
+    /// Selected by the Space listing only: its unread messages are counted.
+    #[sqlx(default)]
+    counted: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1854,7 +1857,7 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     let channels = sqlx::query_as::<_, ChannelRow>(&format!(
         "SELECT ch.id, c.workspace_id, ch.name, ch.description, ch.topic, ch.visibility,
                 ch.team_id, ch.project_id, ch.allow_member_invites, ch.archived_at, ch.archived_by,
-                {} AS role
+                {} AS role, ({} AND NOT {}) AS counted
          FROM penfii.channels ch
          JOIN penfii.conversations c ON c.id = ch.id
          LEFT JOIN penfii.channel_members cm
@@ -1862,6 +1865,8 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
          WHERE c.workspace_id = $1 AND {}
          ORDER BY ch.name, ch.id",
         crate::access::CHANNEL_ROLE,
+        crate::access::CHANNEL_COUNTED,
+        crate::access::CHANNEL_CLOSED,
         crate::access::CHANNEL_READABLE
     ))
     .bind(workspace_id)
@@ -1893,16 +1898,16 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
         .fetch_all(&mut *tx)
         .await?
     };
-    let joined_ids: Vec<Uuid> = channels
+    let counted_ids: Vec<Uuid> = channels
         .iter()
-        .filter(|channel| {
-            channel.role.is_some()
-                || (channel.visibility == "PUBLIC" && channel.project_id.is_some())
-        })
+        .filter(|channel| channel.counted)
         .map(|channel| channel.id)
         .chain(dm_ids.iter().copied())
         .collect();
-    let sidebar = conversation_sidebar(&mut tx, user_id, &joined_ids, &dm_ids).await?;
+    let unread = crate::conversation::unread::counts(&mut tx, user_id, &counted_ids).await?;
+    let preview =
+        crate::conversation::unread::previews(&mut tx, user_id, workspace_id, &dm_ids).await?;
+    let mut peers = dm_peers(&mut tx, user_id, &dm_ids).await?;
     tx.commit().await?;
 
     let mut team_ids_by_project = std::collections::HashMap::<Uuid, Vec<Uuid>>::new();
@@ -1913,13 +1918,6 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
             .push(team_id);
     }
 
-    // An archived place takes no new messages, so it has no unread to total: its channels show none, and the sidebar's
-    // totals do not count it (its messages stay readable and are marked read as always).
-    let archived_projects: std::collections::HashSet<Uuid> = projects
-        .iter()
-        .filter(|row| row.archived_at.is_some())
-        .map(|row| row.id)
-        .collect();
     Ok(Space {
         teams: teams.into_iter().map(team_from).collect(),
         projects: projects
@@ -1944,15 +1942,7 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
             .into_iter()
             .map(|row| {
                 let mut channel = channel_from(row);
-                let closed = channel.archived_at.is_some()
-                    || channel
-                        .project_id
-                        .is_some_and(|project| archived_projects.contains(&project));
-                channel.unread_count = if closed {
-                    0
-                } else {
-                    sidebar.unread.get(&channel.id).copied().unwrap_or(0)
-                };
+                channel.unread_count = unread.get(&channel.id).copied().unwrap_or(0);
                 channel
             })
             .collect(),
@@ -1965,7 +1955,7 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
                         .filter(|(conversation_id, _)| *conversation_id == row.id)
                         .map(|(_, user_id)| *user_id)
                         .collect();
-                    let preview = sidebar.preview.get(&row.id);
+                    let preview = preview.get(&row.id);
                     DirectMessage {
                         id: row.id,
                         workspace_id: row.workspace_id,
@@ -1973,10 +1963,10 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
                         created_at: row.created_at,
                         last_message_seq: row.last_message_seq,
                         last_change_seq: row.last_change_seq,
-                        peers: sidebar.peers.get(&row.id).cloned().unwrap_or_default(),
+                        peers: peers.remove(&row.id).unwrap_or_default(),
                         last_message_preview: preview.map(|(text, _)| text.clone()),
                         last_message_at: preview.map(|(_, at)| *at),
-                        unread_count: sidebar.unread.get(&row.id).copied().unwrap_or(0),
+                        unread_count: unread.get(&row.id).copied().unwrap_or(0),
                     }
                 })
                 .collect();
@@ -1991,110 +1981,36 @@ pub async fn space(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> Result<S
     })
 }
 
-struct SidebarFacts {
-    unread: std::collections::HashMap<Uuid, i64>,
-    preview: std::collections::HashMap<Uuid, (String, DateTime<Utc>)>,
-    peers: std::collections::HashMap<Uuid, Vec<penfii_contracts::ConversationPeer>>,
-}
-
-async fn conversation_sidebar(
+async fn dm_peers(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: Uuid,
-    unread_ids: &[Uuid],
     dm_ids: &[Uuid],
-) -> Result<SidebarFacts, CoreError> {
-    use penfii_contracts::ConversationPeer;
-    let mut unread = std::collections::HashMap::new();
-    if !unread_ids.is_empty() {
-        let rows = sqlx::query_as::<_, (Uuid, i64)>(
-            "SELECT m.conversation_id, count(*)::bigint
-             FROM penfii.messages m
-             LEFT JOIN penfii.conversation_reads r
-               ON r.conversation_id = m.conversation_id AND r.user_id = $2
-             WHERE m.conversation_id = ANY($1)
-               AND m.thread_root_id IS NULL
-               AND m.deleted_at IS NULL
-               AND m.author_id <> $2
-               AND m.stream_seq > COALESCE(r.manual_unread_from_seq - 1, r.read_through_seq, 0)
-             GROUP BY m.conversation_id",
-        )
-        .bind(unread_ids)
-        .bind(user_id)
-        .fetch_all(&mut **tx)
-        .await?;
-        unread.extend(rows);
-    }
-    let mut preview = std::collections::HashMap::new();
+) -> Result<std::collections::HashMap<Uuid, Vec<penfii_contracts::ConversationPeer>>, CoreError> {
     let mut peers = std::collections::HashMap::new();
-    if !dm_ids.is_empty() {
-        let rows = sqlx::query_as::<_, (Uuid, Uuid, i64, String, DateTime<Utc>)>(
-            "SELECT DISTINCT ON (conversation_id) conversation_id, id, version, body_md, created_at
-             FROM penfii.messages
-             WHERE conversation_id = ANY($1)
-               AND thread_root_id IS NULL
-               AND deleted_at IS NULL
-             ORDER BY conversation_id, stream_seq DESC",
-        )
-        .bind(dm_ids)
-        .fetch_all(&mut **tx)
-        .await?;
-        let mut latest = Vec::new();
-        for (conversation_id, message_id, version, body, at) in rows {
-            let body = crate::restricted::viewer_text(
-                tx,
-                user_id,
-                crate::restricted::Body::new("message", message_id, version),
-                &body,
-            )
-            .await?;
-            latest.push((conversation_id, body, at));
-        }
-        // L23: the people, Tickets and Docs the previews name, looked up once for the list.
-        let workspace_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT workspace_id FROM penfii.conversations WHERE id = $1")
-                .bind(dm_ids[0])
-                .fetch_optional(&mut **tx)
-                .await?;
-        let texts: Vec<&str> = latest.iter().map(|(_, body, _)| body.as_str()).collect();
-        let labels = match workspace_id {
-            Some(workspace_id) => {
-                crate::message_view::Labels::for_bodies(tx, user_id, workspace_id, &texts).await?
-            }
-            None => crate::message_view::Labels::default(),
-        };
-        for (conversation_id, body, at) in latest {
-            let text = clip(&labels.excerpt(&body, usize::MAX), 80);
-            if !text.is_empty() {
-                preview.insert(conversation_id, (text, at));
-            }
-        }
-        let rows = sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>)>(
-            "SELECT m.conversation_id, u.id, u.display_name, u.username
-             FROM penfii.dm_members m
-             JOIN penfii.users u ON u.id = m.user_id
-             WHERE m.conversation_id = ANY($1) AND u.id <> $2
-             ORDER BY u.display_name, u.id",
-        )
-        .bind(dm_ids)
-        .bind(user_id)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (conversation_id, id, display_name, username) in rows {
-            peers
-                .entry(conversation_id)
-                .or_insert_with(Vec::new)
-                .push(ConversationPeer {
-                    id,
-                    display_name,
-                    username,
-                });
-        }
+    if dm_ids.is_empty() {
+        return Ok(peers);
     }
-    Ok(SidebarFacts {
-        unread,
-        preview,
-        peers,
-    })
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, Option<String>)>(
+        "SELECT m.conversation_id, u.id, u.display_name, u.username
+         FROM penfii.dm_members m
+         JOIN penfii.users u ON u.id = m.user_id
+         WHERE m.conversation_id = ANY($1) AND u.id <> $2
+         ORDER BY u.display_name, u.id",
+    )
+    .bind(dm_ids)
+    .bind(user_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (conversation_id, id, display_name, username) in rows {
+        peers.entry(conversation_id).or_insert_with(Vec::new).push(
+            penfii_contracts::ConversationPeer {
+                id,
+                display_name,
+                username,
+            },
+        );
+    }
+    Ok(peers)
 }
 
 /// The one-line preview of a message in the DM list: the plain text of its Markdown (CONTRACT 4.5: syntax removed,
@@ -2105,7 +2021,7 @@ fn message_preview(markdown: &str, max_chars: usize) -> String {
 }
 
 /// `text` cut to `max_chars` characters, with `…` when something was cut.
-fn clip(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let clipped: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {

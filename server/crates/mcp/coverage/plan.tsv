@@ -38,3 +38,4 @@ POST	/v1/workspaces/{id}/tickets/bulk	other	tickets domain (FEA-164 bulk change)
 GET	/v1/workspaces/{id}/views	tool	view_list_workspace
 POST	/v1/workspaces/{id}/views	tool	view_create_workspace
 GET	/v1/workspaces/{id}/work	tool	work_list
+GET	/v1/projects/{id}/board/cards	excluded	KEEP-technical: the web app brings a Board it already holds up to date with it; board_get reads the same cards

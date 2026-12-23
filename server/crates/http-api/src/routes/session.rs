@@ -1,7 +1,8 @@
 //! Sign-in, sessions, the signed-in person's profile and avatar, and linked identities.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -176,6 +177,7 @@ async fn me(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct UpdateProfileRequest {
     display_name: String,
     email: String,
@@ -187,6 +189,7 @@ struct UpdateProfileRequest {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct PublicProfileRequest {
     display_name: String,
     #[serde(default)]
@@ -325,17 +328,23 @@ struct EmailChangeConfirm {
 }
 
 /// Uses the link mailed to the new address. The link is the proof; no session is needed (it is often
-/// opened on another device).
+/// opened on another device). When there is one and it is the account's own, it is the session that stays.
 async fn email_change_confirm(
     State(state): State<AppState>,
+    session: Option<Session>,
     Body(body): Body<EmailChangeConfirm>,
 ) -> Result<Response, ApiError> {
-    identity::confirm_email_change(&state.pool, state.mailer.clone(), &body.token).await?;
+    let signed_in = session.map(|Session(session)| (session.user.id, session.id));
+    let user_id =
+        identity::confirm_email_change(&state.pool, state.mailer.clone(), &body.token, signed_in)
+            .await?;
+    state.session_ended(user_id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct ReauthPasswordRequest {
     password: String,
 }
@@ -502,11 +511,19 @@ fn append_cookie(response: &mut Response, cookie: &str) -> Result<(), ApiError> 
     Ok(())
 }
 
+/// Unlike `AuthStartRequest`, the body of the sign-in start that anyone may call, this one is a signed-in person's.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReauthStartBody {
+    #[serde(default)]
+    return_to: Option<String>,
+}
+
 async fn reauth_provider_start(
     State(state): State<AppState>,
     Path(provider): Path<String>,
     Session(session): Session,
-    Body(body): Body<AuthStartRequest>,
+    Body(body): Body<ReauthStartBody>,
 ) -> Result<Response, ApiError> {
     let started = identity::start(
         &state.pool,

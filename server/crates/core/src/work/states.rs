@@ -338,6 +338,9 @@ pub async fn delete_state(
 ) -> Result<i64, CoreError> {
     let mut tx = pool.begin().await?;
     require_project_admin(&mut tx, project_id, actor_id).await?;
+    // Moving Mirror cards out of the column writes the change feed. A status change holds the Project lock when it
+    // reads the Workflow, so the Project comes first here too.
+    crate::planning::lock_project(&mut tx, project_id).await?;
     let current: i64 =
         sqlx::query_scalar("SELECT version FROM penfii.workflows WHERE project_id=$1 FOR UPDATE")
             .bind(project_id)

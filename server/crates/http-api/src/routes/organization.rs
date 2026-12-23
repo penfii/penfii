@@ -1,7 +1,8 @@
 //! Teams and Departments.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_contracts::CreateTeamRequest;
@@ -119,6 +120,7 @@ async fn create_team(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct DepartmentWrite {
     name: String,
     parent_id: Option<Uuid>,
@@ -126,6 +128,7 @@ struct DepartmentWrite {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct PlaceTeamRequest {
     department_id: Option<Uuid>,
 }

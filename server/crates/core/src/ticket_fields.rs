@@ -71,12 +71,14 @@ pub struct TicketFieldSettings {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FieldInput {
     pub key: String,
     pub visible: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroupInput {
     pub key: String,
     pub fields: Vec<FieldInput>,

@@ -1338,6 +1338,28 @@ async fn trash_restore_and_purge_a_ticket(pool: PgPool) {
     }
 }
 
+/// PFI-217: a probe's request line is `debug`, so probes do not fill the log at the default `info`; every other
+/// request keeps its `info` line.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn health_probes_are_logged_at_debug(pool: PgPool) {
+    let env = setup(pool).await;
+    for (path, level) in [
+        ("/healthz", "DEBUG"),
+        ("/readyz", "DEBUG"),
+        ("/v1/me", "INFO"),
+    ] {
+        let logs = crate::common::capture_logs();
+        call(&env.app, "GET", path, None, None).await;
+        let answers: Vec<String> = logs
+            .lines()
+            .into_iter()
+            .filter(|line| line.contains("tower_http::trace::on_response"))
+            .collect();
+        assert_eq!(answers.len(), 1, "{path}: {answers:?}");
+        assert!(answers[0].starts_with(level), "{path}: {answers:?}");
+    }
+}
+
 #[sqlx::test(migrator = "crate::common::GUARD")]
 async fn health_and_readiness(pool: PgPool) {
     let env = setup(pool).await;

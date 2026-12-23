@@ -5,9 +5,10 @@
 //! `/oauth/register` and `/mcp` never read the session cookie; the consent decision
 //! and grant management do, and keep the CSRF header rule.
 
+use crate::extract::Path;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Extension, Form, FromRequestParts, Path, State};
+use axum::extract::{Extension, Form, FromRequestParts, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderMap, HeaderValue, StatusCode, header};

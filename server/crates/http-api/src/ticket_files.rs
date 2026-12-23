@@ -2,8 +2,9 @@
 //! (`POST /v1/tickets/{id}/comments` takes `fileIds`) and download through
 //! `/v1/attachments/{id}/content` like message attachments.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use penfii_core::ticket_files;
@@ -31,6 +32,7 @@ pub(crate) fn routes() -> Router<AppState> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 struct AttachBody {
     file_id: Uuid,
 }

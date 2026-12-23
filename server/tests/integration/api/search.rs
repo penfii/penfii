@@ -700,7 +700,7 @@ async fn search_is_separate_from_commands_and_recovers_after_an_outage(pool: PgP
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
-    // Commands work while the index is down; the delivery waits and is retried.
+    // Commands work while the index is down; the delivery waits, however long that is, at no cost in attempts.
     let mut registry = penfii_core::events::Registry {
         backoff_base_secs: 3600,
         max_backoff_secs: 3600,
@@ -714,7 +714,7 @@ async fn search_is_separate_from_commands_and_recovers_after_an_outage(pool: PgP
         .unwrap();
     let pending: Vec<(String, i32)> = receipt_states(&world.pool, "search", workspace_id).await;
     assert!(
-        !pending.is_empty() && pending.iter().all(|(st, a)| st == "PENDING" && *a >= 1),
+        !pending.is_empty() && pending.iter().all(|(st, a)| st == "PENDING" && *a == 0),
         "{pending:?}"
     );
     let (s, b) = make_ticket(
@@ -765,9 +765,7 @@ async fn search_is_separate_from_commands_and_recovers_after_an_outage(pool: PgP
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    // The index comes back: the waiting deliveries are handled and the work is found.
-    sqlx::query("UPDATE penfii.consumer_receipts r SET available_at=now() FROM penfii.domain_events e WHERE e.event_id=r.event_id AND e.workspace_id=$1 AND r.consumer='search' AND r.state='PENDING'")
-        .bind(workspace_id).execute(&world.pool).await.unwrap();
+    // The index comes back: the waiting deliveries are handled, without the operator, and the work is found.
     index_now(&sw, workspace_id).await;
     let (_, b) = find(
         &sw,
@@ -1554,10 +1552,15 @@ async fn t17_t18_docs_work_without_search_and_catch_up_and_recover_from_dead_del
     penfii_core::events::run_until_idle(&world.pool, &registry)
         .await
         .unwrap();
-    // T18: the deliveries gave up (DEAD) and are listed; nothing is lost.
+    // T18: more rounds than there are attempts cost none: nothing is DEAD.
+    for _ in 0..2 * registry.max_attempts {
+        penfii_core::events::run_until_idle(&world.pool, &registry)
+            .await
+            .unwrap();
+    }
     let states = receipt_states(&world.pool, "search", ws).await;
     assert!(
-        !states.is_empty() && states.iter().all(|(st, _)| st == "DEAD"),
+        !states.is_empty() && states.iter().all(|(st, a)| st == "PENDING" && *a == 0),
         "{states:?}"
     );
     let (s, b, _) = call(
@@ -1578,6 +1581,15 @@ async fn t17_t18_docs_work_without_search_and_catch_up_and_recover_from_dead_del
     let (s, v) = api(world, "GET", &owner, &format!("/v1/docs/{id}"), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["title"], "장애중 문서 개정");
+    // Deliveries that an earlier release gave up on during an outage stay DEAD until an operator brings them back.
+    sqlx::query(
+        "UPDATE penfii.consumer_receipts r SET state='DEAD', last_error_code='internal' FROM penfii.domain_events e
+         WHERE e.event_id=r.event_id AND e.workspace_id=$1 AND r.consumer='search' AND r.state='PENDING'",
+    )
+    .bind(ws)
+    .execute(&world.pool)
+    .await
+    .unwrap();
     let dead_list = penfii_core::events::dead_receipts(&world.pool, 1000)
         .await
         .unwrap();
@@ -3100,4 +3112,58 @@ async fn a_previous_key_resolves_in_every_spelling_and_a_hidden_ticket_number_te
         vec![format!("notes about {prefix} 099 pending")],
         "{text}"
     );
+}
+
+/// PFI-214: a document that is gone from the index is reported, by kind and number, once nothing is waiting.
+#[sqlx::test(migrator = "crate::common::GUARD")]
+async fn a_document_missing_from_the_index_is_reported_when_nothing_is_waiting(pool: PgPool) {
+    use penfii_core::search::drift;
+    let world = &World::new(pool).await;
+    let Some(sw) = search_world(world).await else {
+        return;
+    };
+    let ws = workspace(world, &format!("drift-{}", Uuid::new_v4())).await;
+    let (project, _) = new_project(world, ws, "Drift").await;
+    let (s, first) = make_ticket(world, &project, "drift-1", json!({"title": "one"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{first}");
+    let (s, second) = make_ticket(world, &project, "drift-2", json!({"title": "two"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{second}");
+    // Every Workspace of the database, and the events nobody else delivers.
+    let mut registry = penfii_core::events::Registry::default();
+    registry
+        .external
+        .push(penfii_core::search::consumer(&sw.engine));
+    penfii_core::events::run_until_idle(&world.pool, &registry)
+        .await
+        .unwrap();
+    let check = drift::check(&sw.engine.indexer).await.unwrap();
+    assert_eq!((check.pending, check.moved), (0, false), "{check:?}");
+    assert_eq!(check.drift().count(), 0, "{check:?}");
+
+    let alias = sw.engine.indexer.client.alias("ticket");
+    let (status, body) = sw
+        .engine
+        .indexer
+        .client
+        .admin(
+            penfii_core::search::client::Method::DELETE,
+            &format!("/{alias}/_doc/{}", first["id"].as_str().unwrap()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status, 200, "{body}");
+    let check = drift::check(&sw.engine.indexer).await.unwrap();
+    let found: Vec<(&str, i64)> = check
+        .drift()
+        .map(|c| (c.kind, c.indexed - c.expected))
+        .collect();
+    assert_eq!(found, [("ticket", -1)], "{check:?}");
+
+    // While a change waits for the index, a difference says nothing.
+    let (s, third) = make_ticket(world, &project, "drift-3", json!({"title": "three"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{third}");
+    let check = drift::check(&sw.engine.indexer).await.unwrap();
+    assert!(check.pending > 0, "{check:?}");
+    assert_eq!(check.drift().count(), 0, "{check:?}");
 }

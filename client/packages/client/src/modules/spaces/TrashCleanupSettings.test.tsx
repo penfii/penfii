@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { QueryClient } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@penfii/api-client'
 
@@ -12,7 +13,7 @@ const settings = (over: object = {}) => ({
   spaceCleanupEnabled: false, spaceCleanupDays: 30, version: 0, updatedAt: null, updatedBy: null, canManage: true, ticketRetentionDays: 0,
   lastRunAt: null, lastRunPurged: null, lastRunHeld: null, lastRunFailed: null, ...over,
 })
-const mount = () => renderWithProviders(<TrashCleanupSettings workspaceId="w" />)
+const mount = (client?: QueryClient) => renderWithProviders(<TrashCleanupSettings workspaceId="w" />, { client })
 const toggle = () => screen.getByRole('checkbox', { name: 'Clean up Projects and channels automatically' }) as HTMLInputElement
 const days = () => screen.getByRole('textbox', { name: /Keep for/ }) as HTMLInputElement
 const save = () => screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement
@@ -24,6 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  vi.restoreAllMocks()
 })
 
 describe('The period of the automatic clean-up', () => {
@@ -87,26 +89,37 @@ describe('The automatic clean-up setting (PFI-195)', () => {
     api.setTrashSettings
       .mockRejectedValueOnce(new ApiError(409, 'cleanup_would_delete', 'x', { projects: 2, channels: 1 }))
       .mockResolvedValueOnce(settings({ spaceCleanupEnabled: true, version: 1 }))
+    // The text of the question is in the page before the box is open (it opens in an effect): held back here on purpose.
+    vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { setTimeout(() => this.setAttribute('open', ''), 20) })
     mount()
     await screen.findByText('Automatic trash clean-up')
     fireEvent.click(toggle())
     fireEvent.click(save())
     expect(await screen.findByText(/2 Project\(s\) and 1 channel\(s\) past the period are deleted permanently at the next clean-up/)).toBeTruthy()
     expect(api.setTrashSettings).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Save and delete at the next clean-up' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and delete at the next clean-up' }))
     await waitFor(() => expect(api.setTrashSettings).toHaveBeenCalledTimes(2))
     expect(api.setTrashSettings.mock.calls[1]?.[1]).toMatchObject({ spaceCleanupEnabled: true, confirmEligible: true, expectedVersion: 0 })
   })
 
   it('loads the latest values when someone else saved first, and keeps what was typed when a save fails', async () => {
     api.setTrashSettings.mockRejectedValueOnce(new ApiError(409, 'version_conflict', 'x')).mockRejectedValueOnce(new ApiError(500, 'internal', 'x'))
-    mount()
+    // The reloaded values show before the save that met the conflict is over; its end is held back here.
+    const client = new QueryClient()
+    const reload = client.invalidateQueries.bind(client)
+    let release = () => {}
+    vi.spyOn(client, 'invalidateQueries').mockImplementation(async (...args) => { await reload(...args); await new Promise<void>((done) => { release = done }) })
+    mount(client)
     await screen.findByText('Automatic trash clean-up')
     fireEvent.click(toggle())
     api.getTrashSettings.mockResolvedValue(settings({ spaceCleanupEnabled: true, spaceCleanupDays: 10, version: 3 }))
     fireEvent.click(save())
     expect(await screen.findByText(/Someone else changed the setting first/)).toBeTruthy()
     await waitFor(() => expect(days().value).toBe('10'))
+    // Still busy, and the form is filled once more when it is over: nothing can be typed meanwhile.
+    expect(days().disabled).toBe(true)
+    await act(async () => release())
+    await waitFor(() => expect(days().disabled).toBe(false))
     fireEvent.change(days(), { target: { value: '20' } })
     fireEvent.click(save())
     expect(await screen.findByText(/Could not save. What you entered is still here./)).toBeTruthy()

@@ -399,14 +399,18 @@ pub async fn set_team_participation(
         ));
     }
     // Only ending the participation can take someone out; a changed role keeps them in.
-    let (lost, people) = if role.is_none() {
+    let lost = if role.is_none() {
         lock_project_channels(&mut tx, project_id).await?;
-        (
-            clear_lost_participation(&mut tx, workspace, Some(project_id), None, actor).await?,
-            team_people(&mut tx, team_id).await?,
-        )
+        clear_lost_participation(&mut tx, workspace, Some(project_id), None, actor).await?
     } else {
         Default::default()
+    };
+    // What the Team's people may do changes with any other role, so their screens are told of each.
+    let changed = state.and_then(|(_, role)| role).as_deref() != role;
+    let people = if changed {
+        team_people(&mut tx, team_id).await?
+    } else {
+        Vec::new()
     };
     audit(
         &mut tx,
@@ -590,7 +594,7 @@ pub async fn recover_admin(
     actor: Uuid,
     project_id: Uuid,
     user_id: Uuid,
-) -> Result<AdminRecovery, CoreError> {
+) -> Result<(AdminRecovery, Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
     crate::platform::permission_change_gate(
         &mut tx,
@@ -662,7 +666,13 @@ pub async fn recover_admin(
     )
     .await?;
     tx.commit().await?;
-    Ok(AdminRecovery { new_access })
+    Ok((
+        AdminRecovery { new_access },
+        vec![
+            ChangeNotice::Access { user_id },
+            ChangeNotice::Space { user_id },
+        ],
+    ))
 }
 
 /// A Project that would be left without its direct admin, or without any admin, if the person left.

@@ -72,3 +72,11 @@
 .wfe-dangling { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--danger); }
 .wfe-mode-change { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .workflow-summary-facts { margin: 0; }
+/* Forced colours do not replace an SVG's fill or an explicit colour on it: the graph names the system colours itself. */
+@media (forced-colors: active) {
+  .wfe-graph { color: CanvasText; }
+  .wfe-edge.active { color: Highlight; }
+  .wfe-node { fill: Canvas; stroke: CanvasText; }
+  .wfe-graph text { fill: CanvasText; }
+  .wfe-graph .wfe-edge-label { fill: CanvasText; stroke: Canvas; }
+}

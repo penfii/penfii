@@ -9,6 +9,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
+use crate::ChangeNotice;
 use crate::error::CoreError;
 use crate::project_role::{channel_allowed, project_role, require_project_role};
 
@@ -1187,7 +1188,7 @@ pub async fn set_designation(
     user_id: Uuid,
     can_waive_dependencies: bool,
     can_manage_pins: bool,
-) -> Result<(bool, bool), CoreError> {
+) -> Result<((bool, bool), Vec<ChangeNotice>), CoreError> {
     let mut tx = pool.begin().await?;
     crate::platform::permission_change_gate(
         &mut tx,
@@ -1232,8 +1233,9 @@ pub async fn set_designation(
         })
         .transpose()?
         .unwrap_or((false, false));
-    // Every real change is recorded: who changed whose capability, from what to what.
-    if (was_waive, was_pins) != (can_waive_dependencies, can_manage_pins) {
+    // Every real change is recorded: who changed whose capability, from what to what. The person's screens are told of it.
+    let changed = (was_waive, was_pins) != (can_waive_dependencies, can_manage_pins);
+    if changed {
         let workspace: Uuid =
             sqlx::query_scalar("SELECT workspace_id FROM penfii.projects WHERE id=$1")
                 .bind(project_id)
@@ -1257,7 +1259,15 @@ pub async fn set_designation(
         .await?;
     }
     tx.commit().await?;
-    Ok((can_waive_dependencies, can_manage_pins))
+    let notices = if changed {
+        vec![
+            ChangeNotice::Access { user_id },
+            ChangeNotice::Space { user_id },
+        ]
+    } else {
+        Vec::new()
+    };
+    Ok(((can_waive_dependencies, can_manage_pins), notices))
 }
 
 /// What a Project admin sees on the Permissions page: who holds a direct grant and which of them

@@ -24,6 +24,7 @@ GET	/v1/workspaces/{id}/organizations/{organization_id}	tool	workspace_overview 
 GET	/v1/workspaces/{id}/people	tool	member_directory
 GET	/v1/workspaces/{id}/project-prefix	other	project domain (FEA-165)
 GET	/v1/workspaces/{id}/space	tool	workspace_overview (existing core tool)
+POST	/v1/workspaces/{id}/conversation-counts	web	KEEP-ui: the sidebar refreshes its unread badges with it; the same values are in workspace_overview
 POST	/v1/workspaces/{id}/teams	tool	team_create
 PATCH	/v1/workspaces/{id}/teams/{team_id}	tool	team_update
 POST	/v1/workspaces/{id}/teams/{team_id}/archive	tool	team_archive

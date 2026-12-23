@@ -1,25 +1,31 @@
 //! The Space, the directory and Workspace search.
 
+use crate::extract::Path;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use penfii_contracts::SearchQuery;
+use penfii_contracts::{ConversationCountsRequest, SearchQuery};
 use penfii_core::CoreError;
+use penfii_core::conversation;
 use penfii_core::directory;
 use penfii_core::organization;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::extract::{Actor, Q};
+use crate::extract::{Actor, Body, Q};
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/workspaces/{id}/space", get(space))
+        .route(
+            "/v1/workspaces/{id}/conversation-counts",
+            post(conversation_counts),
+        )
         .route("/v1/workspaces/{id}/search", get(search_directory))
         .route(
             "/v1/workspaces/{id}/organizations/{organization_id}",
@@ -33,6 +39,18 @@ async fn space(
     Actor(user_id): Actor,
 ) -> Result<Response, ApiError> {
     Ok(Json(organization::space(&state.pool, user_id, id).await?).into_response())
+}
+
+async fn conversation_counts(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Actor(user_id): Actor,
+    Body(request): Body<ConversationCountsRequest>,
+) -> Result<Response, ApiError> {
+    let counts =
+        conversation::conversation_counts(&state.pool, user_id, id, &request.conversation_ids)
+            .await?;
+    Ok(Json(counts).into_response())
 }
 
 async fn search_directory(

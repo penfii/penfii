@@ -24,8 +24,15 @@
 # keeps it equal to docker/compose.yaml except for the images.
 name: penfii
 
+# Docker's default json-file log has no size limit: keep at most three files of 10 MB for every service. A changed
+# limit applies when the container is re-created (`docker compose up -d`).
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
 services:
   postgres:
+    logging: *logging
     image: postgres:17.12-bookworm
     restart: unless-stopped
     environment:
@@ -57,6 +64,7 @@ services:
   # `penfii`: set PENFII_DB_OWNER_USER=penfii and PENFII_DB_OWNER_PASSWORD to POSTGRES_PASSWORD (see
   # docs/self-hosting.md, "Upgrading to separate database roles").
   db-setup:
+    logging: *logging
     image: ${PENFII_IMAGE_PREFIX:-ghcr.io/penfii}/core-api:${PENFII_VERSION:-dev}
     restart: "no"
     entrypoint: ["sh", "-c", 'admin-cli db-provision --owner-role "$$PENFII_DB_OWNER_USER" --runtime-role "$$PENFII_DB_RUNTIME_USER" && admin-cli migrate']
@@ -76,6 +84,7 @@ services:
 
   # Derived data: rebuildable from PostgreSQL with `admin-cli search-reindex`.
   opensearch:
+    logging: *logging
     image: ${PENFII_IMAGE_PREFIX:-ghcr.io/penfii}/opensearch:${PENFII_VERSION:-dev}
     restart: unless-stopped
     environment:
@@ -99,6 +108,7 @@ services:
   # S3-compatible file storage. `minio-setup` below makes the bucket `penfii` and, when an app key pair is
   # set, the account core-api uses; the key pair set here is MinIO's root account.
   minio:
+    logging: *logging
     image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     restart: unless-stopped
     command: ["server", "/data"]
@@ -123,6 +133,7 @@ services:
   # core-api keeps using the root key pair, as before. MinIO keeps the account in its data volume, so a
   # backup of that volume holds it. Safe to run again.
   minio-setup:
+    logging: *logging
     image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     restart: "no"
     entrypoint: ["sh", "/setup.sh"]
@@ -143,6 +154,7 @@ services:
       APP_PASSWORD: ${PENFII_S3_APP_SECRET_KEY:-}
 
   core-api:
+    logging: *logging
     image: ${PENFII_IMAGE_PREFIX:-ghcr.io/penfii}/core-api:${PENFII_VERSION:-dev}
     restart: unless-stopped
     depends_on:
@@ -222,6 +234,7 @@ services:
 
   # The service name core-api is part of the web image's Caddyfile (reverse_proxy core-api:8080).
   web:
+    logging: *logging
     image: ${PENFII_IMAGE_PREFIX:-ghcr.io/penfii}/web:${PENFII_VERSION:-dev}
     restart: unless-stopped
     depends_on:
@@ -247,6 +260,7 @@ services:
   # Operator commands: `docker compose run --rm admin-cli <command>` (bootstrap, create-user, workspace-list,
   # user-set-password, search-status, search-reindex, ...). Not started by `up`.
   admin-cli:
+    logging: *logging
     profiles: ["cli"]
     image: ${PENFII_IMAGE_PREFIX:-ghcr.io/penfii}/core-api:${PENFII_VERSION:-dev}
     entrypoint: ["admin-cli"]

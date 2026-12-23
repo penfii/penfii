@@ -85,6 +85,8 @@ pub struct McpPolicy {
     /// True while no row is stored and the instance defaults apply.
     pub is_default: bool,
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// 0 while no row is stored.
+    pub version: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +96,10 @@ pub struct PolicyInput {
     pub allow_write: bool,
     pub allow_destructive: bool,
     pub allow_administrative: bool,
+    /// The version the change was made from. A save that names another than the stored one is refused; one that
+    /// names none replaces whatever is stored.
+    #[serde(default)]
+    pub expected_version: Option<i64>,
 }
 
 impl McpPolicy {
@@ -116,7 +122,7 @@ pub async fn effective(
     workspace_id: Uuid,
 ) -> Result<McpPolicy, CoreError> {
     let row = sqlx::query(
-        "SELECT mcp_enabled, allow_write, allow_destructive, allow_administrative, updated_at
+        "SELECT mcp_enabled, allow_write, allow_destructive, allow_administrative, updated_at, version
          FROM penfii.workspace_mcp_policy WHERE workspace_id = $1",
     )
     .bind(workspace_id)
@@ -131,6 +137,7 @@ pub async fn effective(
             allow_administrative: row.try_get("allow_administrative")?,
             is_default: false,
             updated_at: row.try_get("updated_at")?,
+            version: row.try_get("version")?,
         },
         None => McpPolicy {
             workspace_id,
@@ -140,6 +147,7 @@ pub async fn effective(
             allow_administrative: defaults.allow_administrative,
             is_default: true,
             updated_at: None,
+            version: 0,
         },
     })
 }
@@ -177,25 +185,50 @@ pub async fn set(
         drop(tx);
         return Err(crate::identity::reauth_required(pool, session).await);
     }
-    sqlx::query(
-        "INSERT INTO penfii.workspace_mcp_policy
-            (workspace_id, mcp_enabled, allow_write, allow_destructive, allow_administrative,
-             updated_by, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, now())
-         ON CONFLICT (workspace_id) DO UPDATE SET
-            mcp_enabled = EXCLUDED.mcp_enabled, allow_write = EXCLUDED.allow_write,
-            allow_destructive = EXCLUDED.allow_destructive,
-            allow_administrative = EXCLUDED.allow_administrative,
-            updated_by = EXCLUDED.updated_by, updated_at = now()",
-    )
-    .bind(workspace_id)
-    .bind(input.mcp_enabled)
-    .bind(input.allow_write)
-    .bind(input.allow_destructive)
-    .bind(input.allow_administrative)
-    .bind(session.user.id)
-    .execute(&mut *tx)
-    .await?;
+    // Each statement is one compare-and-set on the row (or on its absence, which is version 0), so of two saves from
+    // the same version only one writes.
+    let statement = match input.expected_version {
+        None => {
+            "INSERT INTO penfii.workspace_mcp_policy AS p
+                (workspace_id, mcp_enabled, allow_write, allow_destructive, allow_administrative,
+                 updated_by, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, now())
+             ON CONFLICT (workspace_id) DO UPDATE SET
+                mcp_enabled = EXCLUDED.mcp_enabled, allow_write = EXCLUDED.allow_write,
+                allow_destructive = EXCLUDED.allow_destructive,
+                allow_administrative = EXCLUDED.allow_administrative,
+                updated_by = EXCLUDED.updated_by, updated_at = now(), version = p.version + 1"
+        }
+        Some(0) => {
+            "INSERT INTO penfii.workspace_mcp_policy
+                (workspace_id, mcp_enabled, allow_write, allow_destructive, allow_administrative,
+                 updated_by, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, now())
+             ON CONFLICT (workspace_id) DO NOTHING"
+        }
+        Some(_) => {
+            "UPDATE penfii.workspace_mcp_policy SET
+                mcp_enabled = $2, allow_write = $3, allow_destructive = $4, allow_administrative = $5,
+                updated_by = $6, updated_at = now(), version = version + 1
+             WHERE workspace_id = $1 AND version = $7"
+        }
+    };
+    let mut query = sqlx::query(statement)
+        .bind(workspace_id)
+        .bind(input.mcp_enabled)
+        .bind(input.allow_write)
+        .bind(input.allow_destructive)
+        .bind(input.allow_administrative)
+        .bind(session.user.id);
+    if let Some(expected) = input.expected_version.filter(|version| *version != 0) {
+        query = query.bind(expected);
+    }
+    if query.execute(&mut *tx).await?.rows_affected() == 0 {
+        return Err(CoreError::conflict(
+            "version_conflict",
+            "the MCP policy changed; read it again",
+        ));
+    }
     sqlx::query(
         "INSERT INTO penfii.audit_entries
             (id, workspace_id, actor_user_id, action_code, outcome_code, target_kind, target_id, data)

@@ -1,9 +1,11 @@
 import { onlineManager, type QueryClient } from '@tanstack/react-query'
+import { setNoticesUp } from './freshness'
 import { forgetUnsent } from './unsent'
 import { endSession } from '@penfii/api-client'
 import { LOCALE_STORAGE_KEY } from '../i18n/messages'
 import { THEME_KEY } from '../design/theme'
 import { closeAllProjectLive } from '../modules/work/live'
+import { closeMediaViewer } from '../modules/files/mediaViewer'
 import { allowLiveSockets, closeAllLiveSockets } from '../realtime/liveSocket'
 import { NAV_WIDTH_KEY, THREAD_WIDTH_KEY, TICKET_WIDTH_KEY } from '../shell/paneWidth'
 import { LOGIN_EMAIL_KEY, LOGIN_KEEP_KEY, LOGIN_METHOD_KEY, LOGIN_PENDING_KEY } from '../modules/identity/loginMemory'
@@ -111,6 +113,7 @@ export function completeUserSessionClear(queryClient: QueryClient): void {
   clearPending = false
   window.clearTimeout(clearTimer)
   queryClient.clear()
+  setNoticesUp(true)
   allowLiveSockets()
   onlineManager.setOnline(typeof navigator === 'undefined' ? true : navigator.onLine)
 }
@@ -143,6 +146,7 @@ export function holdUserReads(queryClient: QueryClient): void {
  * their saved state, so signing in again picks up where they were; it is purged if someone else signs in.
  */
 export function endUserSession(queryClient: QueryClient, options: { forget: boolean; deferClear?: boolean }): void {
+  tabUser = null
   endSession()
   closeAllProjectLive()
   closeAllLiveSockets()
@@ -158,9 +162,12 @@ export function endUserSession(queryClient: QueryClient, options: { forget: bool
     clearTimer = window.setTimeout(() => completeUserSessionClear(queryClient), CLEAR_AFTER_MS)
   } else {
     queryClient.clear()
+    setNoticesUp(true)
     allowLiveSockets()
   }
   clearHighlightCache()
+  // The viewer is mounted outside the screens: left open, the image or file would stay over the sign-in page.
+  closeMediaViewer()
   // Unsent text was held in memory only for an access-ended screen of this session.
   forgetUnsent()
   if (options.forget) {
@@ -183,6 +190,32 @@ export function signedOutInThisBrowser(): boolean {
   }
 }
 
+/** The person this tab shows, from the moment they are known until their session ends here. */
+let tabUser: string | null = null
+/** When the server last answered that this browser has no session (ms); 0 once someone is signed in. */
+let refusedAt = 0
+
+export function noteSessionRefused(): void {
+  refusedAt = Date.now()
+}
+
+/** When the server last refused this tab for want of a session: an answer the sign-in page need not ask for again. */
+export function sessionRefusedAt(): number {
+  return refusedAt
+}
+
+/**
+ * Calls `fn` when another tab of this browser signs in someone else than this tab shows. The cookie is shared, so this
+ * tab's requests are theirs from now on, while what it has read is the earlier person's (PFI-201).
+ */
+export function onUserChangedElsewhere(fn: () => void): () => void {
+  const listener = (event: StorageEvent) => {
+    if (event.key === LAST_USER_KEY && event.newValue !== null && tabUser !== null && event.newValue !== tabUser) fn()
+  }
+  window.addEventListener('storage', listener)
+  return () => window.removeEventListener('storage', listener)
+}
+
 /** Calls `fn` when a person signs out on purpose in another tab of this browser. */
 export function onSignOutElsewhere(fn: () => void): () => void {
   const listener = (event: StorageEvent) => {
@@ -199,6 +232,8 @@ export function onSignOutElsewhere(fn: () => void): () => void {
  */
 export function adoptUser(userId: string): boolean {
   signOutAsked = false
+  refusedAt = 0
+  tabUser = userId
   const before = lastUserId()
   const changed = before !== userId
   try {

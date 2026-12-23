@@ -21,9 +21,9 @@ pub mod workflow_definition;
 
 pub use activity::{activity, revision_detail, revisions, ticket_activity};
 pub use board::{
-    FullBoard, FullBoardColumn, board, create_project_label, create_project_label_keyed,
-    full_board, project_labels, project_members, project_readable, project_ticket_types,
-    ticket_announceable, ticket_change_visible, ticket_readable,
+    FullBoard, FullBoardColumn, MAX_BOARD_CARDS, board, board_cards, create_project_label,
+    create_project_label_keyed, full_board, project_labels, project_members, project_readable,
+    project_ticket_types, ticket_announceable, ticket_change_visible, ticket_readable,
 };
 pub use changes::{ProjectChange, ProjectChanges, project_changes_since};
 pub(crate) use changes::{project_change, record_change, record_status_category};

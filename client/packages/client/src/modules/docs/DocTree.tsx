@@ -536,7 +536,7 @@ export function DocTree({
               >
                 <span aria-hidden="true">{openGroup ? '▾' : '▸'}</span>
                 {project?.ticketPrefix ? <span className="doc-group-key">{project.ticketPrefix}</span> : null}
-                {name}
+                <span className="doc-group-name">{name}</span>
                 <span className="doc-group-count">{group.count}</span>
               </button>
               {openGroup || shownSelected ? (
@@ -571,7 +571,7 @@ export function DocTree({
                   }}
                 >
                   {project.ticketPrefix ? <span className="doc-group-key">{project.ticketPrefix}</span> : null}
-                  {t('docs.tree.moveInto', { name: project.name })}
+                  <span className="doc-group-name">{t('docs.tree.moveInto', { name: project.name })}</span>
                 </div>
               </li>
             ))}

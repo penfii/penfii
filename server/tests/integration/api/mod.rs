@@ -2,6 +2,7 @@
 //! OpenSearch for search).
 
 mod access;
+mod access_notices;
 mod archive_pages;
 mod automation_actions;
 mod automation_engine;
@@ -9,6 +10,7 @@ mod automation_races;
 mod automation_rules;
 mod automation_schedule_clock;
 mod automation_templates;
+mod board_cards;
 mod board_realtime;
 mod doc_audience;
 mod doc_backrefs;
@@ -21,6 +23,7 @@ mod doc_realtime;
 mod doc_trash;
 mod docs;
 mod estimates;
+mod event_claims;
 mod events;
 mod inbox;
 mod markdown_integrity;
@@ -38,6 +41,7 @@ mod reference_candidates;
 mod reports;
 mod request_bodies;
 mod restricted_security;
+mod retention;
 mod runtime_role;
 mod search;
 mod search_files;

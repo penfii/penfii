@@ -34,6 +34,7 @@ const ATTACHMENT_BYTES_MAX: i64 = 64 * 1024 * 1024;
 /// What of the source a copy carries besides its title and text.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[serde(deny_unknown_fields)]
 pub struct CopyInclude {
     pub priority: bool,
     pub ticket_type: bool,

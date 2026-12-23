@@ -233,9 +233,20 @@ fn schema_workspace_list() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
 
-fn schema_workspace_overview() -> Value {
+fn schema_workspace() -> Value {
     json!({"type": "object",
            "properties": {"workspaceId": workspace_id_property()},
+           "required": ["workspaceId"], "additionalProperties": false})
+}
+
+fn schema_workspace_overview() -> Value {
+    json!({"type": "object",
+           "properties": {
+               "workspaceId": workspace_id_property(),
+               "section": {"type": "string", "enum": crate::overview::SECTIONS,
+                           "description": "Only this list, from `cursor` on."},
+               "cursor": {"type": "string", "description": "`nextCursor` of that list in an earlier answer. Needs `section`."}
+           },
            "required": ["workspaceId"], "additionalProperties": false})
 }
 
@@ -297,7 +308,7 @@ pub(crate) fn short_markdown_input(description: &str, nullable: bool) -> Value {
 
 pub(crate) fn idempotency_key_property() -> Value {
     json!({"type": "string", "maxLength": 200,
-           "description": "Reuse the same key to retry safely; the same key returns the first result instead of writing twice. Without it a retry can write twice."})
+           "description": "Reuse a key to retry safely: for at least 7 days it returns the first result, not a second write. Without it a retry can write twice."})
 }
 
 fn estimate_property() -> Value {
@@ -441,7 +452,7 @@ pub static OPERATIONS: &[Operation] = &[
         "workspace.overview",
         "workspace_overview",
         "Workspace overview",
-        "Show the Teams, Projects, Channels and direct messages the person can see in one Workspace.",
+        "Show the Teams, Projects, Channels and direct messages the person can see in one Workspace. A large Workspace is answered in part (16 KB): `truncated` gives the totals of the cut lists and `notice` says how to read the rest with `section` and `cursor`.",
         &["workspace:read"],
         RiskClass::Read,
         WorkspaceResolver::Argument,
@@ -457,7 +468,7 @@ pub static OPERATIONS: &[Operation] = &[
         &["workspace:read"],
         RiskClass::Read,
         WorkspaceResolver::Argument,
-        schema_workspace_overview,
+        schema_workspace,
     ),
     Operation::new(
         Toolset::Workspace,

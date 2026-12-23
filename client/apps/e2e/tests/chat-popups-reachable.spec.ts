@@ -75,6 +75,15 @@ async function authorCard(page: Page, scope: Locator) {
 /** 서식 opens the toolbar; where it is too narrow for every tool the rest are behind More. */
 async function formatMore(page: Page, composer: Locator) {
   await composer.getByRole('button', { name: 'Format' }).click()
+  // The toolbar measures itself only once it is shown, and More comes with the measurement: asked before that, a narrow
+  // toolbar looks like one that holds every tool. This observer is told of the size after the toolbar's own one.
+  await composer.locator('.md-toolbar').evaluate((toolbar) => new Promise<void>((resolve) => {
+    const observer = new ResizeObserver(() => {
+      observer.disconnect()
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    })
+    observer.observe(toolbar)
+  }))
   const more = composer.locator('.md-more > button')
   if (await more.count()) {
     await more.click()

@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::derived::visible;
 use super::is_unique;
-use super::order::lock_project;
+use super::order::lock_ticket_project;
 use crate::error::CoreError;
 use crate::platform::{self, ChangeNotice};
 use crate::project_role::{channel_allowed, require_project_role};
@@ -367,7 +367,6 @@ pub async fn add_dependency(
             ));
         }
     }
-    lock_project(&mut tx, successor.project_id).await?;
     if !related
         && (is_below(&mut tx, predecessor_id, successor_id).await?
             || is_below(&mut tx, successor_id, predecessor_id).await?)
@@ -430,6 +429,20 @@ pub async fn add_dependency(
     ))
 }
 
+/// The successor's Project lock, taken before the relation's own row (the lock order of every Ticket write).
+async fn lock_dependency_project(
+    conn: &mut PgConnection,
+    dependency_id: Uuid,
+) -> Result<(), CoreError> {
+    let successor: Uuid =
+        sqlx::query_scalar("SELECT successor_id FROM penfii.ticket_dependencies WHERE id=$1")
+            .bind(dependency_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(CoreError::NotFound)?;
+    lock_ticket_project(conn, successor).await
+}
+
 /// Removes a relation.
 ///
 /// - A RELATED link: edit permission on either Ticket.
@@ -444,6 +457,7 @@ pub async fn remove_dependency(
 ) -> Result<Option<ChangeNotice>, CoreError> {
     let mut tx = pool.begin().await?;
     crate::platform::step_gate(&mut tx).await?;
+    lock_dependency_project(&mut tx, dependency_id).await?;
     let row = sqlx::query(
         "SELECT predecessor_id, successor_id, kind FROM penfii.ticket_dependencies WHERE id=$1 FOR UPDATE",
     )
@@ -505,7 +519,6 @@ pub async fn remove_dependency(
             ));
         }
     }
-    lock_project(&mut tx, successor.project_id).await?;
     let category_after: Option<String> = match &predecessor {
         Some(p) => Some(
             sqlx::query_scalar("SELECT category FROM penfii.workflow_statuses WHERE id=$1")
@@ -563,6 +576,7 @@ pub async fn set_waiver(
         ));
     }
     let mut tx = pool.begin().await?;
+    lock_dependency_project(&mut tx, dependency_id).await?;
     let row = sqlx::query(
         "SELECT predecessor_id, successor_id, kind, waived_at FROM penfii.ticket_dependencies WHERE id=$1 FOR UPDATE",
     )
@@ -633,7 +647,6 @@ pub async fn set_waiver(
             ));
         }
     }
-    lock_project(&mut tx, successor.project_id).await?;
     sqlx::query(
         "UPDATE penfii.ticket_dependencies
          SET waived_at=CASE WHEN $2 THEN now() END, waived_by=CASE WHEN $2 THEN $3::uuid END,

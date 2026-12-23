@@ -3,10 +3,11 @@
 //! Management follows channel settings and needs a recent sign-in. Posting does not use the
 //! session or `X-Penfii-Client`; the credential in the path is the only authentication.
 
+use crate::extract::Path;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};

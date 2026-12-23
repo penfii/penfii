@@ -204,6 +204,8 @@ for family in security multi-user; do
   "${seed[@]}" "E2E_WORKSPACE_ID=$workspace" "apps/e2e/seed-$family.sh" --fresh "${compose[@]}" |
     tee -a "$artifacts/seed.txt"
 done
+"${seed[@]}" "E2E_WORKSPACE_ID=$workspace" apps/e2e/seed-second-workspace.sh --fresh "${compose[@]}" |
+  tee -a "$artifacts/seed.txt"
 "${compose[@]}" exec -T postgres psql -X -U penfii -d penfii -v ON_ERROR_STOP=1 -Atc '
   SELECT (SELECT count(*) FROM penfii.workspaces) AS workspaces,
          (SELECT count(*) FROM penfii.users) AS users,
@@ -214,7 +216,7 @@ done
 
 # Account overrides and endpoints from a previous (external) run must not reach these fixtures.
 record_source "$artifacts" run.sh "$@"
-test_env=("E2E_RUNNER=$runner_kind" "E2E_ARTIFACTS_DIR=$artifacts" "E2E_STACK_PROFILE=$stack_profile" "E2E_MCP_OAUTH=1" "E2E_BASE_URL=$app_origin" "E2E_MAILPIT=$mail_origin" "E2E_EMAIL_MEMBER=mu-member@example.test"
+test_env=("E2E_RUNNER=$runner_kind" "E2E_ARTIFACTS_DIR=$artifacts" "E2E_STACK_PROFILE=$stack_profile" "E2E_MCP_OAUTH=1" "E2E_SECOND_WORKSPACE=1" "E2E_BASE_URL=$app_origin" "E2E_MAILPIT=$mail_origin" "E2E_EMAIL_MEMBER=mu-member@example.test"
   "E2E_BROWSERS=${E2E_BROWSERS:-chromium}" "E2E_MULTI_USER=${E2E_MULTI_USER:-}" "E2E_MCP_ACCESS_TTL_SECONDS=${E2E_MCP_ACCESS_TTL_SECONDS:-}"
   "E2E_MU_ENGINES=${E2E_MU_ENGINES:-}" "E2E_MU_LOG=$artifacts/multi-user.jsonl"
   "E2E_PASSWORD=${E2E_PASSWORD:-}" "E2E_PASSWORD_A=${E2E_PASSWORD_A:-}" "E2E_PASSWORD_B=${E2E_PASSWORD_B:-}"

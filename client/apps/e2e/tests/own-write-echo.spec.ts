@@ -11,8 +11,9 @@ import { pressInTicketFooter } from '../support/ticketFooter'
 // Now the write carries a mark (X-Penfii-Write-Id), the frame names it (writeId), and the tab that wrote leaves alone what
 // it read after the answer. Each test saves with no navigation afterwards, then makes one change as somebody else (an
 // unmarked write from the API): its frame must make the screen read once more, which also shows that every frame before
-// it was handled. So the screen's query is read exactly twice, and nothing is cancelled. The marker is made once the page
-// is quiet: a change by somebody else while the screen's own read is on the wire rightly reads it again.
+// it was handled. So the screen's query is read exactly twice (a Board once: the change made elsewhere brings its card,
+// PFI-221), and nothing is cancelled. The marker is made once the page is quiet: a change by somebody else while the
+// screen's own read is on the wire rightly reads it again.
 
 const HEADERS = { 'x-penfii-client': '1' }
 
@@ -140,7 +141,7 @@ test('a Ticket archived from its panel reads the Board once, and its echo cancel
   await owner.createTicket(project.id, 'Made elsewhere')
   await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
   await watch.quiet()
-  expect(watch.reads).toHaveLength(2)
+  expect(watch.reads, "the screen's own read after the answer; the change made elsewhere brings its card").toHaveLength(1)
   expect(watch.failed).toEqual([])
 })
 
@@ -173,9 +174,8 @@ test('a Mirror card moved on its Board reads the Board once, and its echo cancel
   })
   await owner.createTicket(target.id, `Made elsewhere ${tag}`)
   await expect(page.getByRole('article').filter({ hasText: `Made elsewhere ${tag}` })).toBeAttached()
-  await expect.poll(() => watch.reads.length, { message: 'the Board is read for the change made elsewhere' }).toBe(2)
   await watch.quiet()
-  expect(watch.reads).toHaveLength(2)
+  expect(watch.reads, "the screen's own read after the answer; the change made elsewhere brings its card").toHaveLength(1)
   expect(whole, 'the Project is not read as a whole').toEqual([])
   expect(watch.failed).toEqual([])
 })
@@ -201,7 +201,7 @@ test("a title saved in a Ticket's panel reads the Ticket and the Board once, and
   await owner.createTicket(project.id, 'Made elsewhere')
   await expect(page.getByRole('article').filter({ hasText: 'Made elsewhere' })).toBeAttached()
   await board.quiet()
-  expect(board.reads).toHaveLength(2)
+  expect(board.reads, "the screen's own read after the answer; the change made elsewhere brings its card").toHaveLength(1)
   expect(detail.reads, 'the Ticket: read once after the answer').toHaveLength(1)
   expect(board.failed).toEqual([])
 })

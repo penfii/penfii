@@ -101,27 +101,14 @@ async fn unknown_fields_defaults_and_null_against_omitted_keep_their_meaning(poo
     let world = &World::new(pool).await;
     let (project, _) = new_project(world, world.workspace_id, "Meaning").await;
 
-    // A body type without `deny_unknown_fields` ignores what it does not know ...
-    let (status, label, _) = call(
+    // A field the route does not know is refused by name, not dropped (PFI-223; unknown_fields.rs covers every write).
+    let (status, refused, _) = call(
         &world.app,
         "POST",
         &format!("/v1/projects/{project}/labels"),
         Some(&world.owner_cookie),
         None,
-        Some(json!({"name": "ignored extras", "colour": "teal", "anything": [1, 2]})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{label}");
-    assert!(label["color"].is_null(), "the unknown `colour` was ignored");
-
-    // ... and one with it refuses (the bulk change names exactly two fields).
-    let (status, refused, _) = call(
-        &world.app,
-        "POST",
-        &format!("/v1/workspaces/{}/tickets/bulk", world.workspace_id),
-        Some(&world.owner_cookie),
-        Some("bodies-bulk"),
-        Some(json!({"ticketIds": [], "change": {"type": "ARCHIVE"}, "surprise": true})),
+        Some(json!({"name": "no extras", "colour": "teal"})),
     )
     .await;
     assert_eq!(

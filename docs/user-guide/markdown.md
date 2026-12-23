@@ -12,6 +12,8 @@ Press **Ctrl+B** (**Cmd+B** on Mac) for bold, **Ctrl+I** (**Cmd+I**) for italic,
 
 Cells copied from a spreadsheet are pasted as a table, and text copied from a web page or document keeps its links, headings, lists, bold, code, quotes, and tables, each in its place. A table used only for layout is pasted as its text. To paste the plain text only, press **Ctrl+Shift+V** (**Cmd+Shift+V**). Inside a code block a paste is always plain text.
 
+Mathematical notation (`$…$`, `$$…$$`) is not rendered: it shows as you typed it. An image from another site is not loaded while reading; it shows as a link to open, so that reading a page does not contact that site.
+
 ## Open a menu while typing
 
 - **`/` for commands.** Type it at the start of a line or after a space. Search by typing a command in English or Korean, then choose a result to replace the command text with Markdown. Press **Esc** to close the menu and keep the typed slash.

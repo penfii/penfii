@@ -302,6 +302,7 @@ pub async fn restore_ticket(
         return Err(CoreError::validation("sourceRevision must be positive"));
     }
     let mut tx = pool.begin().await?;
+    crate::planning::lock_ticket_project(&mut tx, ticket_id).await?;
     let existing = sqlx::query_as::<_, TicketRow>(&format!("SELECT {TICKET_COLUMNS} FROM {TICKET_FROM} WHERE t.id=$1 AND t.archived_at IS NULL AND t.trashed_at IS NULL AND t.purged_at IS NULL FOR UPDATE OF t"))
         .bind(ticket_id)
         .fetch_optional(&mut *tx)

@@ -31,8 +31,8 @@ use tokio::sync::broadcast;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
-use tower_http::trace::{DefaultOnResponse, TraceLayer};
-use tracing::Level;
+use tower_http::trace::{DefaultOnResponse, OnResponse, TraceLayer};
+use tracing::{Level, Span};
 
 use crate::error::ApiError;
 
@@ -326,7 +326,8 @@ fn assemble(
         ))
         // One `info` line per request: method, the matched route template (never the raw URI, whose
         // ids, query strings and OAuth codes stay out of the log), status and latency; 5xx answers
-        // log at `error`. No header is recorded.
+        // log at `error`. No header is recorded. The line of a health probe is `debug` (see `ProbeQuiet`):
+        // probes come every few seconds and would be a sixth of the log.
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(|request: &Request| {
@@ -342,12 +343,33 @@ fn assemble(
                     tracing::info_span!("request", method = %request.method(), route, request_id)
                 })
                 .on_request(())
-                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+                .on_response(ProbeQuiet),
         )
         // The outermost layer: the server's own id for the request, the `X-Request-Id` answer header
         // and the diagnostic line of a failed MCP or OAuth request (see `diag`).
         .layer(middleware::from_fn_with_state(diag, diag::trace))
         .with_state(state)
+}
+
+/// Put on the answer of a health probe (`/healthz`, `/readyz`): its request line is logged at `debug`. A probe
+/// answered with a 5xx still gets the `error` line of the trace layer.
+#[derive(Clone, Copy)]
+pub(crate) struct Probe;
+
+#[derive(Clone, Copy)]
+struct ProbeQuiet;
+
+impl<B> OnResponse<B> for ProbeQuiet {
+    fn on_response(self, response: &http::Response<B>, latency: Duration, span: &Span) {
+        let level = if response.extensions().get::<Probe>().is_some() {
+            Level::DEBUG
+        } else {
+            Level::INFO
+        };
+        DefaultOnResponse::new()
+            .level(level)
+            .on_response(response, latency, span);
+    }
 }
 
 /// The limits of MCP subscription streams as the process runs them, ended by `drain` becoming `true`.

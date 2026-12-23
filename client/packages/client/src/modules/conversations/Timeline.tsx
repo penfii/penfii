@@ -3,7 +3,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { ConversationChange, Message } from '@penfii/contracts'
 import { isApiError, isNotFound, newIdempotencyKey } from '@penfii/api-client'
 import { api } from '../../api'
-import { queryKeys } from '../../queryKeys'
 import { dayLabel } from '../../format'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { DisplayNames } from '../../markdown/env'
@@ -24,6 +23,7 @@ import {
   type ReadState,
 } from './readState'
 import { useAutoRead } from './useAutoRead'
+import { applyCounts } from '../attention/spaceCounts'
 import type { OutboundAttempt } from './useOutboundMessage'
 import { continuesGroup } from './group'
 import { centerMessage, focusRow, revealMessage, startAtMessage, useFollowScroll, useKeepPlace } from './scroll'
@@ -378,7 +378,7 @@ export function Timeline({
       if (result.readThroughSeq == null) return
       const readThroughSeq = result.readThroughSeq
       setRead((current) => (current ? applyAutoReadSuccess(current, { generation: result.generation, readThroughSeq }) : current))
-      void queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
+      applyCounts(queryClient, workspaceId, [conversationId])
     },
     onStale: (nextGeneration) => {
       setRead((current) => (current ? applyStaleRead(current, nextGeneration) : current))
@@ -481,7 +481,7 @@ export function Timeline({
     setUnreadLineId(messagesRef.current.find((message) => message.streamSeq >= fromSeq)?.id ?? null)
     void api.markConversationUnread(conversationId, { fromSeq }, newIdempotencyKey()).then(() => {
       // The side list counts it at once, not only after leaving the conversation (CA-03).
-      void queryClient.invalidateQueries({ queryKey: queryKeys.space(workspaceId) })
+      applyCounts(queryClient, workspaceId, [conversationId])
     }, (caught: unknown) => {
       if (isNotFound(caught)) {
         setRead((current) => (current ? clearManualUnread(current) : current))
