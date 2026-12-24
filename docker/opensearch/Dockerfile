@@ -1,5 +1,5 @@
 # OpenSearch with the Korean analyzer (nori) that the search mapping needs.
-FROM opensearchproject/opensearch:2.19.8
+FROM opensearchproject/opensearch:2.19.9@sha256:a18d1ba5245830372a50c159074e35caefbd9bf8300a3183815a5b6bae181b43
 RUN /usr/share/opensearch/bin/opensearch-plugin install --batch analysis-nori
 # Penfii uses none of these bundled plugins (it needs indexing, search and nori through the core REST APIs), and they
 # carry the vulnerable libraries that the base image's scan reports: bcprov, jline, spark/jetty (performance analyzer,
